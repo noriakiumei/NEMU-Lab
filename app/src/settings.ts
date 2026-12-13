@@ -507,7 +507,7 @@ async function showAppIcons() {
       }
     });
     const image = document.createElement("img");
-    image.src = `/app-icons/${icon.id}.png`;
+    image.src = `${import.meta.env.BASE_URL}app-icons/${icon.id}.png`;
     image.alt = "";
     const name = document.createElement("span");
     name.textContent = icon.label;
