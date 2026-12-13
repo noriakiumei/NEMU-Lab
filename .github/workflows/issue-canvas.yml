@@ -69,11 +69,23 @@ jobs:
         working-directory: app
         run: |
           npm ci
-          npx vite build --base=/pre-06/play/ --outDir ../_site/play --emptyOutDir
+          # Pages だけで使うネルカの表示も、アプリと同じソースから作る。
+          cp ../docs/slides/nelka-slide.html .
+          node --input-type=module <<'JS'
+          import { build } from 'vite';
+          await build({
+            base: '/pre-06/play/',
+            build: {
+              outDir: '../_site/play', emptyOutDir: true,
+              rolldownOptions: { input: ['nelka-slide.html'] }
+            }
+          });
+          JS
       - name: ページを集める
         run: |
-          mkdir -p _site/issue-canvas _site/zukan
-          cp -r docs/slides _site/slides
+          mkdir -p _site/issue-canvas _site/zukan _site/slides
+          cp -r docs/slides/{index.html,presenter.html,img} _site/slides/
+          cp _site/play/assets/fonts-*.css _site/play/assets/slides-fonts.css
           cp tools/issue-canvas/index.html _site/issue-canvas/index.html
           cp tools/nemu-zukan/index.html _site/zukan/index.html
           node tools/nemu-zukan/build.mjs _site/zukan/data.json
