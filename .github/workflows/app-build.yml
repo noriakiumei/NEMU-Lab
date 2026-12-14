@@ -1,7 +1,7 @@
 # PR ごとに、NEMU. の Windows 用インストーラーを作る。レビューする人は、Rust を入れずに PR を試せる。
 # - app/ が変わる PR と、main への push で動く（フロントエンドのテスト・型チェック、Rust のビルド・テスト・clippy も、この中で通る）
 # - できたインストーラーは、Releases のプレリリースに置く（PR は pr-<番号>、main は main-latest）。
-#   ログインなしで、zip にせずダウンロードできる。URL は push しても変わらない。PR が閉じたら消す
+#   ログインなしで、zip にせずダウンロードできる。URL は push しても変わらない。PR が閉じたら消す（取り残しは main への push で消す）
 # - PR のときは、NEMU.ボットで、Discord の PR のスレッドにダウンロードのリンクを書く（スレッドが無ければ書かない）
 # - フォークから出した PR は Releases に置けない（GITHUB_TOKEN が読み取りだけ）。実行のページの Artifacts から落とす
 # - 試し方は docs/setup.md の「PR のビルドを試す」
@@ -203,18 +203,30 @@ jobs:
           # PR の領域のスレッドに書く。NEMU.ボットを呼べなくても、ビルドは成功のままにする
           echo "$res" | jq -r '.result.content[0].text // .error.message'
 
-  # PR が閉じたら（マージも含む）、その PR のプレリリースとタグを消す
+  # PR が閉じたら（マージも含む）、閉じた PR のプレリリースとタグを消す
+  # ブランチを先に消して PR が閉じたときや、途中で止まったビルドが下書きを残したときは closed で動かないことがあるので、
+  # main への push でも、閉じた PR の pr-<番号> を全部まとめて消す（下書きも含む）
   cleanup:
     name: Releases から消す
-    if: github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'push' || (github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: write
+      pull-requests: read
     steps:
       - shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: gh release delete "pr-$PR_NUMBER" --cleanup-tag --yes || echo "pr-$PR_NUMBER のプレリリースは無い"
+          R: repos/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh api "$R/releases?per_page=100" --jq '.[] | select(.tag_name | test("^pr-[0-9]+$")) | [.id, .tag_name] | @tsv' |
+            while IFS=$'\t' read -r id tag; do
+              n=${tag#pr-}
+              state=$(gh api "$R/pulls/$n" --jq .state 2>/dev/null || echo "見つからない")
+              if [ "$state" = open ]; then continue; fi
+              echo "$tag を消す（PR #$n は $state）"
+              gh api -X DELETE "$R/releases/$id"
+              gh api -X DELETE "$R/git/refs/tags/$tag" 2>/dev/null || true
+            done
