@@ -23,6 +23,7 @@ fn main() {
             "window_ledges",
             "toggle_settings",
             "compact_chat",
+            "chat_ime",
             "play_motion",
             "set_shadow",
             "configure_cue",
