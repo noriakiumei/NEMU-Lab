@@ -15,13 +15,18 @@ use tauri::WebviewWindow;
 #[tauri::command]
 pub async fn chat_ime_on(window: WebviewWindow) -> bool {
     #[cfg(windows)]
-    if let Ok(hwnd) = window.hwnd() {
-        let hwnd = hwnd.0 as isize;
+    {
+        // HWND はスレッドをまたげないので、await の前に数にしておく
+        let hwnd: Option<isize> = window.hwnd().ok().map(|hwnd| hwnd.0 as isize);
+        let Some(hwnd) = hwnd else { return true };
         // 別のプロセス（WebView2）のウィンドウに SendMessage するので、待ってもいいスレッドで
-        return tauri::async_runtime::spawn_blocking(move || win::turn_on(hwnd)).await.unwrap_or(true);
+        tauri::async_runtime::spawn_blocking(move || win::turn_on(hwnd)).await.unwrap_or(true)
     }
-    let _ = window;
-    true
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        true
+    }
 }
 
 /// 日本語入力の変換モード：ひらがな（全角・日本語）にするか。いまの値に、足りない分だけ足す。
