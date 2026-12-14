@@ -1035,6 +1035,17 @@ document.addEventListener("keydown", (event) => {
     modelButton.focus();
   }
 });
+// 日本語入力（IME）を、このウィンドウで最初に入力欄へ来たときだけオンにする（src-tauri/src/ime.rs）。
+// Windows は新しいウィンドウを A（半角英数）から始めるので、そのままだと開くたびに切り替えが要った。
+// 一度オンにしたら、使う人が A にしても戻さない。ウィンドウが前にないうちは、次に入力欄へ来たときにやり直す
+let imeState: "todo" | "asking" | "done" = desktop ? "todo" : "done";
+input.addEventListener("focus", () => {
+  if (imeState !== "todo") return;
+  imeState = "asking";
+  invoke<boolean>("chat_ime_on")
+    .then((done) => (imeState = done ? "done" : "todo"))
+    .catch(() => (imeState = "done"));
+});
 input.addEventListener("keydown", (event) => {
   // Enter で送る。Shift+Enter で改行。日本語入力の変換を決める Enter では送らない
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {

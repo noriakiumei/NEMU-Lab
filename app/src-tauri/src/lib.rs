@@ -20,6 +20,7 @@ mod frames;
 mod front;
 mod hand;
 mod hear;
+mod ime;
 mod ledges;
 mod life;
 mod mcp;
@@ -68,6 +69,7 @@ pub fn run() {
             ledges::window_ledges,
             settings::toggle_settings,
             settings::compact_chat,
+            ime::chat_ime_on,
             settings::play_motion,
             settings::set_shadow,
             cue::configure_cue,
