@@ -614,6 +614,11 @@ fn memory_edit(owner: Owner, path: &str, old: &str, new: &str) -> String {
 }
 
 fn forget_matching(owner: Owner, query: &str) -> String {
+    forget_with(owner, query, false)
+}
+
+/// `known`：記憶・人格（`persona/`）から、このことばを消したあと。Markdown になくても、チャットの記録と会話の流れから消す
+fn forget_with(owner: Owner, query: &str, known: bool) -> String {
     if query.is_empty() {
         return "消すものの言葉が空っぽ（全部は消さない）".into();
     }
@@ -631,14 +636,10 @@ fn forget_matching(owner: Owner, query: &str) -> String {
     // 当てはまる記憶がなかったときは、関係ないやりとりを消さないように、チャットにはことばを渡さない。
     // 任せた作業の記録と「！」は、記憶になくても、頼まれたことばをふくむものを消す（`tasks::forget`）
     if let Some(app) = APP.get() {
-        let words = if gone.is_empty() {
+        let words = chat_words(query, &gone, known);
+        if words.is_empty() {
             crate::tasks::forget(app, &[query.to_string()]);
-            Vec::new()
-        } else {
-            let mut words = gone.clone();
-            words.push(query.to_string());
-            words
-        };
+        }
         crate::chat::forgot(app, words);
     }
     if gone.is_empty() {
@@ -646,6 +647,14 @@ fn forget_matching(owner: Owner, query: &str) -> String {
     } else {
         format!("忘れた:\n{}", gone.iter().map(|t| format!("- {t}")).collect::<Vec<_>>().join("\n"))
     }
+}
+
+/// チャットの記録と会話の流れから消すことば。忘れたものがなければ空（関係ないやりとりを消さない）
+fn chat_words(query: &str, gone: &[String], known: bool) -> Vec<String> {
+    if gone.is_empty() && !known {
+        return Vec::new();
+    }
+    gone.iter().cloned().chain([query.to_string()]).collect()
 }
 
 fn start_task(brief: &str, retry_of: Vec<u64>) -> String {
@@ -713,7 +722,7 @@ pub fn list() -> Vec<NoteView> {
 
 /// 設定画面の「記憶・人格」で消した・直したことば `text` を、`owner` の Markdown の記憶と会話の流れからも消す
 pub fn forget_words(owner: Owner, text: &str) {
-    forget_matching(owner, text);
+    forget_with(owner, text, true);
 }
 
 /// 記憶を 1 行消す（設定画面の「忘れる」）。消せたら Ok(true)、もうなければ Ok(false)
@@ -908,6 +917,15 @@ pub(crate) fn ask_once_with(brain: crate::cli::Brain, exe: &std::path::Path, pro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn words_gone_from_persona_also_leave_the_chat() {
+        // 記憶・人格から消したことばは、Markdown になくてもチャットの記録から消す（V2-021。前は残り、日記に書き戻されていた）
+        assert_eq!(chat_words("プリンが好き", &[], true), ["プリンが好き"]);
+        // チャットで頼まれたことばが、どの記憶にもなければ、関係ないやりとりを消さない
+        assert!(chat_words("プリン", &[], false).is_empty());
+        assert_eq!(chat_words("プリン", &["プリンが好き".into()], false), ["プリンが好き", "プリン"]);
+    }
 
     /// HTTP で 1 回送って、答えの見出しと中身を返す
     fn post(url: &str, session: Option<&str>, body: &str) -> (String, String) {
