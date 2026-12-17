@@ -1,9 +1,9 @@
-// NEMU. 図鑑（tools/nemu-zukan/index.html）が読む data.json を作る。GitHub Pages に置くときに動かしていた（NEMU-Lab では公開しないので、置くワークフローは消した）。
+// NEMU. 図鑑（tools/nemu-zukan/index.html）が読む data.json を作る。図鑑を開くとき（serve.mjs）に動かす。
 // 使い方：node tools/nemu-zukan/build.mjs <出力先の data.json>
 // 動きの一覧（app/src/motions.json）と、使う人向けの機能（app/src/ui.json の kind が user のもの）に、
 // それぞれが main に入った日と PR の番号を足す。AGENTS.md の決まりで、動きは motions.json に、UI は ui.json に必ず足されるので、
 // main に入ればこのページにも出る。
-// main の履歴が要る（checkout の fetch-depth: 0）。履歴が足りないと日付は空になり、ページは「追加日なし」で出す。
+// Git の履歴が要る。履歴が足りないと日付は空になり、ページは「追加日なし」で出す。
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 

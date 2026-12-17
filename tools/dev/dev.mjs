@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { allLabels, areasOf, config } from "./lib/config.mjs";
-import { Stop, api, assertRepo, changedFiles, gh, git, mainCheckout, python, root, worktrees } from "./lib/sh.mjs";
+import { Stop, api, assertRepo, changedFiles, gh, git, mainCheckout, python, root, stateDir, worktrees } from "./lib/sh.mjs";
 import { brief, docsFor } from "./lib/report.mjs";
 import * as records from "./lib/records.mjs";
 
@@ -23,6 +23,7 @@ const HELP = `node tools/dev/dev.mjs <すること>
   record --check [--base 元] [--body ファイル]          開発記録の漏れを見る
   test [--all] [--only light,frontend] [--list]   変わったファイルに合うテストを動かす
   map [--port 番号] [--no-open]     Issue マップを、この PC だけで開く
+  zukan [--port 番号] [--no-open]   NEMU. 図鑑（動き・できること・進み具合）を、この PC だけで開く
   trace <ID>                        要件の ID を、文書・コード・テストから探す
   labels                            areas.json のとおりに GitHub のラベルをそろえる（消しはしない）
   backup [--out フォルダ]           Issue・PR・コメントを手元に保存する
@@ -241,6 +242,13 @@ const run = {
   },
 
   async map() { const { serve } = await import("./map/server.mjs"); say(`${(await serve({ port: Number(opt.port ?? 4174), open: !opt["no-open"] })).url}（この PC だけ。Ctrl+C で終わる）`); },
+
+  async zukan() {
+    say("ブラウザ版の NEMU. を作っている（1 分ほど）");
+    const { serveZukan } = await import("../nemu-zukan/serve.mjs"), out = join(stateDir(), "zukan");
+    mkdirSync(out, { recursive: true });
+    say(`${(await serveZukan({ top: root(), out, port: Number(opt.port ?? 4176), open: !opt["no-open"] })).url}（この PC だけ。Ctrl+C で終わる）`);
+  },
 
   trace() {
     const id = rest[0] ?? "";

@@ -4,19 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>NEMU. 図鑑</title>
-<meta name="description" content="NEMU. がいまできること・動き・チームの進み具合を1枚で見るページ">
+<meta name="description" content="NEMU. がいまできること・動き・進み具合を1枚で見るページ">
 <!--
-  NEMU. 図鑑：チームのだれでも、NEMU. がいま何をできて、どこまで進んだかを、インストールなしで見られるページ。
-  - 動き図鑑：app/src/motions.json の動きを並べ、押すとブラウザ版の NEMU.（../play/、npm run dev と同じフロントエンド）がその場で演じる
+  NEMU. 図鑑：NEMU. がいま何をできて、どこまで進んだかを 1 枚で見るページ。
+  開き方は node tools/dev/dev.mjs zukan（この PC だけ。tools/nemu-zukan/serve.mjs）。外の場所とは通信しない。
+  - 動き図鑑：app/src/motions.json の動きを並べ、押すとブラウザ版の NEMU.（../play/、app/ のフロントエンド）がその場で演じる
   - できること：README.md の「推しポイント」と、使う人向けの機能（app/src/ui.json。build.mjs が data.json に入れる）。「機能」の PR も出す
-  - 進み具合：Issue と PR を、開くたびに GitHub の API から読む（ログインなし。1時間に60回までなので、5分は sessionStorage に残す）。
-    読めないときは、ワークフローが30分ごとに作る snapshot.json を出す
-  チーム版では GitHub Pages に置いていた（NEMU-Lab では公開しないので、置くワークフローは消した）。data.json は tools/nemu-zukan/build.mjs が作る（動きが main に入った日と PR）。
-  人の名前は GitHub のログイン名だけを出し、アイコン画像は出さない。
+  - 進み具合：NEMU-Lab の Issue と PR（progress.json。開くたびに、serve.mjs が gh のログインで読む。ブラウザに鍵は渡らない）
 -->
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@500;700;900&family=JetBrains+Mono:wght@600;700&display=swap">
 <style>
 :root {
   --paper: #f2f1ee; --surface: #ffffff; --ink: #1d1f24; --muted: #646873; --line: #d8d6cf;
@@ -165,7 +160,6 @@ footer { padding: 40px 0 60px; color: var(--muted); font-size: 12px; }
       <div class="tile"><b id="t-issues">–</b><span>終わった Issue</span></div>
     </div>
     <div class="actions">
-      <a class="btn primary" href="https://github.com/p2hacks2026/pre-06/releases/download/main-latest/NEMU-main-setup.exe">⤓ 最新版をインストール（Windows）</a>
       <a class="btn" href="../play/" target="_blank" rel="noopener">NEMU. を大きな画面で動かす ↗</a>
     </div>
   </div>
@@ -196,22 +190,21 @@ footer { padding: 40px 0 60px; color: var(--muted); font-size: 12px; }
   </section>
 
   <section id="progress">
-    <h2>チームの進み具合</h2>
-    <p class="lead">GitHub の Issue と PR から。名前は GitHub のログイン名です。</p>
-    <p class="lead" id="snapshot-note" hidden></p>
+    <h2>進み具合</h2>
+    <p class="lead">NEMU-Lab の Issue と PR から。</p>
     <div class="progress">
       <div class="stack">
         <div class="panel">
           <h3>領域ごとの Issue</h3>
           <div id="areas"><p class="empty">読み込み中…</p></div>
-          <div class="legend"><span><i style="background:var(--good)"></i>終わった</span><span><i style="background:var(--accent);opacity:.55"></i>担当がいる</span><span><i style="background:var(--track)"></i>まだ</span></div>
+          <div class="legend"><span><i style="background:var(--good)"></i>終わった</span><span><i style="background:var(--accent);opacity:.55"></i>作業中</span><span><i style="background:var(--track)"></i>まだ</span></div>
         </div>
         <div class="panel">
           <h3>いま進めている PR<small id="open-count"></small></h3>
           <ul class="list" id="open-prs"><li class="empty">読み込み中…</li></ul>
         </div>
         <div class="panel">
-          <h3>だれも持っていない Issue<small>次に取れるもの</small></h3>
+          <h3>次に始められる Issue<small>上から順に</small></h3>
           <ul class="list" id="free"><li class="empty">読み込み中…</li></ul>
         </div>
       </div>
@@ -226,13 +219,10 @@ footer { padding: 40px 0 60px; color: var(--muted); font-size: 12px; }
 
 <script type="module">
 const CONFIG = {
-  repo: "p2hacks2026/pre-06",
   // 動きのグループの見出し（motions.json の group）
   groups: { motion: "動き", state: "状態ごとの動き", idle: "待機の動き", pointer: "マウスとあそぶ" },
   // NEW を付ける日数
   newDays: 2,
-  // 進み具合に出す領域（「領域:◯◯」ラベル）。ここにない領域ラベルも、Issue があれば後ろに出る
-  areas: ["領域:キャラモーション", "領域:3Dモデル・CG", "領域:UI", "領域:バックエンド", "領域:声", "領域:発表", "領域:その他"],
   hiddenLabels: ["用語"],
   mergedCount: 25,
   // 機能（ui.json の kind が user のもの）のひとこと説明。ここにない新しい機能は、名前だけで出る（説明を足すときはここに）
@@ -257,7 +247,6 @@ const CONFIG = {
   },
   featureGroups: { pages: "画面", settings: "設定", tray: "タスクトレイのメニュー" },
 };
-const API = `https://api.github.com/repos/${CONFIG.repo}`;
 const $ = (id) => document.getElementById(id);
 const el = (tag, attrs = {}, ...kids) => {
   const e = document.createElement(tag);
@@ -275,27 +264,7 @@ function ago(iso) {
   return `${Math.round(m / 60 / 24)}日前`;
 }
 
-/** GitHub の API。ログインなしは1時間に60回までなので、5分は残す */
-async function gh(path) {
-  const key = `zukan:${path}`;
-  const hit = JSON.parse(sessionStorage.getItem(key) || "null");
-  if (hit && Date.now() - hit.at < 5 * 60000) return hit.data;
-  const r = await fetch(`${API}${path}`, { headers: { Accept: "application/vnd.github+json" } });
-  if (!r.ok) throw new Error(r.status === 403 ? "GitHub の読み込みの回数の上限に当たりました。しばらくしてから開き直してください。" : `GitHub から読めませんでした（${r.status}）`);
-  const data = await r.json();
-  try { sessionStorage.setItem(key, JSON.stringify({ at: Date.now(), data })); } catch {}
-  return data;
-}
-async function allIssues() {
-  const out = [];
-  for (let page = 1; page <= 10; page++) {
-    const rows = await gh(`/issues?state=all&per_page=100&page=${page}`);
-    out.push(...rows);
-    if (rows.length < 100) break;
-  }
-  return out;
-}
-const labelsOf = (x) => x.labels.map((l) => (typeof l === "string" ? l : l.name));
+const labelsOf = (x) => x.labels;
 const areaOf = (x) => labelsOf(x).find((l) => l.startsWith("領域:"));
 const areaChip = (x) => { const a = areaOf(x); return a ? el("span", { class: "chip" }, a.replace("領域:", "")) : null; };
 
@@ -303,11 +272,11 @@ const areaChip = (x) => { const a = areaOf(x); return a ? el("span", { class: "c
 async function loadFeatures() {
   const box = $("features");
   try {
-    const r = await fetch(`https://raw.githubusercontent.com/${CONFIG.repo}/main/README.md`);
+    const r = await fetch("README.md");
     if (!r.ok) throw new Error();
     const text = await r.text();
     const part = text.split(/^## 推しポイント\s*$/m)[1]?.split(/^## /m)[0] ?? "";
-    const items = [...part.matchAll(/^- \*\*(.+?)\*\*[：:]\s*(.+)$/gm)];
+    const items = [...part.matchAll(/^- \*\*(.+?)\*\*[：:\s]\s*(.+)$/gm)];
     box.replaceChildren(...items.map(([, title, body]) => el("div", { class: "feature" }, el("h3", {}, title), el("p", {}, body.replace(/\*\*|`/g, "")))));
     if (!items.length) box.replaceChildren(el("p", { class: "empty" }, "README.md に「推しポイント」が見つかりませんでした。"));
   } catch {
@@ -321,9 +290,19 @@ const BUTTON_NAMES = {
   "motion-move": "移動する",
   "motion-panel": "パネル",
   "motion-pat": "撫でられる",
-  "motion-groove-slow": "曲に合わせて揺れる（ゆっくり）",
+  "motion-groove-slow": "曲に乗る（ゆっくり）",
+  "motion-open-tab": "openTab",
   "motion-sit": "座る・立つ",
   "motion-exit": "退場",
+};
+// デモのボタンがなく、指示をそのまま送るもの。アプリのメニュー（app/src-tauri/src/tray.rs）と同じ
+const COMMANDS = {
+  "motion-head-bump": { type: "sample", motion: "headBump" },
+  "motion-stand-up": { type: "sit", on: false },
+  "motion-stroll": { type: "strollNow" },
+  "gait-beat": { type: "gait", kind: "beat" },
+  ...Object.fromEntries(["full", "on", "press", "off"].map((action) => [`headphones-${action}`, { type: "headphones", action }])),
+  ...Object.fromEntries(["success", "failure", "waiting", "search"].map((kind) => [`react-${kind}`, { type: "react", kind }])),
 };
 /**
  * 動きの id から、ブラウザ版の NEMU. にさせること。できなければ null。
@@ -344,6 +323,7 @@ function playerFor(m) {
   }
   if (m.id === "follow-off") return (w) => void send(w, { type: "followCursor", mode: "off" });
   if (m.id === "motion-say") return (w) => void send(w, { type: "say", text: "こんにちは、NEMU. だよ。" });
+  if (COMMANDS[m.id]) return (w) => void send(w, COMMANDS[m.id]);
   // 透明なパネル：出して、少ししたらしまう
   if (m.id === "motion-panel") {
     return (w) => {
@@ -477,38 +457,26 @@ async function loadProgress() {
   const fail = (e) => {
     for (const id of ["areas", "open-prs", "free", "merged"]) $(id).replaceChildren(el("p", { class: "error" }, e.message));
   };
-  let issues, closed, open;
+  let issues, closed, open, ready, doing;
   try {
-    [issues, closed, open] = await Promise.all([
-      allIssues(),
-      gh(`/pulls?state=closed&sort=updated&direction=desc&per_page=100`),
-      gh(`/pulls?state=open&per_page=100`),
-    ]);
-  } catch (e) {
-    // GitHub から読めないとき（同じ回線の上限など）は、Pages に置いた控え（30分ごとに作り直す）を出す
-    try {
-      const r = await fetch("snapshot.json", { cache: "no-cache" });
-      if (!r.ok) throw e;
-      const snap = await r.json();
-      ({ issues, closed, open } = snap);
-      $("snapshot-note").textContent = `GitHub から直接読めなかったので、${md(snap.at)} ${jst(snap.at).toISOString().slice(11, 16)} 時点のまとめを出しています（30分ごとに作り直します）。`;
-      $("snapshot-note").hidden = false;
-    } catch { fail(e); return; }
-  }
+    const r = await fetch("progress.json"), data = await r.json();
+    if (!r.ok) throw new Error(`GitHub から読めませんでした：${data.error}`);
+    ({ issues, closed, open, ready, doing } = data);
+  } catch (e) { fail(e); return; }
 
-  const work = issues.filter((x) => !x.pull_request && !labelsOf(x).some((l) => CONFIG.hiddenLabels.includes(l)));
+  const work = issues.filter((x) => x.reason !== "not_planned" && !labelsOf(x).some((l) => CONFIG.hiddenLabels.includes(l)));
   const done = work.filter((x) => x.state === "closed");
   $("t-issues").replaceChildren(String(done.length), el("small", {}, ` / ${work.length}`));
 
   // 領域ごと
-  const names = [...new Set([...CONFIG.areas, ...work.map(areaOf).filter(Boolean)])];
+  const names = [...new Set(work.map(areaOf).filter(Boolean))].sort();
   const rows = [...names, null].map((name) => {
     const list = work.filter((x) => (areaOf(x) ?? null) === name);
     if (!list.length) return null;
     const d = list.filter((x) => x.state === "closed").length;
-    const w = list.filter((x) => x.state === "open" && x.assignees.length).length;
+    const w = list.filter((x) => doing.includes(x.number)).length;
     const pct = (n) => `${(n / list.length) * 100}%`;
-    return el("div", { class: "area", title: `終わった ${d}・担当がいる ${w}・まだ ${list.length - d - w}` },
+    return el("div", { class: "area", title: `終わった ${d}・作業中 ${w}・まだ ${list.length - d - w}` },
       el("span", { class: "label" }, name ? name.replace("領域:", "") : "領域なし"),
       el("div", { class: "bar" }, d ? Object.assign(el("i", { class: "done" }), { style: `width:${pct(d)}` }) : null, w ? Object.assign(el("i", { class: "wip" }), { style: `width:${pct(w)}` }) : null),
       el("span", { class: "num" }, `${d}/${list.length}`),
@@ -521,23 +489,23 @@ async function loadProgress() {
   $("t-merged").textContent = merged.filter((p) => Date.now() - new Date(p.merged_at) < 7 * DAY).length;
   $("merged").replaceChildren(...merged.slice(0, CONFIG.mergedCount).map((p) => el("li", {},
     el("span", { class: "day" }, md(p.merged_at)),
-    el("a", { href: p.html_url, target: "_blank", rel: "noopener" }, p.title),
-    el("span", { class: "sub" }, areaChip(p), `#${p.number} · ${p.user.login} · ${ago(p.merged_at)}`),
+    el("a", { href: p.url, target: "_blank", rel: "noopener" }, p.title),
+    el("span", { class: "sub" }, areaChip(p), `#${p.number} · ${ago(p.merged_at)}`),
   )));
   if (!merged.length) $("merged").replaceChildren(el("li", { class: "empty" }, "まだありません。"));
 
   // きのう・きょう入った機能（「機能」ラベルの PR か、「機能」ラベルの Issue を閉じた PR）。多いときは新しい10件
   const FRESH = 10;
-  const featureIssues = new Set(issues.filter((x) => !x.pull_request && labelsOf(x).includes("機能")).map((x) => x.number));
+  const featureIssues = new Set(issues.filter((x) => labelsOf(x).includes("機能")).map((x) => x.number));
   const isFeature = (p) => labelsOf(p).includes("機能") || [...(p.body ?? "").matchAll(/(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)/gi)].some((m) => featureIssues.has(Number(m[1])));
   const fresh = merged.filter((p) => Date.now() - new Date(p.merged_at) < 2 * DAY && isFeature(p));
   if (fresh.length) {
     $("fresh-box").hidden = false;
-    if (fresh.length > FRESH) $("fresh-more").textContent = `新しい ${FRESH} 件（ほか ${fresh.length - FRESH} 件は「チームの進み具合」に）`;
+    if (fresh.length > FRESH) $("fresh-more").textContent = `新しい ${FRESH} 件（ほか ${fresh.length - FRESH} 件は「進み具合」に）`;
     $("fresh").replaceChildren(...fresh.slice(0, FRESH).map((p) => el("li", {},
       el("span", { class: "day" }, md(p.merged_at)),
-      el("a", { href: p.html_url, target: "_blank", rel: "noopener" }, p.title),
-      el("span", { class: "sub" }, areaChip(p), `#${p.number} · ${p.user.login}`),
+      el("a", { href: p.url, target: "_blank", rel: "noopener" }, p.title),
+      el("span", { class: "sub" }, areaChip(p), `#${p.number}`),
     )));
   }
 
@@ -547,20 +515,19 @@ async function loadProgress() {
   $("open-count").textContent = `${open.length} 件`;
   $("open-prs").replaceChildren(...open.map((p) => el("li", {},
     el("span", { class: "day" }, ago(p.updated_at)),
-    el("a", { href: p.html_url, target: "_blank", rel: "noopener" }, p.title),
-    el("span", { class: "sub" }, p.draft ? el("span", { class: "chip draft" }, "下書き") : null, areaChip(p), `#${p.number} · ${p.user.login}`),
+    el("a", { href: p.url, target: "_blank", rel: "noopener" }, p.title),
+    el("span", { class: "sub" }, p.draft ? el("span", { class: "chip draft" }, "下書き") : null, areaChip(p), `#${p.number}`),
   )));
   if (!open.length) $("open-prs").replaceChildren(el("li", { class: "empty" }, "いまはありません。"));
 
-  // だれも持っていない Issue（「優先」を先に、番号の小さい順。AGENTS.md の取り方と同じ）
-  const free = work.filter((x) => x.state === "open" && !x.assignees.length)
-    .sort((a, b) => (labelsOf(b).includes("優先") - labelsOf(a).includes("優先")) || a.number - b.number);
+  // 次に始められる Issue（順番は tools/dev の status と同じ）
+  const free = ready.map((n) => issues.find((x) => x.number === n)).filter(Boolean);
   $("free").replaceChildren(...free.slice(0, 8).map((x) => el("li", {},
     el("span", { class: "day" }, `#${x.number}`),
-    el("a", { href: x.html_url, target: "_blank", rel: "noopener" }, x.title),
-    el("span", { class: "sub" }, labelsOf(x).includes("優先") ? el("span", { class: "chip" }, "優先") : null, areaChip(x), ago(x.created_at)),
+    el("a", { href: x.url, target: "_blank", rel: "noopener" }, x.title),
+    el("span", { class: "sub" }, labelsOf(x).includes("優先:高") ? el("span", { class: "chip" }, "優先") : null, areaChip(x), ago(x.created_at)),
   )));
-  if (!free.length) $("free").replaceChildren(el("li", { class: "empty" }, "全部だれかが持っています。"));
+  if (!free.length) $("free").replaceChildren(el("li", { class: "empty" }, "いまはありません。"));
 }
 
 loadFeatures();
