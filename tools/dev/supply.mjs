@@ -105,10 +105,27 @@ function untarBz2(file, cwd) {
 }
 
 /** ビルドで埋め込まれたモデル（tauri-codegen-assets の *.vrm）が、2 つのポインターの OID と合うか。インストーラーの大きさも見る */
+/** Tauri が埋め込む資産を置く場所（tauri-codegen の OUT_DIR/tauri-codegen-assets）。ふつうは target/release/build/nemu-（ハッシュ）/out の下 */
+export function codegenDirs(target, depth = 4) {
+  const out = [], walk = (dir, d) => {
+    let names;
+    try { names = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of names) if (e.isDirectory()) {
+      if (e.name === "tauri-codegen-assets") out.push(join(dir, e.name));
+      else if (d > 0 && !["deps", "incremental", "bundle", ".fingerprint"].includes(e.name)) walk(join(dir, e.name), d - 1);
+    }
+  };
+  walk(target, depth);
+  return out;
+}
+
 export function checkEmbedded({ pointers, target, installerDir }) {
   const errors = [], found = new Map(), build = join(target, "build");
-  const dirs = existsSync(build) ? readdirSync(build).filter((d) => /^nemu-/.test(d)).map((d) => join(build, d, "out", "tauri-codegen-assets")).filter(existsSync) : [];
-  if (!dirs.length) errors.push(`${build} に tauri-codegen-assets がない（埋め込まれたものを確かめられない）`);
+  const dirs = codegenDirs(target);
+  if (!dirs.length) {
+    const seen = existsSync(build) ? readdirSync(build).filter((d) => /^nemu/.test(d)).map((d) => `${d}[${(() => { try { return readdirSync(join(build, d)).join(","); } catch { return ""; } })()}]`) : [];
+    errors.push(`${target} の下に tauri-codegen-assets がない（埋め込まれたものを確かめられない。build/ の nemu：${seen.join(" ") || "なし"}）`);
+  }
   let packed = 0;
   for (const d of dirs) for (const f of readdirSync(d).filter((f) => f.endsWith(".vrm"))) {
     const raw = readFileSync(join(d, f));
@@ -129,13 +146,8 @@ export function checkEmbedded({ pointers, target, installerDir }) {
 
 /** ビルドの前に、前回のビルドで残った埋め込みのモデルを消す（キャッシュの古いものを「入った」と数えない） */
 export function clearEmbedded(target) {
-  const build = join(target, "build");
-  if (!existsSync(build)) return 0;
   let n = 0;
-  for (const d of readdirSync(build).filter((d) => /^nemu-/.test(d))) {
-    const dir = join(build, d, "out", "tauri-codegen-assets");
-    if (existsSync(dir)) for (const f of readdirSync(dir).filter((f) => f.endsWith(".vrm"))) { rmSync(join(dir, f)); n++; }
-  }
+  for (const dir of codegenDirs(target)) for (const f of readdirSync(dir).filter((f) => f.endsWith(".vrm"))) { rmSync(join(dir, f)); n++; }
   return n;
 }
 
