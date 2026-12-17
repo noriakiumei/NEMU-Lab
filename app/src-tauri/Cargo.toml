@@ -42,6 +42,8 @@ image = { version = "0.25", default-features = false, features = ["jpeg"] }
 
 # 手が画面を読む（UI Automation）・マウスとキーボードを動かす（#36 の試作と同じ）
 [target.'cfg(windows)'.dependencies]
+# 記憶・人格（V2）の中核：経験・感情・関係性・行動意図（Windows の DPAPI と SQLite を使う。`src/persona/`）
+nemu-experience = { path = "experience" }
 uiautomation = "0.25"
 # ショートカットとタスクバーのボタンのアイコンを、選んだアイコンにそろえる（#176。uiautomation と同じ版）
 # Media_Control・KeyboardAndMouse は、メディアキーを再生コントロール（SMTC）と拡張キーの印つきで送るため。

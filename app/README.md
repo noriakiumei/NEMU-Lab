@@ -112,6 +112,18 @@ AI に任せた作業は `tasks.json` に残る（`src-tauri/src/tasks.rs`）。
 - 兄のネルカは、その日の予定（平日は学校、休日はたまに外出、夕方にごはん、夜に寝る）で動き、外であったことを持ち帰って、ネムの部屋に来たときに話す。数日かけて進む続きもの、曜日・祝日・学校の長期休み・季節・行事・天気、頭脳が 1 日 1 回書く出来事でも、日ごとに変わる（`life/nelka.rs`・`life/calendar.rs`。決めた理由は [`docs/decisions/022-life-variety.md`](../docs/decisions/022-life-variety.md)）
 - 言葉は `life/catalog.rs`、欲求と行動の点数は `life/sim.rs`。変えたら `cargo test print_three_days -- --ignored --nocapture` で 3 日分の暮らしを読む
 
+## 記憶・人格（V2）
+
+使う人が自分で言った好みと「覚えて」、ほめられた・一緒に調べたなどの経験を、この PC の中の SQLite に残し、気分・関係性・行動意図を計算して、返事の言い方に反映する（`src-tauri/src/persona/` と `src-tauri/experience/`。決めた理由は [`docs/decisions/040-persona-v2.md`](../docs/decisions/040-persona-v2.md)）。Windows だけ。AI への呼び出しは増えない。
+
+- 経験として受け取るのは、短い文がまるごと決まった言い方に当てはまるときだけ（`persona/signals.rs`）。「内緒」の話は残さない
+- 話しかけるたびに、ふだんと違うところ（気分・関係性・思い出したこと）だけを「（内側）」の短い文で頭脳に渡す。何もなければ渡さない
+- Markdown の記憶（下）とは持ち場を分ける。日記・会話の記録・頭脳が書く長期記憶は Markdown、使う人が自分で言ったことはここ。「忘れて」は両方から消す。ここの分はほかの PC とそろえない
+- 行動意図は、イベント `persona-intent` とコマンド `persona_intent` で受け取れる（`src/action-intent.ts`）。いまは出しているだけで、体の動き・箱庭・行動記録ファイルにはつないでいない。したこととして記録もしない
+- 置き場所は `%LOCALAPPDATA%\dev.oyasumidopatec.nemu\persona-v2`（暗号化。鍵はこの Windows のユーザー専用）。開けないときは、空の記憶で始めずに止め、チャットは前と同じに動く。理由は設定画面の「記憶・人格」に出る
+- 設定画面の「記憶」のタブの「記憶・人格」で、見る・直す・忘れる・バックアップができる。人格・感情・関係性・行動意図・診断は「詳細設定」に畳んである
+- 中核のテストは `src-tauri/experience/` で `cargo test --all-features`
+
 ## NEMU. の記憶を見る・忘れさせる（#165）
 
 設定画面の「記憶」のタブに、NEMU. がチャットで覚えたこと（長期記憶と日記の「- 」で始まる行）が出る。「忘れる」で1つずつ消せる。チャットで「〜は忘れて」と言うと、頭脳が記憶の道具 `forget` で消す。
@@ -328,6 +340,8 @@ nemu.send({ type: "setShadow", on: false }); // 影を消す（true でつける
 | `src/home.css`・`src/settings.css`・`src/style.css`・`src/preview.css` | 画面ごとの並べ方（家とチャット・設定・デスクトップの上・作業中の画面）。部品は書かない |
 | `src/chat.ts`・`src/chat-mock.ts` | チャットの画面。ブラウザのときはダミーの返事 |
 | `src/memory-view.ts` | 設定画面の「NEMU. の記憶」（#165） |
+| `src/persona-view.ts` | 設定画面の「記憶・人格」 |
+| `src/action-intent.ts` | 行動意図の受け取り口（いまは体の動きにつないでいない） |
 | `src/routine.ts` | 設定画面の「ルーティン」。ブラウザのときは localStorage に残す |
 | `src/click-through.ts` | マウスが NEMU. の上にあるときだけ、クリックを受け取る |
 | `src/messages.ts` | 体とバックエンドのあいだのメッセージの形 |
@@ -358,6 +372,8 @@ nemu.send({ type: "setShadow", on: false }); // 影を消す（true でつける
 | `src-tauri/src/cli.rs` | AI の CLI（Claude Code・Codex・Antigravity）の名前と探し方。チャットと「AI に任せる」で同じものを使う |
 | `src-tauri/src/mcp.rs` | `hand.rs` と `memory/` の MCP サーバーを立てる共通の部分（rmcp＋axum、`127.0.0.1` と毎回ちがう URL） |
 | `src-tauri/src/memory/` | NEMU. の記憶（OpenClaw と同じ形）。MCP サーバー（`memory_search`・`memory_get`・`memory_write`・`memory_edit`・`forget`・`use_pc`）、ファイル（`files.rs`）、検索（`search.rs`）、思い出した記録（`recall.rs`）、Dreaming（`dreaming.rs`） |
+| `src-tauri/src/persona/` | 記憶・人格（V2）。チャット・記憶・箱庭と中核をつなぐところ（`mod.rs`）と、使う人のことばから経験を読むところ（`signals.rs`） |
+| `src-tauri/experience/` | 記憶・人格の中核（経験・感情・関係性・行動意図・バックアップ）。アプリとは別の crate |
 | `src-tauri/src/routine.rs` | ルーティン。時刻やきっかけで頭脳に話題を考えさせ、「！」を出す。クリックされたら話す |
 | `src-tauri/src/tray.rs` | タスクトレイのアイコン、AI に任せる、ルーティンを試す、デモの開始、動きを1つずつ出す、キャラを替える、影をつける、終了 |
 

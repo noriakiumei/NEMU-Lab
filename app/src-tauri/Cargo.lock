@@ -2483,6 +2483,7 @@ dependencies = [
  "diffy",
  "enigo",
  "image",
+ "nemu-experience",
  "rmcp",
  "serde",
  "serde_json",
@@ -2502,6 +2503,17 @@ dependencies = [
  "windows 0.62.2",
  "winvd",
  "zip 2.6.1",
+]
+
+[[package]]
+name = "nemu-experience"
+version = "0.1.0"
+dependencies = [
+ "base64 0.21.7",
+ "ring",
+ "serde",
+ "serde_json",
+ "unicode-normalization",
 ]
 
 [[package]]

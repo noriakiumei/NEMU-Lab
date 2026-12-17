@@ -336,6 +336,8 @@ pub async fn chat_send(
     photo: Option<String>,
 ) -> Result<(), String> {
     let mut text = text.trim().to_string();
+    // 記憶・人格（V2）が経験として読むのは、使う人が打ったことばだけ（このあとに付ける写真の印や前置きは入れない）
+    let spoken = text.clone();
     // 添付した写真は、ことばの最後に印（［写真：名前］）で付ける。頭脳には印のところの画像も渡る（#505）
     if let Some(name) = photo.filter(|n| !n.is_empty()) {
         if !text.is_empty() {
@@ -378,6 +380,7 @@ pub async fn chat_send(
         let first = room.partner().unwrap_or(Owner::Nemu);
         let (brain, exe) = pick(brain).map_err(|e| (first, e))?;
         let setup = setup.resolved(brain);
+        crate::persona::heard(&worker, room, &spoken);
         match room {
             Room::Group => group(&worker, brain, &exe, &setup, &text),
             _ => answer(&worker, room, first, brain, &exe, &setup, Ask::direct(&text), false, false)
@@ -1140,9 +1143,11 @@ fn speak(app: &AppHandle, slot: &mut Option<Agent>, room: Room, prompt: &str, sa
     let note = if switched { room::switch_note(owner, room) } else { String::new() };
     // ルーティン（別の軽い頭脳）で使う人に話しかけたことを、チャットの頭脳にも伝える
     let told = if agent.light { String::new() } else { take_notes(owner) };
+    // 記憶・人格（V2）：いまの気分・関係・思い出したこと。ふだんと変わらなければ空
+    let inner = crate::persona::context(owner, room, agent.conversation, agent.fresh);
     let sent = match (agent.fresh, memory::startup_context(owner)) {
-        (true, Some(context)) => format!("{context}{told}{note}{prompt}"),
-        _ => format!("{news}{told}{note}{prompt}"),
+        (true, Some(context)) => format!("{context}{told}{note}{inner}{prompt}"),
+        _ => format!("{news}{told}{note}{inner}{prompt}"),
     };
     agent.fresh = false;
     agent.room = Some(room);
@@ -1152,6 +1157,9 @@ fn speak(app: &AppHandle, slot: &mut Option<Agent>, room: Room, prompt: &str, sa
         (None, _) => r,
     });
     memory::end_turn();
+    if request.is_some() {
+        crate::persona::replied(room, result.as_ref().ok().filter(|r| !r.stopped).map(|r| r.text.as_str()));
+    }
     match &result {
         // 使う人とのやりとりは、会話が終わったときに日記に残す（ルーティンや日記の頼み・PASS・リアクションだけの返事は残さない）
         Ok(r) if !QUIET.load(Ordering::SeqCst) && !room::is_pass(&r.text) && !r.text.trim().is_empty() => agent.transcript.push((said.to_string(), r.text.clone())),
