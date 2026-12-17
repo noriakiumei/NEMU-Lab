@@ -14,9 +14,9 @@
 - 領域の仕様：docs/development/README.md
 - 要件の ID：INF-004、INF-006、INF-003、INF-007（`dev.mjs trace <ID>` で文書・テストを探す）
 - 試験（`dev.mjs test` が残したもの。動かしていないものは通ったことにしない）：
-  - 軽いチェック：通った（`8b24057`、2026-12-17 20:43 JST）
-- 状態：作業中（最終保存 2026-12-17 20:43 JST）
-<!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"8b24057283f90cbeb8c12c5149278b16acec9215","result":"passed","dirty":false}] -->
+  - 軽いチェック：通った（`a5af89b`、2026-12-17 20:46 JST）
+- 状態：作業中（最終保存 2026-12-17 20:46 JST）
+<!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"a5af89baaacd436dddad5371523a8da7be5d1dcd","result":"passed","dirty":false}] -->
 <!-- 自動：ここまで -->
 
 ## 目的
