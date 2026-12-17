@@ -1,0 +1,50 @@
+/* 作業中の画面（#187）。小さなウィンドウいっぱいに、操作している画面を出す。
+   部品（ボタン）は ui.css。ここには、この画面の並べ方だけを書く */
+body {
+  display: flex;
+  flex-direction: column;
+  font: var(--type-body-sm);
+  /* 小さいウィンドウなので、空は見せずにシートの色で埋める */
+  background: var(--color-surface);
+  user-select: none;
+}
+.bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: 6px var(--space-sm) 6px var(--space-md);
+}
+.dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-success);
+  animation: blink 1.2s ease-in-out infinite;
+}
+@keyframes blink { 50% { opacity: 0.3; } }
+@media (prefers-reduced-motion: reduce) { .dot { animation: none; } }
+.what { flex: 1; min-width: 0; overflow: hidden; font: var(--type-label-md); white-space: nowrap; text-overflow: ellipsis; }
+.screen {
+  position: relative;
+  display: grid;
+  flex: 1;
+  place-items: center;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--color-surface-container);
+}
+.frame { position: relative; line-height: 0; }
+.screen img { display: block; max-width: 100vw; max-height: calc(100vh - 44px); }
+/* 最後に押した場所の印 */
+.press {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  margin: -9px 0 0 -9px;
+  border: 3px solid var(--color-attention);
+  border-radius: 50%;
+  outline: 2px solid var(--color-on-attention);
+  pointer-events: none;
+}
+.app { margin: 0; color: var(--color-on-surface-variant); }
