@@ -9,13 +9,14 @@
 <!-- 自動：ここから（dev.mjs record が書き直す。手で直さない） -->
 - ブランチ：`feature/36`
 - 基準：`ea5962d`（origin/main との分かれ目）
-- 変わった場所：tools/dev（6）（コミットしていないもの 6 件）
+- 変わった場所：.github（1）、docs/development（3）、docs/records（1）、tools/dev（9）
 - 変えた共通の境目：開発 CLI のデータの形
 - 領域の仕様：docs/development/README.md
+- 要件の ID：INF-004、INF-006、INF-003、INF-007（`dev.mjs trace <ID>` で文書・テストを探す）
 - 試験（`dev.mjs test` が残したもの。動かしていないものは通ったことにしない）：
-  - 選ばれたが動かしていない：軽いチェック
-- 状態：作業中（最終保存 2026-12-17 20:34 JST）
-<!-- nemu-tests: [] -->
+  - 軽いチェック：通った（`8b24057`、2026-12-17 20:43 JST）
+- 状態：作業中（最終保存 2026-12-17 20:43 JST）
+<!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"8b24057283f90cbeb8c12c5149278b16acec9215","result":"passed","dirty":false}] -->
 <!-- 自動：ここまで -->
 
 ## 目的
