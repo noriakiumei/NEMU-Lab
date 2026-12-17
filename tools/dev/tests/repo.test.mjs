@@ -35,7 +35,6 @@ test("自動化に、公開・通知・書き込みの広い権限がない", ()
   for (const f of readdirSync(join(top, dir))) {
     const text = read(`${dir}/${f}`).replace(/^\s*#.*$/gm, "");
     for (const bad of [/pull_request_target/, /secrets\./, /pages:\s*write/, /contents:\s*write/, /deploy-pages/, /discord/i, /gh release/]) {
-      if (f === "issue-canvas.yml") continue; // #8 で消す
       assert.ok(!bad.test(text), `${f}: ${bad}`);
     }
   }
