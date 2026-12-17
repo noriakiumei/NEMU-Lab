@@ -387,3 +387,6 @@ crashlytics-build.properties
 
 # 声で話しかける（#569）の sherpa-onnx の DLL（build.rs がダウンロードする）
 app/src-tauri/sherpa-dlls/
+
+# 上の Python 用の lib/ に、開発の道具が巻き込まれないようにする
+!tools/dev/lib/
