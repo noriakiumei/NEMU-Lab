@@ -17,7 +17,7 @@ node tools/dev/dev.mjs test
 | 同期サーバー（`server/`） | 型チェック | Linux |
 | 文書だけ | 最初の行だけ | Linux |
 
-- 画面だけの変更で、試すためのインストーラーが欲しいときは、PR に `インストーラー` ラベルを付ける。Actions から手で動かしてもよい。
+- 画面だけの変更で、試すためのインストーラーが欲しいときは、手で動かす（`gh workflow run app-build.yml --ref <ブランチ>`、または Actions の Run workflow）。
 - 下書き（Draft）の PR では Windows を動かさない。直しを続ける間は下書きにし、できたら「Ready for review」にする。
 - 選び方に迷うファイルは、多めに動かす側に倒す。
 

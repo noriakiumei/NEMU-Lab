@@ -39,3 +39,6 @@ test("自動化に、公開・通知・書き込みの広い権限がない", ()
     }
   }
 });
+test("PR の自動化は、ラベルで動かさない（スキップの結果が重なって、動いているものが済んだように見える）", () => {
+  for (const f of readdirSync(join(top, ".github/workflows"))) assert.doesNotMatch(read(`.github/workflows/${f}`), /pull_request:\s+types: \[[^\]]*labeled/, f);
+});

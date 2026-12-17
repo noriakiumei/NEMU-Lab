@@ -1,7 +1,8 @@
 # アプリと同期サーバーのテスト・ビルド（個人開発版 NEMU-Lab）。変わったファイルから、要るものだけを動かす。
 # - 選び方は tools/dev/ci-plan.mjs（手元の `node tools/dev/dev.mjs test` と同じ）。決まりは docs/development/QUALITY.md
 # - 画面だけの変更は Linux で確かめる。Rust・依存の版・Rust が読む画面のファイルが変わるときだけ、Windows でインストーラーまで作る
-# - 下書きの PR では Windows を動かさない。「インストーラー」ラベルを付けると、どの PR でもインストーラーを作る
+# - 下書きの PR では Windows を動かさない。画面だけの変更でインストーラーが欲しいときは、手で動かす（Actions の Run workflow でブランチを選ぶ）
+# - ラベルでは動かさない。関係のないラベルでも「スキップ」の結果が重なり、ビルド中なのに済んだように見えるため
 # - main では、Rust の依存（Cargo.lock）が変わったときだけ動かす。PR で作ったキャッシュはほかの PR から読めず、main のものは読めるため
 # - できたインストーラーは、実行のページの Artifacts に 7 日置く（GitHub へのログインが要る。zip で落ちてくる）
 # - 自動のリリース・外への通知はしない（docs/personal-development.md）。試し方は docs/setup.md の「PR のビルドを試す」
@@ -12,7 +13,7 @@ name: アプリのビルド
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, labeled]
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - app/**
       - server/**
@@ -28,15 +29,14 @@ on:
 permissions:
   contents: read
 
-# 同じ PR に続けて push したら、前のビルドは止める。関係のないラベルを付けたときは、動いているビルドを止めない
+# 同じ PR に続けて push したら、前のビルドは止める
 concurrency:
-  group: app-build-${{ github.event.pull_request.number || github.ref }}-${{ github.event.action == 'labeled' && github.event.label.name != 'インストーラー' && 'label' || 'run' }}
+  group: app-build-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   plan:
     name: 動かすものを選ぶ
-    if: github.event.action != 'labeled' || github.event.label.name == 'インストーラー'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -94,10 +94,7 @@ jobs:
   windows:
     name: Windows のインストーラー
     needs: plan
-    if: >-
-      github.event_name != 'pull_request' ||
-      contains(github.event.pull_request.labels.*.name, 'インストーラー') ||
-      (needs.plan.outputs.windows == 'true' && !github.event.pull_request.draft)
+    if: needs.plan.outputs.windows == 'true' && !github.event.pull_request.draft
     runs-on: windows-latest # Rust と C++ ビルドツールは、最初から入っている
     timeout-minutes: 60 # キャッシュがないときは 36 分かかった（2026-12-17）
     defaults:
@@ -153,15 +150,12 @@ jobs:
             echo "::error::app/public/models/nemu.vrm が VRM ではない（Git LFS から取れていない）"
             exit 1
           fi
-      # ここから下のテストは、Rust に関わる変更のときだけ（ラベルでインストーラーだけ欲しいときは飛ばす）
       # Rust のテストと clippy。インストーラーを作ったあとに回す（dist ができていないと tauri::generate_context! が通らない）
       # テストの偽の CLI は chat/models.rs の tests::fake_cli（Claude Code・Codex を入れなくても、話し方を確かめられる）
       - name: Rust のテスト
-        if: needs.plan.outputs.windows == 'true'
         working-directory: app/src-tauri
         run: cargo test --locked
       - name: Rust の clippy
-        if: needs.plan.outputs.windows == 'true'
         working-directory: app/src-tauri
         run: cargo clippy --locked --all-targets -- -D warnings
       # 記憶・人格 V2 の中核（別のクレートなので、上のテストには入らない）
