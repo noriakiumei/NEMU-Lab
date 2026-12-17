@@ -1,5 +1,5 @@
 // 「実行に効く文書」の一覧。拡張子が .md・.txt でも、アプリ・AI・CI が読んで動きが変わるものは「コード」として数える。
-// 記録の検査（records.mjs）が使う。テストの選び方（ci-plan.mjs）も、この一覧を使う予定（INF-006、#38）。一覧はここ 1 か所だけに置く。
+// 記録の検査（records.mjs）と、テストの選び方（ci-plan.mjs。INF-006、#38）が使う。一覧はここ 1 か所だけに置く。
 // 漏れは tests/runtime-files.test.mjs が見つける（include_str! などで読まれる .md・.txt が、ここに入っているか）。
 
 export const RUNTIME_FILES = [
