@@ -100,6 +100,19 @@ html,
 .memory-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .memory-notes small { color: var(--color-on-surface-variant); font: var(--type-body-sm); white-space: nowrap; }
 
+/* ---- 記憶・人格 ---- */
+.persona-edit { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: var(--space-sm); }
+.persona-edit .input { flex: 1; min-width: 160px; }
+.persona-state { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--space-sm) var(--space-lg); }
+.persona-facts dl { margin: 0; }
+/* せまいときは、文の下に日付とボタンを並べる */
+@media (max-width: 759px) {
+  :is(#persona-list, #persona-events) .memory-notes li { flex-wrap: wrap; }
+  :is(#persona-list, #persona-events) .memory-text { flex-basis: 100%; }
+}
+.persona-facts dl > div { display: flex; justify-content: space-between; gap: var(--space-md); padding: 2px 0; }
+.persona-facts dd { margin: 0; color: var(--color-on-surface); text-align: right; }
+
 /* ---- 通話のカンペ ---- */
 .cue-form { display: grid; gap: var(--space-md); }
 .cue-form .select { width: 100%; }

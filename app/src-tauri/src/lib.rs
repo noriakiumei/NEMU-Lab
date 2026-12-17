@@ -20,6 +20,7 @@ mod frames;
 mod front;
 mod hand;
 mod hear;
+mod ime;
 mod ledges;
 mod life;
 mod mcp;
@@ -28,6 +29,11 @@ mod messages;
 mod music;
 mod notify;
 mod perform;
+#[cfg(windows)]
+mod persona;
+#[cfg(not(windows))]
+#[path = "persona/off.rs"]
+mod persona;
 mod photo;
 mod place;
 mod pocket;
@@ -41,6 +47,7 @@ mod shortcut_icon;
 mod stage;
 mod sync;
 mod tab;
+mod talk;
 mod tasks;
 mod topmost;
 mod tray;
@@ -68,6 +75,7 @@ pub fn run() {
             ledges::window_ledges,
             settings::toggle_settings,
             settings::compact_chat,
+            ime::chat_ime,
             settings::play_motion,
             settings::set_shadow,
             cue::configure_cue,
@@ -94,6 +102,14 @@ pub fn run() {
             place::desktop_character,
             settings::show_effect,
             memory::set_memory_dreaming,
+            persona::persona_view,
+            persona::persona_intent,
+            persona::persona_edit,
+            persona::persona_forget,
+            persona::persona_pin,
+            persona::persona_backup,
+            persona::persona_restore,
+            talk::talk_debug,
             routine::routine_list,
             routine::routine_save,
             routine::routine_try,
@@ -158,6 +174,10 @@ pub fn run() {
             folder::init(app.handle());
             // 前の形の記憶を引っ越して、Dreaming（毎日 3 時に日記から長期記憶へ）の時計を立てる
             memory::init(app.handle());
+            // 記憶・人格（V2）を別のスレッドで開く。開けなくても、ほかは前と同じに動く
+            persona::init(app.handle());
+            // 会話の短期記憶（いまの話題・聞いたこと・言ったこと）を読む。ルーティンとチャットより前
+            talk::init(app.handle());
             // ふだんの Chrome に入れた NEMU. の拡張を待つ（`extension.rs`）
             extension::start(app.handle().clone());
             tray::setup(app)?;

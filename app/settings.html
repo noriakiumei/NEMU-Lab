@@ -279,6 +279,34 @@
               </label>
               <div id="memory-list" class="memory-list stack"></div>
             </section>
+
+            <section class="card" data-ui="persona" aria-labelledby="persona-title">
+              <h3 id="persona-title" class="card-title">記憶・人格</h3>
+              <p class="card-note">あなたがチャットで言った好みと「覚えて」です。気分や関係性も、ここにある経験から決まります。この PC の中だけに置き、ほかの PC とはそろえません。直したり忘れたりすると、次の返事から変わります。</p>
+              <div id="persona-room" class="segmented" role="radiogroup" aria-label="だれとの記憶か">
+                <label><input type="radio" name="persona-room" value="nemu" checked />ネム</label>
+                <label><input type="radio" name="persona-room" value="nelka" />ネルカ</label>
+                <label><input type="radio" name="persona-room" value="group" />グループ</label>
+              </div>
+              <p id="persona-error" class="row-note" hidden></p>
+              <div id="persona-list" class="memory-list stack"></div>
+              <div class="stack">
+                <span class="row-text">
+                  <span class="row-title">バックアップ</span>
+                  <span class="row-note">ネム・ネルカ・グループの記憶・人格をまとめて残します。ふだんも自動で残しています。</span>
+                </span>
+                <div class="button-row">
+                  <button id="persona-backup" class="button is-tonal" type="button">いまバックアップする</button>
+                  <button id="persona-restore" class="button is-text" type="button">バックアップに戻す</button>
+                </div>
+              </div>
+              <details class="more stack">
+                <summary>詳細設定</summary>
+                <div id="persona-state" class="persona-state"></div>
+                <h4 class="memory-group">できごと</h4>
+                <div id="persona-events" class="memory-list"></div>
+              </details>
+            </section>
           </div>
 
           <div id="tab-cloud" class="tab-panel" role="tabpanel" data-tab-label="クラウド" data-tab-icon="cloud">
