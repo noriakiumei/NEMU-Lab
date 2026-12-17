@@ -1,6 +1,6 @@
 # 044: 開発基盤の判定・予約・記録・CI を、取り違えにくい形にする
 
-- 状態：承認（2026-12-17）。道具と文書にはまだ入っていない。それぞれの Issue（#33〜#38）が入るまで、その部分は [決定 043](043-development-foundation.md) と今の文書（`AGENTS.md`・`docs/development/`）のとおりに動かす
+- 状態：承認（2026-12-17）。5 は #33 で文書（`AGENTS.md`・[QUALITY.md の「マージの条件」](../development/QUALITY.md#マージの条件)）に入れた。ほかは道具と文書にまだ入っていない。それぞれの Issue（#34〜#38）が入るまで、その部分は [決定 043](043-development-foundation.md) と今の文書（`AGENTS.md`・`docs/development/`）のとおりに動かす
 - 日付：2026-12-17
 - 決めた人：タコ山田（案は AI が書き、すべて採用）
 
