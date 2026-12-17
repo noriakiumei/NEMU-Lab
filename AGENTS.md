@@ -28,12 +28,48 @@ Claude Code は `CLAUDE.md` からこのファイルを読み込む。ほかの 
    - `feature/<短い英語>`：新しい機能 ／ `fix/<短い英語>`：不具合の修正 ／ `chore/<短い英語>`：開発環境・ドキュメントの整備 ／ `experiment/<短い英語>`：試し（マージしなくてよい）
    - Issue があれば `feature/<Issue番号>-<短い英語>` にし、PR の本文に `Closes #<Issue番号>` と書く。
 2. 小さく実装する。その目的に必要な範囲だけを変える。
-3. 実際に動かして、完了条件を1つずつ確かめる。確かめられなかったことは PR に書く。確かめていないことを「動いた」と書かない。
+3. 実際に動かして、完了条件を1つずつ確かめる。確かめられなかったことは PR に書く。確かめていないことを「動いた」と書かない。終わったら開発記録を直す（下の「開発記録」）。
 4. push して PR を作る（テンプレートの見出しを使う）。確認した手順、自分で決めたこととその理由を書く。
 5. CI（`.github/workflows/`）とローカルの確認（下の「技術スタック」の確認コマンド）が通ったら、本人がその作業でマージまで任せているときは AI が `gh pr merge --merge` でマージしてよい（履歴を残すため merge commit。squash・rebase は使わない）。任されていなければ、PR の URL を本人に渡して止まる。
 6. `main` に直接 push しない。force push は自分の作業ブランチだけ。
 
 作業が止まったら（返事待ち、依存が終わっていないなど）、推測で進めない。PR か Issue に理由と再開できる条件を書いて、別の作業に進む。
+
+## 開発記録（毎回。頼まれなくても行う）
+
+設計資料と開発記録の正本は [`docs/architecture-v2/`](docs/architecture-v2/) だけ。ほかの場所（ローカルのフォルダ、Google ドライブなど）に二重に書かない。Claude Code・Codex のどちらで作業しても同じにする。
+
+**作業を始めるとき**
+
+1. [`PROGRESS.md`](docs/architecture-v2/PROGRESS.md) の先頭（いちばん新しい記録）で、前回の残りと再開地点を読む。
+2. [`KNOWN_ISSUES.md`](docs/architecture-v2/KNOWN_ISSUES.md) の未解決と、触るところの設計資料を読む（どれを読むかは [`docs/architecture-v2/README.md`](docs/architecture-v2/README.md)）。
+3. `git status -sb` と `git log --oneline -5` で、ブランチと残っている差分を確かめる。自分のものでない差分は消さない・巻き戻さない。
+
+Claude Code では、セッションの始まりにフック（`.claude/settings.json`）が 1〜3 の要点を出す。Codex は自分で読む。
+
+**作業を終えるとき**（途中で止まったとき・失敗したときも、分かっているところまで書く）
+
+1. `PROGRESS.md` の先頭に、下のひな形で 1 件足す。
+2. 変わったことに関係する文書だけを直す：`IMPLEMENTATION_STATUS`（状態）・`DEBUG_LOG`（調査と検証）・`KNOWN_ISSUES`（不具合）・`IMPROVEMENTS`（改善の案）・`DECISIONS`（判断）・`REQUIREMENTS`・`ARCHITECTURE`・`ACCEPTANCE`・`TRACEABILITY` など。どこに何を書くかは [`docs/architecture-v2/AGENTS.md`](docs/architecture-v2/AGENTS.md)。
+3. 記録は、コードと同じ PR に入れる。記録の更新と確認が終わって、はじめて作業の完了とする。
+
+```markdown
+## 2026-12-17 14:30 JST　（したことを一言で）
+
+- 目的：
+- 実装と変更したファイル：
+- 判断と理由：（なければ「なし」）
+- 問題・原因・直し方：（なければ「なし」）
+- テスト：（実行したコマンドと結果。実機・模擬・実AI を分ける）
+- 未検証・未解決：
+- 次の再開地点：
+- 関連：（Issue・PR）
+```
+
+- 確かめていないことを成功と書かない。前の版の合格を書き写さない。
+- 意味のない形だけの更新はしない。誤字の直しなど、記録の要らない変更は、コミットメッセージか PR の本文に「開発記録：不要（理由）」と書く。
+- 認証情報・個人情報・実際の会話・実AI試験の生データ・PC ごとの絶対パスを書かない。
+- 更新漏れは `node tools/dev-record/check.mjs --base origin/main --worktree` で見る。CI（`dev-record.yml`）と、Claude Code が push する前のフックも同じものを見る。
 
 ## 人に聞くこと・自分で決めること
 
