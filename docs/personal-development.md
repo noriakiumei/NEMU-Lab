@@ -57,9 +57,8 @@ git merge upstream/main     # 履歴を残すため merge にする
 
 | ワークフロー | いつ動くか | チーム版からの変更 |
 | --- | --- | --- |
-| `app-build.yml`（アプリのビルド） | `app/` が変わる PR、手動 | Releases への公開・Discord への通知・`main` への push での実行を外した。インストーラーは Artifacts |
-| `dev-record.yml`（開発記録のチェック） | すべての PR | 新しく足した。コードが変わる PR に `docs/records/` の記録があるかを見る |
-| `glossary-check.yml`（用語辞書のチェック） | すべての PR | そのまま |
+| `app-build.yml`（アプリのビルド） | `app/`・`server/` が変わる PR、`main` の `Cargo.lock` の変更、手動。変わったものに要るジョブだけ（[QUALITY](development/QUALITY.md)） | Releases への公開・Discord への通知を外した。インストーラーは Artifacts |
+| `check.yml`（軽いチェック） | すべての PR | 用語辞書のチェックに、開発記録・秘密の文字・文書のリンク・道具のテストを足して 1 つにした |
 | `glossary-issue.yml`（Issue の用語辞書チェック） | Issue、`main` の用語辞書の変更 | そのまま（自分のリポジトリの Issue にコメントするだけ） |
 | `issue-canvas.yml`（Pages の公開） | — | 消した（非公開の Issue・PR が公開の場所に出る経路になるため）。Issue マップは `node tools/dev/dev.mjs map` で手元に出す |
 | `nemu.yml`（NEMU.ボット） | — | 消した（チームの Discord に書くため） |

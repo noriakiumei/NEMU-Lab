@@ -1,11 +1,11 @@
-# PR ごとに、NEMU. の Windows 用インストーラーを作り、テストする（個人開発版 NEMU-Lab）。
-# - app/ かこのワークフローが変わる PR と、手で動かしたとき（Actions →「アプリのビルド」→ Run workflow）に動く
-#   （フロントエンドのテスト・型チェック、Rust のビルド・テスト・clippy も、この中で通る）
-# - できたインストーラーは、実行のページの Artifacts に置く（GitHub へのログインが要る。zip で落ちてくる）
-# - チーム版にあった Releases への自動公開（pr-<番号>・main-latest）と、Discord（NEMU.ボット）への通知は外した
-#   （個人開発では自動のリリース・外への通知をしない。docs/personal-development.md）
-# - main への push では動かさない（Windows の実行は無料枠を 2 倍使うため。main には PR で確かめたものだけが入る）
-# - 試し方は docs/setup.md の「PR のビルドを試す」
+# アプリと同期サーバーのテスト・ビルド（個人開発版 NEMU-Lab）。変わったファイルから、要るものだけを動かす。
+# - 選び方は tools/dev/ci-plan.mjs（手元の `node tools/dev/dev.mjs test` と同じ）。決まりは docs/development/QUALITY.md
+# - 画面だけの変更は Linux で確かめる。Rust・依存の版・Rust が読む画面のファイルが変わるときだけ、Windows でインストーラーまで作る
+# - 下書きの PR では Windows を動かさない。画面だけの変更でインストーラーが欲しいときは、手で動かす（Actions の Run workflow でブランチを選ぶ）
+# - ラベルでは動かさない。関係のないラベルでも「スキップ」の結果が重なり、ビルド中なのに済んだように見えるため
+# - main では、Rust の依存（Cargo.lock）が変わったときだけ動かす。PR で作ったキャッシュはほかの PR から読めず、main のものは読めるため
+# - できたインストーラーは、実行のページの Artifacts に 7 日置く（GitHub へのログインが要る。zip で落ちてくる）
+# - 自動のリリース・外への通知はしない（docs/personal-development.md）。試し方は docs/setup.md の「PR のビルドを試す」
 # インストーラーの形（NSIS だけ）は app/src-tauri/tauri.conf.json の bundle。決めた理由は docs/decisions/006。
 # PR のコードをそのままビルドするので、シークレットと書き込みの権限を足さないこと（pull_request_target にも変えない）。
 
@@ -13,10 +13,17 @@ name: アプリのビルド
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - app/**
+      - server/**
+      - DESIGN.md
+      - tools/dev/ci-plan.mjs
       - .github/workflows/app-build.yml
+  push:
+    branches: [main]
+    paths:
+      - app/src-tauri/**/Cargo.lock
   workflow_dispatch:
 
 permissions:
@@ -28,10 +35,68 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  plan:
+    name: 動かすものを選ぶ
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      frontend: ${{ steps.plan.outputs.frontend }}
+      server: ${{ steps.plan.outputs.server }}
+      core: ${{ steps.plan.outputs.core }}
+      windows: ${{ steps.plan.outputs.windows }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      # PR では、main の先頭に PR を合わせたコミットが出る。その 1 つ目の親（main の先頭）と比べる
+      - id: plan
+        run: node tools/dev/ci-plan.mjs ${{ github.event_name == 'workflow_dispatch' && '--all' || '--base HEAD^1' }}
+
+  frontend:
+    name: フロントエンド
+    needs: plan
+    if: needs.plan.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v7 # モデル（Git LFS）は取らない。テストと型チェックには要らない
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+
+  server:
+    name: 同期サーバー
+    needs: plan
+    if: needs.plan.outputs.server == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+
   windows:
     name: Windows のインストーラー
+    needs: plan
+    if: needs.plan.outputs.windows == 'true' && !github.event.pull_request.draft
     runs-on: windows-latest # Rust と C++ ビルドツールは、最初から入っている
-    timeout-minutes: 45 # テストと clippy の分、のばした
+    timeout-minutes: 60 # キャッシュがないときは 36 分かかった（2026-12-17）
     defaults:
       run:
         working-directory: app
@@ -75,8 +140,6 @@ jobs:
           tar -xjf sherpa.tar.bz2
           echo "SHERPA_ONNX_LIB_DIR=$(pwd -W)/$name/lib" >> "$GITHUB_ENV"
       - run: npm ci
-      - name: フロントエンドのテスト
-        run: npm test
       - run: npm run tauri build
       - name: モデルがアプリに入ったか確かめる
         shell: bash
@@ -97,6 +160,7 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       # 記憶・人格 V2 の中核（別のクレートなので、上のテストには入らない）
       - name: 記憶・人格の中核のテストと clippy
+        if: needs.plan.outputs.core == 'true'
         working-directory: app/src-tauri/experience
         env:
           CARGO_TARGET_DIR: ../target/experience
@@ -112,6 +176,7 @@ jobs:
           name: ${{ github.event_name == 'pull_request' && format('NEMU-pr{0}', github.event.pull_request.number) || format('NEMU-{0}', github.run_number) }}
           path: app/src-tauri/target/release/bundle/nsis/*-setup.exe
           if-no-files-found: error
+          retention-days: 7 # 1 個 80 MB ほど。無料の置き場所は 500 MB
       - name: 試し方を実行のページに書く
         shell: bash
         env:

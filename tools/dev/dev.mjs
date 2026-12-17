@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // NEMU. の開発の道具。使い方は `node tools/dev/dev.mjs help`、決まりは docs/development/。
 // Node.js・git・gh だけで動く。外のライブラリは使わない。
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { allLabels, areasOf, config } from "./lib/config.mjs";
-import { Stop, api, assertRepo, changedFiles, gh, git, mainCheckout, root, worktrees } from "./lib/sh.mjs";
+import { Stop, api, assertRepo, changedFiles, gh, git, mainCheckout, python, root, worktrees } from "./lib/sh.mjs";
 import { brief, docsFor } from "./lib/report.mjs";
 import * as records from "./lib/records.mjs";
 
@@ -21,7 +21,7 @@ const HELP = `node tools/dev/dev.mjs <すること>
   overlap                           ほかの worktree・PR と同じファイルを変えていないか見る
   record <英語> [--issue 番号] [--title 題] [--ai 名前]   開発記録のひな形を作る
   record --check [--base 元] [--body ファイル]          開発記録の漏れを見る
-  test [--all] [--list]             変わったファイルに合うテストを動かす
+  test [--all] [--only light,frontend] [--list]   変わったファイルに合うテストを動かす
   map [--port 番号] [--no-open]     Issue マップを、この PC だけで開く
   trace <ID>                        要件の ID を、文書・コード・テストから探す
   labels                            areas.json のとおりに GitHub のラベルをそろえる（消しはしない）
@@ -217,15 +217,20 @@ const run = {
   async test() {
     const { jobs, plan } = await import("./ci-plan.mjs");
     const want = opt.all ? Object.fromEntries(Object.keys(jobs).map((k) => [k, true])) : plan(changedFiles());
-    const names = Object.keys(jobs).filter((k) => want[k]);
+    const only = opt.only?.split(","), names = Object.keys(jobs).filter((k) => (only ? only.includes(k) : want[k]));
     say(`動かすもの：${names.map((k) => jobs[k].name).join("、")}`);
     if (opt.list) return;
-    const failed = [];
-    for (const k of names) for (const [dir, line] of jobs[k].local) {
+    const failed = [], skipped = [], py = python();
+    for (const k of names) for (const [dir, command] of jobs[k].local) {
+      const cwd = join(root(), dir), line = command.replace(/^python3/, () => py);
       say(`\n▶ ${dir}：${line}`);
-      if (spawnSync(line, { cwd: join(root(), dir), shell: true, stdio: "inherit" }).status) failed.push(`${dir}：${line}`);
+      if (command.startsWith("python3") && !py) { skipped.push(`${command}（Python がない）`); continue; }
+      // 新しい worktree には node_modules がない
+      if (command.startsWith("npm ") && !existsSync(join(cwd, "node_modules"))) spawnSync("npm ci --no-audit --no-fund", { cwd, shell: true, stdio: "inherit" });
+      if (spawnSync(line, { cwd, shell: true, stdio: "inherit" }).status) failed.push(`${dir}：${command}`);
     }
-    say(failed.length ? `\n✗ 落ちたもの：\n${failed.join("\n")}` : "\n✓ すべて通った");
+    if (skipped.length) say(`\n- 動かしていないもの（CI で確かめる）：\n${skipped.join("\n")}`);
+    say(failed.length ? `\n✗ 落ちたもの：\n${failed.join("\n")}` : "\n✓ 動かしたものは、すべて通った");
     if (failed.length) process.exitCode = 1;
   },
 

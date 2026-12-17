@@ -10,8 +10,7 @@
     { "name": "用語", "color": "9a8f6a", "description": "言葉の意味を決めること" },
     { "name": "技術的負債", "color": "8a6d3b", "description": "あとで直さないと重くなるもの" },
     { "name": "優先:高", "color": "d9486a", "description": "ほかより先にやる" },
-    { "name": "優先:低", "color": "ddd4ea", "description": "手が空いたらやる" },
-    { "name": "インストーラー", "color": "1f7a4d", "description": "PR に付けると、Windows のインストーラーを作る" }
+    { "name": "優先:低", "color": "ddd4ea", "description": "手が空いたらやる" }
   ],
   "areas": [
     { "key": "persona", "name": "人格・記憶", "color": "6246c9", "docs": ["docs/architecture-v2/README.md"], "paths": ["app/src-tauri/experience/", "app/src-tauri/src/memory/", "app/src-tauri/src/persona/", "app/src-tauri/src/talk/", "app/src/memory-view", "app/src/persona-view", "docs/architecture-v2/"] },
