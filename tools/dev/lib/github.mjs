@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { config } from "./config.mjs";
 import { build } from "./model.mjs";
-import { graphql, stateDir } from "./sh.mjs";
+import { gh, graphql, stateDir } from "./sh.mjs";
 
 const [owner, name] = config.repo.split("/");
 const ISSUE = `number title state stateReason body createdAt updatedAt closedAt
@@ -53,19 +53,30 @@ export function parseClaim(message) {
   try { const c = JSON.parse(message); return c.issue ? c : null; } catch { return null; }
 }
 
+/** 着手の予約。GraphQL の refs には refs/claims/ が出ないので、場所は REST で、中身は GraphQL でまとめて読む */
+function readClaims(heads) {
+  const found = JSON.parse(gh(["api", "--paginate", "--slurp", `repos/${config.repo}/git/matching-refs/claims/`])).flat();
+  if (!found.length) return {};
+  const query = found.map(({ object }, k) => `c${k}:object(oid:"${object.sha}"){... on Commit{message}}`).join(" ");
+  const rows = graphql(`query($owner:String!,$name:String!){repository(owner:$owner,name:$name){${query}}}`, { owner, name }).repository;
+  const claims = {};
+  found.forEach(({ ref, object }, k) => {
+    // 中身が読めなくても、予約があることは見せる。見えないと重ねて始めてしまう
+    const issue = Number(/issue-(\d+)$/.exec(ref)?.[1]);
+    const c = parseClaim(rows[`c${k}`]?.message) ?? { ai: "不明", state: "active", branch: "不明" };
+    if (issue) claims[issue] = { ...c, issue, sha: object.sha, lastCommit: heads.get(c.branch) ?? null };
+  });
+  return claims;
+}
+
 export function load({ fresh = false } = {}) {
   const issues = readIssues(fresh);
   const d = graphql(`query($owner:String!,$name:String!){repository(owner:$owner,name:$name){
-    claims: refs(refPrefix:"refs/claims/",first:100){nodes{name target{oid ... on Commit{message}}}}
     heads: refs(refPrefix:"refs/heads/",first:100,orderBy:{field:TAG_COMMIT_DATE,direction:DESC}){nodes{name target{... on Commit{committedDate}}}}
     pullRequests(states:OPEN,first:100){nodes{number title isDraft url headRefName updatedAt}}
   }}`, { owner, name }).repository;
   const heads = new Map(d.heads.nodes.map((h) => [h.name, h.target?.committedDate]));
-  const claims = {};
-  for (const node of d.claims.nodes) {
-    const c = parseClaim(node.target?.message);
-    if (c) claims[c.issue] = { ...c, sha: node.target.oid, lastCommit: heads.get(c.branch) ?? null };
-  }
+  const claims = readClaims(heads);
   const known = new Set(issues.map((i) => i.number));
   const first = build({ issues, claims }, config);
   const missing = [...new Set(first.issues.filter((i) => i.open).flatMap((i) => i.deps))].filter((n) => !known.has(n));
