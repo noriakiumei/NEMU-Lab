@@ -11,7 +11,7 @@
   - できること：README.md の「推しポイント」と、使う人向けの機能（app/src/ui.json。build.mjs が data.json に入れる）。「機能」の PR も出す
   - 進み具合：Issue と PR を、開くたびに GitHub の API から読む（ログインなし。1時間に60回までなので、5分は sessionStorage に残す）。
     読めないときは、ワークフローが30分ごとに作る snapshot.json を出す
-  公開は .github/workflows/issue-canvas.yml。data.json は tools/nemu-zukan/build.mjs が作る（動きが main に入った日と PR）。
+  チーム版では GitHub Pages に置いていた（NEMU-Lab では公開しないので、置くワークフローは消した）。data.json は tools/nemu-zukan/build.mjs が作る（動きが main に入った日と PR）。
   人の名前は GitHub のログイン名だけを出し、アイコン画像は出さない。
 -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -166,7 +166,6 @@ footer { padding: 40px 0 60px; color: var(--muted); font-size: 12px; }
     </div>
     <div class="actions">
       <a class="btn primary" href="https://github.com/p2hacks2026/pre-06/releases/download/main-latest/NEMU-main-setup.exe">⤓ 最新版をインストール（Windows）</a>
-      <a class="btn" href="../issue-canvas/">Issue キャンバス</a>
       <a class="btn" href="../play/" target="_blank" rel="noopener">NEMU. を大きな画面で動かす ↗</a>
     </div>
   </div>

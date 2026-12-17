@@ -229,7 +229,7 @@ const run = {
     if (failed.length) process.exitCode = 1;
   },
 
-  async map() { await (await import("./map/server.mjs")).serve({ port: Number(opt.port ?? 4174), open: !opt["no-open"] }); },
+  async map() { const { serve } = await import("./map/server.mjs"); say(`${(await serve({ port: Number(opt.port ?? 4174), open: !opt["no-open"] })).url}（この PC だけ。Ctrl+C で終わる）`); },
 
   trace() {
     const id = rest[0] ?? "";

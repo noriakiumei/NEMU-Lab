@@ -1,4 +1,4 @@
-// NEMU. 図鑑（tools/nemu-zukan/index.html）が読む data.json を作る。GitHub Pages に置くとき（.github/workflows/issue-canvas.yml）に動かす。
+// NEMU. 図鑑（tools/nemu-zukan/index.html）が読む data.json を作る。GitHub Pages に置くときに動かしていた（NEMU-Lab では公開しないので、置くワークフローは消した）。
 // 使い方：node tools/nemu-zukan/build.mjs <出力先の data.json>
 // 動きの一覧（app/src/motions.json）と、使う人向けの機能（app/src/ui.json の kind が user のもの）に、
 // それぞれが main に入った日と PR の番号を足す。AGENTS.md の決まりで、動きは motions.json に、UI は ui.json に必ず足されるので、
