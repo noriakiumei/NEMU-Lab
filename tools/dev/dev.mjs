@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // NEMU. の開発の道具。使い方は `node tools/dev/dev.mjs help`、決まりは docs/development/。
 // Node.js・git・gh だけで動く。外のライブラリは使わない。
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { allLabels, areasOf, config } from "./lib/config.mjs";
@@ -222,6 +222,8 @@ const run = {
     if (opt.list) return;
     const failed = [];
     for (const k of names) for (const [dir, line] of jobs[k].local) {
+      // 新しい worktree には node_modules がない
+      if (/^npm run|^npm test/.test(line) && !existsSync(join(root(), dir, "node_modules"))) spawnSync("npm ci --no-audit --no-fund", { cwd: join(root(), dir), shell: true, stdio: "inherit" });
       say(`\n▶ ${dir}：${line}`);
       if (spawnSync(line, { cwd: join(root(), dir), shell: true, stdio: "inherit" }).status) failed.push(`${dir}：${line}`);
     }
