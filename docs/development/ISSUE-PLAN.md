@@ -41,76 +41,31 @@
 | INF-004 と INF-006 | 「実行に効く文書」の一覧（`records.mjs` と `ci-plan.mjs` が使う） | 一覧を 1 か所に作る PR を先に入れ、もう一方はそれを使う |
 | INF-001 と INF-004・INF-006 | `AGENTS.md`、`docs/development/RECORDS.md`・`QUALITY.md` | INF-001 で言葉をそろえてから書く |
 
-### 各 Issue の中身（登録したときの控え。今の内容は GitHub を見る）
+### 各 Issue の中身
 
-**INF-001 今の設計と権限の決まりをそろえる**
-- 対象：`AGENTS.md`、`docs/development/`（ISSUES・RECORDS・QUALITY・WORKFLOW）、Issue のひな形、[決定 044](../decisions/044-foundation-reliability.md)
-- すること：安全の境目（どの操作が遠隔に書くか）、Issue に書くこと（完了条件・依存の付け方）、AI の決まり、CI の例外（利用枠が止まったとき）を、1 か所に 1 つの書き方でそろえる。決定 044 を今の文書に反映する。
-- テスト：文書のリンク検査、`AGENTS.md` の 8 KB の上限。
-- 受け入れの条件：
-  - [ ] `AGENTS.md` と `QUALITY.md` のマージの条件が同じ
-  - [ ] `status`・`start`・`pause`・`finish` の副作用（読む・手元に書く・遠隔に書く）が 1 つの表にある
-  - [ ] 決定 044 の 5 項目のうち、決まりに関わるもの（CI の例外など）が今の文書に入っている
+目的・対象・対象外・変更予定の場所・テスト・受け入れ条件は、それぞれの Issue の本文が正本。ここには書かない。
 
-**INF-002 Issue の依存の判定を厳しくする**
-- 対象：`tools/dev/lib/model.mjs`、`tools/dev/lib/github.mjs`、`docs/development/ISSUES.md`、`tools/dev/tests/model.test.mjs`
-- すること：[FOUNDATION.md の 5 章](FOUNDATION.md#5-依存の判定)の表。間接の依存、GitHub の依存だけを正本にすること、完了の理由不明・親が取れない・完了条件なしの扱い、取得の完全さ（`pageInfo`）、キャッシュの欄と期間、旧記法 `Depends on #番号` の移行。
-- テスト：監査の A-1〜A-3・B-1 を再現する架空の Issue のテスト（今は通らないことを先に確かめる）。
-- 受け入れの条件：
-  - [ ] 開き直された依存先の先にある Issue が、自律で着手できる扱いにならない
-  - [ ] GitHub で依存を外すと、本文に古い記述があっても待ちにならず、移行の知らせが出る
-  - [ ] 取得が上限で切れたとき、黙らずに知らせる
-  - [ ] キャッシュに本文を残さない、または期間が過ぎたら消える
+### 登録の対応表
 
-**INF-003 着手の予約を、安全に引き取り・終えられるようにする**
-- 対象：`tools/dev/lib/claims.mjs`、`tools/dev/dev.mjs`（`start`・`pause`・`resume`・`finish`）、`docs/development/WORKFLOW.md`
-- すること：[FOUNDATION.md の 8 章](FOUNDATION.md#8-競合並行作業)。世代と所有者、期待する SHA からの fast-forward での終了、異常終了の片づけ、競合の検出。今の「作れるのは 1 つ」「更新は fast-forward だけ」は残す。
-- テスト：架空の GitHub（`api` の差し替え）で、古い担当の `finish` が新しい予約を消さないこと、同時の `start` で片方だけ通ること。
-- 受け入れの条件：
-  - [ ] 番号だけで予約を消すところがない
-  - [ ] 引き取られたあとの古い担当の `finish`・`pause` が止まり、理由が出る
-  - [ ] `start` の途中で失敗したとき、自分の予約だけを片づける
+2026-12-17 に登録・照合した。新しく作った Issue の本文の先頭には `<!-- nemu-plan-id: INF-002 -->` の形の識別子がある。既存の Issue の本文は変えていないので、この表だけで結びつける。**もう一度登録するときは、先に識別子とこの表で探し、あれば作らない。**
 
-**INF-004 開発記録の下書きの自動化と、途中からの復旧**
-- 対象：`tools/dev/lib/records.mjs`、`tools/dev/dev.mjs record`、`tools/dev/hook.mjs`、`docs/development/RECORDS.md`
-- すること：[FOUNDATION.md の 7 章](FOUNDATION.md#7-記録)。作業の事実を道具が下書きに入れる、途中で保存する、免除をコミット単位にする、実行に効く文書を除かない、テストの結果に SHA を添える。見出し 6 つは変えない。
-- テスト：`records.test.mjs` に、`nemu-character.md` のような文書だけの変更、1 つのコミットの免除、2 つの記録が同時にある場合を足す。
-- 受け入れの条件：
-  - [ ] 作業を始めると、記録の下書きに Issue・ブランチ・基準のコミットが入る
-  - [ ] 途中で止めた作業の記録を、再開した AI が続きから書ける
-  - [ ] 免除が、書いたコミットの変更だけに効く
-
-**INF-005 Issue マップの判定と表示を直す**
-- 対象：`tools/dev/map/`、`tools/dev/lib/report.mjs`
-- すること：INF-002 の判定結果（自律で着手できない理由・依存の経路）をそのまま出す。関連する文書・記録へのつながり。件数が多いときの速さ。
-- テスト：`map.test.mjs`、`node tools/dev/tests/demo.mjs 3000`。
-- 受け入れの条件：
-  - [ ] 「なぜ待ちか」を、依存の経路で見られる
-  - [ ] 3,000 件の架空のデータで、今より遅くならない
-
-**INF-006 CI・外から取るもの・LFS を信頼できるようにする**
-- 対象：`.github/workflows/app-build.yml`、`.github/workflows/check.yml`、`tools/dev/ci-plan.mjs`、`tools/dev/tests/plan.test.mjs`、`docs/development/QUALITY.md`
-- すること：[FOUNDATION.md の 9 章](FOUNDATION.md#9-ci)。外から取るものの期待ハッシュ、`nemu.vrm`・`nelka.vrm` とインストーラーの中身、テストの選び方の漏れ、合格した SHA とマージする SHA の一致。
-- テスト：`plan.test.mjs` に実行に効く文書を足す。ワークフローは、ハッシュを変えて落ちることを 1 回確かめる。
-- 受け入れの条件：
-  - [ ] 期待と違うアーカイブでビルドが止まる
-  - [ ] 2 つのモデルのどちらかが LFS のポインターのままなら止まる
-  - [ ] `nemu-character.md` だけを変えた PR で、Windows のビルドが選ばれる
-
-**INF-007 複数の AI・障害・通しの受け入れ試験**
-- 対象：記録（`docs/records/`）。コードは直さない。見つけた問題は別の Issue にする。
-- すること：模擬・同じ AI 同士・別の AI の間（本物の Claude Code ⇔ Codex）を分けて試す。AI が落ちた・回線が切れた・予約がぶつかった場合も試す。
-- 受け入れの条件：
-  - [ ] 本物の Claude Code と Codex の間で、中断と再開が 1 回通った
-  - [ ] フックが新しいセッションで自動で動いた証拠がある
-  - [ ] 結果の表で、模擬と本物が分かれている
-
-**INF-008 古い運用を片づけ、続けて直す形に移る**
-- 対象：`docs/development/`、`docs/architecture-v2/` の旧運用の文書、`CURRENT_STATE.md`
-- すること：使われなかった決まり・チェックを消す。旧運用の文書に「過去の記録」と分かる案内を足す。見直しのきっかけ（[ROADMAP.md](ROADMAP.md)）に合わせて、次の改善を Issue にする。
-- 受け入れの条件：
-  - [ ] 足した決まりの数だけ、消したか、消さない理由がある
-  - [ ] `INF-000` の受け入れの条件（[FOUNDATION.md の 13 章](FOUNDATION.md#13-受け入れの条件)）を満たす
+| 仮 ID | 番号 | 変わらない ID（GraphQL） | 登録 | 土台になった Issue・結びついた PR（登録時） | 設計 |
+| --- | --- | --- | --- | --- | --- |
+| INF-000 | #32 | `I_kwDOWWmO2M8AAAABpaM9WA` | 新規 | #5 | [FOUNDATION](FOUNDATION.md) の 13 章 |
+| INF-001 | #33 | `I_kwDOWWmO2M8AAAABpaM_oQ` | 新規 | #7 | [FOUNDATION](FOUNDATION.md) の 6 章 |
+| INF-002 | #34 | `I_kwDOWWmO2M8AAAABpaNDjw` | 新規 | #6 | [FOUNDATION](FOUNDATION.md) の 5 章 |
+| INF-003 | #35 | `I_kwDOWWmO2M8AAAABpaNG6w` | 新規 | #6 | [FOUNDATION](FOUNDATION.md) の 8 章 |
+| INF-004 | #36 | `I_kwDOWWmO2M8AAAABpaNKdw` | 新規 | #6・#7 | [FOUNDATION](FOUNDATION.md) の 7 章 |
+| INF-005 | #37 | `I_kwDOWWmO2M8AAAABpaNOLw` | 新規 | #8 | [FOUNDATION](FOUNDATION.md) の 5 章 |
+| INF-006 | #38 | `I_kwDOWWmO2M8AAAABpaNRsQ` | 新規 | #9 | [FOUNDATION](FOUNDATION.md) の 9 章 |
+| INF-007 | #39 | `I_kwDOWWmO2M8AAAABpaNVVw` | 新規 | #10 | [FOUNDATION](FOUNDATION.md) の 10 章 |
+| INF-008 | #40 | `I_kwDOWWmO2M8AAAABpaNbQw` | 新規 | #7 | [FOUNDATION](FOUNDATION.md) の 13 章 |
+| VOI-000 | #12 | `I_kwDOWWmO2M8AAAABpXdVqw` | 既存を利用 | なし | [VOICE](../architecture-v2/VOICE.md) |
+| MEM-011 | #13 | `I_kwDOWWmO2M8AAAABpXdXyA` | 既存を利用 | なし | [KNOWN_ISSUES](../architecture-v2/KNOWN_ISSUES.md) |
+| PERF-001 | #14 | `I_kwDOWWmO2M8AAAABpXdZxg` | 既存を利用 | なし | [KNOWN_ISSUES](../architecture-v2/KNOWN_ISSUES.md) |
+| MEM-012 | #15 | `I_kwDOWWmO2M8AAAABpXdb-Q` | 既存を利用 | なし | [KNOWN_ISSUES](../architecture-v2/KNOWN_ISSUES.md) |
+| LIFE-001 | #16 | `I_kwDOWWmO2M8AAAABpXdeCw` | 既存を利用 | なし | [KNOWN_ISSUES](../architecture-v2/KNOWN_ISSUES.md) |
+| REV-000 | #17 | `I_kwDOWWmO2M8AAAABpXdgVQ` | 既存を利用 | なし | [IMPROVEMENTS](../architecture-v2/IMPROVEMENTS.md) |
 
 ## 2. アプリの計画（未承認）
 
