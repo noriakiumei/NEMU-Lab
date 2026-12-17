@@ -291,7 +291,8 @@ export function load({ fresh = false, client = ghClient, cacheDir, now = Date.no
     heads = new Map(listAll(client, `refs(refPrefix:"refs/heads/",first:100,$AFTER,orderBy:{field:TAG_COMMIT_DATE,direction:DESC})`, "name target{... on Commit{committedDate}}").map((h) => [h.name, h.target?.committedDate]));
   } catch (e) { if (e.kind === "auth") throw e; gaps.push({ what: "ブランチの一覧（古い着手の判定に使う）", kind: e.kind ?? "unknown" }); }
   try {
-    prs = listAll(client, "pullRequests(states:OPEN,first:100,$AFTER)", "number title isDraft url headRefName updatedAt");
+    // checks は先頭のコミットの CI の結果（SUCCESS・FAILURE・PENDING など、なければ null）。マップの「PR と検証」に出す
+    prs = listAll(client, "pullRequests(states:OPEN,first:100,$AFTER)", "number title isDraft url headRefName updatedAt commits(last:1){nodes{commit{statusCheckRollup{state}}}}").map(({ commits, ...p }) => ({ ...p, checks: commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ?? null }));
   } catch (e) { if (e.kind === "auth") throw e; gaps.push({ what: "開いている PR の一覧", kind: e.kind ?? "unknown" }); }
   let claims = {}, claimHold = false;
   try { ({ claims, hold: claimHold } = readClaims(client, heads)); } catch (e) {
