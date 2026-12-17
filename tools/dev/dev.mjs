@@ -10,6 +10,8 @@ import { changedWithRenames, cleanupPlan, merged, unsaved, worktreeOf } from "./
 import { brief, docsFor } from "./lib/report.mjs";
 import { STATUS, explain, judge } from "./lib/model.mjs";
 import * as records from "./lib/records.mjs";
+import { brief as resumeBrief, saveFacts, syncRecord } from "./lib/resume.mjs";
+import { createExclusive, treeId } from "./lib/drafts.mjs";
 
 const HELP = `node tools/dev/dev.mjs <すること>
 
@@ -22,8 +24,10 @@ const HELP = `node tools/dev/dev.mjs <すること>
   resume <番号> --ai 名前 [--take --reason 理由] [--here]   中断した作業を続ける・動いていない着手を引き取る
   finish <番号> [--take --reason 理由 --ai 名前]   自分の予約を「終了」にし、main に入った worktree とブランチを片づける
   overlap                           ほかの worktree・PR・予約と、同じファイル・変更予定・共通の境目が重なっていないか見る
-  record <英語> [--issue 番号] [--title 題] [--ai 名前]   開発記録のひな形を作る
-  record --check [--base 元] [--body ファイル]          開発記録の漏れを見る
+  record [英語] [--title 題] [--ai 名前]   この作業の記録を作る。もうあれば見つけて、自動の欄（事実）を新しくする
+  record --save [--next 次にすること]      作業の事実を下書き（Git の管理の外）に保存する（フックがないとき）
+  record --check [--base 元] [--body ファイル] [--worktree]   開発記録の漏れを見る
+  brief [--ai 名前]                 始めるときの短い要約（フックの start と同じもの。GitHub は読まない）
   test [--all] [--only light,frontend] [--list]   変わったファイルに合うテストを動かす
   map [--port 番号] [--no-open]     Issue マップを、この PC だけで開く
   zukan [--port 番号] [--no-open]   NEMU. 図鑑（動き・できること・進み具合）を、この PC だけで開く
@@ -33,7 +37,7 @@ const HELP = `node tools/dev/dev.mjs <すること>
 `;
 
 const argv = process.argv.slice(2), command = argv.shift() ?? "help";
-const FLAGS = new Set(["json", "fresh", "here", "take", "check", "all", "list", "no-open", "worktree", "help"]);
+const FLAGS = new Set(["json", "fresh", "here", "take", "check", "save", "all", "list", "no-open", "worktree", "help"]);
 const opt = {}, rest = [];
 for (let i = 0; i < argv.length; i++) {
   const m = /^--([\w-]+)(?:=(.*))?$/s.exec(argv[i]);
@@ -157,6 +161,7 @@ const run = {
     const left = unsaved(claim.branch);
     if (left) throw new Stop(`${left}。途中でもコミットして push してから中断する`);
     claims.saveToken(w.gitDir, claims.update(claim, { state: "paused", next: opt.next, reason: opt.reason ?? "" }));
+    try { saveFacts({ cwd: w.path, state: "paused", next: opt.next, ai: claim.ai }); } catch { say("注意：記録の下書きは保存できなかった（予約の中断はできている）"); }
     comment(n, `中断：${claim.ai}、ブランチ \`${claim.branch}\`\n\n- 次にすること：${opt.next}${opt.reason ? `\n- 理由：${opt.reason}` : ""}`);
     say(`#${n} を中断にした。続けるときは resume ${n}`);
   },
@@ -179,8 +184,8 @@ const run = {
     say(`#${n} ${i?.title ?? ""} を続ける（${claim.branch}、世代 ${after.generation}${mine ? "、自分の予約" : ""}）`);
     if (claim.next) say(`次にすること：${claim.next}`);
     say(`最後のコミット：\n${git(["log", "--oneline", "-5", "origin/main..HEAD"], { cwd: path }) || "まだない"}`);
-    const written = changedFiles({ cwd: path }).filter((f) => records.RECORD.test(f));
-    say(`このブランチの記録：${written.join("、") || "まだない"}`);
+    // この作業の記録・下書き・最後の試験。ほかの作業の記録は案内しない
+    say(resumeBrief({ cwd: path, ai, limit: 2500 }));
     guide(path, i?.areas);
   },
 
@@ -198,6 +203,7 @@ const run = {
       const left = unsaved(claim.branch);
       if (left) throw new Stop(`${left}。残すか捨てるかを確かめてから終える`);
       const after = own.ok ? claims.end(claim) : claims.takeover(claim, { ai: who(), reason: opt.reason, state: "done" });
+      if (w) try { saveFacts({ cwd: w.path, state: "done" }); } catch {}
       claims.dropToken(w?.gitDir, n);
       say(`#${n} の着手の予約を「終了」にした（世代 ${after.generation}。ref は消さない）`);
     } else say(`#${n} の予約は、もう終わっている`);
@@ -240,21 +246,34 @@ const run = {
     say(hits.length ? "先に入れるほうを決める。共通の境目は、その変更だけの PR を先に入れる（docs/development/WORKFLOW.md の「並行で進める」）" : `重なりはない（${others.size} 本と比べた）`);
   },
 
-  record() {
+  async record() {
     if (opt.check) {
       const input = records.collect({ base: opt.base, body: opt.body, worktree: !!opt.worktree });
-      const errors = records.check(input), why = records.waiver(input.texts);
+      const errors = records.check(input), why = records.waiver([input.body]);
+      for (const w of records.warnings(input)) say(process.env.GITHUB_ACTIONS ? `::warning::${w}` : `！ ${w}`);
       for (const e of errors) say(process.env.GITHUB_ACTIONS ? `::error::${e}` : `✗ ${e}`);
       if (errors.length) process.exitCode = 1;
       else say(why ? `開発記録のチェック：記録は不要とされている（${why}）` : "開発記録のチェック：問題なし");
       return;
     }
-    const top = root(), branch = git(["branch", "--show-current"]);
-    const { path, text } = records.template({ slug: rest[0] ?? "", title: opt.title, ai: opt.ai ?? process.env.NEMU_AI ?? "", issue: opt.issue ?? /^\w+\/(\d+)/.exec(branch)?.[1], areas: areasOf(changedFiles()).map((a) => a.name) });
+    const ai = opt.ai ?? process.env.NEMU_AI ?? "";
+    if (opt.save) {
+      const { f, draft, problem } = saveFacts({ ai, next: opt.next });
+      if (problem) say(`注意：${problem}`);
+      return say(f.key ? `下書きを保存した（${f.key}、変わったファイル ${draft.changed.length} 件、${records.jstText(draft.savedAt)}）` : "main（作業のブランチではない）なので、下書きは作らない");
+    }
+    const r = await syncRecord({ slug: rest[0] ?? "", title: opt.title, ai, issue: opt.issue });
+    if (r.path) return say(r.created ? `${r.path}\n（作業キー ${r.key}。事実は自動の欄に入れた。6 つの見出しを書く）` : `${r.path}\nこの作業（${r.key}）の記録はもうある。自動の欄を新しくした。続きを書く`);
+    // main など作業キーのないところ：前のとおり、名前を付けて作るだけ
+    if (!rest[0]) throw new Stop(r.why);
+    const top = root();
+    const { path, text } = records.template({ slug: rest[0], title: opt.title, ai, issue: opt.issue, areas: areasOf(changedFiles()).map((a) => a.name) });
     mkdirSync(dirname(join(top, path)), { recursive: true });
-    writeFileSync(join(top, path), text, { flag: "wx" });
+    if (!createExclusive(join(top, path), text)) throw new Stop(`${path} はもうある。別の名前にする`);
     say(path);
   },
+
+  brief() { say(resumeBrief({ ai: opt.ai ?? process.env.NEMU_AI ?? "" })); },
 
   async test() {
     const { jobs, plan } = await import("./ci-plan.mjs");
@@ -262,15 +281,25 @@ const run = {
     const only = opt.only?.split(","), names = Object.keys(jobs).filter((k) => (only ? only.includes(k) : want[k]));
     say(`動かすもの：${names.map((k) => jobs[k].name).join("、")}`);
     if (opt.list) return;
-    const failed = [], skipped = [], py = python();
+    const failed = [], skipped = [], py = python(), done = {};
+    // 試験の対象（今の中身）を、動かす前に決めておく。結果は記録の下書きに、SHA と一緒に残す
+    const tree = treeId();
     for (const k of names) for (const [dir, command] of jobs[k].local) {
       const cwd = join(root(), dir), line = command.replace(/^python3/, () => py);
       say(`\n▶ ${dir}：${line}`);
-      if (command.startsWith("python3") && !py) { skipped.push(`${command}（Python がない）`); continue; }
+      (done[k] ??= []);
+      if (command.startsWith("python3") && !py) { skipped.push(`${command}（Python がない）`); done[k].push({ command, status: "skipped" }); continue; }
       // 新しい worktree には node_modules がない
       if (command.startsWith("npm ") && !existsSync(join(cwd, "node_modules"))) spawnSync("npm ci --no-audit --no-fund", { cwd, shell: true, stdio: "inherit" });
-      if (spawnSync(line, { cwd, shell: true, stdio: "inherit" }).status) failed.push(`${dir}：${command}`);
+      const bad = spawnSync(line, { cwd, shell: true, stdio: "inherit" }).status;
+      if (bad) failed.push(`${dir}：${command}`);
+      done[k].push({ command, status: bad ? "failed" : "passed" });
     }
+    const resultOf = (list) => list.some((c) => c.status === "failed") ? "failed" : list.every((c) => c.status === "skipped") ? "skipped" : list.some((c) => c.status === "skipped") ? "partial" : "passed";
+    try {
+      for (const [k, list] of Object.entries(done)) saveFacts({ test: { job: k, name: jobs[k].name, tree, result: resultOf(list), commands: list } });
+      if (opt.all) saveFacts({ test: { job: "all", name: "test --all", tree, result: resultOf(Object.values(done).flat()), commands: [] } });
+    } catch { say("注意：試験の結果を下書きに残せなかった"); }
     if (skipped.length) say(`\n- 動かしていないもの（CI で確かめる）：\n${skipped.join("\n")}`);
     say(failed.length ? `\n✗ 落ちたもの：\n${failed.join("\n")}` : "\n✓ 動かしたものは、すべて通った");
     if (failed.length) process.exitCode = 1;
