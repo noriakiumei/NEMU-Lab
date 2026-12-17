@@ -203,7 +203,8 @@ export function collect({ base = "origin/main", body, worktree = false, cwd = pr
       if (changed.length) (staleTests[path] ??= []).push({ ...t, files: [...new Set(changed)] });
     }
   }
-  const head = branch ?? process.env.GITHUB_HEAD_REF ?? git(["branch", "--show-current"], { ...at, quiet: true }) ?? "";
+  // CI は切り離された HEAD なので、ブランチの名前は GITHUB_HEAD_REF から読む
+  const head = branch ?? (git(["branch", "--show-current"], { ...at, quiet: true }) || process.env.GITHUB_HEAD_REF || "");
   return { files, added, records, commits, body: body ? readFileSync(body, "utf8") : "", uncommitted, issue: issueOfBranch(head), staleTests, texts: [] };
 }
 

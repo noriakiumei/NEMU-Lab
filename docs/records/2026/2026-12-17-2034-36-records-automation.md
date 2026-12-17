@@ -45,6 +45,7 @@
 - 前の版は、コードのフォルダの `.md`・`.txt` を拡張子だけで除いていた（`NOT_CODE`）。`include_str!` で読む `nemu-character.md` だけの変更が、記録なしで通った。`AGENTS.md`・`.claude/` の `.md` も同じ。
 - 前の版の始まりのフックは、新しい記録 3 件のうち 1 件目の「次の再開地点」を出していた。ほかの作業の記録だと、その再開地点を自分の作業と取り違えうる。
 - 作業中に試したこと：`record --save --next …` で `--save` が値を取る旗になっていて、`--next` を値として飲み込んだ（`FLAGS` に足して直した）。記録を書き直すときに `.prev` を記録のフォルダに残していた（記録では残さないようにした。Git が前の版を持っている）。テストで見つけた。
+- PR #45 の最初の CI で 1 件落ちた：`collect` が、ブランチの名前を `GITHUB_HEAD_REF` から先に読んでいた。CI の中の一時的なリポジトリの試験でも、PR のブランチ（`feature/36`）の番号を使ってしまった。手元にはその変数がないので通っていた。Git のブランチを先に読み、切り離された HEAD（CI）のときだけ `GITHUB_HEAD_REF` を使うようにし、手元でもその変数を付けて試験を通した。
 
 ## 確かめたこと
 
@@ -53,7 +54,8 @@
 - `node --test "tools/dev/tests/*.test.mjs"`：140 件すべて通った（新しく `drafts.test.mjs` 15 件・`runtime-files.test.mjs` 2 件、`records.test.mjs` に 9 件）。Issue の求めた場合ごとの試験：同時刻の 2 作業（4 つの worktree、同じ名前）、同じ Issue の再開、途中停止と復旧、記録ファイル作成中の失敗（置き換えの途中で失敗させる）、記録不足、空の見出し、誤字の免除、実行用 Markdown の変更、複数コミットの免除の混在、試験後のコード変更（tree と SHA の両方）、未検証試験（一部だけ・動かしていない）、秘密情報の疑似入力、未追跡ファイル、オフライン（origin なし）、フックなし（CLI を node で動かす）、別 AI への引き継ぎ、1 か月後の再開（main が先に進み、ほかの作業の記録が増えた）、要約の 4 KB。
 - `node tools/dev/links.mjs`：相対リンク 385 個、切れているもの 0。
 - フックの模擬：この worktree で `hook.mjs start` に `{"session_id","cwd"}` を手で渡し、要約が 2661 バイトで、この作業の記録と「区切りなしで終わった」を出すことを見た。`hook.mjs stop` は変更がなければ黙ることを見た。
-- この記録そのものを `dev.mjs record records-automation` で作り、自動の欄を `dev.mjs test` の結果で書き直した（下の自動の欄の SHA）。
+- `GITHUB_HEAD_REF=feature/36` を付けて `drafts.test.mjs`・`records.test.mjs` を動かし、CI と同じ条件で通ることを見た（模擬）。
+- この記録そのものを `dev.mjs record records-automation` で作り、自動の欄を `dev.mjs test` の結果で書き直した（上の自動の欄の SHA）。
 
 ## 未検証・未解決
 
