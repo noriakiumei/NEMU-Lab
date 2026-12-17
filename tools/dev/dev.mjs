@@ -7,12 +7,14 @@ import { spawnSync } from "node:child_process";
 import { allLabels, areasOf, config } from "./lib/config.mjs";
 import { Stop, api, assertRepo, changedFiles, gh, git, mainCheckout, python, root, stateDir, worktrees } from "./lib/sh.mjs";
 import { brief, docsFor } from "./lib/report.mjs";
+import { STATUS, explain, judge } from "./lib/model.mjs";
 import * as records from "./lib/records.mjs";
 
 const HELP = `node tools/dev/dev.mjs <すること>
 
   status [--json] [--fresh]         今の状態（作業中・着手できる・待ち・問題・新しい記録）
   check                             依存の循環・存在しない依存先・古い着手などを調べる（問題があれば終了コード 1）
+  check <番号> [--json]             1 件の判定（着手・自律の着手・マージの前の確認）。マージできなければ終了コード 1
   start <番号> [--slug 英語] --ai 名前 [--here]   着手を予約して、worktree とブランチを作る
   start --slug 英語 [--kind chore] [--here]       Issue のない作業を始める
   pause <番号> --next 次にすること [--reason 理由]   中断して引き継げる形にする
@@ -94,6 +96,18 @@ const run = {
 
   async check() {
     const data = await loadIssues({ fresh: !!opt.fresh });
+    if (rest.length) {
+      const n = number(), j = judge(data, n), i = data.issues.find((x) => x.n === n);
+      if (!j) throw new Stop(`#${n} という Issue はない（取得：${data.quality.status}）`);
+      if (opt.json) say(JSON.stringify(j, null, 1));
+      else {
+        const yes = (b) => (b ? "できる" : "できない");
+        say(`#${n} ${i.title}\n状態：${STATUS[i.status]}（readiness ${j.readiness}・work ${j.work}・情報 ${j.dataQuality}）\n着手：${yes(j.canStart)}　自律の着手：${yes(j.canAutoStart)}　マージ：${yes(j.canMerge)}`);
+        for (const t of explain(i)) say(`- ${t}`);
+      }
+      if (!j.canMerge) process.exitCode = 1;
+      return;
+    }
     const mark = { error: "✗", warn: "！", note: "・" };
     for (const p of data.problems) say(`${mark[p.level]} ${p.text}`);
     const bad = data.problems.filter((p) => p.level === "error").length;
@@ -115,20 +129,22 @@ const run = {
     const n = number(), ai = who();
     const data = await loadIssues(), i = data.issues.find((x) => x.n === n);
     if (!i) throw new Stop(`#${n} という Issue はない`);
-    const why = {
-      done: "閉じている", dropped: "対応しないで閉じている", decision: "本人が決めるのを待っている",
-      epic: `まとまりなので、子から選ぶ（${i.openChildren.map((c) => `#${c}`).join("・")}）`,
-      wait: `先に終わらせるものがある（${[...i.waitingFor.map((d) => `#${d}`), ...i.waitingOutside].join("・")}）`,
-      wip: `すでに ${i.claim?.ai} が着手している（${i.claim?.branch}）`, paused: `中断した作業がある（${i.claim?.branch}）。resume ${n} で続ける`,
-    }[i.status];
-    if (why) throw new Stop(`#${n} は始められない：${why}`);
+    // 状態の名前ではなく、共通の判定（canStart）で決める。理由は model.mjs の REASONS
+    if (!i.canStart) throw new Stop(`#${n} は始められない：${[...explain(i, { only: "block" }), ...(i.claim ? [`${i.claim.ai}、${i.claim.branch}`] : []), ...(i.openChildren.length ? [`子：${i.openChildren.map((c) => `#${c}`).join("・")}`] : [])].join("。")}`);
+    if (!i.canAutoStart) say(`注意：自律では選ばない Issue（${explain(i, { only: "auto" }).join("。")}）。頼まれたときだけ進める`);
     const kind = config.labels.find((l) => l.name === i.kind)?.branch ?? "chore";
     const branch = `${kind}/${n}${slug ? `-${slug}` : ""}`;
     const claims = await import("./lib/claims.mjs");
     git(["fetch", "--quiet", "origin", "main"]);
     claims.take({ issue: n, ai, branch, next: "" });
     let path;
-    try { path = place(branch); } catch (e) { claims.release(n); throw e; }
+    try {
+      // 読んでから予約するまでに、依存先が開き直されたかもしれない。予約のあとに読み直し、自分の予約のほかに止める理由があれば外す
+      const again = (await loadIssues()).issues.find((x) => x.n === n);
+      const left = again ? again.holds.filter((c) => c !== "claimed") : ["closed"];
+      if (left.length || again.readiness !== "ready" || again.claim?.branch !== branch) throw new Stop(`#${n} は、読んだあとに状態が変わった（${again ? explain(again, { only: "block" }).join("。") : "見つからない"}）。予約を外した`);
+      path = place(branch);
+    } catch (e) { claims.release(n); throw e; }
     comment(n, `着手：${ai}、ブランチ \`${branch}\``);
     say(`#${n} ${i.title} を始めた（${branch}）`);
     guide(path, i.areas);

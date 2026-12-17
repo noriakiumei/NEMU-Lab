@@ -25,6 +25,11 @@ export const api = (method, path, body, opt = {}) => {
   const out = gh(["api", "--method", method, `repos/${config.repo}/${path}`, ...(body ? ["--input", "-"] : [])], { ...opt, input: body && JSON.stringify(body) });
   return out ? JSON.parse(out) : null;
 };
+/** gh をそのまま動かし、失敗しても出力を返す。GraphQL の部分的な応答（data と errors の両方）を読むため */
+export function ghRaw(args, { input } = {}) {
+  const r = spawnSync("gh", args, { input, encoding: "utf8", maxBuffer: 1 << 28, windowsHide: true });
+  return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "", error: r.error?.message ?? null };
+}
 export function graphql(query, variables = {}) {
   return JSON.parse(gh(["api", "graphql", "--input", "-"], { input: JSON.stringify({ query, variables }) })).data;
 }

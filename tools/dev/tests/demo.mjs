@@ -22,7 +22,7 @@ export function demo(count) {
   for (const i of [a, b, c]) Object.assign(i, { state: "OPEN", stateReason: null, closedAt: null });
   a.blockedBy = on(c.number);
   c.blockedBy = on(a.number);
-  b.body += "\nDepends on #999999";
+  b.blockedBy = on(999999);
   const claims = Object.fromEntries(issues.filter((i) => i.state === "OPEN" && i.number % 50 === 7).map((i, k) => [i.number, { issue: i.number, ai: k % 2 ? "codex" : "claude", branch: `feature/${i.number}`, state: k % 3 ? "active" : "paused", at: iso(k % 6), next: "続き" }]));
   return { ...build({ issues, claims }, config), claims, prs: [], heads: [], records: [], at: new Date().toISOString(), repo: "架空のデータ" };
 }
