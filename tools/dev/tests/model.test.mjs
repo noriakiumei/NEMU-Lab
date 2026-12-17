@@ -56,6 +56,9 @@ test("着手・中断・古い着手。コミットがあれば動いている�
   let r = make([issue(1)], { 1: claim });
   assert.equal(r.at(1).status, "wip");
   assert.ok(r.codes.includes("stale:1"));
+  // 古い着手は知らせるだけ。予約は残り、ほかの AI は start できない（引き取りは resume --take だけ。#35）
+  assert.equal(r.at(1).canStart, false);
+  assert.equal(r.at(1).claim.ai, "codex");
   r = make([issue(1)], { 1: { ...claim, lastCommit: "2026-12-19T00:00:00Z" } });
   assert.ok(!r.codes.includes("stale:1"));
   r = make([issue(1)], { 1: { ...claim, state: "paused" } });

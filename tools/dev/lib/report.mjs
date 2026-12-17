@@ -9,7 +9,7 @@ const ago = (iso, now = Date.now()) => {
 /** 作業中・中断の 1 行。PR が出ているもの・止まっている理由も書き、終わった作業を別の AI がやり直さないようにする */
 const doing = (i, prs) => {
   const pr = prs.find((p) => p.headRefName === i.claim.branch);
-  return `- #${i.n} ${i.title}：${[STATUS[i.status], i.claim.ai, `\`${i.claim.branch}\``, ago(i.claim.lastCommit && i.claim.lastCommit > i.claim.at ? i.claim.lastCommit : i.claim.at), ...(pr ? [`PR #${pr.number} ${pr.isDraft ? "は下書き" : "が確認とマージを待っている"}`] : [])].join("、")}${i.claim.next ? `。次：${i.claim.next}` : ""}${i.claim.state === "paused" && i.claim.reason ? `（止めた理由：${i.claim.reason}）` : ""}`;
+  return `- #${i.n} ${i.title}：${[STATUS[i.status], i.claim.ai, `\`${i.claim.branch}\``, ...(i.claim.legacy ? ["前の形の予約"] : i.claim.unreadable ? ["中身が読めない予約"] : []), ago(i.claim.lastCommit && i.claim.lastCommit > i.claim.at ? i.claim.lastCommit : i.claim.at), ...(pr ? [`PR #${pr.number} ${pr.isDraft ? "は下書き" : "が確認とマージを待っている"}`] : [])].join("、")}${i.claim.next ? `。次：${i.claim.next}` : ""}${i.claim.state === "paused" && i.claim.reason ? `（止めた理由：${i.claim.reason}）` : ""}`;
 };
 const line = (i) => `- #${i.n} ${i.title}${i.priority === "high" ? "［優先］" : ""}${i.impact ? `（${i.impact} 件が待っている）` : ""}${i.canAutoStart === false && i.status === "ready" ? `［自律では選ばない：${explain(i, { only: "auto" }).join("・")}］` : ""}`;
 const waiting = (i) => `- #${i.n} ${i.title} ← ${[...i.waitingFor.map((d) => `#${d}`), ...i.waitingOutside].join("・") || explain(i, { only: "block" }).join("・")}${i.blockingPaths?.some((p) => p.length > 2) ? `（閉じた依存先の先：${i.blockingPaths.filter((p) => p.length > 2).map((p) => p.map((n) => `#${n}`).join(" → ")).join("、")}）` : ""}`;

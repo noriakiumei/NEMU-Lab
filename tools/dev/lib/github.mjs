@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { config } from "./config.mjs";
 import { SCHEMA, build, sameRepo } from "./model.mjs";
 import { Stop, ghRaw, stateDir } from "./sh.mjs";
+import { parseClaim } from "./claims.mjs";
 
 const DAY = 864e5, CACHE_VERSION = 2, CACHE_MAX_AGE = 7 * DAY, LOOKUP_CHUNK = 40, LOOKUP_ROUNDS = 6;
 
@@ -242,24 +243,23 @@ function listAll(client, field, fields) {
   }
 }
 
-export function parseClaim(message) {
-  try { const c = JSON.parse(message); return c.issue ? c : null; } catch { return null; }
-}
-
-/** 着手の予約。GraphQL の refs には refs/claims/ が出ないので、場所は REST で、中身は GraphQL でまとめて読む */
+/** 着手の予約。GraphQL の refs には refs/claims/ が出ないので、場所は REST で、中身は GraphQL でまとめて読む。
+ *  「終了」（state: done）も返す。判定に渡すのは、終わっていないもの（live）だけ */
 function readClaims(client, heads) {
-  const found = client.rest(`repos/${config.repo}/git/matching-refs/claims/`);
-  if (!found.length) return {};
+  const all = client.rest(`repos/${config.repo}/git/matching-refs/claims/`), found = all.filter((r) => /\/issue-\d+$/.test(r.ref));
+  const hold = all.some((r) => r.ref === "refs/claims/hold");
+  if (!found.length) return { claims: {}, hold };
   const query = found.map(({ object }, k) => `c${k}:object(oid:"${object.sha}"){... on Commit{message}}`).join(" ");
   const rows = ask(client, `query(${VARS}){repository(owner:$owner,name:$name){${query}}}`).data.repository;
   const claims = {};
   found.forEach(({ ref, object }, k) => {
     // 中身が読めなくても、予約があることは見せる。見えないと重ねて始めてしまう
     const issue = Number(/issue-(\d+)$/.exec(ref)?.[1]);
-    const c = parseClaim(rows[`c${k}`]?.message) ?? { ai: "不明", state: "active", branch: "不明" };
-    if (issue) claims[issue] = { ...c, issue, sha: object.sha, lastCommit: heads.get(c.branch) ?? null };
+    if (!issue) return;
+    const c = parseClaim(rows[`c${k}`]?.message, issue);
+    claims[issue] = { ...c, issue, sha: object.sha, lastCommit: heads.get(c.branch) ?? null };
   });
-  return claims;
+  return { claims, hold };
 }
 
 /** 本文の Depends on のうち、GitHub の依存と照合を終えたもの（dependency-migration.json） */
@@ -293,14 +293,16 @@ export function load({ fresh = false, client = ghClient, cacheDir, now = Date.no
   try {
     prs = listAll(client, "pullRequests(states:OPEN,first:100,$AFTER)", "number title isDraft url headRefName updatedAt");
   } catch (e) { if (e.kind === "auth") throw e; gaps.push({ what: "開いている PR の一覧", kind: e.kind ?? "unknown" }); }
-  let claims = {};
-  try { claims = readClaims(client, heads); } catch (e) {
+  let claims = {}, claimHold = false;
+  try { ({ claims, hold: claimHold } = readClaims(client, heads)); } catch (e) {
     if (e.kind === "auth") throw e;
     // 予約が読めないと、ほかの AI が着手していないと言えない
     gaps.push({ what: "着手の予約", kind: e.kind ?? "unknown", blocksAll: true });
   }
+  // 終わった予約は、ないものとして判定する（次の start は「終了」の続きとして取る）
+  const live = Object.fromEntries(Object.entries(claims).filter(([, c]) => c.state !== "done"));
   const quality = { status: gaps.some((g) => g.blocksAll) ? "unknown" : gaps.length ? "partial" : "complete", gaps };
   const at = new Date(now).toISOString();
   const basis = { schema: SCHEMA, fetchedAt: at, closedCacheAt: new Date(read.cacheAt).toISOString(), newestUpdate: rows.reduce((m, r) => (r.updatedAt > m ? r.updatedAt : m), "") || null };
-  return { ...build({ issues: rows, claims, others, quality, migrated: migrated ?? readMigrated() }, config, now), prs, heads: [...heads.keys()], claims, at, basis, repo: config.repo };
+  return { ...build({ issues: rows, claims: live, others, quality, migrated: migrated ?? readMigrated() }, config, now), prs, heads: [...heads.keys()], claims: live, ended: Object.values(claims).filter((c) => c.state === "done"), claimHold, at, basis, repo: config.repo };
 }
