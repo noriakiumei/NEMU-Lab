@@ -5,7 +5,6 @@ import { fileURLToPath } from "node:url";
 
 // ドキュメント・画像など、アプリの動きに関わらないもの
 const PLAIN = /\.(md|txt)$|^docs\/|^\.github\/ISSUE_TEMPLATE\//;
-const PYTHON = process.platform === "win32" ? "py -3" : "python3";
 
 export const jobs = {
   light: {
@@ -15,8 +14,8 @@ export const jobs = {
       [".", 'node --test "tools/dev/tests/*.test.mjs"'],
       [".", "node tools/dev/dev.mjs record --check --worktree"],
       [".", "node tools/dev/links.mjs"],
-      [".", `${PYTHON} tools/glossary-check/repo.py docs/glossary.md --base origin/main`],
-      [".", `${PYTHON} tools/glossary-check/code_map.py docs/glossary.md docs/motions.md app`],
+      [".", "python3 tools/glossary-check/repo.py docs/glossary.md --base origin/main"],
+      [".", "python3 tools/glossary-check/code_map.py docs/glossary.md docs/motions.md app"],
     ],
   },
   frontend: {

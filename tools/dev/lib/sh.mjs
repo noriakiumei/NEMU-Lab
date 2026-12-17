@@ -1,6 +1,7 @@
 // git と gh を呼ぶ。シェルを通さないので、Issue の文字がコマンドとして動くことはない。
 // GitHub への書き込みは、設定にあるリポジトリ（areas.json の repo）だけに限る。
 import { spawnSync } from "node:child_process";
+import { existsSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { config } from "./config.mjs";
 
@@ -26,6 +27,15 @@ export const api = (method, path, body, opt = {}) => {
 };
 export function graphql(query, variables = {}) {
   return JSON.parse(gh(["api", "graphql", "--input", "-"], { input: JSON.stringify({ query, variables }) })).data;
+}
+
+/** 動く Python。Windows では、python・python3 が Microsoft Store の空の入口のことがあるので、実際に動かして確かめる */
+export function python() {
+  const base = join(process.env.LOCALAPPDATA ?? "", "Programs/Python"), own = existsSync(base) ? readdirSync(base).filter((d) => /^Python3\d+$/.test(d)).map((d) => join(base, d, "python.exe")) : [];
+  for (const [file, ...args] of [["python3"], ["py", "-3"], ["python"], ...own.map((p) => [p])]) {
+    if (spawnSync(file, [...args, "-c", "print(42)"], { encoding: "utf8", windowsHide: true }).stdout?.trim() === "42") return [`"${file}"`, ...args].join(" ");
+  }
+  return null;
 }
 
 export const root = (cwd) => git(["rev-parse", "--show-toplevel"], { cwd });
