@@ -1,0 +1,30 @@
+/* チャットのネムの返事（Markdown と数式。markdown.ts）。発言の形（角丸・色）は home.css の .message > .md */
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md p, .md ul, .md ol, .md pre, .md blockquote, .md table { margin: 0 0 var(--space-sm); }
+.md h1, .md h2, .md h3, .md h4 { margin: var(--space-md) 0 6px; font: var(--type-title-md); }
+.md ul, .md ol { padding-left: 22px; }
+.md li + li { margin-top: 2px; }
+.md a { color: var(--color-primary); text-underline-offset: 3px; }
+.md strong { font-weight: 700; }
+.md code {
+  padding: 1px 6px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  border-radius: var(--radius-xs);
+  background: var(--color-surface);
+}
+.md pre {
+  padding: 10px var(--space-md);
+  overflow-x: auto;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+}
+.md pre code { padding: 0; background: none; }
+.md blockquote { padding-left: var(--space-md); color: var(--color-on-surface-variant); border-left: 3px solid var(--color-outline-variant); }
+.md table { display: block; overflow-x: auto; border-collapse: collapse; }
+.md th, .md td { padding: 6px var(--space-md); border: 1px solid var(--color-outline-variant); }
+.md th { font-weight: 700; background: var(--color-surface-container-high); }
+.md hr { border: none; border-top: 1px solid var(--color-outline-variant); }
+.md .katex { font-size: 1.05em; }
+.md .katex-display { margin: 6px 0; overflow-x: auto; overflow-y: hidden; }

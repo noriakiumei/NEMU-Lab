@@ -1,0 +1,50 @@
+# Issue のタイトルと本文が、用語辞書（docs/glossary.md）に従っているかを見る。
+# 見ることは PR のチェックと同じ（「定義済み」にない動きの名前（ani_）と、「使わない」の表記）。中身は tools/glossary-check/issues.py。
+# - Issue は落とせないので、ずれがあれば Issue にコメントする。コメントは1件だけにして、直ったら同じコメントを「直りました」に書きかえる。
+# - 「用語」ラベルの Issue（言葉の意味を決めるための Issue）は見ない。
+# - 用語辞書が main で変わったとき（名前を変えた、「使わない」に足した）は、開いている Issue を全部見直す。
+#   手で動かすこともできる（Actions →「Issue の用語辞書チェック」→ Run workflow）。
+# Issue のタイトルや本文は、スクリプトが API で読む（シェルに通さない）。
+
+name: Issue の用語辞書チェック
+
+on:
+  issues:
+    types: [opened, edited, reopened, labeled, unlabeled]
+  push:
+    branches: [main]
+    paths:
+      - docs/glossary.md
+      - tools/glossary-check/**
+      - .github/workflows/glossary-issue.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+# 同じ Issue のチェックが続けて動いたら、前のものを取り消して最後の1回だけ動かす。
+# ただし、何もしない（下の if で飛ばす）ラベルの付け外しは、別のグループにして前のチェックを取り消さない。
+# 同じグループにすると、ラベル付きで Issue を作ったとき、作った直後のチェックがラベルの合図で取り消され、だれも見ないまま終わる（#257 で起きた）。
+concurrency:
+  group: ${{ (github.event_name == 'issues' && (github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != '用語') && format('glossary-issue-skip-{0}', github.run_id) || format('glossary-issue-{0}', github.event.issue.number || 'all') }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    # ラベルの付け外しは、「用語」ラベルのときだけ見直す
+    if: ${{ github.event_name != 'issues' || (github.event.action != 'labeled' && github.event.action != 'unlabeled') || github.event.label.name == '用語' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Issue を見て、ずれがあればコメントする
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.issue.number }}
+        run: |
+          if [ -n "$NUMBER" ]; then
+            python3 tools/glossary-check/issues.py docs/glossary.md --repo "$GITHUB_REPOSITORY" --number "$NUMBER"
+          else
+            python3 tools/glossary-check/issues.py docs/glossary.md --repo "$GITHUB_REPOSITORY" --all
+          fi
