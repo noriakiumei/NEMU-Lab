@@ -87,7 +87,7 @@ fn simulate(history: usize, until: i64, level: usize) -> Vec<ResultSet> {
             }
         }
         if level >= 2 {
-            if event == Some("pair") && draw % 2 == 0 {
+            if event == Some("pair") && draw.is_multiple_of(2) {
                 p.event("success", at);
             }
             if group != 4 || draw < 5 {

@@ -35,8 +35,8 @@ pub use provider::*;
 mod search;
 mod session;
 mod surface;
-pub use surface::Listed;
 pub use search::Filter;
+pub use surface::Listed;
 #[rustfmt::skip]
 #[path="line.rs"]
 mod files;

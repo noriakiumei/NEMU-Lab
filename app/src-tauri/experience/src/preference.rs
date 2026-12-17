@@ -77,10 +77,8 @@ fn parse(text: &str) -> Option<Vec<Clause<'_>>> {
             .unwrap_or(t);
         let (subject, like) = if let Some(x) = t.strip_suffix("好き") {
             (x, true)
-        } else if let Some(x) = t.strip_suffix("苦手") {
-            (x, false)
         } else {
-            return None;
+            (t.strip_suffix("苦手")?, false)
         };
         let subjects = if current && subject.is_empty() {
             let [Clause {

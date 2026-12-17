@@ -13,8 +13,14 @@ use tauri::{AppHandle, Manager};
 
 static ROOT: OnceLock<PathBuf> = OnceLock::new();
 
-/// 起動のときに1回呼ぶ。ドキュメントのフォルダが分からなければ、一時フォルダの下にする
+/// 起動のときに1回呼ぶ。ドキュメントのフォルダが分からなければ、一時フォルダの下にする。
+/// デバッグビルドだけ、環境変数 NEMU_DEV_ROOT で置き場所を替えられる（使う人の記憶を使わずに試す。docs/setup.md「隔離して試す」）
 pub fn init(app: &AppHandle) {
+    #[cfg(debug_assertions)]
+    if let Some(root) = std::env::var_os("NEMU_DEV_ROOT").filter(|v| !v.is_empty()) {
+        let _ = ROOT.set(PathBuf::from(root));
+        return;
+    }
     let docs = app.path().document_dir().unwrap_or_else(|_| std::env::temp_dir());
     let _ = ROOT.set(docs.join("NEMU"));
 }

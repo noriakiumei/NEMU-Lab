@@ -236,9 +236,9 @@ impl Personality {
         if weeks.len() >= 2 && a + b >= 4 {
             // 同じ割合を毎週加算し続けると、どんな小さな偏りでも上下限に張り付く。
             // 実績比から目標値を作り、観測できた週だけ差の1/8を反映する。
-            let balance=(a-b) as f64/(a+b+2) as f64;
-            let target=0.60+0.15*balance;
-            let update=self.value+(target-self.value)/8.0;
+            let balance = (a - b) as f64 / (a + b + 2) as f64;
+            let target = 0.60 + 0.15 * balance;
+            let update = self.value + (target - self.value) / 8.0;
             self.value = (update.clamp(0.45, 0.75) * 1000.).round() / 1000.;
             self.last_week = week;
         }

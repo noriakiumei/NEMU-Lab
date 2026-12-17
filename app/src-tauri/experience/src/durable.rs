@@ -236,7 +236,6 @@ impl Store {
         number(&self.db.one("SELECT total_changes()", &[])?)
     }
     /// 終了時・失効直後・一定量の差分・一定時間の経過でのみ複製する。
-
     fn due(&self, closing: bool) -> Result<bool> {
         let Some(m) = &self.managed else {
             return Ok(false);

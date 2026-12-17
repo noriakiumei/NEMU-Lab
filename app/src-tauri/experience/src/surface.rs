@@ -67,7 +67,12 @@ impl Store {
                 &[&room, &limit],
             )?
             .iter()
-            .map(|row| Ok(Listed { note: self.decode(room, row)?, past: row[8] == "1" }))
+            .map(|row| {
+                Ok(Listed {
+                    note: self.decode(room, row)?,
+                    past: row[8] == "1",
+                })
+            })
             .collect()
     }
 }

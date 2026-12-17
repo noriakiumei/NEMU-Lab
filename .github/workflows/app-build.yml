@@ -95,6 +95,17 @@ jobs:
       - name: Rust の clippy
         working-directory: app/src-tauri
         run: cargo clippy --locked --all-targets -- -D warnings
+      # 記憶・人格 V2 の中核（別のクレートなので、上のテストには入らない）
+      - name: 記憶・人格の中核のテストと clippy
+        working-directory: app/src-tauri/experience
+        env:
+          CARGO_TARGET_DIR: ../target/experience
+        run: |
+          cargo fmt --check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked --features mock-sync,codex-mock
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo clippy --locked --all-targets --features mock-sync,codex-mock -- -D warnings
       - id: upload
         uses: actions/upload-artifact@v7
         with:

@@ -33,7 +33,7 @@ fn only_display_ack_completes_a_plan() {
     let id = due(&mut db);
     let (request, v) = send(&mut db, "ただいま");
     assert_eq!(v.act, Act::FollowUp);
-    assert_eq!(v.evidence, [id.clone()]);
+    assert_eq!(v.evidence, std::slice::from_ref(&id));
     let s = db.switch(Room::Nemu).unwrap();
     assert_eq!(db.plan_status(&s, &id).unwrap(), "claimed");
     db.context(&s, &v).unwrap();
