@@ -11,6 +11,7 @@ NEMU. 全体（人格・記憶・声・AI 連携・箱庭・3D・画面・同期
 | 作業を始める・終える・中断する・並行で進める | [WORKFLOW.md](WORKFLOW.md) |
 | Issue を作る・依存を付ける・Issue マップを見る | [ISSUES.md](ISSUES.md) |
 | 記録を書く・文書の置き場所を決める | [RECORDS.md](RECORDS.md) |
+| 文書・画面の文言・動きの名前を書く | [WRITING.md](WRITING.md) |
 | テストを選ぶ・CI を直す | [QUALITY.md](QUALITY.md) |
 | この基盤の問題点・なぜこうしたか | [CURRENT_STATE.md](CURRENT_STATE.md)（2026-12-17 の監査） |
 | 導入の順番・リスク・見直し方 | [ROADMAP.md](ROADMAP.md) |
@@ -40,4 +41,4 @@ flowchart LR
 
 ## 開発領域を足す
 
-`tools/dev/areas.json` に 1 件足して `node tools/dev/dev.mjs labels` を実行する。ラベル・Issue マップの絞り込み・読む文書の案内が、すべてこの 1 か所から決まる。コードは直さない。
+[`tools/dev/areas.json`](../../tools/dev/areas.json) に 1 件足して `node tools/dev/dev.mjs labels` を実行する。ラベル・Issue マップの絞り込み・読む文書の案内が、すべてこの 1 か所から決まる。コードは直さない。

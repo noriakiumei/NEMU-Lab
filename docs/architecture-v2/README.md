@@ -1,9 +1,9 @@
 # NEMU. 人格形成・記憶システム V2
 
-**このフォルダが、設計資料と開発記録の唯一の正本**（2026-12-17、`noriakiumei/NEMU-Lab` の `docs/architecture-v2/`）。前の置き場所（ローカルの `NEMU-Architecture-V2` フォルダ）はバックアップで、更新しない。
+**人格・記憶（と声）の仕様の正本**。新しい開発記録は [`docs/records/`](../records/README.md)、予定と不具合は NEMU-Lab の Issue にある。前の置き場所（ローカルの `NEMU-Architecture-V2` フォルダ）はバックアップで、更新しない。
 
-- 作業を始めるとき：[PROGRESS](PROGRESS.md) の先頭 → [KNOWN_ISSUES](KNOWN_ISSUES.md) → 触るところの正本
-- 記録のしかた：[AGENTS](AGENTS.md)（リポジトリ直下の `AGENTS.md`「開発記録」が元）
+- 作業を始めるとき：`node tools/dev/dev.mjs status` → 触るところの正本
+- このフォルダの文書の直し方：[AGENTS](AGENTS.md)
 - 次の開発：[VOICE](VOICE.md) ／ [CLAUDE_CODE_VOICE](CLAUDE_CODE_VOICE.md)（声を speech.cpp に替える）
 
 ### 古い記録の読み替え

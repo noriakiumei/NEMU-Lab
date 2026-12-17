@@ -5,7 +5,9 @@
 | ファイル | 中身 |
 |---|---|
 | personal-development.md | 個人開発版（NEMU-Lab）の運用：ブランチ・チーム版の取り込み・別の PC での始め方 |
-| architecture-v2/ | 記憶・人格 V2 以降の設計資料と開発記録（正本）。はじめに `PROGRESS.md` の先頭を読む |
+| development/ | 開発の進め方：作業の流れ・Issue・記録・テスト・CI |
+| records/ | 開発記録。1 作業 1 ファイル |
+| architecture-v2/ | 人格・記憶（と声）の仕様 |
 | setup.md | 開発環境の作り方と起動方法 |
 | troubleshooting.md | ハマったことと解決方法 |
 | decisions/ | 技術的な決定。1件1ファイル |

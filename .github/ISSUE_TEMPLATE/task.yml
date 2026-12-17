@@ -1,23 +1,24 @@
-name: 作業
-description: 機能・不具合以外の作業を書く（ドキュメント、ツール、整理など）。参考資料なので、合わない欄は空けたり書き換えたりしてよい
+name: 作業・調査
+description: 文書・道具・整理・試しに確かめることを書く。合わない欄は空けてよい
+labels: ["作業"]
 body:
-  - type: textarea
-    id: why
-    attributes:
-      label: なぜやるか
   - type: textarea
     id: what
     attributes:
       label: やること
+      description: なぜやるかも書く。試して確かめる作業なら、ラベルを「調査」に替える
+    validations:
+      required: true
   - type: textarea
     id: done
     attributes:
       label: 完了条件
+      description: 調査なら「何が分かったら終わりか」を書く
       value: |
         - [ ] 
-  - type: input
-    id: depends
+    validations:
+      required: true
+  - type: markdown
     attributes:
-      label: 先に終わっている必要がある Issue
-      description: "Depends on #5 の形で書く。なければ空欄"
-      placeholder: "Depends on #"
+      value: |
+        作ったあとで、右の欄から「領域:…」ラベルを付け、親 Issue と「Blocked by」（先に終わらせるもの）をつなぐ。

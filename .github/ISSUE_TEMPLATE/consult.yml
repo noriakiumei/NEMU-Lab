@@ -1,5 +1,5 @@
 name: 要相談
-description: 人に決めてほしいことを書く（差分で見せられるものは、PR に「要相談」ラベルを付ける）。参考資料なので、合わない欄は空けたり書き換えたりしてよい
+description: 本人に決めてほしいことを書く。合わない欄は空けてよい
 title: "【要相談】"
 labels: ["要相談"]
 body:
@@ -7,29 +7,15 @@ body:
     id: background
     attributes:
       label: 背景
-      description: 3行以内
+      description: 3 行以内
   - type: textarea
     id: options
     attributes:
-      label: 選択肢
-      description: 2〜3個
-  - type: textarea
-    id: recommendation
+      label: 選択肢とおすすめ
+      description: 2〜3 個。どれがよいかと、その理由
+    validations:
+      required: true
+  - type: markdown
     attributes:
-      label: おすすめ
-      description: どれがよいかと、その理由
-  - type: input
-    id: deadline
-    attributes:
-      label: 返事がほしい期限
-      placeholder: "11/27（金）"
-  - type: textarea
-    id: waiting
-    attributes:
-      label: この決定を待っている作業
-      description: なければ空欄
-  - type: textarea
-    id: next
-    attributes:
-      label: 決まったらやること
-      description: なければ空欄
+      value: |
+        この決定を待つ Issue には、この Issue を「Blocked by」で付ける。
