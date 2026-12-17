@@ -1,0 +1,964 @@
+/* デスクトップの上に出るもの（NEMU. の体・吹き出し・頭の上の印など）。決まりは DESIGN.md。
+   うしろは使う人のデスクトップなので、昼と夜で色を変えない（tokens.css の、何も書いていないときの色＝夜の色を使う） */
+@import "./tokens.css";
+
+html,
+body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  user-select: none;
+}
+
+/* ブラウザで開いたときは透明にできないので、NEMU. が見える色を敷く */
+body.in-browser {
+  background: #dfe6ee;
+}
+
+#stage-viewport {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+/* 登場中は床より下の体を隠す。床の位置は main.ts で合わせる */
+#stage-viewport.opening {
+  bottom: var(--floor-inset);
+  overflow: clip;
+}
+
+/* 3D を描くキャンバス。大きさと位置は stage.ts が決める（NEMU. についていく） */
+#stage {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: block;
+  pointer-events: auto;
+}
+
+/* 吹き出し。NEMU. の頭の位置に合わせて bubble.ts が動かす */
+.speech-bubble {
+  --bubble-bg: var(--color-bubble);
+  --bubble-border: color-mix(in srgb, var(--color-on-bubble) 16%, var(--color-bubble));
+  position: absolute;
+  left: 0;
+  top: 0;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(308px, calc(100% - 16px));
+  padding: 8px 14px;
+  border: 1px solid var(--bubble-border);
+  border-radius: var(--radius-lg);
+  background: var(--bubble-bg);
+  color: var(--color-on-bubble);
+  font: var(--type-bubble);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  box-shadow: var(--shadow-float);
+  pointer-events: none;
+}
+
+.speech-bubble::after {
+  position: absolute;
+  left: var(--bubble-tail-x, 50%);
+  bottom: -5px;
+  width: 8px;
+  height: 8px;
+  border-right: 1px solid var(--bubble-border);
+  border-bottom: 1px solid var(--bubble-border);
+  background: var(--bubble-bg);
+  transform: translateX(-50%) rotate(45deg);
+  content: "";
+}
+
+.speech-bubble.below::after {
+  top: -5px;
+  bottom: auto;
+  transform: translateX(-50%) rotate(225deg);
+}
+
+.speech-bubble.beside-left::after,
+.speech-bubble.beside-right::after {
+  top: 50%;
+  bottom: auto;
+}
+
+.speech-bubble.beside-left::after {
+  left: auto;
+  right: -5px;
+  transform: translateY(-50%) rotate(-45deg);
+}
+
+.speech-bubble.beside-right::after {
+  left: -5px;
+  transform: translateY(-50%) rotate(135deg);
+}
+
+/* 頭の上の、いま何をしているかの印（#163）。位置は agent-state.ts の StateMark が動かす。カーソルを重ねると右にひとことが出る */
+#agent-state {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+
+#agent-state[hidden] {
+  display: none;
+}
+
+#agent-state .mark {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border: 2px solid var(--color-bubble);
+  border-radius: 50%;
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  font: 800 22px/1 "Segoe UI Emoji", var(--font-ui);
+  box-shadow: var(--shadow-float);
+}
+
+#agent-state .label {
+  display: none;
+  padding: 6px 12px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface);
+  color: var(--color-on-surface);
+  font: var(--type-label-md);
+  white-space: nowrap;
+  box-shadow: var(--shadow-float);
+}
+
+#agent-state.hover .label {
+  display: block;
+}
+
+/* 色の意味はチャットと同じ：考え中・作業中はネムの色、返事待ちだけランプの色（attention） */
+#agent-state[data-state="thinking"] .mark { animation: state-pulse 1.4s ease-in-out infinite; }
+#agent-state[data-state="working"] .mark { background: var(--color-nelka); animation: state-spin 2.4s linear infinite; }
+#agent-state[data-state="waiting"] .mark { background: var(--color-attention); color: var(--color-on-attention); animation: state-pulse 0.9s ease-in-out infinite; }
+#agent-state[data-state="done"] .mark { background: var(--color-success); }
+#agent-state[data-state="trouble"] .mark { background: var(--color-danger); }
+
+@keyframes state-pulse {
+  0%, 100% { scale: 1; }
+  50% { scale: 1.12; }
+}
+
+@keyframes state-spin {
+  to { rotate: 1turn; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #agent-state .mark { animation: none !important; }
+}
+
+/* AI に任せた作業のあいだ、NEMU. のそばに出る札（#434）：いまやっていることと「止める」。位置は task-chip.ts の TaskChip が動かす。
+   見た目は頭の上の印のひとこと（.label）と同じ面、ボタンは ui.css の .button と同じ形（このウィンドウは ui.css を読まないので、ここに書く） */
+#task-chip {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  max-width: min(480px, calc(100vw - 16px));
+  padding: var(--space-xs) var(--space-xs) var(--space-xs) var(--space-md);
+  box-sizing: border-box;
+  border-radius: var(--radius-full);
+  background: var(--color-surface);
+  color: var(--color-on-surface);
+  font: var(--type-label-md);
+  box-shadow: var(--shadow-float);
+}
+
+#task-chip[hidden] {
+  display: none;
+}
+
+/* 動いていることを伝える点（作業中の画面の点と同じ） */
+#task-chip .task-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-success);
+  animation: task-blink 1.2s ease-in-out infinite;
+}
+
+@keyframes task-blink {
+  50% { opacity: 0.3; }
+}
+
+#task-chip .task-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+#task-chip .task-stop {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--space-control);
+  padding: 0 var(--space-lg) 0 var(--space-md);
+  border: none;
+  border-radius: var(--radius-full);
+  background: var(--color-danger-container);
+  color: var(--color-on-danger-container);
+  font: var(--type-label-md);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--motion-state-change), scale var(--motion-pop);
+}
+
+#task-chip .task-stop .icon {
+  display: inline-grid;
+  width: 18px;
+  height: 18px;
+}
+
+#task-chip .task-stop .icon svg {
+  width: 100%;
+  height: 100%;
+}
+
+#task-chip .task-stop:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-danger-container) 86%, var(--color-on-danger-container));
+}
+
+#task-chip .task-stop:active:not(:disabled) {
+  scale: 0.96;
+}
+
+#task-chip .task-stop:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+#task-chip .task-stop:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #task-chip .task-dot { animation: none; }
+}
+
+/* 頭の上の「！」（ルーティン #162）。クリックされるまで、ぴょこぴょこ動いて出ている。位置は bubble.ts の Notice が動かす */
+#notice {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  border: 2px solid var(--color-bubble);
+  border-radius: 50%;
+  background: var(--color-attention);
+  color: var(--color-on-attention);
+  font: 800 30px/1 var(--font-ui);
+  box-shadow: var(--shadow-float);
+  padding: 0;
+  /* 押すと知らせを話す（#418） */
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+#notice:hover {
+  filter: brightness(1.08);
+}
+
+#notice:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 3px;
+}
+
+#notice:not([hidden]) {
+  animation: notice-bob 1.1s ease-in-out infinite;
+}
+
+#notice[hidden] {
+  display: none;
+}
+
+/* 「！」の右上の赤丸。たまっている知らせの数（2 件以上のとき、#418）。アプリの通知の数と同じ見た目 */
+#notice .notice-count {
+  position: absolute;
+  top: -6px;
+  right: -8px;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  box-sizing: border-box;
+  border: 2px solid #fffafc;
+  border-radius: 11px;
+  background: #ff3b30;
+  color: #fff;
+  font: 800 13px/18px var(--font-ui);
+  text-align: center;
+  box-shadow: 0 1px 4px rgb(45 25 62 / 30%);
+}
+
+#notice .notice-count[hidden] {
+  display: none;
+}
+
+@keyframes notice-bob {
+  0%, 100% { translate: 0 0; scale: 1; }
+  40% { translate: 0 -7px; scale: 1.06; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #notice:not([hidden]) { animation: none; }
+}
+
+/* デバッグ設定でオンにしたときのクリック判定と fps */
+#status {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  padding: 2px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--color-surface);
+  color: var(--color-on-surface);
+  font: 12px/1.6 var(--font-ui);
+  white-space: pre;
+  pointer-events: none;
+}
+
+#status:empty {
+  display: none;
+}
+
+/* タイピングのとき、手もとに出る検索欄。left・top は NEMU. の手もとに合わせて main.ts が動かす */
+#typed {
+  position: absolute;
+  /* NEMU. の大きさに合わせて大きくする（main.ts が --typed-scale を決める）。上の端の真ん中を手もとに合わせる */
+  transform: translate(-50%, 0) scale(var(--typed-scale, 1));
+  transform-origin: 50% 0;
+  min-width: 120px;
+  max-width: 300px;
+  padding: 4px 12px 4px 30px;
+  border: 2px solid var(--color-nelka);
+  border-radius: var(--radius-full);
+  background: var(--color-bubble)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='6.5' cy='6.5' r='4.5' fill='none' stroke='%2330273b' stroke-width='2'/%3E%3Cpath d='M10 10l4 4' stroke='%2330273b' stroke-width='2'/%3E%3C/svg%3E")
+    no-repeat 9px center / 14px;
+  color: var(--color-on-bubble);
+  font: 16px/1.5 var(--font-ui);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: var(--shadow-float);
+  pointer-events: none;
+}
+
+/* 打っている場所（キャレット） */
+#typed::after {
+  content: "";
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 1px;
+  vertical-align: -2px;
+  background: var(--color-on-bubble);
+  animation: caret 0.8s steps(1) infinite;
+}
+
+@keyframes caret {
+  50% {
+    opacity: 0;
+  }
+}
+
+/* 裏操作モードで、NEMU. の体の前に浮かぶ透明なパネル（#187）。left・top・opacity・transform は main.ts が動かす。
+   NEMU.（#stage-viewport）より手前に重ねる（後ろに重ねると、体の奥にあるように見える。#368） */
+#panel {
+  position: absolute;
+  width: 132px;
+  height: 84px;
+  padding: 10px 12px;
+  box-sizing: border-box;
+  border: 1.5px solid rgb(150 220 255 / 85%);
+  border-radius: 10px;
+  background: linear-gradient(160deg, rgb(170 230 255 / 30%), rgb(110 180 255 / 12%));
+  box-shadow:
+    0 0 14px rgb(120 210 255 / 55%),
+    inset 0 0 12px rgb(160 230 255 / 35%);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+#panel[hidden] {
+  display: none;
+}
+
+/* パネルの中で流れる線（中身に意味はない。何かを操作しているように見せる） */
+.panel-line {
+  height: 4px;
+  border-radius: 2px;
+  background: rgb(190 240 255 / 75%);
+  transform-origin: left;
+  animation: panel-line 1.6s ease-in-out infinite;
+  animation-delay: calc(var(--i) * -0.37s);
+}
+
+.panel-line:nth-child(2n) {
+  width: 70%;
+}
+
+.panel-line:nth-child(3n) {
+  width: 45%;
+}
+
+@keyframes panel-line {
+  0%,
+  100% {
+    transform: scaleX(0.35);
+    opacity: 0.5;
+  }
+  50% {
+    transform: scaleX(1);
+    opacity: 1;
+  }
+}
+
+/* 実際の操作の行。いまの行を明るく、終わった行を薄く */
+.panel-line.step {
+  width: auto;
+  height: auto;
+  flex: none;
+  background: none;
+  animation: none;
+  color: rgb(235 250 255);
+  font-size: 9px;
+  line-height: 1.1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow: 0 0 3px rgb(20 60 100 / 90%);
+  opacity: 0.6;
+}
+
+.panel-line.step[data-step="now"] {
+  opacity: 1;
+  background: rgb(190 240 255 / 35%);
+}
+
+.panel-line.step[data-step="done"],
+.panel-line.step[data-step="trouble"] {
+  opacity: 1;
+}
+
+.panel-line.step[data-step="done"]::before {
+  content: "✓ ";
+}
+
+.panel-line.step[data-step="trouble"]::before {
+  content: "× ";
+}
+
+/* 指がパネルに届いたところの光 */
+.panel-poke {
+  position: absolute;
+  width: 26px;
+  height: 26px;
+  margin: -13px 0 0 -13px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgb(220 250 255 / 95%), rgb(120 210 255 / 0%) 70%);
+  pointer-events: none;
+  animation: ripple 0.35s ease-out forwards;
+}
+
+/* 押した場所に出る波紋（ani_クリック など）。left・top が押した場所 */
+.ripple {
+  position: absolute;
+  width: 44px;
+  height: 44px;
+  margin: -22px 0 0 -22px;
+  border: 3px solid var(--color-nelka);
+  border-radius: 50%;
+  pointer-events: none;
+  animation: ripple 0.45s ease-out forwards;
+}
+
+.typing-ripple {
+  box-sizing: border-box;
+  width: 66px;
+  height: 18px;
+  margin: -9px 0 0 -33px;
+  border: 2px solid #447edb;
+  animation-duration: 0.36s;
+}
+
+@keyframes ripple {
+  from {
+    transform: scale(0.3);
+    opacity: 1;
+  }
+  to {
+    transform: scale(1.4);
+    opacity: 0;
+  }
+}
+
+/* 動きを1つずつ出すデモのボタン。ブラウザで開いたときだけ出す（Tauri ではタスクトレイのメニューから） */
+#motion-demo {
+  position: absolute;
+  right: 8px;
+  top: 8px;
+  display: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: calc(100vw - 16px);
+  gap: 6px;
+}
+
+body.in-browser #motion-demo {
+  display: flex;
+}
+
+#motion-demo button {
+  padding: 4px 12px;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: var(--color-surface);
+  color: var(--color-on-surface);
+  font: var(--type-label-md);
+  line-height: 1.8;
+  white-space: nowrap;
+  cursor: pointer;
+}
+/* 居眠りの「Zzz」。z が 1 つずつ、ふわっと上がって消える */
+#zzz {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  font: 700 22px/1 var(--font-ui);
+  color: var(--color-primary);
+  /* 文字のふち。どんな壁紙の上でも読めるようにするためで、光らせるためではない */
+  text-shadow: 0 0 3px var(--color-bubble), 0 0 6px var(--color-bubble);
+  transform: translateY(-100%);
+}
+
+#zzz span {
+  position: absolute;
+  opacity: 0;
+  animation: zzz 3s ease-out infinite;
+}
+
+#zzz span:nth-child(2) {
+  font-size: 0.85em;
+  animation-delay: 1s;
+}
+
+#zzz span:nth-child(3) {
+  font-size: 1.2em;
+  animation-delay: 2s;
+}
+
+@keyframes zzz {
+  0% {
+    opacity: 0;
+    translate: 0 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    translate: 28px -46px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #zzz span {
+    animation: none;
+    opacity: 1;
+  }
+  #zzz span:nth-child(2) {
+    translate: 12px -16px;
+  }
+  #zzz span:nth-child(3) {
+    translate: 26px -34px;
+  }
+}
+
+/* カンペの文字とクリック領域を、NEMU. と板を描くキャンバスより手前に置く。 */
+#cue-mark,
+#cue-card {
+  z-index: 11;
+}
+
+#cue-mark {
+  min-width: 48px;
+  min-height: 48px;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+#cue-card {
+  position: absolute;
+  top: 0;
+  left: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #302820;
+  font: 700 16px/1.3 "Yu Gothic UI", Meiryo, sans-serif;
+  cursor: pointer;
+}
+
+#cue-card:not([hidden]) {
+  display: grid;
+  place-items: center;
+}
+
+#cue-card span {
+  box-sizing: border-box;
+  display: block;
+  max-width: 84%;
+  max-height: 84%;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  line-break: strict;
+  text-align: center;
+  pointer-events: none;
+}
+
+#cue-card.vertical span {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+}
+
+#cue-card:focus-visible,
+#cue-mark:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 3px; }
+
+/* いま動いているアニメーションの名前の札（#241）。left・top は NEMU. の足もとに合わせて main.ts が動かす */
+#motion-label,
+#voice-label {
+  position: absolute;
+  left: 0;
+  top: 0;
+  padding: 1px 8px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface);
+  color: var(--color-on-surface);
+  font: 12px/1.6 var(--font-ui);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* 声の段階の札（#595）。動きの名前の札の下に、足もとの中心にそろえて出す */
+#voice-label { transform: translateX(-50%); }
+
+/* 頭を撫でたときに出るハート（わしゃわしゃのときは星）。left・top が出る場所。クリックは通す */
+.pat-heart {
+  position: absolute;
+  width: var(--size, 18px);
+  height: var(--size, 18px);
+  margin: calc(var(--size, 18px) / -2) 0 0 calc(var(--size, 18px) / -2);
+  background: center / contain no-repeat;
+  filter: drop-shadow(0 1px 2px rgb(120 40 80 / 35%));
+  pointer-events: none;
+  animation: pat-heart 0.95s ease-out forwards;
+}
+
+.pat-heart.heart {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 20.6C5.2 15.6 2.6 12.2 2.6 8.7 2.6 6 4.7 4 7.2 4c1.9 0 3.6 1 4.8 2.9C13.200 5 14.900 4 16.800 4c2.500 0 4.600 2 4.600 4.700 0 3.500-2.600 6.900-9.400 11.900z' fill='%23ff6fa5' stroke='%23fff' stroke-width='1.8' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+
+.pat-heart.spark {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 2.500c.8 5 2.500 6.700 7.500 7.500-5 .8-6.700 2.500-7.500 7.500-.8-5-2.500-6.700-7.500-7.500 5-.8 6.700-2.500 7.500-7.500z' transform='translate(0 2)' fill='%23ffd75e' stroke='%23fff' stroke-width='1.6' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+
+@keyframes pat-heart {
+  0% {
+    transform: translate(0, 0) scale(0.2) rotate(0deg);
+    opacity: 0;
+  }
+  18% {
+    transform: translate(calc(var(--drift, 0px) * 0.2), -10px) scale(1.15) rotate(var(--turn, 0deg));
+    opacity: 1;
+  }
+  100% {
+    transform: translate(var(--drift, 0px), -58px) scale(0.85) rotate(calc(var(--turn, 0deg) * -1));
+    opacity: 0;
+  }
+}
+
+/* カーソルが頭の上にあるあいだ、カーソルを手の形にする。撫でられる見本では、同じ絵の手（#pat-hand）を代わりに動かす */
+#stage.pat {
+  cursor: var(--pat-hand) 16 18, grab;
+}
+
+#pat-hand {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 32px;
+  height: 32px;
+  margin: -18px 0 0 -16px;
+  background: var(--pat-hand) center / contain no-repeat;
+  pointer-events: none;
+}
+
+:root {
+  --pat-hand: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Cg fill='%23fff' stroke='%234a3f63' stroke-width='1.6' stroke-linejoin='round'%3E%3Crect x='3.600' y='14.500' width='5' height='11' rx='2.500' transform='rotate(-38 6 20)'/%3E%3Crect x='8.200' y='6.500' width='4.800' height='14' rx='2.400'/%3E%3Crect x='12.900' y='3.800' width='4.800' height='16' rx='2.400'/%3E%3Crect x='17.600' y='4.800' width='4.800' height='15' rx='2.400'/%3E%3Crect x='22.300' y='8' width='4.400' height='12' rx='2.200'/%3E%3Crect x='8.200' y='14' width='18.500' height='14.500' rx='6.500'/%3E%3C/g%3E%3Crect x='9.200' y='14.600' width='16.500' height='6' fill='%23fff'/%3E%3C/svg%3E");
+}
+
+/* ---- クリックを試す（デバッグ用）：押す場所を選んでもらっているあいだ ---- */
+body.picking, body.picking canvas { cursor: crosshair; }
+#pick-hint {
+  position: fixed;
+  top: 16px;
+  left: 50%;
+  translate: -50% 0;
+  padding: 8px 16px;
+  border-radius: var(--radius-full);
+  background: var(--color-surface);
+  color: var(--color-on-surface);
+  font: var(--type-label-md);
+  box-shadow: var(--shadow-float);
+  pointer-events: none;
+}
+
+/*
+ * ani_ポケットにしまう の紙ときらきら（pocket-view.ts）。
+ * 紙は閉じたウィンドウの大きさで出て、--speck（0〜1）が上がるほど中身が消えて、黄緑に光る粒になる
+ */
+.pocket-view {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  /* NEMU.（#stage-viewport）より手前。紙が体の後ろに隠れないように */
+  z-index: 11;
+}
+.pocket-view[hidden],
+.pocket-view [hidden] {
+  display: none;
+}
+.pocket-card {
+  --speck: 0;
+  position: absolute;
+  left: 0;
+  top: 0;
+  box-sizing: border-box;
+  overflow: hidden;
+  border: 2px solid #8a7fb0;
+  background: color-mix(in srgb, #fff calc((1 - var(--speck)) * 100%), #d6ff6a);
+  box-shadow:
+    0 6px 18px rgb(40 20 80 / calc((1 - var(--speck)) * 22%)),
+    0 0 calc(var(--speck) * 40px) calc(var(--speck) * 12px) rgb(200 255 60 / calc(var(--speck) * 90%));
+  transform-origin: 50% 50%;
+  font: 14px/1.4 var(--font-ui);
+  color: #5b4b8a;
+}
+.pocket-card > * {
+  opacity: calc(1 - var(--speck) * 2.5);
+}
+.pocket-card__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 30px;
+  padding: 0 10px;
+  background: #e7e3f3;
+}
+.pocket-card__title {
+  font-weight: bold;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pocket-card__close {
+  font-size: 18px;
+}
+.pocket-card__body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+}
+.pocket-card__body i {
+  display: block;
+  height: 10px;
+  border-radius: 5px;
+  background: #cfcadf;
+}
+.pocket-card__body .pocket-card__head {
+  width: 40%;
+  height: 16px;
+  background: #b8f03c;
+}
+/* きらきら：4 つの角の星を、真ん中から外へ広げる（--r は広がった半径、--size は大きさ） */
+.pocket-burst {
+  position: absolute;
+  left: 0;
+  top: 0;
+}
+.pocket-burst i {
+  position: absolute;
+  left: -9px;
+  top: -9px;
+  width: 18px;
+  height: 18px;
+  background: #c8ff3c;
+  clip-path: polygon(50% 0, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0 50%, 38% 38%);
+  transform: translate(calc(var(--dx) * var(--r)), calc(var(--dy) * var(--r))) rotate(calc(var(--spin) * var(--u)))
+    scale(var(--size));
+}
+.pocket-burst i[data-color="1"] {
+  background: #a77bff;
+}
+.pocket-burst i[data-color="2"] {
+  background: #fff;
+  filter: drop-shadow(0 0 2px #a77bff);
+}
+
+/* ブラウザの「動きを見る」で ani_ポケットにしまう を試す、仮のウィンドウ（motion-demo.ts） */
+.fake-tab {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px solid #8a7fb0;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 20%);
+  z-index: 2;
+}
+.fake-tab__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 34px;
+  padding: 0 6px 0 12px;
+  border-radius: 8px 8px 0 0;
+  background: #e7e3f3;
+  color: #5b4b8a;
+  font: 15px var(--font-ui);
+}
+.fake-tab__bar button {
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: 20px;
+  cursor: pointer;
+}
+.fake-tab__bar button:hover {
+  background: #e33;
+  color: #fff;
+  border-radius: 4px;
+}
+
+/* ブラウザで開いたときの、ダミーのウィンドウ（dummy-windows.ts）。NEMU. が上のふちに腰かけられるか確かめる。NEMU. より後ろに出す */
+.dummy-window {
+  position: absolute;
+  left: 0;
+  top: 0;
+  box-sizing: border-box;
+  border: 1px solid #b9c3cf;
+  border-radius: 8px;
+  background: #f8fafc;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 14%);
+  overflow: hidden;
+}
+
+#stage-viewport {
+  z-index: 10;
+}
+
+/* NEMU.（#stage-viewport）より手前に出すもの。頭や手もとの近くに出るので、体の後ろに隠れないように。
+   canvas.effects は頭の漫符（汗・！・ハートなど）と体を包むけむり、.ripple は押した場所の波紋（押す手の上に出す） */
+canvas.effects,
+.ripple,
+#agent-state,
+.speech-bubble,
+#typed,
+#notice,
+#zzz,
+#pat-hand,
+.pat-heart,
+#panel,
+.panel-poke {
+  z-index: 11;
+}
+
+/* ブラウザだけ（backend-mock.ts）：NEMU. の外のクリックを、下のダミーのウィンドウに通す */
+body.click-through #stage {
+  pointer-events: none;
+}
+
+.dummy-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 32px;
+  padding: 0 4px 0 12px;
+  background: #eef2f6;
+  font: 13px/1 var(--font-ui);
+  color: #44505c;
+  cursor: grab;
+}
+
+.dummy-title button {
+  width: 36px;
+  height: 28px;
+  border: 0;
+  background: transparent;
+  font-size: 16px;
+  cursor: pointer;
+}
+
+/* 地面認識モードの「認識した地面を見せる」（ground-view.ts）。クリックは下に通す */
+#ground-view {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 5;
+}
+.ground-line {
+  position: absolute;
+  height: 0;
+  border-top: 3px solid rgb(64 156 255 / 0.85);
+  transform: translateY(-1.5px);
+}
+.ground-line.ground-part { border-top-color: rgb(255 153 51 / 0.9); }
+/* ウィンドウの中の地面の札は、線の下に出す（ウィンドウのふちの札は線の上。重ならないように） */
+.ground-line.ground-part span { bottom: auto; top: 4px; }
+.ground-line.ground-floor { border-top-color: rgb(80 200 120 / 0.85); }
+.ground-line.ground-here { border-top-width: 5px; box-shadow: 0 0 8px rgb(255 255 255 / 0.9); }
+.ground-line span {
+  position: absolute;
+  left: 4px;
+  bottom: 4px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: nowrap;
+  color: #fff;
+  background: rgb(20 24 32 / 0.72);
+}
+
+/* リアクションのエフェクト（漫符、effects.ts）を描く 2D のキャンバス。体の手前に重ねる（z-index は上の「NEMU. より手前に出すもの」）。大きさと位置は main.ts が決める（頭についていく） */
+canvas.effects {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+}

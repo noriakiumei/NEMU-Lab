@@ -1,0 +1,29 @@
+{
+  "repo": "noriakiumei/NEMU-Lab",
+  "staleDays": 3,
+  "labels": [
+    { "name": "機能", "color": "6246c9", "description": "新しくできるようにすること", "branch": "feature" },
+    { "name": "不具合", "color": "b42a45", "description": "動かない・おかしいところ", "branch": "fix" },
+    { "name": "作業", "color": "5e5679", "description": "文書・道具・整理など", "branch": "chore" },
+    { "name": "調査", "color": "0f8a8a", "description": "試して確かめること。マージしなくてよい", "branch": "experiment" },
+    { "name": "要相談", "color": "b66a00", "description": "本人が決めること" },
+    { "name": "用語", "color": "9a8f6a", "description": "言葉の意味を決めること" },
+    { "name": "技術的負債", "color": "8a6d3b", "description": "あとで直さないと重くなるもの" },
+    { "name": "優先:高", "color": "d9486a", "description": "ほかより先にやる" },
+    { "name": "優先:低", "color": "ddd4ea", "description": "手が空いたらやる" }
+  ],
+  "areas": [
+    { "key": "persona", "name": "人格・記憶", "color": "6246c9", "docs": ["docs/architecture-v2/README.md"], "paths": ["app/src-tauri/experience/", "app/src-tauri/src/memory/", "app/src-tauri/src/persona/", "app/src-tauri/src/talk/", "app/src/memory-view", "app/src/persona-view", "docs/architecture-v2/"] },
+    { "key": "voice", "name": "声・音", "color": "d9486a", "docs": ["docs/voice.md"], "paths": ["app/src/voice", "app/src/lip", "app/src/cue", "app/src-tauri/voice/", "app/src-tauri/src/voice", "app/src-tauri/src/hear", "app/src-tauri/src/cue", "app/src-tauri/src/music/", "tools/voice/"] },
+    { "key": "ai", "name": "AI 連携", "color": "2f6fd1", "docs": ["docs/evals.md", "docs/decisions/012-chat-with-cli.md"], "paths": ["app/src-tauri/src/ai/", "app/src-tauri/src/brain", "app/src-tauri/src/chat/", "app/src-tauri/src/cli", "app/src-tauri/src/mcp", "app/src-tauri/src/eval/", "app/src/chat", "app/evals/"] },
+    { "key": "control", "name": "PC 操作", "color": "a0522d", "docs": ["docs/decisions/007-press-with-ui-automation.md", "docs/decisions/016-common-permission.md"], "paths": ["app/src-tauri/src/hand", "app/src-tauri/src/chrome", "app/src-tauri/src/cdp", "app/src-tauri/src/screen/", "app/src-tauri/src/policy", "app/src-tauri/src/confirm", "app/chrome-extension/"] },
+    { "key": "house", "name": "箱庭", "color": "2e8a57", "docs": ["docs/house-art.md", "docs/decisions/021-life-sim.md"], "paths": ["app/src/house", "app/src-tauri/src/life/", "tools/house-art/"] },
+    { "key": "motion", "name": "3D・動き", "color": "d4740f", "docs": ["docs/motions.md", "app/src/behavior-record/README.md"], "paths": ["app/src/actor", "app/src/character", "app/src/motion", "app/src/idle", "app/src/stroll", "app/src/behavior-record", "app/scripts/links/", "app/public/models/", "tools/mocap-wander/", "tools/mixamo-json/", "tools/bn-walk/", "tools/lip-mouths/"] },
+    { "key": "ui", "name": "画面", "color": "1677a8", "docs": ["DESIGN.md", "docs/ui.md"], "paths": ["DESIGN.md", "app/settings", "app/src/settings", "app/src/ui", "app/src/tokens.css", "app/src/panel", "app/src/bubble", "app/src/home.css", "app/src/style.css", "app/src-tauri/src/tray", "app/src-tauri/src/ui"] },
+    { "key": "sync", "name": "同期", "color": "7a5cc0", "docs": ["docs/decisions/036-cloud-sync.md", "server/README.md"], "paths": ["server/", "app/src-tauri/src/sync/", "app/src/cloud-view"] },
+    { "key": "release", "name": "配布", "color": "1f7a4d", "docs": ["docs/setup.md", "docs/decisions/006-pr-installer.md"], "paths": ["app/src-tauri/tauri.conf.json", "app/src-tauri/windows/", "app/src-tauri/icons/"] },
+    { "key": "security", "name": "セキュリティ", "color": "8b1e3f", "docs": ["docs/decisions/037-ai-consent-and-copilot-key.md"], "paths": ["app/src-tauri/src/consent", "app/src/consent", "app/src-tauri/capabilities/"] },
+    { "key": "performance", "name": "パフォーマンス", "color": "8a8000", "docs": ["docs/decisions/029-draw-only-when-needed.md", "tools/gpu-bench/README.md"], "paths": ["tools/gpu-bench/"] },
+    { "key": "dev", "name": "開発基盤", "color": "5e5679", "docs": ["docs/development/README.md"], "paths": [".github/", ".claude/", ".codex/", "tools/dev/", "tools/glossary-check/", "docs/development/", "AGENTS.md", "CLAUDE.md"] }
+  ]
+}

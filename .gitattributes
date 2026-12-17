@@ -1,0 +1,2 @@
+# NEMU. の3Dモデルは大きいので、Git LFS で持つ（docs/decisions/009-model-in-lfs.md）
+app/public/models/*.vrm filter=lfs diff=lfs merge=lfs -text
