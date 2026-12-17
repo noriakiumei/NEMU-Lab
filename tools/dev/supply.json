@@ -1,0 +1,17 @@
+{
+  "archives": {
+    "sherpa-onnx": {
+      "version": "2.0.4",
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-win-x64-shared-MT-Release-lib.tar.bz2",
+      "size": 8720908,
+      "sha256": "895a0160132486804490370626028fc97eac9c2fa3fcf6284b838ebbe4d15050",
+      "lib": "sherpa-onnx-v2.0.4-win-x64-shared-MT-Release-lib/lib",
+      "dlls": ["onnxruntime.dll", "onnxruntime_providers_shared.dll", "sherpa-onnx-c-api.dll", "sherpa-onnx-cxx-api.dll"],
+      "license": "Apache-2.0（sherpa-onnx）。同梱の onnxruntime は MIT",
+      "trust": "2026-12-17 に、GitHub がアップロード時に計算した値（Releases API の assets[].digest、2026-12-09 アップロード）と、同じリリースの checksum.txt の値が一致したことを確かめた。取ったその場のファイルから計算した値ではない"
+    }
+  },
+  "models": {
+    "required": ["app/public/models/nemu.vrm", "app/public/models/nelka.vrm"]
+  }
+}
