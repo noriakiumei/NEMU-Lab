@@ -1,8 +1,8 @@
 # 開発環境のセットアップ
 
-アカウント・AI・Google Drive・Discord の準備は、Google ドライブの [オンボーディング（環境構築）](https://docs.google.com/document/d/1jLe_ruW2LBqkQz65b_q1X2vk4htblE3KC_srrVf6pqE/edit) の手順で行う。このファイルには、このリポジトリで開発するための手順だけを書く。
+このファイルには、このリポジトリ（個人開発版 `noriakiumei/NEMU-Lab`）で開発するための手順だけを書く。別の PC での始め方とブランチ・チーム版の取り込みは [`personal-development.md`](personal-development.md)。
 
-## 全員共通
+## はじめに（PC ごとに1回）
 
 1. Git をインストールする
 2. VS Code をインストールする
@@ -10,14 +10,19 @@
 
    ```bash
    git lfs install
-   git clone https://github.com/p2hacks2026/pre-06
+   git clone https://github.com/noriakiumei/NEMU-Lab.git
+   cd NEMU-Lab
+   git remote add upstream https://github.com/OyasumiDopaTec/NEMU.git
+   git remote set-url --push upstream DISABLED_NO_PUSH
    ```
 
    - `git lfs install` は、PC ごとに1回だけ。NEMU. の3Dモデルを [Git LFS](https://git-lfs.com/) で持っているため（Windows の Git には、はじめから入っている。Mac は `brew install git-lfs` で入れる）。
    - もう clone してある人は、`git lfs install` のあと、リポジトリの中で `git lfs pull` を1回実行する。
    - しないと、`app/public/models/nemu.vrm` が小さなテキストのままになり、NEMU. の代わりに仮の体（青い体）が出る。
 
-4. 使う AI エージェントに、NEMU.ボット（レビュー依頼のボット）の URL（[オンボーディング資料](https://docs.google.com/document/d/1jLe_ruW2LBqkQz65b_q1X2vk4htblE3KC_srrVf6pqE/edit)にある）を1回登録する。登録の仕方は [NEMU.ボットの README](https://github.com/noriakiumei/OyasumiDopaTec._2026P2HACKS/blob/main/tools/review-bot/README.md)
+   - `upstream`（チーム版）は取得専用。push 先を `DISABLED_NO_PUSH` にして、誤って書き込めないようにする。
+
+4. Claude Code か Codex をこのフォルダで開く。どちらも直下の `AGENTS.md`（Claude Code は `CLAUDE.md` 経由）を読む。
 
 ## 技術スタック別
 
@@ -25,10 +30,10 @@
 
 ### PR のビルドを試す（何も入れなくてよい）
 
-`app/` が変わる PR には、GitHub Actions が Windows 用のインストーラーを作り、リポジトリの Releases にプレリリース（`pr-<番号>`）として置く。レビューするだけなら、Rust も Node.js も、GitHub のアカウントも要らない。
+`app/` が変わる PR には、GitHub Actions が Windows 用のインストーラーを作り、その実行のページの Artifacts に置く（個人開発版では Releases に置かない）。Rust も Node.js も要らないが、GitHub へのログインは要る。
 
-1. Discord の、その PR の領域（「領域:◯◯」ラベル。無ければ「その他」）のスレッドに NEMU.ボットが書いたリンク（「🧪 PR #番号 のお試し版」）を押す。リンクは `https://github.com/p2hacks2026/pre-06/releases/download/pr-<番号>/NEMU-pr<番号>-setup.exe` で、push しても変わらない。スレッドに無いときは、PR の「Checks」→「アプリのビルド」の「NEMU. を試す」から同じリンクを開ける。
-2. 落ちてきた `NEMU-pr<番号>-setup.exe` を実行する。
+1. PR の「Checks」→「アプリのビルド」→ 実行のページ（Summary）の「NEMU. を試す」か「Artifacts」の `NEMU-pr<番号>` を押す。zip で落ちてくる。
+2. zip を開いて、中の `NEMU_…_x64-setup.exe` を実行する。
 3. 「Windows によって PC が保護されました」という青い画面が出たら、「詳細情報」→「実行」を押す。インストーラーに署名（発行元の証明）を付けていないので、この警告が出る。
 4. インストーラーの画面で「次へ」→「インストール」と進め、最後に「完了」を押す。NEMU. が起動して、デスクトップの右下に立つ。
 
@@ -36,12 +41,10 @@
 - 入れておけるのは1つ。別の PR のインストーラーを実行すると「既にインストールされています」と出るので、そのまま「次へ」を押す。前のものに上書きされる。
 - 終わるときは、タスクトレイの NEMU. のアイコン（「^」の中に隠れていることがある）をクリックして「NEMU. を終了」を選ぶ。消すときは、Windows の「設定」→「アプリ」→「インストールされているアプリ」で「NEMU」をアンインストールする。
 - 確かめることの一覧は [`app/README.md`](../app/README.md)。
-- `main` の最新版は、いつも https://github.com/p2hacks2026/pre-06/releases/download/main-latest/NEMU-main-setup.exe にある（`main` に `app/` かビルドの設定（`.github/workflows/app-build.yml`）が変わる push があるたびに作り直す。docs だけの push では変わらない）。
-- PR が閉じる（マージを含む）と、その PR のプレリリースは消える。PR にまた push すると、新しいものに置き換わる（Discord にもまた書く）。
-- フォークから出した PR は Releases に置けないので、「Checks」→「アプリのビルド」の「Artifacts」から zip をダウンロードする（GitHub へのログインが要る）。
+- `main` のインストーラーが欲しいときは、Actions →「アプリのビルド」→「Run workflow」で `main` を選んで動かす（`main` への push では動かさない）。
+- Artifacts は 90 日で消える（GitHub の初期設定）。
 - 「スマート アプリ コントロール」がオンの PC では、署名のないアプリは止められ、「詳細情報」→「実行」でも進めない。オンかどうかは、「Windows セキュリティ」→「アプリとブラウザー コントロール」→「スマート アプリ コントロール」で見られる。オンのときは、別の PC で試す（オフにすると、その PC を守るしくみが 1 つ減る。オフにするかは、PC の持ち主が決める）。
 - `app/` が変わらない PR には、インストーラーはできない。
-- チームの外の人が出した PR のインストーラーは、差分を読んでから実行する（PR のコードが、そのまま自分の PC で動くため）。
 
 ### Windows：入れるもの（1回目だけ）
 

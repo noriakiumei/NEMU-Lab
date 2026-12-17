@@ -1,0 +1,62 @@
+# 個人開発版（NEMU-Lab）の運用
+
+NEMU-Lab（`noriakiumei/NEMU-Lab`、非公開）は、NEMU. の個人開発版の正本。チーム版 `OyasumiDopaTec/NEMU` の `main`（`654a465`）を、2026-12-17 に Git の履歴ごと複製して始めた（フォークではない独立したリポジトリ）。
+
+## リモート
+
+| 名前 | URL | 使い方 |
+| --- | --- | --- |
+| `origin` | https://github.com/noriakiumei/NEMU-Lab.git | push・PR・マージの先 |
+| `upstream` | https://github.com/OyasumiDopaTec/NEMU.git | チーム版。取得だけ（push 先は `DISABLED_NO_PUSH`） |
+
+`p2hacks2026/pre-06`（大会の提出版）には書き込まない。
+
+## ブランチ
+
+| ブランチ | 中身 |
+| --- | --- |
+| `main` | 安定した個人開発版。PR だけで変える（直接 push しない） |
+| `feature/*` | 新しい機能 |
+| `fix/*` | 不具合の修正 |
+| `chore/*` | 開発環境・ドキュメントの整備 |
+| `experiment/*` | 試し。マージしなくてよい |
+
+PR は merge commit でマージする（コミットの履歴を残す）。チーム版から持ってきた未マージのブランチ（`feature/138-agent-chat` など）は、チーム時代の作業の控え。
+
+## 別の PC で始める
+
+```bash
+git lfs install
+git clone https://github.com/noriakiumei/NEMU-Lab.git
+cd NEMU-Lab
+git remote add upstream https://github.com/OyasumiDopaTec/NEMU.git
+git remote set-url --push upstream DISABLED_NO_PUSH
+```
+
+そのあとは [`setup.md`](setup.md) の「入れるもの」「起動する」。Claude Code・Codex のどちらでも、直下の `AGENTS.md` から読み始める。
+
+## チーム版の変更を取り込む（必要なときだけ）
+
+```bash
+git fetch upstream
+git switch -c chore/sync-upstream-<日付> main
+git merge upstream/main     # 履歴を残すため merge にする
+```
+
+ぶつかったら個人開発版の変更を優先しつつ、チーム版の修正を消さないように解き、PR にしてテストしてからマージする。
+
+## チーム版へ還元する（本人が明示したときだけ）
+
+個人開発の変更は、自動ではチーム版に入らない。還元するときは、本人の指示を受けてから、必要なコミットだけを `upstream/main` から切ったブランチに `git cherry-pick` し、チーム版の手順（チーム版の `AGENTS.md`）で PR を出す。
+
+## GitHub Actions
+
+| ワークフロー | いつ動くか | チーム版からの変更 |
+| --- | --- | --- |
+| `app-build.yml`（アプリのビルド） | `app/` が変わる PR、手動 | Releases への公開・Discord への通知・`main` への push での実行を外した。インストーラーは Artifacts |
+| `glossary-check.yml`（用語辞書のチェック） | すべての PR | そのまま |
+| `glossary-issue.yml`（Issue の用語辞書チェック） | Issue、`main` の用語辞書の変更 | そのまま（自分のリポジトリの Issue にコメントするだけ） |
+| `issue-canvas.yml`（Pages の公開） | 手動だけ | `push`・30 分ごとの実行を外した（非公開リポジトリの Pages は有料のプランが要る） |
+| `nemu.yml`（NEMU.ボット） | — | 消した（チームの Discord に書くため） |
+
+リポジトリのシークレットは使っていない。チーム版のシークレット・Webhook を登録しない。
