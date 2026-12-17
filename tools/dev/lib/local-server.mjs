@@ -2,6 +2,7 @@
 // - 127.0.0.1 だけで待つ。ほかの PC からは見えない
 // - Host が違う頼みは断る（外のサイトが名前をすり替えて読むのを防ぐ）
 // - ページが外の場所と通信できないように、CSP を必ず付ける
+// - ほかのサイトのページからの読み込み（Origin・Sec-Fetch-Site）は断る。中身を読まれなくても、取得を動かさせない
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 
@@ -9,11 +10,13 @@ import { createServer } from "node:http";
 export async function serveLocal({ port, open = true, path = "/", csp, respond }) {
   const server = createServer(async (req, res) => {
     const send = (code, type, body) => {
-      res.writeHead(code, { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cross-Origin-Resource-Policy": "same-origin", "Content-Security-Policy": csp, "Content-Type": type.startsWith("text/") || type === "application/json" ? `${type}; charset=utf-8` : type });
+      res.writeHead(code, { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cross-Origin-Resource-Policy": "same-origin", "Cross-Origin-Opener-Policy": "same-origin", "Content-Security-Policy": csp, "Content-Type": type.startsWith("text/") || type === "application/json" ? `${type}; charset=utf-8` : type });
       res.end(body);
     };
     const here = server.address().port;
     if (![`127.0.0.1:${here}`, `localhost:${here}`].includes(req.headers.host)) return send(403, "text/plain", "この PC の中からだけ開ける");
+    const site = req.headers["sec-fetch-site"], origin = req.headers.origin;
+    if ((site && !["same-origin", "none"].includes(site)) || (origin && ![`http://127.0.0.1:${here}`, `http://localhost:${here}`].includes(origin))) return send(403, "text/plain", "ほかのサイトからは読めない");
     if (req.method !== "GET") return send(405, "text/plain", "読むだけ");
     try {
       const hit = await respond(new URL(req.url, "http://localhost"));
