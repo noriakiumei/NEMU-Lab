@@ -6,6 +6,11 @@ const ago = (iso, now = Date.now()) => {
   const h = Math.floor((now - Date.parse(iso)) / 36e5);
   return h < 1 ? "1 時間以内" : h < 48 ? `${h} 時間前` : `${Math.floor(h / 24)} 日前`;
 };
+/** 作業中・中断の 1 行。PR が出ているもの・止まっている理由も書き、終わった作業を別の AI がやり直さないようにする */
+const doing = (i, prs) => {
+  const pr = prs.find((p) => p.headRefName === i.claim.branch);
+  return `- #${i.n} ${i.title}：${[STATUS[i.status], i.claim.ai, `\`${i.claim.branch}\``, ago(i.claim.lastCommit && i.claim.lastCommit > i.claim.at ? i.claim.lastCommit : i.claim.at), ...(pr ? [`PR #${pr.number} ${pr.isDraft ? "は下書き" : "が確認とマージを待っている"}`] : [])].join("、")}${i.claim.next ? `。次：${i.claim.next}` : ""}${i.claim.state === "paused" && i.claim.reason ? `（止めた理由：${i.claim.reason}）` : ""}`;
+};
 const line = (i) => `- #${i.n} ${i.title}${i.priority === "high" ? "［優先］" : ""}${i.impact ? `（${i.impact} 件が待っている）` : ""}`;
 
 export function brief(data, limit = 8) {
@@ -15,7 +20,7 @@ export function brief(data, limit = 8) {
   const list = (title, items, text = line) => {
     if (items.length) out.push(`## ${title}（${items.length}）\n${items.slice(0, limit).map(text).join("\n")}${items.length > limit ? `\n- ほか ${items.length - limit} 件` : ""}`);
   };
-  list("作業中・中断（重ねて始めない）", of("wip", "paused"), (i) => `- #${i.n} ${i.title}：${STATUS[i.status]}、${i.claim.ai}、\`${i.claim.branch}\`、${ago(i.claim.lastCommit && i.claim.lastCommit > i.claim.at ? i.claim.lastCommit : i.claim.at)}${i.claim.next ? `。次：${i.claim.next}` : ""}`);
+  list("作業中・中断（重ねて始めない）", of("wip", "paused"), (i) => doing(i, data.prs));
   list("着手できる（上から順に）", of("ready"));
   list("待ち", of("wait"), (i) => `- #${i.n} ${i.title} ← ${[...i.waitingFor.map((d) => `#${d}`), ...i.waitingOutside].join("・")}`);
   list("本人が決めること", of("decision"));
