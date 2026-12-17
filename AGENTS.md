@@ -35,7 +35,7 @@ node tools/dev/dev.mjs status
 4. PR を作る。下のマージの条件がそろっていればマージする。そろわなければ URL と足りないものを渡して止まる。
 5. マージしたら `finish <番号>`。
 
-マージの条件：本人がマージを任せている。PR の先頭の SHA で CI が通っている（Actions の利用枠が止まったときだけ、同じ SHA で手元の `dev.mjs test --all` が飛ばしなしで通り、その SHA と結果を記録と PR の本文に書けば代わりにしてよい。CI の失敗は代わりにならない）。`gh pr merge --merge` で入れる。
+マージの条件：本人がマージを任せている。PR の先頭の SHA で CI が通っている（`dev.mjs ci <番号>` で確かめる。Actions の利用枠が止まったときだけ、同じ SHA で手元の `dev.mjs test --all` が飛ばしなしで通り、その SHA と結果を記録と PR の本文に書けば代わりにしてよい。CI の失敗は代わりにならない）。検査そのものを変える PR は、本人がその PR のマージを明示したときだけ。`gh pr merge --merge --match-head-commit <確かめた SHA>` で入れる。
 
 ## 必要なときに読むもの
 

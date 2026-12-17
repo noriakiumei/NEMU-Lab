@@ -61,10 +61,14 @@ export function worktrees() {
   }));
 }
 
-/** base から変わったファイル。コミットしていないもの・新しいものも数える */
+/** base から変わったファイル。コミットしていないもの・新しいものも数える。
+ * rename は前と後の両方を数える（名前を変えたら、元の場所の検査も選ぶ）。
+ * 比べる元を読めないときは null（呼ぶ側は「分からない」として扱う。変わったものがないのと同じにしない） */
 export function changedFiles({ base = "origin/main", head, cwd } = {}) {
   const from = git(["merge-base", base, head ?? "HEAD"], { cwd, quiet: true });
-  if (!from) return [];
-  const list = (args) => (git(args, { cwd, quiet: true }) ?? "").split("\n").filter(Boolean);
-  return [...new Set(head ? list(["diff", "--name-only", from, head]) : [...list(["diff", "--name-only", from]), ...list(["ls-files", "--others", "--exclude-standard", "--full-name", ":/"])])];
+  if (!from) return null;
+  const list = (args) => git(args, { cwd, quiet: true })?.split("\n").filter(Boolean) ?? null;
+  const diff = list(["diff", "--name-only", "--no-renames", from, ...(head ? [head] : [])]);
+  const extra = head ? [] : list(["ls-files", "--others", "--exclude-standard", "--full-name", ":/"]);
+  return diff && extra ? [...new Set([...diff, ...extra])] : null;
 }

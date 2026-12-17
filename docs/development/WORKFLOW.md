@@ -53,7 +53,7 @@ node tools/dev/dev.mjs start 12 --ai claude
 
 | 操作 | 読む | 手元に書く | 遠隔（NEMU-Lab）に書く | 区分 |
 | --- | --- | --- | --- | --- |
-| `status`・`check`・`map`・`zukan` | GitHub | `.git/nemu-dev/` の控え（閉じた Issue の本文・担当者を含む） | — | 自律 |
+| `status`・`check`・`ci`・`map`・`zukan` | GitHub | `.git/nemu-dev/` の控え（閉じた Issue の本文・担当者を含む） | — | 自律 |
 | `overlap`・`trace`・`test`・`record`・`record --save`・`record --check`・`brief` | Git・GitHub | 記録（この作業のもの）・`node_modules`・`.git` の中の記録の下書き | — | 自律 |
 | `backup` | GitHub | Issue・PR・コメントの JSON（Git に入れない） | — | 自律 |
 | `gh … view`・`list`・`api`（GET） | GitHub | — | — | 自律 |

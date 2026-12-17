@@ -42,3 +42,17 @@ test("自動化に、公開・通知・書き込みの広い権限がない", ()
 test("PR の自動化は、ラベルで動かさない（スキップの結果が重なって、動いているものが済んだように見える）", () => {
   for (const f of readdirSync(join(top, ".github/workflows"))) assert.doesNotMatch(read(`.github/workflows/${f}`), /pull_request:\s+types: \[[^\]]*labeled/, f);
 });
+test("GitHub 以外の Action は、コミットの SHA で固定する（タグは差し替えられる）", () => {
+  for (const f of readdirSync(join(top, ".github/workflows"))) {
+    for (const [, use] of read(`.github/workflows/${f}`).matchAll(/^\s*-?\s*uses:\s*(\S+)/gm)) {
+      if (!use.startsWith("actions/")) assert.match(use, /@[0-9a-f]{40}$/, `${f}: ${use}`);
+    }
+  }
+});
+test("PR のタイトル・本文・ブランチ名を、シェルに直接埋め込まない（env で渡す）", () => {
+  for (const f of readdirSync(join(top, ".github/workflows"))) {
+    for (const [, script] of read(`.github/workflows/${f}`).matchAll(/run: \|?\n?([\s\S]*?)(?=\n\s*- |\n\S|$)/g)) {
+      assert.doesNotMatch(script, /\$\{\{\s*github\.(event\.(pull_request|issue)\.(title|body|head\.ref)|head_ref)/, f);
+    }
+  }
+});
