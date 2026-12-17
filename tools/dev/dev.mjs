@@ -176,10 +176,12 @@ const run = {
     if (w && inMain && w.path !== shown(mainCheckout()) && shown(root()) !== w.path) {
       git(["worktree", "remove", w.path]);
       say(`${w.path} を片づけた（中身は main に入っている）`);
-      // main に入ったブランチだけを消す。-d と、先頭が main に含まれることの確かめで、入っていないコミットは消えない
-      git(["branch", "-d", claim.branch], { cwd: mainCheckout(), quiet: true });
+      // 中身がすべて origin/main に入ったと確かめたものだけを消す。GitHub の側は、マージのときに自動で消えている（残っていれば消す）
+      git(["branch", "-D", claim.branch], { cwd: mainCheckout() });
+      git(["fetch", "--quiet", "--prune", "origin"]);
       const far = git(["rev-parse", "--verify", `refs/remotes/origin/${claim.branch}`], { quiet: true });
-      if (far && git(["merge-base", "--is-ancestor", far, "origin/main"], { quiet: true }) !== null && git(["push", `--force-with-lease=${claim.branch}:${far}`, "origin", "--delete", claim.branch], { quiet: true }) !== null) say(`ブランチ ${claim.branch} を消した（中身は main に入っている）`);
+      if (far && git(["merge-base", "--is-ancestor", far, "origin/main"], { quiet: true }) !== null) git(["push", `--force-with-lease=${claim.branch}:${far}`, "origin", "--delete", claim.branch], { quiet: true });
+      say(`ブランチ ${claim.branch} を片づけた`);
     } else if (w && w.path !== shown(mainCheckout())) say(`worktree は残した：${w.path}${inMain ? "" : "（まだ main に入っていない）"}`);
   },
 
