@@ -32,6 +32,8 @@ node tools/dev/dev.mjs map
 | テストを選ぶ・CI を直す | [QUALITY.md](QUALITY.md) |
 | この基盤の問題点・なぜこうしたか | [CURRENT_STATE.md](CURRENT_STATE.md)（2026-12-17 の監査） |
 | 導入の順番・リスク・見直し方 | [ROADMAP.md](ROADMAP.md) |
+| この基盤を直す設計・監査の確かめ直し（2026-12-17、`522f9b8`） | [FOUNDATION.md](FOUNDATION.md) |
+| 基盤の改善とアプリの Issue の計画（仮 ID・依存・推奨の順） | [ISSUE-PLAN.md](ISSUE-PLAN.md) |
 
 毎回読むのは直下の `AGENTS.md` だけ。ここの文書は、その作業をするときに 1 つだけ開く。
 
