@@ -95,7 +95,7 @@ test("rename・削除は、前と後の両方の名前を数える。比べる�
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 test("ビルドのワークフローは、どの PR でも選ぶジョブを動かし、main の選び方と和を取る", () => {
-  const top = fileURLToPath(new URL("../../../", import.meta.url)), wf = readFileSync(join(top, ".github/workflows/app-build.yml"), "utf8");
+  const top = fileURLToPath(new URL("../../../", import.meta.url)), wf = readFileSync(join(top, ".github/workflows/app-build.yml"), "utf8").replace(/\r\n/g, "\n"); // Windows の作業場所は CRLF
   const on = /\non:\n([\s\S]*?)\n\S/.exec(wf)[1], pr = /pull_request:\n([\s\S]*?)(?=\n  \S)/.exec(on)[1];
   assert.doesNotMatch(pr, /paths/, "paths で絞ると、選び方とずれて要る検査が動かない");
   assert.match(wf, /ci-plan\.mjs --base HEAD\^1 --also/);
