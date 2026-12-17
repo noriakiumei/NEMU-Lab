@@ -34,12 +34,14 @@
 
 **バックアップ**：コードと文書は、clone がそのまま控えになる。Issue・PR は `node tools/dev/dev.mjs backup` で手元に JSON で保存する（Git に入れない）。復旧の順は、clone → `git lfs pull` → JSON を読んで Issue を作り直す。LFS のモデルは GitHub と手元の 2 か所にある。
 
-## 本人に決めてほしいこと
+## 本人が決めたこと（2026-12-17）
 
-| 決めること | おすすめ |
+| こと | 決定 |
 | --- | --- |
-| `main` を GitHub の設定で守る（直接 push・force push・削除を止める）。いまのプランで使えるかは、作るときに確かめる | 守る |
-| マージ方法を merge commit だけにし、マージしたブランチを自動で消す設定にする | する |
+| `main` を GitHub の設定で守る（直接 push・force push・削除を止め、PR だけで入れる） | 守る。ルール「main を守る」を入れた |
+| マージ方法 | merge commit だけ。マージしたブランチは GitHub が自動で消す |
 | チーム時代のブランチ 13 本 | 当面残す |
-| `tools/nemu-zukan/`・`docs/slides/` を使い続けるか | 使わないなら消す（履歴には残る） |
-| Codex のフックを信頼するか（Codex で `/hooks` を開いて許可する） | 許可する |
+| 発表のスライド（`docs/slides/`） | 使わないので消した（履歴には残る） |
+| 図鑑（`tools/nemu-zukan/`） | 使い続ける |
+
+Codex のフックは、Codex で `/hooks` を開いて許可すると動く（本人の操作）。
