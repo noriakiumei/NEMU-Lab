@@ -47,6 +47,7 @@ mod shortcut_icon;
 mod stage;
 mod sync;
 mod tab;
+mod talk;
 mod tasks;
 mod topmost;
 mod tray;
@@ -108,6 +109,7 @@ pub fn run() {
             persona::persona_pin,
             persona::persona_backup,
             persona::persona_restore,
+            talk::talk_debug,
             routine::routine_list,
             routine::routine_save,
             routine::routine_try,
@@ -174,6 +176,8 @@ pub fn run() {
             memory::init(app.handle());
             // 記憶・人格（V2）を別のスレッドで開く。開けなくても、ほかは前と同じに動く
             persona::init(app.handle());
+            // 会話の短期記憶（いまの話題・聞いたこと・言ったこと）を読む。ルーティンとチャットより前
+            talk::init(app.handle());
             // ふだんの Chrome に入れた NEMU. の拡張を待つ（`extension.rs`）
             extension::start(app.handle().clone());
             tray::setup(app)?;

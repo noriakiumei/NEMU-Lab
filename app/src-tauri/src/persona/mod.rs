@@ -45,6 +45,8 @@ const NOTES: usize = 4;
 const NOTE_CHARS: usize = 100;
 /// 設定画面の一覧の数
 const LIST: usize = 200;
+/// 話しかけずに待つと決めたときの、行動意図の長さ（ミリ秒）
+const HOLD_BACK: i64 = 5 * 60_000;
 /// 中核が 1 回に受け取る長さ（バイト）
 const TEXT_BYTES: usize = 2000;
 
@@ -448,6 +450,45 @@ pub fn replied(room: Room, reply: Option<&str>) {
             .collect();
         db.observe(&key, &request, &used, true)
     });
+}
+
+/// 気になっていることはあるが、いまは聞かずに待つと決めた。言わなかっただけで気持ちは残るので、行動意図（話を聞く）として出す。
+/// したことではないので、経験には記録しない
+pub fn hold_back(app: &AppHandle, room: Room) {
+    let emitted = attempt(|e, db| {
+        let room = place(room);
+        if room != Place::Nemu {
+            return Ok(None);
+        }
+        let person = db.person(room)?;
+        let now = db.time()?;
+        let intent = ActionIntent {
+            version: 1,
+            room,
+            epoch: db.epoch()?,
+            revision: db.behavior_revision()?,
+            trigger: "autonomous",
+            kind: IntentKind::Listen,
+            purpose: "話を聞きたいが、いまは待つ",
+            target: "user",
+            intensity: 0.3,
+            priority: 0.5,
+            emotion: person.mood.label(),
+            issued_ms: now,
+            expires_ms: now.saturating_add(HOLD_BACK),
+            reason: "いまは話しかけないほうがよいと判断",
+            evidence: Vec::new(),
+        };
+        Ok(keep_intent(e, Some(intent)))
+    });
+    if let Some(Some(intent)) = emitted {
+        let _ = app.emit("persona-intent", intent);
+    }
+}
+
+/// 部屋 `room` での、いまの気分（診断用）
+pub fn mood(room: Room) -> Option<&'static str> {
+    attempt(|_, db| Ok(db.person(place(room))?.mood.label()))
 }
 
 // ---- 記憶の道具（`memory/`）から ----

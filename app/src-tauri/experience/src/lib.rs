@@ -21,6 +21,7 @@ pub use dream::importance;
 mod durable;
 pub use durable::{BackupJob, CheckedBackup};
 mod keys;
+pub use keys::{seal_local, unseal_local};
 mod maintenance;
 mod metrics;
 pub use metrics::{process_sample, ProcessSample};

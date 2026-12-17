@@ -93,37 +93,7 @@ pub fn read(text: &str) -> Vec<String> {
 /// 記憶を探す手がかりのことば（漢字・カタカナ・英数字の続き、2 文字から）
 pub fn terms(text: &str) -> Vec<String> {
     const COMMON: [&str; 12] = ["今日", "明日", "昨日", "自分", "本当", "一緒", "最近", "今回", "何時", "写真", "大丈夫", "NEMU"];
-    #[derive(PartialEq, Clone, Copy)]
-    enum Kind {
-        Kanji,
-        Kana,
-        Latin,
-        Other,
-    }
-    let kind = |c: char| match c {
-        '一'..='龯' | '々' => Kind::Kanji,
-        'ァ'..='ヺ' | 'ー' => Kind::Kana,
-        c if c.is_ascii_alphanumeric() => Kind::Latin,
-        _ => Kind::Other,
-    };
-    let mut out: Vec<String> = Vec::new();
-    let mut run = String::new();
-    let mut last = Kind::Other;
-    for c in text.chars().take(1000).chain(std::iter::once(' ')) {
-        let now = kind(c);
-        if now != last {
-            let word = std::mem::take(&mut run);
-            let enough = word.chars().count() >= 2 && word.chars().count() <= 24;
-            if enough && !COMMON.contains(&word.as_str()) && !out.contains(&word) && out.len() < 6 {
-                out.push(word);
-            }
-            last = now;
-        }
-        if now != Kind::Other {
-            run.push(c);
-        }
-    }
-    out
+    crate::talk::words::runs(text, &COMMON, 6)
 }
 
 /// 文に分ける。（おわりの記号を取った文, 質問か）

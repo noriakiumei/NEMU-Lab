@@ -37,7 +37,7 @@ extern "system" {
     fn LocalFree(p: *mut c_void) -> *mut c_void;
 }
 fn protect(mut bytes: Vec<u8>, seal: bool) -> Result<Vec<u8>> {
-    if bytes.is_empty() || bytes.len() > 4096 {
+    if bytes.is_empty() || bytes.len() > 64 * 1024 {
         return Err("key size".into());
     }
     let i = Blob {
@@ -81,6 +81,13 @@ fn protect(mut bytes: Vec<u8>, seal: bool) -> Result<Vec<u8>> {
         LocalFree(o.data.cast());
         Ok(copy)
     }
+}
+/// 小さなデータ（64 KB まで）を、この Windows のユーザーだけが読める形にする・戻す
+pub fn seal_local(bytes: &[u8]) -> Result<Vec<u8>> {
+    protect(bytes.to_vec(), true)
+}
+pub fn unseal_local(bytes: &[u8]) -> Result<Vec<u8>> {
+    protect(bytes.to_vec(), false)
 }
 pub fn random<const N: usize>() -> Result<[u8; N]> {
     let mut b = [0; N];

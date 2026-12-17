@@ -72,7 +72,7 @@ AI に任せた作業は `tasks.json` に残る（`src-tauri/src/tasks.rs`）。
 | できた | 閉じる |
 
 - 作業中に NEMU. が終わる（落ちる・終了する）と、次の起動で頭に「！」が出る。クリックすると「続ける？」の確認カードが出て、OK なら続きから任せる。聞かずには続けない（送信や購入が済んでいたら二重になるため。こうのすけ 12/8 の選択）
-- 「！」は順番待ちで、読まないうちに終了しても次の起動でまた出る。クリックごとに古いものから 1 件話す。読んでいない「！」が 3 件たまったら、ルーティンは足さない
+- 「！」は順番待ちで、読まないうちに終了しても次の起動でまた出る。クリックすると、たまっている知らせを続けて話す（途中で終わった作業は 1 件ずつ）。読んでいない知らせが 3 件たまったら、ルーティンは足さない。前の日からの知らせには、いつのものかを添える
 
 ## クラウドで同期する（ほかの PC とそろえる）
 
@@ -124,6 +124,17 @@ AI に任せた作業は `tasks.json` に残る（`src-tauri/src/tasks.rs`）。
 - 設定画面の「記憶」のタブの「記憶・人格」で、見る・直す・忘れる・バックアップができる。人格・感情・関係性・行動意図・診断は「詳細設定」に畳んである
 - 中核のテストは `src-tauri/experience/` で `cargo test --all-features`
 
+## 会話の短期記憶（V2.1）
+
+いまの話題、聞いたことと答え、使う人の気持ちの推測を、部屋ごとに少しだけ覚え、チャットとルーティンの両方で使う（`src-tauri/src/talk/`。決めた理由は [`docs/decisions/041-talk-continuity.md`](../docs/decisions/041-talk-continuity.md)）。AI への呼び出しは増えない。
+
+- 用件のない雑談（「しばらく話していないとき」とあいさつのルーティン）は、キャラごとに 1 件だけ候補として持つ。作る前・できたとき・見せる直前に会話と照らし、言う・待つ・捨てる・黙るのどれかに決める
+- 捨てるのは、もう答えてもらった・言い換えただけの質問・話したくないと言われた話題・忘れた記憶・期限切れ・つらそうなときの結果の質問など。話したあと 5 分（つらそうなときは 10 分）は待つ
+- 予定・見回り・任せた作業などの知らせは、この判断を通さず、かならず届ける
+- 起動し直したら、前の雑談は捨てる。短期記憶は `%LOCALAPPDATA%\dev.oyasumidopatec.nemu\talk.bin`（暗号化）に残り、古いものから消える。内緒の話は残さない。「忘れて」と「記録を消す」で一緒に消える
+- どう判断したかは、コマンド `talk_debug`（部屋の名前を渡す）で見られる。会話の本文は返さない。画面には出していない
+- 受入試験は `src-tauri/src/talk/tests.rs`（`cargo test --lib talk::`）
+
 ## NEMU. の記憶を見る・忘れさせる（#165）
 
 設定画面の「記憶」のタブに、NEMU. がチャットで覚えたこと（長期記憶と日記の「- 」で始まる行）が出る。「忘れる」で1つずつ消せる。チャットで「〜は忘れて」と言うと、頭脳が記憶の道具 `forget` で消す。
@@ -154,6 +165,7 @@ AI に任せた作業は `tasks.json` に残る（`src-tauri/src/tasks.rs`）。
 チャットの頭脳（Claude Code）は、使う人がサブスクにつないだコネクタ（claude.ai で足した Gmail・Google カレンダー・GitHub など）と、`claude mcp add` で足した MCP サーバーをそのまま使う（`--strict-mcp-config` を付けずに起動する）。
 組みこみの道具（シェル・ファイル・Web 検索など）も使える。道具を使う前に Claude Code が NEMU. に許可を聞いてくる（`--permission-prompt-tool stdio` の `can_use_tool`）。フルアクセスモードなら全部許す。オフなら、読むだけの道具（名前が get・list・search などで始まるもの、Read・WebSearch など）は許し、それ以外は #164 の確認カードで聞く。ルーティンの中も、AI に任せる作業（Claude Code は `--permission-prompt-tool` で NEMU. の `approve` に聞く）も同じ判定（`policy.rs`、[決定 016](../docs/decisions/016-common-permission.md)）。Codex は、フルアクセスなら sandbox なし・承認なし、オフならコマンド・ファイルの書きかえ・広い権限・コネクタからの問い合わせ（elicitation）・道具の前の質問を、同じ判定で確認カードで聞く（`codex_turn`・`codex_answer_server`）。
 ルーティンの「ときどき見回る」は、決めた分ごとにコネクタで調べ、知らせることがあるときだけ「！」を出す（頭脳が `NONE` と答えたら出さない。前に知らせたことは頭脳に渡して繰り返させない）。はじめは「予定の前」（10 分ごと）と「新着メール」（15 分ごと）があり、どちらもオフ。
+「しばらく話していないとき」とあいさつのルーティンは、上の「会話の短期記憶」で、いまの会話に合うときだけ話しかける。「試す」を押したときは、かならず出す。
 Codex（app-server）がコネクタを使えるかは、まだ確かめていない。
 
 Antigravity（agy）は道具の許可を聞いてこない。フルアクセスモードなら `--dangerously-skip-permissions` で全部許し、オフなら agy の既定のまま（許可の要る道具は断られる）。止めるときは CLI ごと終わらせる（[決定 031](../docs/decisions/031-antigravity-brain.md)）。
@@ -373,6 +385,7 @@ nemu.send({ type: "setShadow", on: false }); // 影を消す（true でつける
 | `src-tauri/src/mcp.rs` | `hand.rs` と `memory/` の MCP サーバーを立てる共通の部分（rmcp＋axum、`127.0.0.1` と毎回ちがう URL） |
 | `src-tauri/src/memory/` | NEMU. の記憶（OpenClaw と同じ形）。MCP サーバー（`memory_search`・`memory_get`・`memory_write`・`memory_edit`・`forget`・`use_pc`）、ファイル（`files.rs`）、検索（`search.rs`）、思い出した記録（`recall.rs`）、Dreaming（`dreaming.rs`） |
 | `src-tauri/src/persona/` | 記憶・人格（V2）。チャット・記憶・箱庭と中核をつなぐところ（`mod.rs`）と、使う人のことばから経験を読むところ（`signals.rs`） |
+| `src-tauri/src/talk/` | 会話の短期記憶（`mod.rs`）、雑談を言うかの判断（`judge.rs`）、日本語の読み取り（`words.rs`） |
 | `src-tauri/experience/` | 記憶・人格の中核（経験・感情・関係性・行動意図・バックアップ）。アプリとは別の crate |
 | `src-tauri/src/routine.rs` | ルーティン。時刻やきっかけで頭脳に話題を考えさせ、「！」を出す。クリックされたら話す |
 | `src-tauri/src/tray.rs` | タスクトレイのアイコン、AI に任せる、ルーティンを試す、デモの開始、動きを1つずつ出す、キャラを替える、影をつける、終了 |

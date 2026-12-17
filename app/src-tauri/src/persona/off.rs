@@ -17,6 +17,10 @@ pub fn context(_: Owner, _: Room, _: u64, _: bool) -> String {
     String::new()
 }
 pub fn replied(_: Room, _: Option<&str>) {}
+pub fn hold_back(_: &AppHandle, _: Room) {}
+pub fn mood(_: Room) -> Option<&'static str> {
+    None
+}
 pub fn search(_: Owner, _: &str) -> Vec<String> {
     Vec::new()
 }

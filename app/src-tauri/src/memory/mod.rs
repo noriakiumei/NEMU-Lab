@@ -74,7 +74,7 @@ static ACTIVE: Mutex<Option<Owner>> = Mutex::new(None);
 const ACTIVE_FILE: &str = "character.txt";
 
 /// 記憶の持ち主
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Owner {
     Nemu,
     Nelka,
@@ -237,7 +237,7 @@ pub fn instructions(owner: Owner) -> String {
     } else {
         long.to_string()
     };
-    format!("{GUIDE}{}\n\n## 長期記憶（MEMORY.md の中身）\n\n{body}", crate::persona::GUIDE)
+    format!("{GUIDE}{}{}\n\n## 長期記憶（MEMORY.md の中身）\n\n{body}", crate::persona::GUIDE, crate::talk::GUIDE)
 }
 
 /// 箱庭（`life/`）の出来事を、`owner` のその時刻の日記に 1 行足す（「（箱庭）」を付けて、使う人とのことと分ける）
@@ -598,7 +598,15 @@ fn memory_edit(owner: Owner, path: &str, old: &str, new: &str) -> String {
     if path.trim().replace('\\', "/").trim_start_matches("./").starts_with(&format!("{}/", files::SHARED_DIR)) {
         return "箱庭の出来事ログは、アプリが書くので直せない".into();
     }
-    match locked_as(owner, |s| s.edit(path, old, new)) {
+    let result = locked_as(owner, |s| s.edit(path, old, new));
+    if result.is_ok() {
+        // 直す前の記憶をもとにした、まだ言っていない雑談を捨てる
+        crate::talk::revised(owner, old, new);
+        if let Some(app) = APP.get() {
+            crate::tasks::refresh(app);
+        }
+    }
+    match result {
         Ok(()) if new.is_empty() => format!("{path} から消した"),
         Ok(()) => format!("{path} を直した"),
         Err(e) => format!("直せなかった（{e}）"),

@@ -49,6 +49,7 @@ fn main() {
             "persona_pin",
             "persona_backup",
             "persona_restore",
+            "talk_debug",
             "life_now",
             "chat_photo",
             "chat_open_photo",

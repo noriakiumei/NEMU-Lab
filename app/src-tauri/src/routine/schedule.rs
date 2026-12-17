@@ -16,11 +16,12 @@ impl State {
         self.checked.insert(id.to_owned(), tick);
     }
 
-    pub(super) fn next_due(&mut self, local: NaiveDateTime, tick: Instant) -> Option<Routine> {
+    /// `wait` は、時刻になったが、まだ出さないもの（出したことにしない）
+    pub(super) fn next_due(&mut self, local: NaiveDateTime, tick: Instant, wait: impl Fn(&Routine) -> bool) -> Option<Routine> {
         let routine = self
             .routines
             .iter()
-            .find(|r| r.on && !r.ask.trim().is_empty() && self.is_due(r, local, tick))?
+            .find(|r| r.on && !r.ask.trim().is_empty() && self.is_due(r, local, tick) && !wait(r))?
             .clone();
         match routine.when {
             When::Daily { .. } => {
@@ -87,17 +88,17 @@ mod tests {
         let tick = Instant::now();
         let morning = super::super::defaults().remove(0);
         let mut state = state(tick, vec![morning]);
-        assert!(state.next_due(at(8, 59), tick).is_none());
-        assert!(state.next_due(at(9, 30), tick).is_none());
-        assert!(state.next_due(at(9, 0), tick).is_some());
-        assert!(state.next_due(at(9, 1), tick).is_none());
+        assert!(state.next_due(at(8, 59), tick, |_| false).is_none());
+        assert!(state.next_due(at(9, 30), tick, |_| false).is_none());
+        assert!(state.next_due(at(9, 0), tick, |_| false).is_some());
+        assert!(state.next_due(at(9, 1), tick, |_| false).is_none());
 
         state.retry_daily("morning", tick);
         assert!(state
-            .next_due(at(9, 1), tick + Duration::from_secs(119))
+            .next_due(at(9, 1), tick + Duration::from_secs(119), |_| false)
             .is_none());
         assert!(state
-            .next_due(at(9, 2), tick + Duration::from_secs(120))
+            .next_due(at(9, 2), tick + Duration::from_secs(120), |_| false)
             .is_some());
     }
 
@@ -118,13 +119,27 @@ mod tests {
                 routine("every", When::Every { minutes: 0 }),
             ],
         );
-        assert_eq!(state.next_due(local, tick).unwrap().id, "every");
+        assert_eq!(state.next_due(local, tick, |_| false).unwrap().id, "every");
         assert!(state
-            .next_due(local, tick + Duration::from_secs(59))
+            .next_due(local, tick + Duration::from_secs(59), |_| false)
             .is_none());
         let later = tick + Duration::from_secs(60);
-        assert_eq!(state.next_due(local, later).unwrap().id, "quiet");
-        assert_eq!(state.next_due(local, later).unwrap().id, "every");
-        assert!(state.next_due(local, later).is_none());
+        assert_eq!(state.next_due(local, later, |_| false).unwrap().id, "quiet");
+        assert_eq!(state.next_due(local, later, |_| false).unwrap().id, "every");
+        assert!(state.next_due(local, later, |_| false).is_none());
+    }
+
+    #[test]
+    fn waiting_routines_are_not_used_up() {
+        let tick = Instant::now();
+        let mut state = state(tick, super::super::defaults());
+        // 話したばかりで待つあいだは、出したことにしない。待つ理由がなくなったら出る
+        assert!(state.next_due(at(9, 0), tick, |_| true).is_none());
+        assert_eq!(state.next_due(at(9, 5), tick, |_| false).unwrap().id, "morning");
+        // 待っているものがあっても、ほかのルーティンは止めない
+        state.routines[2].on = true;
+        let later = tick + Duration::from_secs(3600);
+        assert_eq!(state.next_due(at(10, 0), later, |r| r.id == "quiet").unwrap().id, "before-event");
+        assert_eq!(state.next_due(at(10, 0), later, |_| false).unwrap().id, "quiet");
     }
 }

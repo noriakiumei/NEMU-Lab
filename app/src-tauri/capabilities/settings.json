@@ -32,6 +32,7 @@
     "allow-persona-pin",
     "allow-persona-backup",
     "allow-persona-restore",
+    "allow-talk-debug",
     "allow-life-now",
     "allow-chat-photo",
     "allow-chat-open-photo",
