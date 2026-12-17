@@ -8,14 +8,14 @@
 - 実装と変更したファイル：
   - チーム版 `main`（654a465、1372 コミット）を履歴・LFS ごと複製。未マージのコードのブランチ 13 本とタグ 6 個も移した（録画・動画だけのブランチと、動く `main-latest` タグは移していない）。
   - PR #1：チームの自動化（Discord・Releases・Pages の自動公開）を外し、`AGENTS.md`・`docs/setup.md`・`docs/personal-development.md` を個人開発向けにした。
-  - PR #2：`integration/nemu-v2-additive` の 428a90d までを merge commit で統合。中核（`app/src-tauri/experience/`）の試験を CI に足し、`NEMU_DEV_ROOT`（デバッグビルドだけ）で隔離して起動できるようにした。V2-021 を直した（`app/src-tauri/src/memory/mod.rs`）。
+  - PR #2：`integration/nemu-v2-additive` の 428a90d までを merge commit で統合（`main` の 8cd57c6。本人がマージ）。中核（`app/src-tauri/experience/`）の試験を CI に足し、`NEMU_DEV_ROOT`（デバッグビルドだけ）で隔離して起動できるようにした。V2-021 を直した（`app/src-tauri/src/memory/mod.rs`）。
   - PR #3：この設計資料の移行、開発記録の決まりと自動のチェック（`tools/dev-record/`、`.github/workflows/dev-record.yml`、`.claude/settings.json`）。
 - 判断と理由：[決定 042](../decisions/042-personal-repository.md)。`cargo fmt` はアプリ本体にはかけない（チーム版に整形の差が 1,289 か所あり、かけると取り込みのたびにぶつかる）。中核のクレートだけ整形を保つ。
 - 問題・原因・直し方：「記憶・人格」で忘れたことばが、チャットの記録と日記に残っていた（V2-021、直して実機で確認）。中核の clippy の指摘 4 件と整形の差 3 か所も直した。
-- テスト：結果は [DEBUG_LOG](DEBUG_LOG.md) の同じ日の記録。ローカルで Rust 本体 293 件・中核 76 件・フロントエンド・型検査・ビルド・clippy が合格。隔離した実機（模擬の頭脳）で、保存・想起・訂正・削除・強制終了後の再起動・復元・設定の全タブを確認。実AI への送信 0、試行台帳は変更なし。
+- テスト：結果は [DEBUG_LOG](DEBUG_LOG.md) の同じ日の記録。ローカルで Rust 本体 293 件・中核 76 件・フロントエンド・型検査・ビルド・clippy が合格。隔離した実機（模擬の頭脳）で、保存・想起・訂正・削除・強制終了後の再起動・復元・設定の全タブを確認。実AI への送信 0、試行台帳は変更なし。Windows の CI は、PR #2 のマージの時点では途中だった（結果は下の「関連」）。
 - 未検証・未解決：実AI での自然さ、日本語入力の実機、声、インストーラーを入れての起動、macOS。V2-018〜020 は前と同じ。
 - 次の再開地点：声を speech.cpp に替える（[CLAUDE_CODE_VOICE](CLAUDE_CODE_VOICE.md)）。`main` から `feature/voice-speech-cpp` を切り、配布物の確認から始める。その前か並行で、本人が日常利用で V2 を確かめる（[ACCEPTANCE](ACCEPTANCE.md) の末尾）。
-- 関連：PR #1、PR #2、PR #3（NEMU-Lab）
+- 関連：PR #1、PR #2、PR #3（NEMU-Lab）。PR #2 の Windows の CI（実行 49981929092）：実行中
 
 
 **2026-12-17　発声作業の入口**　[VOICE-01](VOICE.md) と [実装依頼](CLAUDE_CODE_VOICE.md) を作成。最初の目標は隔離環境の模擬チャットでネムが一度だけ喋ること。発声は未実装・未検証。下記の統合状態と実AI台帳は変更していない。
