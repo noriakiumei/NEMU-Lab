@@ -32,5 +32,8 @@ body:
     id: checklist
     attributes:
       label: 完了条件
+      description: どうなったら終わりか。どう確かめるかも書く
       value: |
         - [ ] 再現手順で起きなくなり、戻らないためのテストがある
+    validations:
+      required: true

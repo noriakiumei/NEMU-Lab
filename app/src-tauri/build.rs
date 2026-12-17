@@ -103,7 +103,13 @@ fn main() {
 /// sherpa-onnx（Cargo.toml と同じ版）の Windows 用の DLL を `sherpa-dlls/` に置く。もうあれば何もしない。
 /// どの OS で check しても tauri.conf.json の resources が見つかるように、Windows 用のものを置く
 fn sherpa_dlls() {
+    use sha2::Digest;
+    use std::io::Read;
+    // 版・大きさ・SHA-256・DLL の名前は tools/dev/supply.json と同じ（tools/dev/tests/supply.test.mjs が比べる）。
+    // 期待の値はリリースの digest と checksum.txt で確かめたもの。取ったその場のファイルから計算した値ではない（INF-006）
     const VERSION: &str = "2.0.4";
+    const SIZE: usize = 8720908;
+    const SHA256: &str = "895a0160132486804490370626028fc97eac9c2fa3fcf6284b838ebbe4d15050";
     const DLLS: [&str; 4] = ["onnxruntime.dll", "onnxruntime_providers_shared.dll", "sherpa-onnx-c-api.dll", "sherpa-onnx-cxx-api.dll"];
     let dir = std::path::Path::new("sherpa-dlls");
     println!("cargo:rerun-if-changed=sherpa-dlls");
@@ -113,7 +119,14 @@ fn sherpa_dlls() {
     let stem = format!("sherpa-onnx-v{VERSION}-win-x64-shared-MT-Release-lib");
     let url = format!("https://github.com/k2-fsa/sherpa-onnx/releases/download/v{VERSION}/{stem}.tar.bz2");
     let response = ureq::get(&url).call().unwrap_or_else(|e| panic!("sherpa-onnx の DLL をダウンロードできなかった（{url}）: {e}"));
-    let mut archive = tar::Archive::new(bzip2::read::BzDecoder::new(response.into_reader()));
+    // 全部を読んでから確かめ、合ったときだけ展開する
+    let mut bytes = Vec::with_capacity(SIZE);
+    response.into_reader().take(SIZE as u64 + 1).read_to_end(&mut bytes).unwrap_or_else(|e| panic!("sherpa-onnx の DLL を読めなかった（{url}）: {e}"));
+    let got: String = sha2::Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    if bytes.len() != SIZE || got != SHA256 {
+        panic!("sherpa-onnx の DLL のアーカイブが期待と違うので、展開しないで止めた（{url}。大きさ {} / 期待 {SIZE}、SHA-256 {got} / 期待 {SHA256}）", bytes.len());
+    }
+    let mut archive = tar::Archive::new(bzip2::read::BzDecoder::new(&bytes[..]));
     std::fs::create_dir_all(dir).expect("sherpa-dlls を作れなかった");
     for entry in archive.entries().expect("sherpa-onnx の DLL の tar を読めなかった") {
         let mut entry = entry.expect("sherpa-onnx の DLL の tar を読めなかった");
