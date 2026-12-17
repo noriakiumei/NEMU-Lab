@@ -1,32 +1,28 @@
-# PR ごとに、NEMU. の Windows 用インストーラーを作る。レビューする人は、Rust を入れずに PR を試せる。
-# - app/ が変わる PR と、main への push で動く（フロントエンドのテスト・型チェック、Rust のビルド・テスト・clippy も、この中で通る）
-# - できたインストーラーは、Releases のプレリリースに置く（PR は pr-<番号>、main は main-latest）。
-#   ログインなしで、zip にせずダウンロードできる。URL は push しても変わらない。PR が閉じたら消す
-# - PR のときは、NEMU.ボットで、Discord の PR のスレッドにダウンロードのリンクを書く（スレッドが無ければ書かない）
-# - フォークから出した PR は Releases に置けない（GITHUB_TOKEN が読み取りだけ）。実行のページの Artifacts から落とす
+# PR ごとに、NEMU. の Windows 用インストーラーを作り、テストする（個人開発版 NEMU-Lab）。
+# - app/ かこのワークフローが変わる PR と、手で動かしたとき（Actions →「アプリのビルド」→ Run workflow）に動く
+#   （フロントエンドのテスト・型チェック、Rust のビルド・テスト・clippy も、この中で通る）
+# - できたインストーラーは、実行のページの Artifacts に置く（GitHub へのログインが要る。zip で落ちてくる）
+# - チーム版にあった Releases への自動公開（pr-<番号>・main-latest）と、Discord（NEMU.ボット）への通知は外した
+#   （個人開発では自動のリリース・外への通知をしない。docs/personal-development.md）
+# - main への push では動かさない（Windows の実行は無料枠を 2 倍使うため。main には PR で確かめたものだけが入る）
 # - 試し方は docs/setup.md の「PR のビルドを試す」
 # インストーラーの形（NSIS だけ）は app/src-tauri/tauri.conf.json の bundle。決めた理由は docs/decisions/006。
-# PR のコードをそのままビルドするので、windows のジョブにシークレットと書き込みの権限を足さないこと（pull_request_target にも変えない）。
-# Releases に置くジョブ（release）は PR のコードを取り出さず、できたファイルを置くだけ。
+# PR のコードをそのままビルドするので、シークレットと書き込みの権限を足さないこと（pull_request_target にも変えない）。
 
 name: アプリのビルド
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, closed] # closed：Releases のプレリリースを消す
+    types: [opened, synchronize, reopened]
     paths:
       - app/**
       - .github/workflows/app-build.yml
-  push:
-    branches: [main]
-    paths:
-      - app/**
-      - .github/workflows/app-build.yml
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-# 同じ PR に続けて push したら、前のビルドは止める（PR を閉じたときも、途中のビルドを止めてから消す）
+# 同じ PR に続けて push したら、前のビルドは止める
 concurrency:
   group: app-build-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -34,7 +30,6 @@ concurrency:
 jobs:
   windows:
     name: Windows のインストーラー
-    if: github.event.action != 'closed'
     runs-on: windows-latest # Rust と C++ ビルドツールは、最初から入っている
     timeout-minutes: 45 # テストと clippy の分、のばした
     defaults:
@@ -42,7 +37,7 @@ jobs:
         working-directory: app
     steps:
       - uses: actions/checkout@v7
-      # NEMU. のモデル（Git LFS）を取る。LFS のダウンロードは月 10 GiB までで、組織の全リポジトリで分け合うので、
+      # NEMU. のモデル（Git LFS）を取る。LFS のダウンロードは無料枠が月 10 GiB までなので、
       # 取ったものをキャッシュに残し、モデルが変わったときだけ LFS から取る（checkout の lfs: true は毎回取るので使わない）
       - name: LFS のファイルの一覧を作る（キャッシュの名前に使う）
         id: lfs
@@ -103,11 +98,10 @@ jobs:
       - id: upload
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ github.event_name == 'pull_request' && format('NEMU-pr{0}', github.event.pull_request.number) || 'NEMU-main' }}
+          name: ${{ github.event_name == 'pull_request' && format('NEMU-pr{0}', github.event.pull_request.number) || format('NEMU-{0}', github.run_number) }}
           path: app/src-tauri/target/release/bundle/nsis/*-setup.exe
           if-no-files-found: error
-      - name: 試し方を実行のページに書く（フォークの PR）
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+      - name: 試し方を実行のページに書く
         shell: bash
         env:
           ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
@@ -116,105 +110,9 @@ jobs:
           cat >> "$GITHUB_STEP_SUMMARY" <<EOF
           ### NEMU. を試す
 
-          フォークから出した PR なので、Releases には置けない。
-
           1. [インストーラーをダウンロードする]($ARTIFACT_URL)（GitHub にログインしておく。zip で落ちてくる）
-          2. zip を開いて、中の \`NEMU_…_x64-setup.exe\` を実行する（差分を読んでから）
+          2. zip を開いて、中の \`NEMU_…_x64-setup.exe\` を実行する
           3. 「Windows によって PC が保護されました」と出たら、「詳細情報」→「実行」を押す
 
           くわしい手順と消し方は、[docs/setup.md]($SETUP_URL) の「PR のビルドを試す」。
           EOF
-
-  # できたインストーラーを Releases のプレリリースに置く。PR のコードは取り出さない
-  release:
-    name: Releases に置く
-    needs: windows
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write # Releases とタグを作る・消す
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: ${{ github.event_name == 'pull_request' && format('NEMU-pr{0}', github.event.pull_request.number) || 'NEMU-main' }}
-          path: dist
-      - name: プレリリースを作り直す
-        id: release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            tag="pr-$PR_NUMBER" file="NEMU-pr$PR_NUMBER-setup.exe" sha="$PR_SHA"
-            title="PR #$PR_NUMBER のお試し版"
-            notes="[PR #$PR_NUMBER]($PR_URL)「$PR_TITLE」の \`${sha:0:7}\` のビルド（main を取り込んだもの）。PR が閉じると消える。"
-          else
-            tag=main-latest file=NEMU-main-setup.exe sha="$GITHUB_SHA"
-            title="main の最新版"
-            notes="\`main\` の \`${sha:0:7}\` のビルド。\`main\` に push するたびに作り直す。"
-          fi
-          notes="$notes
-
-          試し方（Windows の警告の通り方、消し方）は [docs/setup.md]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/main/docs/setup.md) の「PR のビルドを試す」。"
-          cp dist/*-setup.exe "$file"
-          # タグを新しいコミットに付け直すため、前のものを消して作り直す。ダウンロードの URL は変わらない
-          gh release delete "$tag" --cleanup-tag --yes 2>/dev/null || true
-          gh release create "$tag" "$file" --prerelease --latest=false --target "$sha" --title "$title" --notes "$notes"
-          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$tag/$file"
-          echo "url=$url" >> "$GITHUB_OUTPUT"
-          echo "short=${sha:0:7}" >> "$GITHUB_OUTPUT"
-          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
-          ### NEMU. を試す
-
-          1. [インストーラーをダウンロードする]($url)（ログインなし。\`.exe\` がそのまま落ちてくる）
-          2. 落ちてきた \`$file\` を実行する
-          3. 「Windows によって PC が保護されました」と出たら、「詳細情報」→「実行」を押す
-
-          くわしい手順と消し方は、[docs/setup.md]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/main/docs/setup.md) の「PR のビルドを試す」。
-          EOF
-      # NEMU.ボットで、PR の領域（「領域:◯◯」ラベル、無ければ Closes の Issue のラベル）のスレッドに書く
-      - name: Discord にリンクを書く
-        if: github.event_name == 'pull_request'
-        shell: bash
-        env:
-          NEMU_URL: ${{ secrets.NEMU_URL }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          URL: ${{ steps.release.outputs.url }}
-          SHORT: ${{ steps.release.outputs.short }}
-        run: |
-          set -uo pipefail
-          if [ -z "$NEMU_URL" ]; then
-            echo "シークレット NEMU_URL が無いので何もしない"
-            exit 0
-          fi
-          msg="🧪 [PR #$PR_NUMBER のお試し版](<$URL>)（$SHORT）警告は「詳細情報」→「実行」"
-          res=$(jq -n --arg t "$PR_URL" --arg m "$msg" \
-            '{jsonrpc: "2.0", id: 1, method: "tools/call", params: {name: "post_to_thread", arguments: {thread: $t, message: $m}}}' |
-            curl -fsS --retry 2 -X POST "$NEMU_URL" -H 'Content-Type: application/json' \
-              -H 'Accept: application/json, text/event-stream' --data-binary @-) || { echo "NEMU.ボットを呼べなかった"; exit 0; }
-          # PR の領域のスレッドに書く。NEMU.ボットを呼べなくても、ビルドは成功のままにする
-          echo "$res" | jq -r '.result.content[0].text // .error.message'
-
-  # PR が閉じたら（マージも含む）、その PR のプレリリースとタグを消す
-  cleanup:
-    name: Releases から消す
-    if: github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: write
-    steps:
-      - shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: gh release delete "pr-$PR_NUMBER" --cleanup-tag --yes || echo "pr-$PR_NUMBER のプレリリースは無い"

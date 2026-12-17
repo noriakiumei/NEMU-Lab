@@ -5,25 +5,12 @@
 # app/ のフロントエンドが main で変わるたびに置き直す。
 # 使うには Settings → Pages の Source を「GitHub Actions」にする（管理者だけができる）。
 # 作るものが Web で Pages を使うことになったら、このワークフローにまとめる（Pages は1リポジトリに1つ）。
+# 個人開発版（NEMU-Lab）では、自動では動かさない（非公開リポジトリの Pages は有料のプランが要り、30 分ごとの実行は無料枠を使う）。
+# 使うときは、Pages を使えるか確かめてから手で動かす。URL の /pre-06/ はチーム版のもの。
 name: Issue キャンバスと NEMU. 図鑑を公開
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - docs/slides/**
-      - tools/issue-canvas/**
-      - tools/nemu-zukan/**
-      - app/src/**
-      - app/public/**
-      - app/index.html
-      - app/package-lock.json
-      - .github/workflows/issue-canvas.yml
   workflow_dispatch:
-  # NEMU. 図鑑の進み具合は開くたびに GitHub から読むが、同じ回線から1時間に60回を超えると読めなくなる（会場の Wi-Fi など）。
-  # そのときに出す控え（snapshot.json）を、30分ごとに作り直す
-  schedule:
-    - cron: "*/30 * * * *"
 
 permissions:
   contents: read
