@@ -15,6 +15,8 @@ test("チーム版・大会版への書き込みを止める", () => {
   no("gh issue comment https://github.com/p2hacks2026/pre-06/issues/1 --body x");
   no("gh api -X POST repos/p2hacks2026/pre-06/issues -f title=x");
   no("gh api repos/OyasumiDopaTec/NEMU/issues -f title=x");
+  no("gh api -XPOST repos/OyasumiDopaTec/NEMU/issues");
+  no("gh api --method=POST repos/OyasumiDopaTec/NEMU/issues");
 });
 test("読むだけ・NEMU-Lab への書き込みは通す", () => {
   ok("git fetch upstream && git merge upstream/main");
@@ -24,6 +26,13 @@ test("読むだけ・NEMU-Lab への書き込みは通す", () => {
   ok("git push -u origin fix/1");
   ok("git remote set-url --push upstream DISABLED_NO_PUSH");
   ok("gh pr create -R noriakiumei/NEMU-Lab --body 'p2hacks2026/pre-06 と OyasumiDopaTec/NEMU には書き込まない'");
+});
+test("GitHub のルールを API から変えるのを止める。読むのは通す", () => {
+  no("gh api -X DELETE repos/noriakiumei/NEMU-Lab/rulesets/1");
+  no("gh api --method=PUT repos/noriakiumei/NEMU-Lab/rulesets/1 --input x.json");
+  no("gh api -X DELETE repos/noriakiumei/NEMU-Lab/branches/main/protection");
+  ok("gh api repos/noriakiumei/NEMU-Lab/rulesets/1");
+  ok("gh api -XPOST repos/noriakiumei/NEMU-Lab/issues/1/comments -f body=x");
 });
 test("文章・ヒアドキュメントの中の言葉では止めない", () => {
   ok("gh pr create --body-file - <<'EOF'\ngit push origin main\ngh release create v1\nEOF");

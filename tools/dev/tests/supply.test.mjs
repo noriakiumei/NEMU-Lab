@@ -106,7 +106,7 @@ test("build.rs の期待値は、supply.json と同じ", () => {
 });
 
 test("ワークフローは、確かめずに外から取らない。2 つのモデルの実体と埋め込みを見る", () => {
-  const wf = readFileSync(join(top, ".github/workflows/app-build.yml"), "utf8").replace(/^\s*#.*$/gm, "");
+  const wf = readFileSync(join(top, ".github/workflows/app-build.yml"), "utf8").replace(/\r\n/g, "\n").replace(/^\s*#.*$/gm, "");
   assert.doesNotMatch(wf, /\bcurl\b|\bwget\b|Invoke-WebRequest/, "取るときは supply.mjs fetch を通す");
   assert.match(wf, /supply\.mjs fetch sherpa-onnx .*--dlls app\/src-tauri\/sherpa-dlls --env/);
   assert.match(wf, /supply\.mjs models\n/);

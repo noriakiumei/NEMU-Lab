@@ -44,6 +44,7 @@ export function judge({ tool = "", command = "", branch = "" }) {
       const targets = refs.length ? refs.map((r) => r.replace(/^\+/, "").split(":").pop().replace(/^refs\/heads\//, "")) : [branch];
       if (targets.some((t) => t === "main" || (t === "HEAD" && branch === "main"))) return "main に直接 push しない。ブランチを切って PR にする";
     } else if (name === "gh") {
+      args.splice(0, args.length, ...args.flatMap((a) => /^-X./.test(a) ? ["-X", a.slice(2)] : a.startsWith("--method=") ? ["--method", a.slice(9)] : [a])); // くっつけた書き方も同じに見る
       const at = args.findIndex((a) => a === "-R" || a === "--repo");
       const repo = at >= 0 ? args[at + 1] : args.find((a) => a.startsWith("--repo="))?.slice(7);
       const [group, action] = args;
@@ -55,6 +56,7 @@ export function judge({ tool = "", command = "", branch = "" }) {
         const explicit = args.some((a) => a === "-X" || a === "--method");
         const writes = explicit ? method !== "GET" : args.some((a) => /^(-f|-F|--field|--raw-field|--input)$/.test(a));
         if (writes && TEAM.test(path.replace(/^\/?repos\//, ""))) return "チーム版・大会版の GitHub に書き込まない";
+        if (writes && /\/(rulesets(\/|$)|branches\/.+\/protection)/.test(path)) return "GitHub のルール（main を守る設定）は、本人が変える";
       } else if (target && TEAM.test(target) && !reads.test(action ?? "")) return "チーム版・大会版の GitHub に書き込まない";
       if (group === "release" && !reads.test(action ?? "")) return "Releases には公開しない。インストーラーは Artifacts に置く";
       if (group === "repo" && action === "edit" && args.some((a) => a.startsWith("--visibility"))) return "リポジトリの公開の設定は、本人が変える";

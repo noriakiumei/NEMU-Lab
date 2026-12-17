@@ -79,7 +79,7 @@ test("check run の状態の読み方と、ジョブの名前の対応", () => {
 
 test("ジョブの名前は、ワークフローの名前と同じ（名前を変えたら、ここも変える）", async () => {
   const { readFileSync } = await import("node:fs");
-  const read = (f) => readFileSync(new URL(`../../../.github/workflows/${f}`, import.meta.url), "utf8");
+  const read = (f) => readFileSync(new URL(`../../../.github/workflows/${f}`, import.meta.url), "utf8").replace(/\r\n/g, "\n"); // Windows の作業場所は CRLF
   const build = read("app-build.yml"), check = read("check.yml");
   for (const k of ["plan", "frontend", "server", "windows"]) assert.match(build, new RegExp(`\\n    name: ${CHECK_NAMES[k]}\\n`), k);
   assert.match(check, /\njobs:\n  check:\n    runs-on/, "軽いチェックのジョブは name を付けず、check のまま");

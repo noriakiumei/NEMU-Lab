@@ -48,6 +48,6 @@ export function verdict({ pr, runs, localHead = null }) {
     if (required && state !== "passed") problems.push(`${name}：${SAY[state]}${run?.html_url ? `（${run.html_url}）` : ""}`);
   }
   const gate = (pr.files ?? []).filter((f) => GATE_FILES.some((r) => r.test(f)));
-  if (gate.length) problems.push(`検査そのものを変える PR（${gate.slice(0, 5).join("、")}）。CI が通っても、本人がこの PR のマージを明示するまで AI はマージしない`);
+  if (gate.length) problems.push(`検査そのものを変える PR（検査か、AI の権限を決めるファイル：${gate.slice(0, 5).join("、")}）。CI が通っても、本人がこの PR のマージを明示するまで AI はマージしない`);
   return { ok: problems.length === 0, sha: pr.headSha, need, rows, problems, notes, gate };
 }
