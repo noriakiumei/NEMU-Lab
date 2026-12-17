@@ -29,6 +29,7 @@ const HELP = `node tools/dev/dev.mjs <すること>
   record --check [--base 元] [--body ファイル] [--worktree]   開発記録の漏れを見る
   brief [--ai 名前]                 始めるときの短い要約（フックの start と同じもの。GitHub は読まない）
   test [--all] [--only light,frontend] [--list]   変わったファイルに合うテストを動かす
+  ci <PR の番号> [--local] [--json]   PR の先頭の SHA で、要る CI がすべて通ったか（マージの前に見る。--local は手元の HEAD とも比べる。通らなければ終了コード 1）
   map [--port 番号] [--no-open]     Issue マップを、この PC だけで開く
   zukan [--port 番号] [--no-open]   NEMU. 図鑑（動き・できること・進み具合）を、この PC だけで開く
   trace <ID>                        要件の ID を、文書・コード・テストから探す
@@ -37,7 +38,7 @@ const HELP = `node tools/dev/dev.mjs <すること>
 `;
 
 const argv = process.argv.slice(2), command = argv.shift() ?? "help";
-const FLAGS = new Set(["json", "fresh", "here", "take", "check", "save", "all", "list", "no-open", "worktree", "help"]);
+const FLAGS = new Set(["json", "fresh", "here", "take", "check", "save", "all", "list", "no-open", "worktree", "help", "local"]);
 const opt = {}, rest = [];
 for (let i = 0; i < argv.length; i++) {
   const m = /^--([\w-]+)(?:=(.*))?$/s.exec(argv[i]);
@@ -84,7 +85,7 @@ const run = {
     const top = root();
     say(`## 開発記録（新しい順）\n${records.latest(top).map((r) => `- ${r.title}（${r.path}）\n  次：${r.next.replace(/\s*\n\s*/g, " ").slice(0, 300)}`).join("\n") || "まだない"}\n`);
     say(brief(data, 20));
-    const areas = areasOf(changedFiles());
+    const areas = areasOf(changedFiles() ?? []);
     if (areas.length) say(`\nこのブランチの領域：${areas.map((a) => a.name).join("、")}。読む文書：${docsFor(areas.map((a) => a.key)).join("、")}`);
   },
 
@@ -267,7 +268,7 @@ const run = {
     // main など作業キーのないところ：前のとおり、名前を付けて作るだけ
     if (!rest[0]) throw new Stop(r.why);
     const top = root();
-    const { path, text } = records.template({ slug: rest[0], title: opt.title, ai, issue: opt.issue, areas: areasOf(changedFiles()).map((a) => a.name) });
+    const { path, text } = records.template({ slug: rest[0], title: opt.title, ai, issue: opt.issue, areas: areasOf(changedFiles() ?? []).map((a) => a.name) });
     mkdirSync(dirname(join(top, path)), { recursive: true });
     if (!createExclusive(join(top, path), text)) throw new Stop(`${path} はもうある。別の名前にする`);
     say(path);
@@ -276,9 +277,11 @@ const run = {
   brief() { say(resumeBrief({ ai: opt.ai ?? process.env.NEMU_AI ?? "" })); },
 
   async test() {
-    const { jobs, plan } = await import("./ci-plan.mjs");
-    const want = opt.all ? Object.fromEntries(Object.keys(jobs).map((k) => [k, true])) : plan(changedFiles());
+    const { jobs, classify, CI_ONLY } = await import("./ci-plan.mjs");
+    const c = opt.all ? null : classify(changedFiles());
+    const want = opt.all ? Object.fromEntries(Object.keys(jobs).map((k) => [k, true])) : c.want;
     const only = opt.only?.split(","), names = Object.keys(jobs).filter((k) => (only ? only.includes(k) : want[k]));
+    if (c?.reason) say(`全部を選んだ：${c.reason}${c.unknown.length ? `（${c.unknown.slice(0, 5).join("、")}）` : ""}`);
     say(`動かすもの：${names.map((k) => jobs[k].name).join("、")}`);
     if (opt.list) return;
     const failed = [], skipped = [], py = python(), done = {};
@@ -301,8 +304,34 @@ const run = {
       if (opt.all) saveFacts({ test: { job: "all", name: "test --all", tree, result: resultOf(Object.values(done).flat()), commands: [] } });
     } catch { say("注意：試験の結果を下書きに残せなかった"); }
     if (skipped.length) say(`\n- 動かしていないもの（CI で確かめる）：\n${skipped.join("\n")}`);
+    // CI の代わりにするときに要るもの（QUALITY.md「マージの条件」）：試した SHA・中身・環境と、手元では確かめられない検査
+    if (opt.all) {
+      const head = git(["rev-parse", "HEAD"], { quiet: true }), dirty = !!git(["status", "--porcelain"], { quiet: true });
+      say(`\n試した SHA：${head}${dirty ? "（コミットしていない変更がある。CI の代わりにはならない）" : ""}\n環境：${process.platform} ${process.arch}、Node ${process.version}\n手元では確かめていないもの（記録の「未検証」に書く）：\n${CI_ONLY.map((x) => `- ${x}`).join("\n")}`);
+    }
     say(failed.length ? `\n✗ 落ちたもの：\n${failed.join("\n")}` : "\n✓ 動かしたものは、すべて通った");
     if (failed.length) process.exitCode = 1;
+  },
+
+  async ci() {
+    const n = number(), { verdict } = await import("./lib/ci-gate.mjs");
+    // 読めないものは null のまま渡し、合格にしない
+    const read = (args) => { try { return gh(args); } catch { return null; } };
+    const view = read(["pr", "view", String(n), "-R", config.repo, "--json", "headRefOid,isDraft,state"]);
+    const p = view && JSON.parse(view);
+    const files = p && read(["api", "--paginate", `repos/${config.repo}/pulls/${n}/files`, "--jq", ".[] | .filename, (.previous_filename // empty)"]);
+    const runs = p && read(["api", "--paginate", `repos/${config.repo}/commits/${p.headRefOid}/check-runs`, "--jq", ".check_runs[] | {id, name, status, conclusion, head_sha, html_url, app: {slug: .app.slug}} | @json"]);
+    const head = git(["rev-parse", "HEAD"], { quiet: true }), branchHead = opt.local ? head : null;
+    const v = verdict({ pr: p && { number: n, headSha: p.headRefOid, isDraft: p.isDraft, files: files === null ? null : [...new Set(files.split("\n").filter(Boolean))] }, runs: runs === null ? null : runs.split("\n").filter(Boolean).map((l) => JSON.parse(l)), localHead: branchHead });
+    if (p && p.state !== "OPEN") v.problems.push(`PR が開いていない（${p.state}）`), (v.ok = false);
+    if (opt.json) say(JSON.stringify(v, null, 2));
+    else {
+      say(`PR #${n} の先頭：${v.sha ?? "読めない"}`);
+      for (const r of v.rows) say(`- ${r.name}：${r.say}${r.required ? "" : "（今回は要らない）"}`);
+      for (const x of v.notes ?? []) say(`注：${x}`);
+      say(v.ok ? `\n✓ マージできる。SHA を固定して入れる：gh pr merge ${n} --merge --match-head-commit ${v.sha}` : `\n✗ まだマージしない：\n${v.problems.map((x) => `- ${x}`).join("\n")}`);
+    }
+    if (!v.ok) process.exitCode = 1;
   },
 
   async map() { const { serve } = await import("./map/server.mjs"); say(`${(await serve({ port: Number(opt.port ?? 4174), open: !opt["no-open"] })).url}（この PC だけ。Ctrl+C で終わる）`); },

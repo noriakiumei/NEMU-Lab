@@ -1,5 +1,8 @@
 # アプリと同期サーバーのテスト・ビルド（個人開発版 NEMU-Lab）。変わったファイルから、要るものだけを動かす。
 # - 選び方は tools/dev/ci-plan.mjs（手元の `node tools/dev/dev.mjs test` と同じ）。決まりは docs/development/QUALITY.md
+# - どの PR でも「動かすものを選ぶ」（Linux、1 分）は動く。前は paths で絞っていたが、絞り方と選び方がずれると、要る検査が黙って動かなかった
+# - 選ぶときは、main の ci-plan.mjs でも選んで和を取る。PR の側で選び方を弱めても、main の選び方より少なくはならない
+# - 外から取るもの（sherpa-onnx）とモデル（Git LFS）は、tools/dev/supply.json と LFS のポインターの値に合わなければ止める（INF-006）
 # - 画面だけの変更は Linux で確かめる。Rust・依存の版・Rust が読む画面のファイルが変わるときだけ、Windows でインストーラーまで作る
 # - 下書きの PR では Windows を動かさない。画面だけの変更でインストーラーが欲しいときは、手で動かす（Actions の Run workflow でブランチを選ぶ）
 # - ラベルでは動かさない。関係のないラベルでも「スキップ」の結果が重なり、ビルド中なのに済んだように見えるため
@@ -14,12 +17,6 @@ name: アプリのビルド
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - app/**
-      - server/**
-      - DESIGN.md
-      - tools/dev/ci-plan.mjs
-      - .github/workflows/app-build.yml
   push:
     branches: [main]
     paths:
@@ -48,9 +45,18 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      # PR では、main の先頭に PR を合わせたコミットが出る。その 1 つ目の親（main の先頭）と比べる
+      # PR では、main の先頭に PR を合わせたコミットが出る。その 1 つ目の親（main の先頭）と比べる。
+      # 1 つ目の親の ci-plan.mjs（main の選び方）でも選んで、和を取る。比べる元を読めなければ、ci-plan.mjs が全部を選ぶ
       - id: plan
-        run: node tools/dev/ci-plan.mjs ${{ github.event_name == 'workflow_dispatch' && '--all' || '--base HEAD^1' }}
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = workflow_dispatch ]; then
+            node tools/dev/ci-plan.mjs --all
+          else
+            git worktree add --detach "$RUNNER_TEMP/base" HEAD^1 > /dev/null 2>&1 || echo "main の側を取り出せなかった（ci-plan.mjs が全部を選ぶ）"
+            node tools/dev/ci-plan.mjs --base HEAD^1 --also "$RUNNER_TEMP/base/tools/dev/ci-plan.mjs" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
 
   frontend:
     name: フロントエンド
@@ -102,6 +108,11 @@ jobs:
         working-directory: app
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/* # docs/setup.md で入れるもの（OpenJS.NodeJS.LTS）と同じ
+          cache: npm
+          cache-dependency-path: app/package-lock.json
       # NEMU. のモデル（Git LFS）を取る。LFS のダウンロードは無料枠が月 10 GiB までなので、
       # 取ったものをキャッシュに残し、モデルが変わったときだけ LFS から取る（checkout の lfs: true は毎回取るので使わない）
       - name: LFS のファイルの一覧を作る（キャッシュの名前に使う）
@@ -120,36 +131,34 @@ jobs:
           git lfs install --local
           git lfs pull
           git lfs ls-files --size
-      - uses: actions/setup-node@v7
-        with:
-          node-version: lts/* # docs/setup.md で入れるもの（OpenJS.NodeJS.LTS）と同じ
-          cache: npm
-          cache-dependency-path: app/package-lock.json
+      # キャッシュから戻したものも含め、2 つのモデルの実体が Git のポインター（OID・大きさ）と VRM の形に合うかを、ビルドの前に見る。
+      # どちらかがポインターのまま・欠けている・壊れているなら止める
+      - name: モデルが LFS のポインターと合うか確かめる
+        working-directory: .
+        run: node tools/dev/supply.mjs models
       # Rust の依存のビルド結果を残す。2回目からは、アプリ本体のビルドだけになる
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: app/src-tauri
       # sherpa-onnx（声で話しかける。#569）のライブラリ。sherpa-onnx-sys は target の中にダウンロードするが、
-      # rust-cache はそれを残さないのに、ビルドの結果（その場所を見に行く）は残すので、2 回目からリンクに失敗する。ここで取って場所を渡す
-      - name: sherpa-onnx のライブラリを取る
-        shell: bash
-        working-directory: ${{ runner.temp }}
-        run: |
-          name=sherpa-onnx-v2.0.4-win-x64-shared-MT-Release-lib
-          curl -fsSL --retry 3 -o sherpa.tar.bz2 "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/$name.tar.bz2"
-          tar -xjf sherpa.tar.bz2
-          echo "SHERPA_ONNX_LIB_DIR=$(pwd -W)/$name/lib" >> "$GITHUB_ENV"
+      # rust-cache はそれを残さないのに、ビルドの結果（その場所を見に行く）は残すので、2 回目からリンクに失敗する。ここで取って場所を渡す。
+      # 期待の大きさと SHA-256（tools/dev/supply.json）に合わなければ、展開しないで止める。
+      # DLL は build.rs が使う置き場所（sherpa-dlls）にも置くので、build.rs と sherpa-onnx-sys は確かめていないものを取りに行かない
+      - name: sherpa-onnx のライブラリを取り、期待の SHA-256 と合うか確かめる
+        working-directory: .
+        run: node tools/dev/supply.mjs fetch sherpa-onnx --to "${{ runner.temp }}/sherpa" --dlls app/src-tauri/sherpa-dlls --env
+      # 前のビルドで埋め込んだモデルがキャッシュに残っていると、今回入らなくても「入った」と数えてしまう。先に消す
+      - name: 前のビルドの、埋め込んだモデルを消す
+        working-directory: .
+        run: node tools/dev/supply.mjs clear-embedded --target app/src-tauri/target/release
       - run: npm ci
       - run: npm run tauri build
-      - name: モデルがアプリに入ったか確かめる
-        shell: bash
+      # 画面の出力（dist）のモデルが本物か、アプリ本体に 2 つとも埋め込まれ、インストーラーに入ったかを見る
+      - name: 2 つのモデルがアプリに入ったか確かめる
+        working-directory: .
         run: |
-          ls -l dist/models/nemu.vrm src-tauri/target/release/bundle/nsis/*-setup.exe
-          # LFS のファイルを取れていないと、中身は小さなテキスト（ポインター）のまま。そのときは仮の体が出てしまうので止める
-          if [ "$(head -c 4 dist/models/nemu.vrm)" != "glTF" ]; then
-            echo "::error::app/public/models/nemu.vrm が VRM ではない（Git LFS から取れていない）"
-            exit 1
-          fi
+          node tools/dev/supply.mjs models --dir app/dist/models
+          node tools/dev/supply.mjs embedded --target app/src-tauri/target/release --installer app/src-tauri/target/release/bundle/nsis
       # Rust のテストと clippy。インストーラーを作ったあとに回す（dist ができていないと tauri::generate_context! が通らない）
       # テストの偽の CLI は chat/models.rs の tests::fake_cli（Claude Code・Codex を入れなくても、話し方を確かめられる）
       - name: Rust のテスト
