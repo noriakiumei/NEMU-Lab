@@ -1,5 +1,7 @@
 # V2の開発記録
 
+> 2026-12-17 までの調査の記録。新しい記録は [`docs/records/`](../records/README.md)。ここには足さない。
+
 ## 2026-12-17 14:20 JST　NEMU-Lab への統合の検証
 
 Windows 11、Rust 1.100.1、Node 26.14.0。`feature/personality-memory-v2` のローカルのビルド。

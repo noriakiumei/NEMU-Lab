@@ -35,9 +35,9 @@ git remote set-url --push upstream DISABLED_NO_PUSH
 
 そのあとは [`setup.md`](setup.md) の「入れるもの」「起動する」。Claude Code・Codex のどちらでも、直下の `AGENTS.md` から読み始める。
 
-## 開発記録
+## 開発の進め方と記録
 
-設計資料と開発記録の正本は [`architecture-v2/`](architecture-v2/README.md)。書き方は直下の `AGENTS.md` の「開発記録」。clone すれば、Claude Code のフック（`.claude/settings.json`）と CI のチェックも、そのまま使える。
+[`docs/development/`](development/README.md)。clone すれば、Claude Code・Codex のフックと CI のチェックもそのまま使える（Codex は、はじめに `/hooks` で信頼を許可する）。AI は、上のフォルダではなく **NEMU-Lab のフォルダで開く**。上で開くと、決まりもフックも読まれない。
 
 ## チーム版の変更を取り込む（必要なときだけ）
 
@@ -58,7 +58,7 @@ git merge upstream/main     # 履歴を残すため merge にする
 | ワークフロー | いつ動くか | チーム版からの変更 |
 | --- | --- | --- |
 | `app-build.yml`（アプリのビルド） | `app/` が変わる PR、手動 | Releases への公開・Discord への通知・`main` への push での実行を外した。インストーラーは Artifacts |
-| `dev-record.yml`（開発記録のチェック） | すべての PR | 新しく足した。コードが変わる PR に `docs/architecture-v2/PROGRESS.md` の記録があるかを見る |
+| `dev-record.yml`（開発記録のチェック） | すべての PR | 新しく足した。コードが変わる PR に `docs/records/` の記録があるかを見る |
 | `glossary-check.yml`（用語辞書のチェック） | すべての PR | そのまま |
 | `glossary-issue.yml`（Issue の用語辞書チェック） | Issue、`main` の用語辞書の変更 | そのまま（自分のリポジトリの Issue にコメントするだけ） |
 | `issue-canvas.yml`（Pages の公開） | 手動だけ | `push`・30 分ごとの実行を外した（非公開リポジトリの Pages は有料のプランが要る） |

@@ -1,11 +1,14 @@
 name: 不具合
-description: 動かない・おかしいところを書く。参考資料なので、合わない欄は空けたり書き換えたりしてよい
+description: 動かない・おかしいところを書く。合わない欄は空けてよい
 labels: ["不具合"]
 body:
   - type: textarea
     id: what
     attributes:
       label: 起きていること
+      description: 本来どうなるべきかも書く
+    validations:
+      required: true
   - type: textarea
     id: steps
     attributes:
@@ -14,10 +17,6 @@ body:
         1. 
         2. 
         3. 
-  - type: textarea
-    id: expected
-    attributes:
-      label: 本来どうなるべきか
   - type: input
     id: environment
     attributes:
@@ -28,4 +27,10 @@ body:
     id: evidence
     attributes:
       label: スクリーンショット・動画・ログ
-      description: あれば貼る
+      description: 実際の会話・個人情報・認証情報が写っていないか確かめてから貼る
+  - type: textarea
+    id: checklist
+    attributes:
+      label: 完了条件
+      value: |
+        - [ ] 再現手順で起きなくなり、戻らないためのテストがある

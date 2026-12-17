@@ -7,8 +7,8 @@ NEMU. の Windows 版にローカル発声を実装してください。最優�
 
 ## 作業場所と境界
 
-- 実装先はこのリポジトリ（NEMU-Lab）。`main` を最新にして `feature/voice-speech-cpp` を切る。
-- はじめに読むもの：直下の `AGENTS.md`、[PROGRESS](PROGRESS.md) の先頭、[VOICE](VOICE.md)、[`docs/voice.md`](../voice.md)、[034](../decisions/034-elevenlabs-voice.md)、[039](../decisions/039-lip-sync.md)。ブランチと差分を確認し、既存の作業を巻き戻さない。
+- 実装先はこのリポジトリ（NEMU-Lab）。Issue は #12。`node tools/dev/dev.mjs start 12 --slug voice-speech-cpp --ai <AI の名前>` で始める。
+- はじめに読むもの：直下の `AGENTS.md`、[VOICE](VOICE.md)、[`docs/voice.md`](../voice.md)、[034](../decisions/034-elevenlabs-voice.md)、[039](../decisions/039-lip-sync.md)。ブランチと差分を確認し、既存の作業を巻き戻さない。
 - push・PR は NEMU-Lab だけ。チーム版・大会版への書き込み、公開、課金、セキュリティ設定の変更は禁止。Claude Code をアプリの AI 接続先に追加しない。実AI試験、試行台帳、個人の DB・会話・認証情報には触れない。隔離した保存先と架空の文だけで確認する。
 - モデル・speech.cpp の実行ファイル・作った音声は Git に入れない（置き場所とハッシュだけを記録する）。ダウンロードは、出どころ・ファイル名・サイズを本人に示して許可を得てから行う。
 
@@ -23,4 +23,4 @@ NEMU. の Windows 版にローカル発声を実装してください。最優�
 
 ## 完了報告
 
-PROGRESS.md に再開地点、IMPLEMENTATION_STATUS.md に試験結果を残し、コードと同じ PR に入れる（直下の `AGENTS.md`「開発記録」）。実機と模擬を分け、変更ファイル、実行したテスト、使用版と検査結果、遅延とメモリ、起動・停止・切り戻し手順、未解決点を日本語で報告する。WAV 生成、アプリ再生、本人による声質確認は別々に判定する。音声・モデル・個人情報を Git に含めない。
+再開地点と試験結果は開発記録（`docs/records/`）に残し、コードと同じ PR に入れる。実機と模擬を分け、変更ファイル、実行したテスト、使用版と検査結果、遅延とメモリ、起動・停止・切り戻し手順、未解決点を日本語で報告する。WAV 生成、アプリ再生、本人による声質確認は別々に判定する。音声・モデル・個人情報を Git に含めない。
