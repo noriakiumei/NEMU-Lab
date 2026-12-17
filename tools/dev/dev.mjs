@@ -17,7 +17,7 @@ const HELP = `node tools/dev/dev.mjs <すること>
   start --slug 英語 [--kind chore] [--here]       Issue のない作業を始める
   pause <番号> --next 次にすること [--reason 理由]   中断して引き継げる形にする
   resume <番号> --ai 名前 [--take --reason 理由] [--here]   中断した作業を続ける・動いていない着手を引き取る
-  finish <番号>                     着手の予約を外し、残りのない worktree を片づける
+  finish <番号>                     着手の予約を外し、main に入った worktree とブランチを片づける
   overlap                           ほかの worktree・PR と同じファイルを変えていないか見る
   record <英語> [--issue 番号] [--title 題] [--ai 名前]   開発記録のひな形を作る
   record --check [--base 元] [--body ファイル]          開発記録の漏れを見る
@@ -29,7 +29,7 @@ const HELP = `node tools/dev/dev.mjs <すること>
 `;
 
 const argv = process.argv.slice(2), command = argv.shift() ?? "help";
-const FLAGS = new Set(["json", "fresh", "here", "take", "check", "all", "list", "no-open", "worktree"]);
+const FLAGS = new Set(["json", "fresh", "here", "take", "check", "all", "list", "no-open", "worktree", "help"]);
 const opt = {}, rest = [];
 for (let i = 0; i < argv.length; i++) {
   const m = /^--([\w-]+)(?:=(.*))?$/s.exec(argv[i]);
@@ -158,8 +158,8 @@ const run = {
     say(`#${n} ${i?.title ?? ""} を続ける（${claim.branch}）`);
     if (claim.next) say(`次にすること：${claim.next}`);
     say(`最後のコミット：\n${git(["log", "--oneline", "-5", "origin/main..HEAD"], { cwd: path }) || "まだない"}`);
-    const r = records.latest(path, 1)[0];
-    if (r) say(`新しい記録：${r.title}（${r.path}）`);
+    const written = changedFiles({ cwd: path }).filter((f) => records.RECORD.test(f));
+    say(`このブランチの記録：${written.join("、") || "まだない"}`);
     guide(path, i?.areas);
   },
 
@@ -176,6 +176,10 @@ const run = {
     if (w && inMain && w.path !== shown(mainCheckout()) && shown(root()) !== w.path) {
       git(["worktree", "remove", w.path]);
       say(`${w.path} を片づけた（中身は main に入っている）`);
+      // main に入ったブランチだけを消す。-d と、先頭が main に含まれることの確かめで、入っていないコミットは消えない
+      git(["branch", "-d", claim.branch], { cwd: mainCheckout(), quiet: true });
+      const far = git(["rev-parse", "--verify", `refs/remotes/origin/${claim.branch}`], { quiet: true });
+      if (far && git(["merge-base", "--is-ancestor", far, "origin/main"], { quiet: true }) !== null && git(["push", `--force-with-lease=${claim.branch}:${far}`, "origin", "--delete", claim.branch], { quiet: true }) !== null) say(`ブランチ ${claim.branch} を消した（中身は main に入っている）`);
     } else if (w && w.path !== shown(mainCheckout())) say(`worktree は残した：${w.path}${inMain ? "" : "（まだ main に入っていない）"}`);
   },
 
@@ -268,8 +272,8 @@ const run = {
 };
 
 try {
-  if (!run[command]) throw new Stop(`「${command}」はない\n\n${HELP}`);
-  await run[command]();
+  if (!Object.hasOwn(run, command)) throw new Stop(`「${command}」はない\n\n${HELP}`);
+  await (opt.help ? run.help : run[command])();
 } catch (e) {
   if (!(e instanceof Stop) && !/^(areas\.json|名前は)/.test(e.message)) throw e;
   console.error(e.message);

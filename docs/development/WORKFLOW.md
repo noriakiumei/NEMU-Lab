@@ -20,7 +20,7 @@ node tools/dev/dev.mjs start 12 --ai claude
 6. **記録する**：[RECORDS.md](RECORDS.md)。`node tools/dev/dev.mjs record <短い英語>` がひな形を作る。
 7. **見直す**：自分の差分を最初から読み、下の「自己レビュー」を通す。
 8. **PR・マージ**：任されていればマージまで行う。任されていなければ PR の URL を渡して止まる。
-9. **片づける**：`finish 12` が着手の予約を外す。worktree は、残っている変更がないときだけ消す。
+9. **片づける**：`finish 12` が着手の予約を外す。worktree とブランチは、中身がすべて `main` に入ったときだけ消す。
 
 軽い直しは 3 と 6 を省いてよい（記録の省き方は RECORDS）。
 
