@@ -44,7 +44,7 @@ node tools/dev/dev.mjs test
 
 ## 検査を変える PR
 
-ワークフロー・`ci-plan.mjs`・`supply.mjs`・`supply.json`・`lib/runtime-files.mjs`・`lib/ci-gate.mjs` を変える PR は、PR 自身の CI が検査の中身を決めてしまう。だから、CI が通っても AI はマージしない（`dev.mjs ci` が止める）。本人がその PR を見て、マージを明示したときだけ入れる。
+検査（ワークフロー・`ci-plan.mjs`・`supply.mjs` など）と、AI の権限（`.claude/`・`.codex/`・`hook.mjs`・`lib/guard.mjs`・`AGENTS.md` など）を決めるファイルを変える PR は、PR 自身が検査の中身や止める条件を決めてしまう。だから、CI が通っても AI はマージしない（`dev.mjs ci` が止める。一覧は `ci-plan.mjs` の `GATE_FILES`）。本人がその PR を見て、マージを明示したときだけ入れる。
 
 ## 領域ごとの確かめ方
 

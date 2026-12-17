@@ -69,8 +69,13 @@ export const CI_ONLY = [
 // ビルドのしかたそのものを変えるときは、全部を動かす
 const EVERYTHING = /^\.github\/workflows\/app-build\.yml$/;
 
-// CI の検査そのもの（何を・どう確かめるか）を決めるファイル。変える PR は、AI だけでマージしない（QUALITY.md「検査を変える PR」）
-export const GATE_FILES = [/^\.github\/workflows\//, /^tools\/dev\/ci-plan\.mjs$/, /^tools\/dev\/supply\.(mjs|json)$/, /^tools\/dev\/lib\/(runtime-files|ci-gate)\.mjs$/];
+// 検査そのもの（何を・どう確かめるか）と、AI の権限（フック・止める条件・決まり）を決めるファイル。
+// 変える PR は、AI だけでマージしない（QUALITY.md「検査を変える PR」）
+export const GATE_FILES = [
+  /^\.github\/workflows\//, /^\.(claude|codex)\//, /^AGENTS\.md$/, /^docs\/development\/(WORKFLOW|QUALITY)\.md$/,
+  /^tools\/dev\/(dev|hook|ci-plan)\.mjs$/, /^tools\/dev\/supply\.(mjs|json)$/, /^tools\/dev\/lib\/(runtime-files|ci-gate|guard|records)\.mjs$/,
+  /^tools\/dev\/tests\/(ci-gate|guard|plan|records|repo|rules|runtime-files|supply)\.test\.mjs$/, // 上のものを見るテスト
+];
 
 const all = () => Object.fromEntries(Object.keys(jobs).map((k) => [k, true]));
 

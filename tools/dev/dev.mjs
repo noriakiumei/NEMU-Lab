@@ -11,7 +11,7 @@ import { brief, docsFor } from "./lib/report.mjs";
 import { STATUS, explain, judge } from "./lib/model.mjs";
 import * as records from "./lib/records.mjs";
 import { brief as resumeBrief, saveFacts, syncRecord } from "./lib/resume.mjs";
-import { createExclusive, treeId } from "./lib/drafts.mjs";
+import { createExclusive, scrub, treeId } from "./lib/drafts.mjs";
 
 const HELP = `node tools/dev/dev.mjs <すること>
 
@@ -46,6 +46,12 @@ for (let i = 0; i < argv.length; i++) {
   else opt[m[1]] = m[2] ?? (FLAGS.has(m[1]) ? true : argv[++i]);
 }
 const say = (...t) => console.log(...t);
+// 自由に書ける文は、予約と Issue のコメントとして GitHub に書く。認証情報・メールアドレス・PC のパスの形は、書く前に伏せる
+for (const k of ["next", "reason"]) if (typeof opt[k] === "string") {
+  const clean = scrub(opt[k], 4000);
+  if (clean !== opt[k]) say(`注意：--${k} に、認証情報・メールアドレス・PC のパスの形か、長すぎる文があったので、伏せて書く`);
+  opt[k] = clean;
+}
 const number = () => { const n = Number(String(rest[0] ?? "").replace("#", "")); if (!Number.isInteger(n) || n < 1) throw new Stop("Issue の番号を書く（例：12）"); return n; };
 const loadIssues = async (o) => (await import("./lib/github.mjs")).load(o);
 const who = () => { const ai = opt.ai ?? process.env.NEMU_AI; if (!ai) throw new Stop("どの AI かを書く（例：--ai claude、--ai codex）"); return ai; };
