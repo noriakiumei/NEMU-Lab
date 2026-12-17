@@ -12,6 +12,10 @@
 //! 「◯分ごとに見る」ルーティン（#183）は、コネクタで予定やメールを見て、知らせることがあるときだけ「！」を出す。
 //! なければ頭脳に `NONE` とだけ答えさせ、何も出さない。同じことを2回知らせないよう、前に知らせたことを頭脳に渡す。
 //!
+//! 用件のない雑談（`is_chatty`。「しばらく話していないとき」や、おはようのあいさつ）は、知らせとは別に扱う（V2.1、`talk/`）。
+//! いまの会話の状態を渡して作らせ、できたものは候補として 1 人 1 件だけ持ち、言う直前にもう一度、会話と合うかを見る。
+//! 使う人が話し始めたら、作るのをやめる。話しかけないほうがよいと頭脳が決めたら（`SILENT`）、何も出さない。
+//!
 //! ルーティンの一覧は、アプリのデータのフォルダの `routines.json` に残す（設定画面で足す・消す・オンオフする）。
 //! 形を変えるときは、設定画面（`app/src/routine.ts`）とブラウザ用のダミーも合わせる。
 
@@ -19,7 +23,7 @@ mod schedule;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -30,6 +34,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::chat;
 use crate::cli::Brain;
 use crate::messages::{send_to_body, show_state, AgentState, BodyCommand, Emotion};
+use crate::talk::{self, judge::Verdict};
 
 /// 時刻になったかを見る間隔
 const CHECK_EVERY: Duration = Duration::from_secs(15);
@@ -39,6 +44,10 @@ const NOTHING: &str = "NONE";
 const TOLD_KEEP: usize = 10;
 /// ルーティンのひとことに添える、最近の作業の数
 const TASKS_SHOWN: usize = 5;
+/// 使う人の反応がないまま、雑談をいくつまで作るか（席を外しているあいだに、頭脳を呼び続けないように）
+const UNANSWERED_LIMIT: u32 = 3;
+/// 毎日の雑談は、時刻からこれだけ過ぎたら、話したばかりでも作る（言うのは、会話が落ち着いてから）
+const DAILY_WAIT: i64 = 20;
 
 /// ルーティン1つ
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -71,6 +80,31 @@ impl When {
             When::Daily { time } => format!("毎日 {time} になった"),
             When::Quiet { minutes } => format!("使う人と {minutes} 分くらい話していない"),
             When::Every { minutes } => format!("{minutes} 分ごとの見回り"),
+        }
+    }
+}
+
+impl Routine {
+    /// 用件のない雑談か。迷うものは、かならず届ける知らせとして扱う
+    fn is_chatty(&self) -> bool {
+        const ERRAND: [&str; 24] = [
+            "知らせ", "教え", "伝え", "リマインド", "思い出させ", "忘れ", "薬", "予定", "締切", "締め切り", "しめきり", "期限", "天気", "メール",
+            "ニュース", "調べ", "まとめ", "カレンダー", "起こし", "確認", "確かめ", "会議", "授業", "タイマー",
+        ];
+        const CHAT: [&str; 10] = ["おはよ", "おやすみ", "あいさつ", "挨拶", "話題", "雑談", "話しかけ", "聞く", "聞いて", "ほめ"];
+        let has = |words: &[&str]| words.iter().any(|w| self.ask.contains(w));
+        match self.when {
+            When::Every { .. } => false,
+            When::Daily { .. } => !has(&ERRAND) && has(&CHAT),
+            When::Quiet { .. } => !has(&ERRAND),
+        }
+    }
+
+    /// 会話のあと、雑談を始めるまで待つ長さ（分）
+    fn gap(&self) -> i64 {
+        match self.when {
+            When::Quiet { minutes } => i64::from(minutes.max(1)).min(talk::judge::GAP_MINUTES),
+            _ => talk::judge::GAP_MINUTES,
         }
     }
 }
@@ -139,6 +173,8 @@ static STATE: Mutex<Option<State>> = Mutex::new(None);
 static RUNNING: AtomicBool = AtomicBool::new(false);
 /// 頭脳がチャットで最後に使われたもの（ルーティンも同じ頭脳を使う）
 static LAST_BRAIN: Mutex<Option<Brain>> = Mutex::new(None);
+/// 使う人と最後に話してから作った雑談の数
+static UNANSWERED: AtomicU32 = AtomicU32::new(0);
 
 /// 起動したときに呼ぶ。ルーティンを読み、時刻を見るスレッドを立てる
 pub fn start(app: AppHandle) {
@@ -168,10 +204,13 @@ pub fn start(app: AppHandle) {
         if crate::tray::is_quitting() {
             break;
         }
+        // 待っている雑談があれば見直す（なければ何もしない）
+        crate::tasks::refresh(&app);
+        toast_chat(&app);
         if let Some(routine) = due() {
             let app = app.clone();
             std::thread::spawn(move || {
-                if let Err(e) = run(&app, &routine, None) {
+                if let Err(e) = run(&app, &routine, None, false) {
                     eprintln!("ルーティン「{}」を出せなかった: {e}", routine.ask);
                     retry_later(&routine);
                 }
@@ -199,6 +238,7 @@ pub fn reload(app: &AppHandle) {
 
 /// 使う人と話した（チャットで話しかけた・「！」を読んだ）。話していないときのルーティンを数え直す
 pub fn touch(brain: Option<Brain>) {
+    UNANSWERED.store(0, Ordering::SeqCst);
     if let Ok(mut state) = STATE.lock() {
         if let Some(state) = state.as_mut() {
             state.last_talk = Instant::now();
@@ -217,10 +257,34 @@ fn due() -> Option<Routine> {
     let mut guard = STATE.lock().ok()?;
     let state = guard.as_mut()?;
     // 読んでいない「！」がたまっていたら、足さない（席を外しているあいだに積もらないように。`tasks.rs`）
-    if crate::tasks::unread() >= crate::tasks::NOTICE_LIMIT {
+    if crate::tasks::unread_notices() >= crate::tasks::NOTICE_LIMIT {
         return None;
     }
-    state.next_due(Local::now().naive_local(), Instant::now())
+    let now = Local::now().naive_local();
+    state.next_due(now, Instant::now(), |r| r.is_chatty() && chat_waits(r, now.time()))
+}
+
+/// 雑談のルーティンを、まだ出さないか。出したことにはしないので、待つ理由がなくなったら出る
+fn chat_waits(routine: &Routine, now: NaiveTime) -> bool {
+    let owner = crate::memory::active();
+    match &routine.when {
+        When::Daily { time } => {
+            let late = NaiveTime::parse_from_str(time, "%H:%M").map_or(0, |at| (now - at).num_minutes());
+            late < DAILY_WAIT && talk::hold(owner, routine.gap(), &routine.id)
+        }
+        _ => {
+            UNANSWERED.load(Ordering::SeqCst) >= UNANSWERED_LIMIT
+                || crate::tasks::chat_candidate(chat::Room::with(owner)).is_some()
+                || talk::hold(owner, routine.gap(), &routine.id)
+        }
+    }
+}
+
+/// 言ってよくなった雑談を、デスクトップ通知にも 1 回だけ出す
+fn toast_chat(app: &AppHandle) {
+    if let Some((room, line)) = crate::tasks::take_toast() {
+        crate::notify::important(app, room, None, "", false, false, &line);
+    }
 }
 
 /// 毎日のルーティンを出せなかったら、今日はまだ出していないことに戻す（監査⑫：出す前に「出した」と書いていた）。
@@ -237,8 +301,9 @@ fn retry_later(routine: &Routine) {
 }
 
 /// ルーティンを1つ出す：頭脳にひとことを作らせ、できたら「！」を出す。できたひとことを返す。
-/// 「◯分ごとに見る」ルーティンで知らせることがなければ、何も出さずに None を返す
-fn run(app: &AppHandle, routine: &Routine, brain: Option<Brain>) -> Result<Option<String>, String> {
+/// 「◯分ごとに見る」ルーティンで知らせることがないときと、雑談を言わないと決めたときは、何も出さずに None を返す。
+/// `asked` は、使う人が「試す」を押したもの（雑談でも、かならず出す）
+fn run(app: &AppHandle, routine: &Routine, brain: Option<Brain>, asked: bool) -> Result<Option<String>, String> {
     if RUNNING.swap(true, Ordering::SeqCst) {
         return Err("いま、ほかのルーティンを考えているところだよ".into());
     }
@@ -247,8 +312,14 @@ fn run(app: &AppHandle, routine: &Routine, brain: Option<Brain>) -> Result<Optio
         let checking = matches!(routine.when, When::Every { .. });
         let doing = if checking { "見回っているよ" } else { "話しかけることを考えているよ" };
         show_state(app, AgentState::Thinking, Some(doing));
-        let text = prompt(routine, &told(&routine.id), &crate::tasks::recent_states(TASKS_SHOWN));
-        let line = chat::ask_quietly(app, brain, &text, Some(routine.ask.trim()));
+        let tasks = crate::tasks::recent_states(TASKS_SHOWN);
+        if routine.is_chatty() && !asked {
+            let result = chat_line(app, routine, brain, &tasks);
+            show_state(app, AgentState::Idle, None);
+            return result;
+        }
+        let text = prompt(routine, &told(&routine.id), &tasks, None);
+        let line = chat::ask_quietly(app, brain, &text, Some(routine.ask.trim()), false);
         show_state(app, AgentState::Idle, None);
         let line = line?;
         if checking && is_nothing(&line) {
@@ -269,6 +340,29 @@ fn run(app: &AppHandle, routine: &Routine, brain: Option<Brain>) -> Result<Optio
     })();
     RUNNING.store(false, Ordering::SeqCst);
     result
+}
+
+/// 雑談を 1 つ作って、候補にする。頭脳を呼ぶのは 1 回だけ。言わないことにしたら None
+fn chat_line(app: &AppHandle, routine: &Routine, brain: Option<Brain>, tasks: &[String]) -> Result<Option<String>, String> {
+    let owner = crate::memory::active();
+    // 会話の番号は、頭脳に頼む前に控える（考えているあいだに話が進んだら、古い会話を見て作ったと分かる）
+    let (rev, brief) = talk::begin(owner);
+    let line = chat::ask_quietly(app, brain, &prompt(routine, &[], tasks, Some(&brief)), Some(routine.ask.trim()), true)?;
+    UNANSWERED.fetch_add(1, Ordering::SeqCst);
+    let (line, meta) = talk::judge::split_meta(&line);
+    if talk::judge::is_silent(&line) {
+        talk::kept_quiet(owner, &routine.id);
+        crate::persona::hold_back(app, chat::Room::with(owner));
+        return Ok(None);
+    }
+    // 考えているあいだに、デスクトップにいる子が替わった
+    if owner != crate::memory::active() {
+        return Ok(None);
+    }
+    let candidate = talk::propose(owner, &routine.id, &line, &meta, rev, routine.gap());
+    let verdict = crate::tasks::propose(app, candidate, &line);
+    toast_chat(app);
+    Ok(matches!(verdict, Verdict::Deliver | Verdict::Defer).then_some(line))
 }
 
 /// 頭脳の答えが「知らせることはない」か
@@ -309,8 +403,9 @@ fn remember_told(id: &str, line: &str) {
 }
 
 /// 頭脳に渡す頼み。使う人のことばではないことと、いまの時刻を伝える。
-/// 「◯分ごとに見る」ルーティンでは、コネクタで調べさせ、知らせることがなければ NONE と答えさせる
-fn prompt(routine: &Routine, told: &[String], tasks: &[String]) -> String {
+/// 「◯分ごとに見る」ルーティンでは、コネクタで調べさせ、知らせることがなければ NONE と答えさせる。
+/// 雑談では、いまの会話の状態（`brief`）を渡し、何の話かも書いてもらう
+fn prompt(routine: &Routine, told: &[String], tasks: &[String], brief: Option<&str>) -> String {
     const WEEK: [&str; 7] = ["月", "火", "水", "木", "金", "土", "日"];
     let now = Local::now();
     let weekday = WEEK[now.weekday().num_days_from_monday() as usize];
@@ -348,7 +443,21 @@ fn prompt(routine: &Routine, told: &[String], tasks: &[String]) -> String {
         }
     }
     text.push_str("- 使う人を名前で呼ぶのは、記憶に使う人の呼び名が書いてあるときだけ（サイトやアプリの名前を呼び名にしない）。\n");
-    text.push_str("- ひとことの本文だけを、ふだんの返事と同じ口調と長さで出す。");
+    let Some(brief) = brief else {
+        text.push_str("- ひとことの本文だけを、ふだんの返事と同じ口調と長さで出す。");
+        return text;
+    };
+    if !brief.is_empty() {
+        text.push_str(&format!("- いまの会話の状態（NEMU. のアプリの記録。使う人に本当に届いたことばだけが入っている）：\n{brief}\n"));
+    }
+    text.push_str(
+        "- この会話で前に作ったひとことのうち、上にないものは、使う人に届いていない。話したこととして扱わない。\n\
+         - もう聞いたこと・答えてもらったことを、言い方を変えて聞き直さない。知らないこと（結果・順位・気持ち）を、知っているように言わない。\n\
+         - 質問しなくてもよい。感想・思い出したこと・気づかいのほうが自然なら、そうする。\n\
+         - 使う人がつらそうなときや、いまは話しかけないほうがよいと思うときは、SILENT とだけ出す。\n\
+         - ひとことの本文を、ふだんの返事と同じ口調と長さで出し、最後の 1 行に、本文とは別に次の形で書く（使う人には見えない）：\n\
+         ［話題=何の話か｜知りたいこと=聞いていること（なければ なし）｜目的=質問・共有・気づかい・あいさつ のどれか｜必要度=高・中・低 のどれか］",
+    );
     text
 }
 
@@ -374,17 +483,24 @@ pub fn deliver(app: &AppHandle) -> bool {
         touch(None);
         return true;
     }
+    let now = Local::now();
     send_to_body(
         app,
         BodyCommand::SayLines {
-            lines: notices.iter().map(|n| chat::bubble_text(&n.text)).collect(),
+            lines: notices.iter().map(|n| chat::bubble_text(&n.spoken(now))).collect(),
             // チャットの記録にあるものは、届いたときに読み上げている
             silent: notices.iter().all(|n| n.in_chat),
-            emotion: Some(Emotion::Happy),
+            // つらそうな人に、うれしそうな顔で話しかけない
+            emotion: Some(if talk::heavy(crate::memory::active()) { Emotion::Relaxed } else { Emotion::Happy }),
         },
     );
     for notice in notices.iter().filter(|n| !n.in_chat) {
-        chat::add_to_history(app, &notice.text);
+        if notice.chat.is_some() {
+            // 短期記憶には、`take_notices` が判断と一緒に残した
+            chat::add_line(app, &notice.text);
+        } else {
+            chat::add_to_history(app, &notice.spoken(now));
+        }
     }
     touch(None);
     true
@@ -440,7 +556,7 @@ pub fn routine_save(app: AppHandle, routines: Vec<Routine>) -> Result<(), String
 /// ルーティンを、時刻を待たずに出してみる（設定画面の「試す」）。できたひとことを返す（知らせることがなければ None）
 #[tauri::command]
 pub async fn routine_try(app: AppHandle, brain: Option<Brain>, routine: Routine) -> Result<Option<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || run(&app, &routine, brain))
+    tauri::async_runtime::spawn_blocking(move || run(&app, &routine, brain, true))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -452,7 +568,7 @@ pub fn try_first(app: &AppHandle) {
     };
     let app = app.clone();
     std::thread::spawn(move || {
-        let (text, emotion) = match run(&app, &routine, None) {
+        let (text, emotion) = match run(&app, &routine, None, true) {
             Ok(Some(_)) => return,
             Ok(None) => ("いまは知らせることがなかったよ".to_string(), Emotion::Neutral),
             Err(e) => (e, Emotion::Sad),
@@ -475,10 +591,35 @@ mod tests {
     #[test]
     fn tells_the_brain_where_the_tasks_are() {
         let morning = defaults().remove(0);
-        let text = prompt(&morning, &[], &["#10 うまくいかなかった：Hope から資料を落とす".into()]);
+        let text = prompt(&morning, &[], &["#10 うまくいかなかった：Hope から資料を落とす".into()], None);
         assert!(text.contains("#10 うまくいかなかった") && text.contains("こちらが正しい"), "{text}");
         // 作業がなければ、作業の行は出さない
-        assert!(!prompt(&morning, &[], &[]).contains("任せた作業"));
+        assert!(!prompt(&morning, &[], &[], None).contains("任せた作業"));
+    }
+
+    #[test]
+    fn only_small_talk_is_small_talk() {
+        let routine = |when: When, ask: &str| Routine { id: "x".into(), on: true, when, ask: ask.into() };
+        let daily = || When::Daily { time: "09:00".into() };
+        let [morning, quiet, event, mail] = <[Routine; 4]>::try_from(defaults()).unwrap();
+        assert!(morning.is_chatty() && quiet.is_chatty());
+        assert!(!event.is_chatty() && !mail.is_chatty());
+        // 用件のあるものと、迷うものは、かならず届ける
+        for ask in ["薬を飲む時間だと知らせる", "今日の予定を教える", "レポートの締切を確認する", "ゴミを出す日"] {
+            assert!(!routine(daily(), ask).is_chatty(), "{ask}");
+        }
+        assert!(!routine(When::Quiet { minutes: 60 }, "水を飲むようにリマインドする").is_chatty());
+        assert_eq!(routine(When::Quiet { minutes: 2 }, "話題をふる").gap(), 2);
+        assert_eq!(quiet.gap(), 5);
+    }
+
+    #[test]
+    fn small_talk_is_made_from_the_conversation() {
+        let quiet = defaults().remove(1);
+        let text = prompt(&quiet, &[], &[], Some("- いまの話題：大会"));
+        assert!(text.contains("いまの話題：大会") && text.contains("SILENT") && text.contains("［話題="), "{text}");
+        // 知らせの頼みは、これまでと同じ
+        assert!(!prompt(&quiet, &[], &[], None).contains("SILENT"));
     }
 
     #[test]

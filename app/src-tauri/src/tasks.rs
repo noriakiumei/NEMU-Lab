@@ -4,17 +4,23 @@
 //! - 作業中のまま NEMU. が終わったら、次の起動で「途中で終わった」にして「！」で知らせ、クリックされたら続けるかを聞く。
 //!   聞かずには続けない（送信や購入がもう済んでいたら二重になるため。こうのすけの選んだ形）
 //! - 「！」は 1 枠ではなく、残る順番待ち（キュー）。読まないうちに終了しても、次の起動でまた出る。クリックごとに古いものから 1 件話す
+//! - 自分から話しかける雑談は、知らせとは分けて「候補」として持つ（`Notice::chat`、V2.1）。1 人 1 件までで、見せる直前に
+//!   いまの会話と合うかを見直し（`talk/`）、合わなければ捨てる。言うのを待っているあいだは「！」に数えない。起動し直したら捨てる
 //! - チャットの画面の上に、終わっていない作業と、止める・続ける・AI に戻す・自分でやるのボタンを出す（`app/src/tasks.ts`）
 
 mod store;
+
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use store::{edit_book, read_book};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 
+use crate::chat::Room;
 use crate::cli::{Brain, Setup};
 use crate::messages::{send_to_body, BodyCommand};
+use crate::talk::judge::{Candidate, Verdict};
 
 /// 残しておく作業の数（古いものから消す）
 const KEEP: usize = 30;
@@ -105,14 +111,38 @@ pub struct Notice {
     /// もうチャットの記録にある（クリックされても記録には足さない。`notify_in_chat`）
     #[serde(default)]
     pub in_chat: bool,
+    /// 足したとき（UNIX 秒。前の版の知らせは 0）
+    #[serde(default)]
+    pub at: u64,
+    /// 自分から話しかける雑談の候補。None なら、かならず届ける知らせ
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<Candidate>,
+}
+
+impl Notice {
+    /// 話すことば。前の日からの知らせは、いつのものかを添える（「今日」「15 時から」を、読んだ日のことと取り違えないように）
+    pub fn spoken(&self, now: chrono::DateTime<chrono::Local>) -> String {
+        use chrono::TimeZone;
+        let at = i64::try_from(self.at).ok().filter(|t| *t > 0).and_then(|t| now.timezone().timestamp_opt(t, 0).single());
+        match at {
+            Some(at) if self.chat.is_none() && self.resume.is_none() && !self.in_chat && at.date_naive() < now.date_naive() => {
+                format!("（{} の知らせ）{}", at.format("%-m/%-d %H:%M"), self.text)
+            }
+            _ => self.text.clone(),
+        }
+    }
+
+    pub(crate) fn new(text: String, resume: Option<u64>, in_chat: bool) -> Notice {
+        Notice { text, resume, in_chat, at: now(), chat: None }
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Book {
+pub(crate) struct Book {
     next_id: u64,
     tasks: Vec<Task>,
-    notices: Vec<Notice>,
+    pub(crate) notices: Vec<Notice>,
     /// 操作している途中に忘れたことば。その作業が終わったら、作業の記録ごと消す（落ちても次の起動で消す）
     #[serde(default)]
     forget_later: Vec<String>,
@@ -132,12 +162,14 @@ fn now() -> u64 {
 
 /// 起動したときに呼ぶ：作業中のまま終わった作業を「途中で終わった」にし、知らせが残っていれば「！」を出す
 pub fn start(app: &AppHandle) {
-    let notices = edit_book(|book| {
-        let left = mark_interrupted(book);
+    edit_book(|book| {
+        restart(book);
         let words = std::mem::take(&mut book.forget_later);
-        if words.is_empty() { left } else { forget_in(book, &words).1 }
+        if !words.is_empty() {
+            forget_in(book, &words);
+        }
     });
-    if notices > 0 {
+    if unread() > 0 {
         show_count(app);
     }
 }
@@ -148,11 +180,8 @@ fn mark_interrupted(book: &mut Book) -> usize {
     for task in book.tasks.iter_mut().filter(|t| t.state == TaskState::Working) {
         task.state = TaskState::Interrupted;
         task.updated = at;
-        book.notices.push(Notice {
-            text: format!("前に頼まれた「{}」が、途中で止まったままだよ。続ける？", clip(&task.ask, 40)),
-            resume: Some(task.id),
-            in_chat: false,
-        });
+        let text = format!("前に頼まれた「{}」が、途中で止まったままだよ。続ける？", clip(&task.ask, 40));
+        book.notices.push(Notice::new(text, Some(task.id), false));
     }
     book.notices.len()
 }
@@ -300,7 +329,7 @@ fn close_retried(book: &mut Book, id: u64) {
 /// 「！」の知らせを足す
 pub fn notify(app: &AppHandle, text: &str) {
     edit_book(|book| {
-        book.notices.push(Notice { text: text.to_string(), resume: None, in_chat: false });
+        book.notices.push(Notice::new(text.to_string(), None, false));
     });
     show_count(app);
 }
@@ -308,39 +337,152 @@ pub fn notify(app: &AppHandle, text: &str) {
 /// 「！」の知らせを足す。ことばはもうチャットの記録にあるので、クリックされたら話すだけにする（#373）
 pub fn notify_in_chat(app: &AppHandle, text: &str) {
     edit_book(|book| {
-        book.notices.push(Notice { text: text.to_string(), resume: None, in_chat: true });
+        book.notices.push(Notice::new(text.to_string(), None, true));
     });
     show_count(app);
 }
 
-/// 読んでいない「！」の数
+/// 読んでいない「！」の数。待っている雑談と、いまデスクトップにいない子の雑談は数えない
 pub fn unread() -> usize {
-    read_book(|book| book.notices.len())
+    let here = Room::with(crate::memory::active());
+    let ready = |c: &Candidate, text: &str| c.room == here && crate::talk::judge(c, text, "見直し") == Verdict::Deliver;
+    read_book(|book| book.notices.iter().filter(|n| n.chat.as_ref().is_none_or(|c| ready(c, &n.text))).count())
 }
+
+/// かならず届ける知らせのうち、読んでいないものの数
+pub fn unread_notices() -> usize {
+    read_book(|book| book.notices.iter().filter(|n| n.chat.is_none()).count())
+}
+
+/// 最後に体へ伝えた「！」の数
+static SHOWN: AtomicUsize = AtomicUsize::new(0);
 
 /// 体に、読んでいない「！」の数を伝える（0 なら「！」を消す。2 以上なら右上に赤丸の件数を出す。#418）
 fn show_count(app: &AppHandle) {
-    send_to_body(app, BodyCommand::Notice { count: unread() });
+    let count = unread();
+    SHOWN.store(count, Ordering::SeqCst);
+    send_to_body(app, BodyCommand::Notice { count });
+}
+
+// ---- 自分から話しかける雑談（V2.1） ----
+
+/// 部屋 `room` で言うのを待っている雑談
+pub fn chat_candidate(room: Room) -> Option<Candidate> {
+    read_book(|book| book.notices.iter().filter_map(|n| n.chat.clone()).find(|c| c.room == room))
+}
+
+/// 通知で見せたが、まだ会話に出ていない雑談（候補, 本文）
+pub fn toasted(room: Room) -> Option<(Candidate, String)> {
+    read_book(|book| book.notices.iter().find_map(|n| n.chat.clone().filter(|c| c.room == room && c.shown).map(|c| (c, n.text.clone()))))
+}
+
+/// 雑談の候補を見直して、言ってよければ持っておく。前の候補は入れかえる（1 人 1 件まで）。
+/// 捨てたときは、前の候補も残さない
+pub fn propose(app: &AppHandle, candidate: Candidate, text: &str) -> Verdict {
+    let verdict = edit_book(|book| propose_in(book, candidate, text, |c, t| crate::talk::judge(c, t, "できたとき")));
+    show_count(app);
+    verdict
+}
+
+/// 起動したとき。前に起動していたときの雑談は、いまの話と合わないので捨てる。知らせと、途中で終わった作業は残す
+pub(crate) fn restart(book: &mut Book) {
+    book.notices.retain(|n| n.chat.is_none());
+    mark_interrupted(book);
+}
+
+pub(crate) fn propose_in(book: &mut Book, candidate: Candidate, text: &str, judge: impl FnOnce(&Candidate, &str) -> Verdict) -> Verdict {
+    let verdict = judge(&candidate, text);
+    book.notices.retain(|n| n.chat.as_ref().is_none_or(|c| c.room != candidate.room));
+    if keeps(verdict) {
+        book.notices.push(Notice { chat: Some(candidate), ..Notice::new(text.to_string(), None, false) });
+    }
+    verdict
+}
+
+/// まだデスクトップ通知に出していない、言ってよい雑談（部屋, 本文）。取り出したものは、見せたことにする
+pub fn take_toast() -> Option<(Room, String)> {
+    let here = Room::with(crate::memory::active());
+    let ready = |n: &Notice| {
+        n.chat.as_ref().is_some_and(|c| !c.shown && c.room == here && crate::talk::judge(c, &n.text, "通知の直前") == Verdict::Deliver)
+    };
+    // 出すものがないときは、ファイルを書かない
+    if !read_book(|book| book.notices.iter().any(ready)) {
+        return None;
+    }
+    edit_book(|book| {
+        let n = book.notices.iter_mut().find(|n| ready(n))?;
+        let c = n.chat.as_mut()?;
+        c.shown = true;
+        Some((c.room, n.text.clone()))
+    })
+}
+
+/// 会話が進んだ・時間がたったので、雑談の候補を見直す。合わなくなったものは捨て、「！」の数をそろえる
+pub fn refresh(app: &AppHandle) {
+    let judge = |c: &Candidate, text: &str| crate::talk::judge(c, text, "見直し");
+    // 捨てるものがないときは、ファイルを書かない
+    if read_book(|book| book.notices.iter().any(|n| n.chat.as_ref().is_some_and(|c| !keeps(judge(c, &n.text))))) {
+        edit_book(|book| drop_stale(book, judge));
+    }
+    if unread() != SHOWN.load(Ordering::SeqCst) {
+        show_count(app);
+    }
+}
+
+/// 雑談の候補を全部捨てる（記録を消したとき）
+pub fn drop_chat(app: &AppHandle) {
+    edit_book(|book| book.notices.retain(|n| n.chat.is_none()));
+    show_count(app);
+}
+
+/// 言うか、待って持っておく
+fn keeps(verdict: Verdict) -> bool {
+    matches!(verdict, Verdict::Deliver | Verdict::Defer)
+}
+
+pub(crate) fn drop_stale(book: &mut Book, mut judge: impl FnMut(&Candidate, &str) -> Verdict) {
+    book.notices.retain(|n| n.chat.as_ref().is_none_or(|c| keeps(judge(c, &n.text))));
 }
 
 /// クリックで話す「！」を取り出す（#418）。ふつうの知らせ（作業が終わった・ルーティン）は 1 回で全部。
-/// ふつうの知らせがなければ、途中で終わった作業の知らせを 1 件だけ（続けるかを確認カードで 1 件ずつ聞くため）
+/// ふつうの知らせがなければ、途中で終わった作業の知らせを 1 件だけ（続けるかを確認カードで 1 件ずつ聞くため）。
+/// 雑談は、ここでもう一度いまの会話に照らし、言ってよいものだけを取り出す（`talk::commit` が、言ったことの記録も同時にする）
 pub fn take_notices(app: &AppHandle) -> Vec<Notice> {
+    let here = Room::with(crate::memory::active());
     let taken = edit_book(|book| {
-        if book.notices.iter().any(|n| n.resume.is_none()) {
-            let (plain, resume): (Vec<_>, Vec<_>) = book.notices.drain(..).partition(|n| n.resume.is_none());
-            book.notices = resume;
-            plain
-        } else if book.notices.is_empty() {
-            Vec::new()
-        } else {
-            vec![book.notices.remove(0)]
-        }
+        take_in(book, |c, t| {
+            // いまデスクトップにいない子のことばは、その子がいるときまで待つ
+            if c.room == here { crate::talk::commit(c, t) } else { Verdict::Defer }
+        })
     });
-    if !taken.is_empty() {
+    // 雑談を捨てただけのときも、「！」の数をそろえる
+    if !taken.is_empty() || unread() != SHOWN.load(Ordering::SeqCst) {
         show_count(app);
     }
     taken
+}
+
+pub(crate) fn take_in(book: &mut Book, mut commit: impl FnMut(&Candidate, &str) -> Verdict) -> Vec<Notice> {
+    let mut plain = Vec::new();
+    let mut left = Vec::new();
+    for n in book.notices.drain(..) {
+        match &n.chat {
+            _ if n.resume.is_some() => left.push(n),
+            None => plain.push(n),
+            Some(c) => match commit(c, &n.text) {
+                Verdict::Deliver => plain.push(n),
+                Verdict::Defer => left.push(n),
+                Verdict::Discard | Verdict::Silent => {}
+            },
+        }
+    }
+    book.notices = left;
+    if plain.is_empty() {
+        if let Some(i) = book.notices.iter().position(|n| n.resume.is_some()) {
+            plain.push(book.notices.remove(i));
+        }
+    }
+    plain
 }
 
 /// 忘れたことばが入っている作業の記録と「！」の知らせを消す（外部監査⑬。`memory/` の `forget_matching` と
@@ -595,9 +737,9 @@ mod tests {
             next_id: 3,
             tasks: vec![secret, task(2, TaskState::Done), working],
             notices: vec![
-                Notice { text: "続ける？".into(), resume: Some(1), in_chat: false },
-                Notice { text: "ひみつの話".into(), resume: None, in_chat: false },
-                Notice { text: "できたよ".into(), resume: None, in_chat: false },
+                Notice::new("続ける？".into(), Some(1), false),
+                Notice::new("ひみつの話".into(), None, false),
+                Notice::new("できたよ".into(), None, false),
             ],
             forget_later: Vec::new(),
             current: Some(3),
@@ -623,7 +765,7 @@ mod tests {
     fn marks_only_working_tasks_as_interrupted() {
         let mut book = Book {
             tasks: vec![task(1, TaskState::Done), task(2, TaskState::Working), task(3, TaskState::Stopped)],
-            notices: vec![Notice { text: "前の知らせ".into(), resume: None, in_chat: false }],
+            notices: vec![Notice::new("前の知らせ".into(), None, false)],
             ..Book::default()
         };
         assert_eq!(mark_interrupted(&mut book), 2);
@@ -642,7 +784,7 @@ mod tests {
         let book = Book {
             next_id: 2,
             tasks: vec![task(2, TaskState::Working)],
-            notices: vec![Notice { text: "できたよ".into(), resume: None, in_chat: false }],
+            notices: vec![Notice::new("できたよ".into(), None, false)],
             forget_later: Vec::new(),
             current: Some(2),
             accepting_updates: false,
@@ -676,6 +818,17 @@ mod tests {
         book.revise(7, "失敗直前").unwrap();
         assert_eq!(book.take_updates(7, &mut seen, Delivery::Aborted).as_deref(), Some("失敗直前"));
         assert!(book.revise(7, "失敗後").is_err());
+    }
+
+    /// 前の日の知らせは、いつのものか分かる。今日の知らせ・前の版の知らせ（時刻なし）は、そのまま
+    #[test]
+    fn old_notices_say_when_they_came() {
+        let now = chrono::Local::now();
+        let mut n = Notice::new("15時から会議だよ".into(), None, false);
+        assert_eq!(n.spoken(now), "15時から会議だよ");
+        assert!(n.spoken(now + chrono::Duration::days(1)).ends_with("の知らせ）15時から会議だよ"));
+        n.at = 0;
+        assert_eq!(n.spoken(now + chrono::Duration::days(1)), "15時から会議だよ");
     }
 
     #[test]

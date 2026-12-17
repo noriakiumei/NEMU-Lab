@@ -137,6 +137,8 @@ static NEXT_CONVERSATION: AtomicU64 = AtomicU64::new(1);
 static LIVE: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 /// ルーティン（#162）のひとことや、日記に残す頼み（`FLUSH_PROMPT`）を作っているあいだ true。途中の文字をチャットの画面に流さない
 static QUIET: AtomicBool = AtomicBool::new(false);
+/// 自分から話しかける雑談を作っているあいだ true。使う人が話し始めたら、雑談のほうをやめる（V2.1）
+static YIELDS: Mutex<bool> = Mutex::new(false);
 /// いまの話しかけは声で来た（#595）。頭脳には短く答えるよう添える
 static VOICE_TURN: AtomicBool = AtomicBool::new(false);
 /// 声で話しかけられたときに、頭脳への頼みに添える（チャットの記録には残さない）
@@ -336,6 +338,8 @@ pub async fn chat_send(
     photo: Option<String>,
 ) -> Result<(), String> {
     let mut text = text.trim().to_string();
+    // 記憶・人格（V2）が経験として読むのは、使う人が打ったことばだけ（このあとに付ける写真の印や前置きは入れない）
+    let spoken = text.clone();
     // 添付した写真は、ことばの最後に印（［写真：名前］）で付ける。頭脳には印のところの画像も渡る（#505）
     if let Some(name) = photo.filter(|n| !n.is_empty()) {
         if !text.is_empty() {
@@ -351,9 +355,17 @@ pub async fn chat_send(
     if let Some(context) = history::context_from_elsewhere(room) {
         text = format!("{context}\n\n{text}");
     }
-    // 返事のあとに黙って日記に残してもらっているところなら、終わるのを待つ
+    // 作っている途中の雑談や、待っている雑談を、古い会話のものにする（言う前に見直される）
+    crate::talk::arrive(room);
+    {
+        let yields = YIELDS.lock().unwrap_or_else(|e| e.into_inner());
+        if *yields {
+            STOP.store(true, Ordering::SeqCst);
+        }
+    }
+    // 返事のあとに黙って日記に残してもらっているところ・ルーティンを考えているところなら、終わるのを待つ
     let since = std::time::Instant::now();
-    while FLUSHING.load(Ordering::SeqCst) && since.elapsed() < QUIET_LIMIT {
+    while (FLUSHING.load(Ordering::SeqCst) || QUIET.load(Ordering::SeqCst)) && since.elapsed() < QUIET_LIMIT {
         tauri::async_runtime::spawn_blocking(|| std::thread::sleep(Duration::from_millis(200)))
             .await
             .map_err(|e| e.to_string())?;
@@ -378,12 +390,18 @@ pub async fn chat_send(
         let first = room.partner().unwrap_or(Owner::Nemu);
         let (brain, exe) = pick(brain).map_err(|e| (first, e))?;
         let setup = setup.resolved(brain);
-        match room {
+        crate::persona::heard(&worker, room, &spoken);
+        let hint = crate::tasks::toasted(room).map(|(c, _)| c.keys).unwrap_or_default();
+        crate::talk::heard(room, &spoken, &hint);
+        let result = match room {
             Room::Group => group(&worker, brain, &exe, &setup, &text),
             _ => answer(&worker, room, first, brain, &exe, &setup, Ask::direct(&text), false, false)
                 .map(|r| r.map(|r| vec![(first, r)]).unwrap_or_default())
                 .map_err(|e| (first, e)),
-        }
+        };
+        // いまの話で合わなくなった雑談を捨て、「！」を引っこめる
+        crate::tasks::refresh(&worker);
+        result
     })
     .await
     .unwrap_or_else(|e| Err((Owner::Nemu, e.to_string())));
@@ -557,6 +575,9 @@ fn answer(
         return Ok(None);
     }
     if !QUIET.load(Ordering::SeqCst) {
+        if !reply.stopped {
+            crate::talk::said(room, owner, &reply.text, crate::talk::Source::Chat);
+        }
         // LINE のように続けて送る残りの発言（`room::split_burst`、#508）
         let mut burst: Vec<String> = Vec::new();
         if room == Room::Group && !reply.text.trim().is_empty() {
@@ -659,7 +680,8 @@ pub fn is_busy() -> bool {
 /// 声で話しかけられたことばを、チャットで打ったのと同じように送る（#569）。
 /// 部屋は、いまデスクトップにいる子との個チャ。頭脳は、チャットの画面で最後に使ったもの（まだなら入っているものの最初）
 pub async fn send_heard(app: AppHandle, text: String) -> Result<(), String> {
-    if is_busy() {
+    // ルーティンを考えているだけなら、`chat_send` が終わるのを待つ
+    if is_busy() && !QUIET.load(Ordering::SeqCst) {
         return Err("いま考えているところだよ。ちょっと待ってね".into());
     }
     let room = Room::with(memory::active());
@@ -678,12 +700,14 @@ pub async fn send_heard(app: AppHandle, text: String) -> Result<(), String> {
 /// ルーティン（#162）から：使う人に見せずに、いまのキャラ（デスクトップにいる子）のルーティン用の軽い頭脳に話しかけ、返事の本文を返す。
 /// 返事の途中はチャットの画面に流さない（使う人が「！」をクリックしたら、`add_to_history` でその子との個チャの記録に足す）。
 /// `brain` がなければ、チャットの頭脳と同じ CLI を使う（なければ、入っているものの最初）。
-/// `request` は使う人が設定画面に書いたルーティンの頼み（重い作業を `start_task` で任せられるように）
-pub fn ask_quietly(app: &AppHandle, brain: Option<Brain>, text: &str, request: Option<&str>) -> Result<String, String> {
+/// `request` は使う人が設定画面に書いたルーティンの頼み（重い作業を `start_task` で任せられるように）。
+/// `yields` なら、考えているあいだに使う人が話し始めたらやめる（自分から話しかける雑談）
+pub fn ask_quietly(app: &AppHandle, brain: Option<Brain>, text: &str, request: Option<&str>, yields: bool) -> Result<String, String> {
     if BUSY.swap(true, Ordering::SeqCst) {
         return Err("いまチャットの返事を考えているところだよ".into());
     }
     STOP.store(false, Ordering::SeqCst);
+    *YIELDS.lock().unwrap_or_else(|e| e.into_inner()) = yields;
     QUIET.store(true, Ordering::SeqCst);
     let owner = memory::active();
     // モデルとエフォートは、起動しっぱなしの頭脳のものをそのまま使う（ルーティンのために替えない）
@@ -700,6 +724,7 @@ pub fn ask_quietly(app: &AppHandle, brain: Option<Brain>, text: &str, request: O
             _ => Err("途中で止めたよ".into()),
         }
     });
+    *YIELDS.lock().unwrap_or_else(|e| e.into_inner()) = false;
     QUIET.store(false, Ordering::SeqCst);
     BUSY.store(false, Ordering::SeqCst);
     settle_forgotten(app);
@@ -827,6 +852,7 @@ pub fn follow_up(app: &AppHandle, origin: Origin, brain: Brain, setup: Setup, ta
         if light && !failed {
             note(owner, &said_note(&line));
         }
+        crate::talk::said(origin.room, owner, &line, crate::talk::Source::Notice);
         if let Ok(mut inbox) = INBOX.lock() {
             inbox.partial.clear();
             inbox.done.push(Answer::new(origin.room, owner, line.clone(), false, failed));
@@ -853,6 +879,9 @@ pub fn follow_up(app: &AppHandle, origin: Origin, brain: Brain, setup: Setup, ta
 /// 独立した作業の結果を通知し、依頼元の会話が残っていれば、頼んだ部屋にも届ける。
 pub fn report_session(app: &AppHandle, origin: Origin, line: &str) {
     let owner = Owner::ALL.into_iter().find(|o| LIVE[*o as usize].load(Ordering::SeqCst) == origin.conversation);
+    if let Some(owner) = owner {
+        crate::talk::said(origin.room, owner, line, crate::talk::Source::Notice);
+    }
     if let (Some(owner), Ok(mut inbox)) = (owner, INBOX.lock()) {
         inbox.done.push(Answer::new(origin.room, owner, line.to_string(), false, false));
     }
@@ -923,6 +952,12 @@ pub fn post_photo(app: &AppHandle, shot: &crate::photo::Shot, name: String, capt
 /// いまのキャラ（デスクトップにいる子）のひとことを、その子との個チャの記録に足す（ルーティンの「！」を読んだとき）
 /// チャットの頭脳はルーティンのひとことを知らないので、次に話しかけるときに渡す（使う人の返事が話の続きになるように）
 pub fn add_to_history(app: &AppHandle, text: &str) {
+    crate::talk::said(Room::with(memory::active()), memory::active(), text, crate::talk::Source::Notice);
+    add_line(app, text);
+}
+
+/// `add_to_history` のうち、短期記憶（`talk/`）にはもう残してあるもの
+pub fn add_line(app: &AppHandle, text: &str) {
     let owner = memory::active();
     if let Ok(mut inbox) = INBOX.lock() {
         inbox.done.push(Answer::new(Room::with(owner), owner, text.to_string(), false, false));
@@ -1021,7 +1056,8 @@ pub fn chat_forget(app: AppHandle) -> Result<(), String> {
     if let Ok(mut forgot) = FORGOT.lock() {
         *forgot = None;
     }
-    let _ = app;
+    crate::talk::clear();
+    crate::tasks::drop_chat(&app);
     memory::clear()
 }
 
@@ -1056,6 +1092,8 @@ pub fn forgot(app: &AppHandle, words: Vec<String>) {
     // 任せた作業の記録と「！」からは、返事を待たずに消す
     crate::tasks::forget(app, &words);
     crate::life::forget(&words);
+    crate::talk::forget(&words);
+    crate::tasks::refresh(app);
     if let Ok(mut forgot) = FORGOT.lock() {
         forgot.get_or_insert_with(Vec::new).extend(words);
     }
@@ -1140,9 +1178,18 @@ fn speak(app: &AppHandle, slot: &mut Option<Agent>, room: Room, prompt: &str, sa
     let note = if switched { room::switch_note(owner, room) } else { String::new() };
     // ルーティン（別の軽い頭脳）で使う人に話しかけたことを、チャットの頭脳にも伝える
     let told = if agent.light { String::new() } else { take_notes(owner) };
+    // 記憶・人格（V2）：いまの気分・関係・思い出したこと。ふだんと変わらなければ空
+    let inner = crate::persona::context(owner, room, agent.conversation, agent.fresh);
+    // 会話の短期記憶（V2.1）：気持ちの推測・言い直し・話したくない話題・通知で見せたひとこと。ルーティンは頼みの文に入れてある
+    let inner = if agent.light {
+        inner
+    } else {
+        let toast = request.and_then(|_| crate::tasks::toasted(room)).map(|(_, text)| text);
+        inner + &crate::talk::for_chat(owner, room, agent.conversation, agent.fresh, toast.as_deref())
+    };
     let sent = match (agent.fresh, memory::startup_context(owner)) {
-        (true, Some(context)) => format!("{context}{told}{note}{prompt}"),
-        _ => format!("{news}{told}{note}{prompt}"),
+        (true, Some(context)) => format!("{context}{told}{note}{inner}{prompt}"),
+        _ => format!("{news}{told}{note}{inner}{prompt}"),
     };
     agent.fresh = false;
     agent.room = Some(room);
@@ -1152,6 +1199,9 @@ fn speak(app: &AppHandle, slot: &mut Option<Agent>, room: Room, prompt: &str, sa
         (None, _) => r,
     });
     memory::end_turn();
+    if request.is_some() {
+        crate::persona::replied(room, result.as_ref().ok().filter(|r| !r.stopped).map(|r| r.text.as_str()));
+    }
     match &result {
         // 使う人とのやりとりは、会話が終わったときに日記に残す（ルーティンや日記の頼み・PASS・リアクションだけの返事は残さない）
         Ok(r) if !QUIET.load(Ordering::SeqCst) && !room::is_pass(&r.text) && !r.text.trim().is_empty() => agent.transcript.push((said.to_string(), r.text.clone())),

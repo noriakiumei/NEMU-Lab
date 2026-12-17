@@ -83,6 +83,19 @@ npm run app
 - デスクトップの右下に NEMU. が出る。終わるときは、タスクトレイの NEMU. のアイコン（「^」の中に隠れていることがある）をクリックして「NEMU. を終了」を選ぶ。
 - 確かめることの一覧は [`app/README.md`](../app/README.md)。
 
+### 隔離して試す（ふだんの NEMU. の記憶を使わない）
+
+記憶・人格・会話まわりの確認は、別の保存先で起動して行う。`app/` で、PowerShell から実行する。
+
+```powershell
+$env:NEMU_DEV_ROOT = "$env:TEMP\nemu-dev\root"
+npm.cmd run app -- --config '{\"identifier\":\"dev.nemu.lab.test\"}'
+```
+
+- `NEMU_DEV_ROOT` は「ドキュメント\NEMU」の代わりの置き場所（デバッグビルドだけで効く）。identifier を変えると、`%APPDATA%` と `%LOCALAPPDATA%` の保存先（AI の同意・記憶・人格の DB・会話の短期記憶）も別になる。
+- 頭脳の CLI はその PC のものがそのまま使われる。実際の AI に送りたくないときは、偽の CLI（`claude.cmd` など）を置いたフォルダを `PATH` の先頭に入れて起動する。
+- 終わったら `$env:NEMU_DEV_ROOT` のフォルダと、`%APPDATA%`・`%LOCALAPPDATA%` の `dev.nemu.lab.test` を消す。
+
 ### Rust を入れずに、フロントエンドだけ動かす
 
 3D や動きを作る人は、Node.js だけで作業できる。

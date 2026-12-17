@@ -42,11 +42,13 @@ image = { version = "0.25", default-features = false, features = ["jpeg"] }
 
 # 手が画面を読む（UI Automation）・マウスとキーボードを動かす（#36 の試作と同じ）
 [target.'cfg(windows)'.dependencies]
+# 記憶・人格（V2）の中核：経験・感情・関係性・行動意図（Windows の DPAPI と SQLite を使う。`src/persona/`）
+nemu-experience = { path = "experience" }
 uiautomation = "0.25"
 # ショートカットとタスクバーのボタンのアイコンを、選んだアイコンにそろえる（#176。uiautomation と同じ版）
 # Media_Control・KeyboardAndMouse は、メディアキーを再生コントロール（SMTC）と拡張キーの印つきで送るため。
 # Media_Audio は、操作したアプリが音を出しているかを測るため（#187）
-windows = { version = "0.62", features = ["Foundation", "Media_Control", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_Storage_Xps", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Accessibility", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Foundation", "Media_Control", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_Storage_Xps", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Accessibility", "Win32_UI_Input_Ime", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 enigo = "0.6"
 # デスクトップ通知（#621、notify.rs）：Windows のトーストを出し、押されたらチャットを開く（tauri-plugin-notification は押されたことを受け取れない）
 tauri-winrt-notification = "0.7"

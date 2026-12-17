@@ -74,7 +74,7 @@ static ACTIVE: Mutex<Option<Owner>> = Mutex::new(None);
 const ACTIVE_FILE: &str = "character.txt";
 
 /// 記憶の持ち主
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Owner {
     Nemu,
     Nelka,
@@ -237,7 +237,7 @@ pub fn instructions(owner: Owner) -> String {
     } else {
         long.to_string()
     };
-    format!("{GUIDE}\n\n## 長期記憶（MEMORY.md の中身）\n\n{body}")
+    format!("{GUIDE}{}{}\n\n## 長期記憶（MEMORY.md の中身）\n\n{body}", crate::persona::GUIDE, crate::talk::GUIDE)
 }
 
 /// 箱庭（`life/`）の出来事を、`owner` のその時刻の日記に 1 行足す（「（箱庭）」を付けて、使う人とのことと分ける）
@@ -540,8 +540,12 @@ fn memory_search(owner: Owner, query: &str, max: usize) -> String {
         recall::record(s, query, &hits, recall::Signal::Recall, false, now())?;
         Ok(hits)
     });
+    // 使う人が自分で言った好み・覚えてと言ったこと（`persona/`）も一緒に返す
+    let said = crate::persona::search(owner, query);
+    let said = if said.is_empty() { String::new() } else { format!("使う人が自分で言ったこと:\n- {}\n", said.join("\n- ")) };
     match result {
         Err(e) => format!("記憶を探せなかった（{e}）"),
+        Ok(hits) if hits.is_empty() && !said.is_empty() => said,
         Ok(hits) if hits.is_empty() => format!("「{query}」に合う記憶はなかった"),
         Ok(hits) => {
             let mut out = format!("「{query}」で見つかった記憶（{} 件）:\n", hits.len());
@@ -556,7 +560,7 @@ fn memory_search(owner: Owner, query: &str, max: usize) -> String {
                     h.chunk.snippet
                 ));
             }
-            out
+            out + &said
         }
     }
 }
@@ -594,7 +598,15 @@ fn memory_edit(owner: Owner, path: &str, old: &str, new: &str) -> String {
     if path.trim().replace('\\', "/").trim_start_matches("./").starts_with(&format!("{}/", files::SHARED_DIR)) {
         return "箱庭の出来事ログは、アプリが書くので直せない".into();
     }
-    match locked_as(owner, |s| s.edit(path, old, new)) {
+    let result = locked_as(owner, |s| s.edit(path, old, new));
+    if result.is_ok() {
+        // 直す前の記憶をもとにした、まだ言っていない雑談を捨てる
+        crate::talk::revised(owner, old, new);
+        if let Some(app) = APP.get() {
+            crate::tasks::refresh(app);
+        }
+    }
+    match result {
         Ok(()) if new.is_empty() => format!("{path} から消した"),
         Ok(()) => format!("{path} を直した"),
         Err(e) => format!("直せなかった（{e}）"),
@@ -602,13 +614,20 @@ fn memory_edit(owner: Owner, path: &str, old: &str, new: &str) -> String {
 }
 
 fn forget_matching(owner: Owner, query: &str) -> String {
+    forget_with(owner, query, false)
+}
+
+/// `known`：記憶・人格（`persona/`）から、このことばを消したあと。Markdown になくても、チャットの記録と会話の流れから消す
+fn forget_with(owner: Owner, query: &str, known: bool) -> String {
     if query.is_empty() {
         return "消すものの言葉が空っぽ（全部は消さない）".into();
     }
-    let gone = match locked_as(owner, |s| s.forget(query).and_then(|gone| recall::forget(s, query).map(|_| gone))) {
+    let mut gone = match locked_as(owner, |s| s.forget(query).and_then(|gone| recall::forget(s, query).map(|_| gone))) {
         Ok(gone) => gone,
         Err(e) => return format!("忘れられなかった（{e}）"),
     };
+    // 使う人が自分で言ったこと（`persona/`）からも消す。片方にだけ残って食い違わないように
+    gone.extend(crate::persona::forget(owner, query));
     // もう一方のキャラが「聞いた」行からも消す（その子自身の記憶は消さない）
     if let Err(e) = locked_as(owner.other(), |s| s.forget_if(query, is_hearsay)) {
         eprintln!("{}の日記の「聞いた」行を消せなかった: {e}", owner.other().name());
@@ -617,14 +636,10 @@ fn forget_matching(owner: Owner, query: &str) -> String {
     // 当てはまる記憶がなかったときは、関係ないやりとりを消さないように、チャットにはことばを渡さない。
     // 任せた作業の記録と「！」は、記憶になくても、頼まれたことばをふくむものを消す（`tasks::forget`）
     if let Some(app) = APP.get() {
-        let words = if gone.is_empty() {
+        let words = chat_words(query, &gone, known);
+        if words.is_empty() {
             crate::tasks::forget(app, &[query.to_string()]);
-            Vec::new()
-        } else {
-            let mut words = gone.clone();
-            words.push(query.to_string());
-            words
-        };
+        }
         crate::chat::forgot(app, words);
     }
     if gone.is_empty() {
@@ -632,6 +647,14 @@ fn forget_matching(owner: Owner, query: &str) -> String {
     } else {
         format!("忘れた:\n{}", gone.iter().map(|t| format!("- {t}")).collect::<Vec<_>>().join("\n"))
     }
+}
+
+/// チャットの記録と会話の流れから消すことば。忘れたものがなければ空（関係ないやりとりを消さない）
+fn chat_words(query: &str, gone: &[String], known: bool) -> Vec<String> {
+    if gone.is_empty() && !known {
+        return Vec::new();
+    }
+    gone.iter().cloned().chain([query.to_string()]).collect()
 }
 
 fn start_task(brief: &str, retry_of: Vec<u64>) -> String {
@@ -697,6 +720,11 @@ pub fn list() -> Vec<NoteView> {
     locked(|s| s.notes())
 }
 
+/// 設定画面の「記憶・人格」で消した・直したことば `text` を、`owner` の Markdown の記憶と会話の流れからも消す
+pub fn forget_words(owner: Owner, text: &str) {
+    forget_with(owner, text, true);
+}
+
 /// 記憶を 1 行消す（設定画面の「忘れる」）。消せたら Ok(true)、もうなければ Ok(false)
 pub fn forget_one(note: &NoteView) -> Result<bool, String> {
     locked(|s| {
@@ -706,10 +734,16 @@ pub fn forget_one(note: &NoteView) -> Result<bool, String> {
         }
         Ok(found)
     })
+    .inspect(|found| {
+        if *found {
+            crate::persona::forget(active(), &note.text);
+        }
+    })
 }
 
 /// 記憶を全部消す（設定画面の「チャットの記録を消す」）。Dreaming のオンオフは残す
 pub fn clear() -> Result<(), String> {
+    crate::persona::clear()?;
     locked(|s| {
         let state = dreaming::load_state(s);
         s.clear()?;
@@ -883,6 +917,15 @@ pub(crate) fn ask_once_with(brain: crate::cli::Brain, exe: &std::path::Path, pro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn words_gone_from_persona_also_leave_the_chat() {
+        // 記憶・人格から消したことばは、Markdown になくてもチャットの記録から消す（V2-021。前は残り、日記に書き戻されていた）
+        assert_eq!(chat_words("プリンが好き", &[], true), ["プリンが好き"]);
+        // チャットで頼まれたことばが、どの記憶にもなければ、関係ないやりとりを消さない
+        assert!(chat_words("プリン", &[], false).is_empty());
+        assert_eq!(chat_words("プリン", &["プリンが好き".into()], false), ["プリンが好き", "プリン"]);
+    }
 
     /// HTTP で 1 回送って、答えの見出しと中身を返す
     fn post(url: &str, session: Option<&str>, body: &str) -> (String, String) {

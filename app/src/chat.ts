@@ -12,6 +12,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { rebase, same } from "./chat-history";
+import { createChatIme } from "./chat-ime";
 import { mockBrains, mockModels, mockReply, mockStop } from "./chat-mock";
 import { icon, type IconName } from "./icons";
 import { renderMarkdown } from "./markdown";
@@ -871,7 +872,6 @@ async function send(text: string, photo: string | null = null) {
       save();
       render();
     }
-    input.focus();
   }
 }
 
@@ -979,20 +979,55 @@ function fitInput() {
   input.style.overflowY = height > 120 ? "auto" : "hidden";
 }
 
-form.addEventListener("submit", (event) => {
+const inputFocused = () => document.hasFocus() && document.activeElement === input;
+const ime = desktop ? createChatIme((action) => invoke("chat_ime", { action }), inputFocused) : null;
+let composing = false;
+input.addEventListener("compositionstart", () => {
+  composing = true;
+  ime?.interact();
+});
+input.addEventListener("compositionend", () => {
+  composing = false;
+});
+if (ime) {
+  input.addEventListener("focus", ime.focus);
+  input.addEventListener("blur", ime.cancel);
+  window.addEventListener("blur", ime.cancel);
+  input.addEventListener("keydown", ime.interact);
+  input.addEventListener("input", ime.interact);
+}
+
+// マウスで送るときも、入力欄からボタンにフォーカスを移さない。Tab での操作はそのまま。
+sendButton.addEventListener("mousedown", (event) => {
+  if (event.button === 0 && inputFocused() && !waiting && !composing) event.preventDefault();
+});
+
+let submitting = false;
+form.addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (submitting) return;
   if (waiting) {
     stop();
     return;
   }
-  const text = input.value.trim();
+  if (composing) return;
+  const draft = input.value;
+  const text = draft.trim();
   const photo = pending;
   if (!text && !photo) return;
+  const to = room;
+  submitting = true;
+  const restore = ime && inputFocused() ? await ime.beforeSend() : undefined;
+  submitting = false;
+  // IME の応答待ちに編集した下書きを消したり、別の部屋へ送ったりしない。
+  if (waiting || composing || room !== to || input.value !== draft || pending !== photo) return;
   input.value = "";
   pending = null;
   showAttachment();
   fitInput();
+  if (document.activeElement === sendButton) input.focus();
   void send(text, photo);
+  void restore?.();
 });
 attachButton.addEventListener("click", () => attachFile.click());
 attachFile.addEventListener("change", () => {

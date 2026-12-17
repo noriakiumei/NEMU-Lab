@@ -8,6 +8,7 @@ import { saveDesktopStatus, watchDesktopStatus } from "./desktop-status";
 import { DYNAMIC_IDLE_KEY, IDLE_FREQUENCY, IDLE_FREQUENCY_KEY, readDynamicIdle, readIdleFrequency } from "./idle";
 import { setupCloudView } from "./cloud-view";
 import { setupMemoryView } from "./memory-view";
+import { setupPersonaView } from "./persona-view";
 import { setupHouse } from "./house";
 import { EFFECT_KINDS, EFFECT_LABELS } from "./effects";
 import MOTION_LIST from "./motions.json";
@@ -520,6 +521,7 @@ void showAppIcons();
 void setupChat();
 void setupRoutines(status, chosenBrainId, debugStatus);
 void setupMemoryView(status);
+void setupPersonaView(status);
 void setupCloudView(status);
 // クリックを試す（デバッグ用）：始めると、デスクトップで押した場所を NEMU. が押しに行く（src-tauri/src/ai/mod.rs の start_manual）
 for (const [selector, command, done] of [
