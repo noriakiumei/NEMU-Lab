@@ -9,14 +9,14 @@
 <!-- 自動：ここから（dev.mjs record が書き直す。手で直さない） -->
 - ブランチ：`experiment/80-voice-stability`
 - 基準：`abc46b6`（origin/main との分かれ目）
-- 変わった場所：app/src-tauri（6）、app/src（1）、app/tests（3）、docs/architecture-v2（1）、docs/decisions（1）、docs/records（5）、docs（2）、tools/voice（5）（コミットしていないもの 7 件）
+- 変わった場所：app/src-tauri（6）、app/src（1）、app/tests（3）、docs/architecture-v2（1）、docs/decisions（1）、docs/records（5）、docs（2）、tools/voice（5）（コミットしていないもの 2 件）
 - 変えた共通の境目：AI のセッションの約束、音声の入出力
 - 領域の仕様：docs/architecture-v2/README.md、docs/voice.md、docs/evals.md、docs/decisions/012-chat-with-cli.md
 - 試験（`dev.mjs test` が残したもの。動かしていないものは通ったことにしない）：
   - 軽いチェック：落ちた（`5e43012`＋コミットしていない変更、2026-12-19 00:11 JST）
   - フロントエンド：通った（`5e43012`＋コミットしていない変更、2026-12-19 00:11 JST）
   - アプリ全体（Windows・インストーラー）：通った（`5e43012`＋コミットしていない変更、2026-12-19 00:11 JST）
-- 状態：作業中（最終保存 2026-12-19 00:12 JST）
+- 状態：作業中（最終保存 2026-12-19 00:20 JST）
 <!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"5e43012b272ddc3e2c34ce269020cc3da48efdf5","result":"failed","dirty":true},{"job":"frontend","name":"フロントエンド","sha":"5e43012b272ddc3e2c34ce269020cc3da48efdf5","result":"passed","dirty":true},{"job":"windows","name":"アプリ全体（Windows・インストーラー）","sha":"5e43012b272ddc3e2c34ce269020cc3da48efdf5","result":"passed","dirty":true}] -->
 <!-- 自動：ここまで -->
 
@@ -47,6 +47,8 @@
 - 終了：家のウィンドウを閉じると、アプリ・ワーカー・speech.cpp は 1 秒以内に全部終わった（2 回）
 - 止まったときの動き（身代わり）：`voice_silence_test.py`（38 個）、`speech_cpp_test.py`（22 個）、`irodori_voice_test.py`、`delivery_test.py` が通った。`cargo test --lib voice::` 7 個、`npx tsc --noEmit` が通った
 
+- #79（ふつうの文を作り終えるまで）：13〜20 文字の文 30 個を speech.cpp に直接送り、GPU をほかが使っていないときで中央値 1.02・最大 1.12 秒、1 秒以内は 14/30。デコーダーを替えると遅くなる（`w768-48k` 1.41 秒、`original` 2.91 秒）。文末の無音を作らせなくても変わらない。speech.cpp は v0.19.0 が最新。コードは変えていない（値は `docs/voice.md`）
+
 ## 未検証・未解決
 
 - 声を作っているあいだの体の動きが、目で見て気にならないか（本人の確認が要る）
@@ -59,4 +61,4 @@
 
 ## 次の再開地点
 
-#79（ふつうの文を作り終えるまで 1 秒以内）。11〜20 文字の文は中央値 1.22 秒。体の描画との取り合いを減らしたあとの値なので、残りは speech.cpp の側（新しい版、ほかの GPU の通り道、1 ステップ）を調べる。
+#79 は、残りが 0.1 秒前後。残っている手（話す速さ、声を作るあいだの描画をもっと減らす、1 ステップ版）は声か見た目が変わるので、本人の試聴と判断のあとに決める。#82 の試聴の結果が来たら、話し方の候補を入れ替える。
