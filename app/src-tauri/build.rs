@@ -83,6 +83,7 @@ fn main() {
             "sync_pair",
             "sync_set_main",
             "voice_available",
+            "voice_engines",
             "voice_request",
             "voice_cloud_get",
             "voice_cloud_set",
