@@ -57,6 +57,7 @@ STYLES = {
     "happy": ("bright and excited", "うれしさが弾けて大はしゃぎ。明るく高めの声で、元気いっぱいに。"),
     "awkward": ("embarrassed", "少し間をおいて、照れを隠すように小さく。"),
 }
+OUTPUT_IDLE_SECONDS = 30  # Windows' sound output is let go after this long without a clip
 TIMING = os.environ.get("NEMU_VOICE_TIMING") == "1"
 TIMING_OUTPUT = sys.stdout
 
@@ -336,6 +337,60 @@ def speech_parts(text, finished):
             yield span
 
 
+def pcm_wave(pcm, rate=48000):
+    """16-bit mono PCM as a WAVE file in memory."""
+    out = io.BytesIO()
+    with wav.open(out, "wb") as clip:
+        clip.setnchannels(1)
+        clip.setsampwidth(2)
+        clip.setframerate(rate)
+        clip.writeframes(pcm)
+    return out.getvalue()
+
+
+class Stream:
+    """A clip whose sound is still arriving (#78): it starts to play at its first piece, 0.3 s sooner for a sentence
+    of 3 s than waiting for the whole. Only where the pieces come faster than they play (speech.cpp on a GPU)."""
+
+    def __init__(self, rate=48000):
+        self.rate = rate
+        self.lock = Lock()
+        self.parts = []  # PCM, 16-bit mono
+        self.closed = False  # no more pieces come (the end, a stop or a failure)
+        self.whole = None  # the whole clip as a WAVE file, once it ended well
+
+    def feed(self, pcm):
+        with self.lock:
+            self.parts.append(pcm)
+
+    def close(self, whole=None):
+        with self.lock:
+            self.whole, self.closed = whole, True
+
+    def since(self, count):
+        """(the pieces after the first `count`, whether more may come)"""
+        with self.lock:
+            return self.parts[count:], self.closed
+
+
+# A first sentence longer than this is made in pieces at its commas (#78). On this PC's GPU a line takes about 0.4 s
+# for each second of speech: a 50-character sentence (8 s) kept the first sound waiting about 3 s. Each piece is made
+# while the one before it sounds, and a pause at a comma is where a speaker pauses anyway.
+QUICK_CHARS = 24
+QUICK_HEAD = 4  # a piece is a few words, not a syllable ("あ、" stays with what follows)
+
+
+def quick_start(text):
+    """The pieces of a long first sentence, cut after its commas; [text] when it is short or has no comma to cut at."""
+    if len(text) <= QUICK_CHARS:
+        return [text]
+    cut = next((i + 1 for i, char in enumerate(text[:QUICK_CHARS]) if char in "、，," and i + 1 >= QUICK_HEAD), None)
+    rest = text[cut:].strip() if cut else ""
+    if not cut or len(rest) < QUICK_HEAD or not any(c.isalnum() for c in rest):
+        return [text]
+    return [text[:cut]] + quick_start(rest)
+
+
 @dataclass(frozen=True)
 class Job:
     turn: int
@@ -368,6 +423,9 @@ def scaled(pcm, width, volume):
     """16-bit PCM at `volume` (0-1) of its loudness (#347). Other sample widths are left as they are."""
     if volume >= 1 or width != 2:
         return pcm
+    numpy = sys.modules.get("numpy")  # loaded at the start when the Python has it (lip sync); 20 times as fast
+    if numpy is not None:
+        return (numpy.frombuffer(pcm, dtype="<i2") * volume).astype("<i2").tobytes()
     samples = array("h", pcm)
     for i, sample in enumerate(samples):
         samples[i] = int(sample * volume)
@@ -375,7 +433,48 @@ def scaled(pcm, width, volume):
 
 
 class WindowsOutput:
-    """Keep PCM in memory and cancel the actual Windows buffer on stop."""
+    """Keep PCM in memory and cancel the actual Windows buffer on stop.
+
+    The Windows output itself stays open between clips (#78): opening it took 0.15-0.2 s and closing it 0.05 s on
+    a Core i5-1335U, before every clip, which was a fifth of a second of quiet between two sentences and before the
+    first one. release() closes it (after a quiet while, and when the worker ends)."""
+    shared = None  # ((channels, rate, width), handle) of the open output
+    shared_lock = Lock()
+
+    @classmethod
+    def device(cls, key):
+        """The open output for this format; opened (and the one of another format closed) when it is not."""
+        with cls.shared_lock:
+            if cls.shared and cls.shared[0] == key:
+                return cls.shared[1]
+            cls.release_locked()
+            channels, rate, width = key
+            handle = ctypes.c_void_p()
+            fmt = WaveFormat(1, channels, rate, rate * channels * width, channels * width, width * 8, 0)
+            cls.check("waveOutOpen", ctypes.windll.winmm.waveOutOpen(
+                ctypes.byref(handle), ctypes.c_uint(-1), ctypes.byref(fmt), ctypes.c_size_t(0), ctypes.c_size_t(0), 0))
+            cls.shared = (key, handle)
+            return handle
+
+    @classmethod
+    def release_locked(cls):
+        if cls.shared:
+            handle, cls.shared = cls.shared[1], None
+            ctypes.windll.winmm.waveOutReset(handle)
+            ctypes.windll.winmm.waveOutClose(handle)
+
+    @classmethod
+    def release(cls):
+        with cls.shared_lock:
+            cls.release_locked()
+
+    @classmethod
+    def warm(cls):
+        """Open the output before the first clip needs it (speech.cpp and the recorded lines: 48 kHz, mono, 16 bit)."""
+        try:
+            cls.device((1, 48000, 2))
+        except OSError:
+            pass  # the clip itself reports it (play_error)
 
     def __init__(self, data, volume=1.0):
         self.driver = ctypes.windll.winmm
@@ -385,21 +484,27 @@ class WindowsOutput:
             pcm = scaled(wave.readframes(wave.getnframes()), width, volume)
         self.align = channels * width
         self.rate = rate
-        self.handle = ctypes.c_void_p()
         self.buffer = ctypes.create_string_buffer(pcm)
         self.header = WaveHeader(ctypes.cast(self.buffer, ctypes.c_void_p), len(pcm))
+        self.more = []  # (buffer, header) of the pieces fed after the first (a Stream)
         self.threshold = 0
         if TIMING and width == 2:
             self.threshold = next((i * 2 for i, sample in enumerate(array("h", pcm)) if abs(sample) >= 128), len(pcm))
-        fmt = WaveFormat(1, channels, rate, rate * self.align, self.align, width * 8, 0)
-        self.check("waveOutOpen", self.driver.waveOutOpen(
-            ctypes.byref(self.handle), ctypes.c_uint(-1), ctypes.byref(fmt), ctypes.c_size_t(0), ctypes.c_size_t(0), 0))
+        key = (channels, rate, width)
+        self.handle = self.device(key)
         try:
             self.check("waveOutPrepareHeader", self.driver.waveOutPrepareHeader(
                 self.handle, ctypes.byref(self.header), ctypes.sizeof(self.header)))
         except OSError:
-            self.driver.waveOutClose(self.handle)
-            raise
+            # the kept output may have gone with its device (unplugged): open it again once
+            self.release()
+            self.handle = self.device(key)
+            try:
+                self.check("waveOutPrepareHeader", self.driver.waveOutPrepareHeader(
+                    self.handle, ctypes.byref(self.header), ctypes.sizeof(self.header)))
+            except OSError:
+                self.release()
+                raise
 
     @staticmethod
     def check(call, status):
@@ -408,7 +513,24 @@ class WindowsOutput:
             raise OSError(f"Windows wave output error {status} ({call})")
 
     def start(self):
-        self.check("waveOutWrite", self.driver.waveOutWrite(self.handle, ctypes.byref(self.header), ctypes.sizeof(self.header)))
+        try:
+            self.check("waveOutWrite", self.driver.waveOutWrite(self.handle, ctypes.byref(self.header), ctypes.sizeof(self.header)))
+        except OSError:
+            self.release()  # the next clip opens the output again
+            raise
+
+    def feed(self, pcm):
+        """Add the next piece of a clip that is still arriving. Windows plays it after what it already has."""
+        pcm = scaled(pcm, 2, self.volume)
+        buffer = ctypes.create_string_buffer(pcm)
+        header = WaveHeader(ctypes.cast(buffer, ctypes.c_void_p), len(pcm))
+        self.check("waveOutPrepareHeader", self.driver.waveOutPrepareHeader(self.handle, ctypes.byref(header), ctypes.sizeof(header)))
+        self.more.append((buffer, header))
+        self.check("waveOutWrite", self.driver.waveOutWrite(self.handle, ctypes.byref(header), ctypes.sizeof(header)))
+
+    def finished(self):
+        """Windows played everything it was given (WHDR_DONE on every piece)."""
+        return bool(self.header.flags & 1) and all(header.flags & 1 for _, header in self.more)
 
     def app_volume(self):
         """This app's own volume in the Windows mixer as 0-1 (the louder side), or None. Read only."""
@@ -421,9 +543,10 @@ class WindowsOutput:
         self.driver.waveOutReset(self.handle)
 
     def close(self):
+        """End this clip. The output stays open for the next one; the reset puts its position back to 0."""
         self.stop()
-        self.driver.waveOutUnprepareHeader(self.handle, ctypes.byref(self.header), ctypes.sizeof(self.header))
-        self.driver.waveOutClose(self.handle)
+        for header in [self.header] + [header for _, header in self.more]:
+            self.driver.waveOutUnprepareHeader(self.handle, ctypes.byref(header), ctypes.sizeof(header))
 
     def seconds(self):
         """How far it has played (s), or None when Windows does not say."""
@@ -521,6 +644,7 @@ class Reader:
         self.played = 0
         self.finishing = False
         self.output = None
+        self.taken = False  # the play thread holds a clip (from taking it to the end of its sound)
         self.rendering = None
         self.cloud = None
         self.cloud_config = None  # the (key, voice, nelka) last sent by the app
@@ -559,15 +683,22 @@ class Reader:
 
     def add(self, parts, style, expiry=None, direct=False):
         for text in parts:
-            self.numbered += 1
-            job = Job(self.turn, (text, style), time.monotonic(), expiry, f"{self.turn}.{self.numbered}")
             busy = self.rendering and self.rendering.turn == self.turn
-            data = self.get_clip(job.key) if direct and not self.jobs and not busy else None
-            if data is not None:
-                self.clips.append((job, *data))
-            else:
-                self.jobs.append(job)
-            note("queued", id=job.name, chars=len(text), style=style, source=data[1] if data else "make")
+            data = self.get_clip((text, style)) if direct and not self.jobs and not busy else None
+            first = not (self.jobs or self.clips or busy or self.output or self.played)
+            # The first words of an answer come sooner when a long first sentence is made in two (#78): its head
+            # sounds while the rest is made. The head is not counted, so the answer ends after the rest.
+            pieces = quick_start(text) if data is None and first and self.chat and self.speech else [text]
+            for index, piece in enumerate(pieces):
+                self.numbered += 1
+                job = Job(self.turn, (piece, style), time.monotonic(), expiry, f"{self.turn}.{self.numbered}",
+                          index == len(pieces) - 1)
+                if data is not None:
+                    self.clips.append((job, *data))
+                else:
+                    self.jobs.append(job)
+                note("queued", id=job.name, chars=len(piece), style=style, source=data[1] if data else "make",
+                     head="yes" if index < len(pieces) - 1 else None)
 
     def aside(self, text, style):
         """A recorded line asked for while an answer is being prepared and nothing sounds (#74): the "listen" button
@@ -608,11 +739,16 @@ class Reader:
                 self.volume = min(1.0, max(0.0, float(message["volume"])))
             elif kind == "warm":
                 # speech.cpp is not loaded here: it loads in about a second when a chat starts, and takes 2 GB.
-                self.preload = self.preload or GPU
+                # speech.cpp loads here too (#78): on this PC's own GPU it takes 9-28 s to load, which the first
+                # answer must not wait for. It stays loaded while the app runs (SPEECH_IDLE_SECONDS).
+                self.preload = self.preload or GPU or bool(self.speech)
                 # Its voice file is made here, once: made inside the first answer, that answer stayed silent
                 # for a minute or more (#74).
                 self.prepare = bool(self.speech)
             elif kind == "chatStart":
+                warm = getattr(WindowsOutput, "warm", None)
+                if warm:
+                    Thread(target=warm, daemon=True).start()  # 0.15 s the first sentence need not wait for
                 self.reset(why="chatStart")
                 self.deltas = 0
                 self.chat = self.preload = True
@@ -758,7 +894,7 @@ class Reader:
                 # While a clip plays, allow one more to be generated and buffered.
                 available = self.changed.wait_for(
                     lambda: self.preload or self.prepare or (self.jobs and not self.clips),
-                    (SPEECH_IDLE_SECONDS if self.speech else IDLE_SECONDS) if engine else None,
+                    (SPEECH_IDLE_SECONDS if self.speech else IDLE_SECONDS) if engine else None,  # None: kept
                 )
                 if not available:
                     engine.close()
@@ -773,6 +909,7 @@ class Reader:
                 job = self.jobs.popleft() if self.jobs and not self.clips else None
                 self.rendering = job
                 clip = self.get_clip(job.key) if job else None
+            streamed = []  # the Stream, when this line began to play before it was whole
             if prepare and not engine:
                 began = time.monotonic()
                 self.voice_file()
@@ -811,7 +948,10 @@ class Reader:
                                 self.rendering = None
                                 continue
                         started = time.monotonic()
-                        clip = engine.render(*job.key), "live"
+                        if getattr(engine, "streams", False):
+                            clip = engine.render(*job.key, early=lambda job=job: self.stream_for(job, streamed)), "live"
+                        else:
+                            clip = engine.render(*job.key), "live"
                 except Cancelled:
                     clip = None  # stopped on purpose: the model stays loaded for the next answer
                     note("dropped", id=job.name if job else None, lines=1, reason="cancelled_while_made")
@@ -831,9 +971,8 @@ class Reader:
                      length=wave_seconds(clip[0]), peak=level[0] if level else None, rms=level[1] if level else None)
                 if level and level[0] < SILENT_PEAK:
                     note("silent", id=job.name, step="made", peak=level[0])
-            if job and clip:
-                self.lip_for(job.key, clip[0])  # made here, while the clip before still plays
             if job:
+                ahead = False
                 with self.changed:
                     self.rendering = None
                     if job.turn != self.turn:
@@ -843,13 +982,28 @@ class Reader:
                     if clip:
                         if clip[1] in ("live", "cloud"):
                             self.remember(job.key, clip[0])
-                        self.clips.append((job, *clip))
-                    else:
+                        if not streamed:
+                            self.clips.append((job, *clip))
+                            ahead = bool(self.output) or len(self.clips) > 1
+                    elif not streamed:  # a line that already sounds was counted when it started
                         if job.key[1] == NELKA:
                             note("dropped", id=job.name, lines=1, reason="no_voice_for_nelka")
                         self.played += 1
                         self.maybe_end()
                     self.changed.notify_all()
+                if clip and ahead:
+                    self.lip_for(job.key, clip[0])  # made here, while the clip before still plays
+
+    def stream_for(self, job, streamed):
+        """Called at a line's first sound: when nothing sounds or waits, the line starts to play now, as a Stream."""
+        with self.changed:
+            if job.turn != self.turn or self.clips or self.output or self.taken:
+                return None
+            stream = Stream()
+            streamed.append(stream)
+            self.clips.append((job, stream, "live"))
+            self.changed.notify_all()
+            return stream
 
     def voice_file(self):
         """speech.cpp's voice file for NEMU. (made on the first use, about a minute; later it is only found)."""
@@ -862,7 +1016,7 @@ class Reader:
 
     def load_engine(self, root):
         if self.speech:
-            return SpeechCppProcess(self.speech["exe"], self.speech["model"], self.voice_file(), device=self.speech["device"])
+            return speech_engine(self.speech["exe"], self.speech["model"], self.voice_file(), self.speech["device"])
         return SynthesisProcess(root, self.reference)
 
     def close_engine(self):
@@ -874,19 +1028,32 @@ class Reader:
     def play_loop(self):
         while True:
             with self.changed:
-                self.changed.wait_for(lambda: self.clips)
+                if not self.changed.wait_for(lambda: self.clips, OUTPUT_IDLE_SECONDS):
+                    release = getattr(WindowsOutput, "release", None)
+                    if release and not self.chat:
+                        release()  # Windows' output is not held while nothing is said
+                    continue
                 job, wave, source = self.clips.popleft()
+                self.taken = True
                 self.changed.notify_all()
                 if job.turn != self.turn:
+                    self.taken = False
                     note("dropped", id=job.name, lines=1, reason="newer_before_play")
                     continue
                 if job.expiry and time.monotonic() > job.expiry:
+                    self.taken = False
                     timing("expired", source=source)
                     note("dropped", id=job.name, lines=1, reason="too_late",
                          waited=round(time.monotonic() - job.queued, 1))
                     continue
             output = None
-            shapes = self.lip_for(job.key, wave)
+            stream, fed = (wave, 1) if isinstance(wave, Stream) else (None, 0)
+            if stream:
+                wave = pcm_wave(stream.since(0)[0][0], stream.rate)  # its first piece; the rest is fed as it comes
+            # The mouth shapes take 0.1 s (0.3 s the first time): they are made beside the start of the sound, not
+            # before it (#78). A clip that waited behind another already has them (made while that one sounded).
+            lips = []
+            Thread(target=self.lips_into, args=(lips, job, wave, stream), daemon=True).start()
             lips_shown = False
             started = heard = None
             whole = False
@@ -900,17 +1067,32 @@ class Reader:
                     output.start()
                     started = time.monotonic()
                     stage("読み上げ中")
-                    if shapes and shapes["frames"]:
-                        lip_report(lip={"speaker": "nelka" if job.key[1] == NELKA else "nemu", **shapes})
-                        lips_shown = True
                     self.output = output
                     if job.counted:
                         self.played += 1
-                    timing("play_start", source=source, queued=round(time.monotonic() - job.queued, 3), size=len(wave))
-                    self.note_play(job, source, facts)
+                    timing("play_start", source=source, queued=round(time.monotonic() - job.queued, 3), size=len(wave),
+                           stream=bool(stream))
+                    self.note_play(job, source, facts, stream)
                     audible = False
                     told = time.monotonic()
-                    while job.turn == self.turn and not (output.header.flags & 1):  # WHDR_DONE
+                    while job.turn == self.turn:
+                        if stream:
+                            parts, closed = stream.since(fed)
+                            for part in parts:
+                                output.feed(part)
+                            fed += len(parts)
+                            if closed and not parts and output.finished():
+                                break
+                        elif output.header.flags & 1:  # WHDR_DONE
+                            break
+                        if lips:
+                            shapes = lips.pop(0)
+                            if shapes and shapes["frames"]:
+                                lip_report(lip={"speaker": "nelka" if job.key[1] == NELKA else "nemu", **shapes})
+                                lips_shown = True
+                                at = output.seconds()
+                                if at:
+                                    lip_report(lipAt=round(at, 3))  # the sound is already this far
                         if TIMING and not audible and output.at_sound():
                             audible = True
                             timing("audible", source=source)
@@ -919,7 +1101,7 @@ class Reader:
                             at = output.seconds()
                             if at is not None:
                                 lip_report(lipAt=round(at, 3))
-                        self.changed.wait(0.01 if TIMING else 0.04)
+                        self.changed.wait(0.01 if TIMING or stream else 0.04)
                     # a stop resets Windows' position to 0, so how far it played is only known for a whole clip
                     whole = job.turn == self.turn
                     heard = output.seconds() if whole else None
@@ -939,6 +1121,7 @@ class Reader:
                          heard=round(heard, 2) if heard is not None else None, end="whole" if whole else "stopped")
                 with self.changed:
                     self.output = None
+                    self.taken = False
                     if output:
                         output.close()
                     self.maybe_end()
@@ -946,6 +1129,23 @@ class Reader:
                         stage("終わり")
                     self.changed.notify_all()
 
+
+    def lips_into(self, lips, job, wave, stream):
+        """The mouth shapes of a clip, appended to `lips` when they are made. A Stream gets shapes from its first
+        piece at once (from the sound alone), and the shapes of the whole clip when it has ended."""
+        if not stream:
+            lips.append(self.lip_for(job.key, wave))
+            return
+        try:
+            lips.append(lip_sync().track(wave, "nelka" if job.key[1] == NELKA else "nemu", ""))
+        except Exception as error:
+            print(f"lip sync error: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
+        while not stream.since(0)[1]:
+            if job.turn != self.turn:
+                return
+            time.sleep(0.01)
+        if stream.whole:
+            lips.append(self.lip_for(job.key, stream.whole))
 
     def play_facts(self, wave, output):
         """What goes to Windows for a clip, and whether Windows will let it be heard (for the log)."""
@@ -956,13 +1156,14 @@ class Reader:
                 "app": output.app_volume(), "device": device_volume()}
 
     @staticmethod
-    def note_play(job, source, facts):
+    def note_play(job, source, facts, stream=None):
         device = facts["device"]
         note("play", id=job.name, source=source, length=facts["length"], volume=facts["volume"], peak=facts["peak"],
              rate=facts["rate"], app=facts["app"], device=device[0] if device else None,
              muted=("yes" if device[1] else "no") if device else None,
-             waited=round(time.monotonic() - job.queued, 1))
-        if facts["peak"] is not None and facts["peak"] < SILENT_PEAK:
+             waited=round(time.monotonic() - job.queued, 1), stream="yes" if stream else None)
+        # a Stream's facts are of its first piece (0.5 s, often a soft onset): its loudness is judged when it is whole
+        if facts["peak"] is not None and facts["peak"] < SILENT_PEAK and not stream:
             note("silent", id=job.name, step="play", peak=facts["peak"], volume=facts["volume"])
         if device and (device[1] or device[0] == 0):
             note("quiet_device", id=job.name, device=device[0], muted="yes" if device[1] else "no")
@@ -1052,13 +1253,19 @@ class Cancelled(Exception):
     """The line being made was stopped (a newer answer, or the app said stop). The engine stays loaded."""
 
 
-# speech.cpp (#12, docs/architecture-v2/VOICE.md): Irodori-TTS v5 Small PDD4 in C++, on the CPU, kept loaded.
+# speech.cpp (#12, docs/architecture-v2/VOICE.md): Irodori-TTS v5 Small PDD (2 or 4 steps) in C++, kept loaded.
+# The app chooses the model file (voice.rs, SPEECH_MODELS) and the device (this PC's GPU if any, else the CPU, #78).
 SPEECH_MODEL = "Irodori-TTS-1.3B-PDD-4step-v5-Q8_0.gguf"
 SPEECH_DECODER = "w384-48k"  # the fastest of the decoders in the PDD files
 SPEECH_VOICE = "nemu"
 SPEECH_READY_SECONDS = 180  # loading the model (a cold disk on a slow PC)
 SPEECH_LINE_SECONDS = 60  # one line; past this the worker is taken as stuck and restarted
-SPEECH_IDLE_SECONDS = 900  # it takes about 2 GB, so it is let go after a long quiet time
+# It takes about 2 GB. Unloaded, the next answer waited 1 s (CPU) to 28 s (GPU) for it, so it stays while the app
+# runs (#78); NEMU_SPEECH_IDLE_SECONDS lets it go after that long a quiet time.
+try:
+    SPEECH_IDLE_SECONDS = float(os.environ["NEMU_SPEECH_IDLE_SECONDS"]) or None
+except (KeyError, ValueError):
+    SPEECH_IDLE_SECONDS = None
 SPEECH_PROTOCOL = 4  # docs/worker.md of speech.cpp v0.19.0
 
 
@@ -1082,10 +1289,9 @@ class SpeechCppProcess:
                  ready_seconds=SPEECH_READY_SECONDS, line_seconds=SPEECH_LINE_SECONDS):
         command = [str(exe), "worker", str(model), "--add-voice", f"{SPEECH_VOICE}={reference}",
                    "--device", device, "--codec-decoder", SPEECH_DECODER, "--threads", str(threads or speech_threads())]
-        if device == "cpu":
-            # The warm-up is for a GPU's kernels. On the CPU it only delays the start (36 s on a Core i5-1335U,
-            # against 1 s without it), and the first line is as fast without it.
-            command.append("--no-warmup")
+        # The warm-up compiles a GPU's kernels. On the CPU it only delays the start (36 s on a Core i5-1335U, against
+        # 1 s without it); on that PC's Iris Xe the first line came in 0.4 s without it (#78). Left out on both.
+        command.append("--no-warmup")
         environment = dict(os.environ, SPEECH_NO_UPDATE_CHECK="1")
         self.child = popen(
             command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log_stream(), encoding="utf-8",
@@ -1107,6 +1313,10 @@ class SpeechCppProcess:
             self.close()
             raise RuntimeError(f"speech.cpp protocol {ready.get('protocol')} (expected {SPEECH_PROTOCOL})")
         self.version = ready.get("version")
+        self.device = "gpu" if str((ready.get("model") or {}).get("device", "cpu")).lower() != "cpu" else "cpu"
+        # On a GPU the pieces of a line come faster than they play, so a line may start at its first piece. On the
+        # CPU of a Core i5-1335U they come slower than they play: the line would stutter, so it waits for the whole.
+        self.streams = self.device == "gpu" and os.environ.get("NEMU_SPEECH_STREAM") != "0"
         timing("speech_ready", version=self.version)
 
     def read(self):
@@ -1137,10 +1347,13 @@ class SpeechCppProcess:
             self.child.stdin.write(json.dumps(message, ensure_ascii=False) + "\n")
             self.child.stdin.flush()
 
-    def render(self, text, style):
+    def render(self, text, style, early=None):
+        """The line as a WAVE file. `early` is called at the first sound: the Stream it returns, if any, is fed every
+        piece as it comes, and closed at the end (with the whole clip) or when the line stops."""
         tag, caption = STYLES[style]
         self.count += 1
         request = str(self.count)
+        stream = None
         self.current = request
         started = time.monotonic()
         self.send({
@@ -1156,30 +1369,35 @@ class SpeechCppProcess:
                     continue  # an answer to a line cancelled before
                 kind = message.get("type")
                 if kind == "chunk":
+                    piece = base64.b64decode(message["pcm"])
                     if first is None:
                         first = time.monotonic() - started
-                    pcm.append(base64.b64decode(message["pcm"]))
+                        stream = early() if early and piece else None
+                    pcm.append(piece)
+                    if stream and piece:
+                        stream.feed(piece)
                 elif kind == "end":
                     break
                 elif kind == "cancelled":
                     raise Cancelled()
                 elif kind == "error":
                     raise RuntimeError(f"speech.cpp {message.get('error', {}).get('code')}")
+        except BaseException:
+            if stream:
+                stream.close()  # what already sounds plays to its end; nothing more comes
+            raise
         finally:
             self.current = None
         data = b"".join(pcm)
         rate = 48000
-        wave = io.BytesIO()
-        with wav.open(wave, "wb") as out:
-            out.setnchannels(1)
-            out.setsampwidth(2)
-            out.setframerate(rate)
-            out.writeframes(data)
+        wave = pcm_wave(data, rate)
+        if stream:
+            stream.close(wave)
         seconds = time.monotonic() - started
         duration = len(data) / 2 / rate
         timing("rendered", source="speechcpp", seconds=round(seconds, 3), first=round(first or 0, 3),
                duration=round(duration, 3), rtf=round(seconds / duration, 3) if duration else None)
-        return wave.getvalue()
+        return wave
 
     def cancel(self):
         """Stop the line being made (it ends with "cancelled" at the next sampler step)."""
@@ -1205,6 +1423,22 @@ class SpeechCppProcess:
             self.child.wait(timeout=5)
         except subprocess.TimeoutExpired:
             pass
+
+
+def speech_engine(exe, model, reference, device, start=None):
+    """speech.cpp on `device`. "auto" takes this PC's own GPU (Vulkan, such as an Intel Iris Xe) when it has one:
+    on a Core i5-1335U a line is made 3 times as fast as on its CPU (#78). When the GPU cannot start, the CPU does
+    the work instead: the voice never needs a GPU, and nothing leaves this PC either way."""
+    start = start or SpeechCppProcess
+    try:
+        engine = start(exe, model, reference, device=device)
+    except Exception as error:
+        if device == "cpu":
+            raise
+        note("failed", step="gpu", error=type(error).__name__)
+        engine = start(exe, model, reference, device="cpu")
+    note("engine", state="device", device=getattr(engine, "device", device))
+    return engine
 
 
 def speech_threads(cores=None):
@@ -1258,7 +1492,7 @@ def speech_settings():
     exe, model = os.environ.get("NEMU_SPEECH_EXE"), os.environ.get("NEMU_SPEECH_MODEL")
     if not exe or not model:
         return None
-    return {"exe": exe, "model": model, "device": os.environ.get("NEMU_SPEECH_DEVICE") or "cpu",
+    return {"exe": exe, "model": model, "device": os.environ.get("NEMU_SPEECH_DEVICE") or "auto",
             "cache": os.environ.get("NEMU_SPEECH_CACHE") or ""}
 
 

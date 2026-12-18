@@ -105,8 +105,10 @@ fn runtime_present(root: &Path) -> bool {
         && root.join("hf-cache/hub/models--Aratako--Semantic-DACVAE-Japanese-32dim").is_dir()
 }
 
-/// speech.cpp のモデル（Irodori-TTS v5 Small PDD4 の Q8_0。w384-48k のデコーダーも入っている）
-const SPEECH_MODEL: &str = "Irodori-TTS-1.3B-PDD-4step-v5-Q8_0.gguf";
+/// speech.cpp のモデル。`models\` にある最初のものを使う（どれも w384-48k のデコーダーが入っている）。
+/// 2 ステップ版を先にする：この PC（Core i5-1335U）の内蔵 GPU で、4 ステップ版の半分ほどの時間で作れる（NEMU-Lab #78）。
+/// 環境変数 NEMU_SPEECH_MODEL_FILE にファイル名を入れると、それを使う（4 ステップ版に戻すときなど）
+const SPEECH_MODELS: [&str; 2] = ["Irodori-TTS-1.3B-PDD-2step-v5-Q8_0.gguf", "Irodori-TTS-1.3B-PDD-4step-v5-Q8_0.gguf"];
 
 /// speech.cpp の環境（`bin\speech.exe` と `models\` のモデル）
 #[derive(Clone, Debug, PartialEq)]
@@ -117,9 +119,15 @@ struct Speech {
 }
 
 fn speech_present(home: &Path) -> Option<Speech> {
+    speech_present_with(home, std::env::var("NEMU_SPEECH_MODEL_FILE").ok().as_deref())
+}
+
+fn speech_present_with(home: &Path, chosen: Option<&str>) -> Option<Speech> {
     let exe = home.join("bin/speech.exe");
-    let model = home.join("models").join(SPEECH_MODEL);
-    (exe.is_file() && model.is_file()).then(|| Speech { home: home.to_path_buf(), exe, model })
+    // 選んだ名前はファイル名だけを使う（フォルダをまたがない）
+    let chosen = chosen.and_then(|name| Path::new(name).file_name()).and_then(|name| name.to_str());
+    let model = chosen.into_iter().chain(SPEECH_MODELS).map(|name| home.join("models").join(name)).find(|model| model.is_file())?;
+    exe.is_file().then(|| Speech { home: home.to_path_buf(), exe, model })
 }
 
 /// この PC で声を作れるもの。ワーカー（irodori_voice.py）を動かす Python は、Irodori の環境のものか、speech.cpp の環境の `python\python.exe`
@@ -682,9 +690,14 @@ mod tests {
         fs::create_dir_all(home.join("bin")).unwrap();
         fs::create_dir_all(home.join("models")).unwrap();
         fs::write(home.join("bin/speech.exe"), b"").unwrap();
-        assert_eq!(speech_present(&home), None);
-        fs::write(home.join("models").join(SPEECH_MODEL), b"").unwrap();
-        assert!(speech_present(&home).is_some());
+        assert_eq!(speech_present_with(&home, None), None);
+        fs::write(home.join("models").join(SPEECH_MODELS[1]), b"").unwrap();
+        assert_eq!(speech_present_with(&home, None).unwrap().model, home.join("models").join(SPEECH_MODELS[1]));
+        // 2 ステップ版があればそれを先に使い、名前を選べば（ファイル名だけ）それを使う
+        fs::write(home.join("models").join(SPEECH_MODELS[0]), b"").unwrap();
+        assert_eq!(speech_present_with(&home, None).unwrap().model, home.join("models").join(SPEECH_MODELS[0]));
+        assert_eq!(speech_present_with(&home, Some(SPEECH_MODELS[1])).unwrap().model, home.join("models").join(SPEECH_MODELS[1]));
+        assert_eq!(speech_present_with(&home, Some("../models/none.gguf")).unwrap().model, home.join("models").join(SPEECH_MODELS[0]));
         // 動かす Python がなければ、声は作れない
         assert_eq!(runtime_at(&home.join("none"), &home), None);
         fs::create_dir_all(home.join("python")).unwrap();

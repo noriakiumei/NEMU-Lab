@@ -24,6 +24,7 @@ spec.loader.exec_module(voice)
 
 RECORDED = "さっきの作業、終わったよ。"  # the line of the settings' "listen" button
 SECRET = "ひみつのことば"
+LONG = "今日はね、朝からずっとひなたにいて、雲が流れていくのを見ていたら、眠っちゃってたんだ。"
 
 
 def wave_of(level, seconds=0.2, rate=48000):
@@ -58,6 +59,13 @@ class FakeOutput:
         self.volume, self.rate = volume, 48000
         self.header = types.SimpleNamespace(flags=0)
         self.length = voice.wave_seconds(data)
+        self.fed = []  # the pieces of a clip that was still arriving (#78)
+
+    def feed(self, pcm):
+        self.fed.append(pcm)
+
+    def finished(self):
+        return bool(self.header.flags & 1)
 
     def start(self):
         FakeOutput.played.append(self)
@@ -86,6 +94,39 @@ class FakeEngine:
     def render(self, text, style):
         self.made.append(text)
         return wave_of(self.level)
+
+    def close(self):
+        pass
+
+
+PIECE = array("h", [8000] * 4800).tobytes()  # 0.1 s
+
+
+class StreamingEngine:
+    """Stands in for speech.cpp on a GPU: a line's sound comes in pieces, and the first one comes early."""
+    streams = True
+
+    def __init__(self, pieces=3, fail_after=None, wait=None):
+        self.pieces, self.fail_after, self.wait, self.made = pieces, fail_after, wait, []
+
+    def render(self, text, style, early=None):
+        self.made.append(text)
+        stream = None
+        for index in range(self.pieces):
+            if index == 0:
+                stream = early() if early else None
+            if stream:
+                stream.feed(PIECE)
+            if self.fail_after == index:
+                if stream:
+                    stream.close()
+                raise RuntimeError("speech.cpp stopped")
+            if self.wait:
+                self.wait()
+        whole = voice.pcm_wave(PIECE * self.pieces)
+        if stream:
+            stream.close(whole)
+        return whole
 
     def close(self):
         pass
@@ -188,10 +229,15 @@ class SilenceTests(unittest.TestCase):
         self.addCleanup(setattr, voice, "speech_voice_file", voice.speech_voice_file)
         voice.speech_voice_file = lambda exe, model, recording, cache: made.append((exe, model, cache)) or recording
         reader = self.reader({"exe": "speech.exe", "model": "m.gguf", "device": "cpu", "cache": "c"}, loops=("render",))
+        loaded = []
+        reader.load_engine = lambda _root: loaded.append(list(made)) or self.engine
         reader.handle({"type": "warm"})
         self.assertTrue(wait_until(lambda: made))
         self.assertEqual(made, [("speech.exe", "m.gguf", "c")])
-        self.assertIsNone(reader.engine)  # the model itself (2 GB) is not loaded until an answer needs it
+        # #78: the model loads at the start too (9-28 s on the GPU), after the voice file, and stays loaded
+        self.assertTrue(wait_until(lambda: reader.engine is self.engine))
+        self.assertEqual(loaded, [[("speech.exe", "m.gguf", "c")]])
+        self.assertIsNone(voice.SPEECH_IDLE_SECONDS)
 
     def test_warm_prepares_nothing_for_irodori(self):
         reader = self.reader(loops=())
@@ -199,6 +245,88 @@ class SilenceTests(unittest.TestCase):
         reader.handle({"type": "warm"})
         self.assertFalse(reader.prepare)
         self.assertFalse(reader.preload)
+
+    # --- the first words of an answer (#78) ----------------------------------------------------------------------
+
+    def answer(self, reader, text):
+        reader.handle({"type": "chatStart"})
+        reader.handle({"type": "chatNext"})
+        reader.handle({"type": "chatFinish", "text": text})
+
+    def test_a_long_first_sentence_sounds_its_head_first_and_the_answer_ends_after_the_rest(self):
+        engine = FakeEngine()
+        reader = self.reader({"exe": "s", "model": "m", "device": "cpu", "cache": ""}, engine, loops=("play", "render"))
+        self.answer(reader, LONG + "またね。")
+        self.assertTrue(wait_until(lambda: len(FakeOutput.played) == 5 and not reader.chat))
+        self.assertEqual(engine.made, ["今日はね、", "朝からずっとひなたにいて、", "雲が流れていくのを見ていたら、", "眠っちゃってたんだ。", "またね。"])
+
+    def test_only_the_first_sentence_of_an_answer_is_cut(self):
+        engine = FakeEngine()
+        reader = self.reader({"exe": "s", "model": "m", "device": "cpu", "cache": ""}, engine, loops=("play", "render"))
+        self.answer(reader, "うん。" + LONG)
+        self.assertTrue(wait_until(lambda: len(FakeOutput.played) == 2 and not reader.chat))
+        self.assertEqual(engine.made, ["うん。", LONG])
+
+    def test_irodori_lines_are_not_cut(self):
+        engine = FakeEngine()
+        reader = self.reader(None, engine, loops=("play", "render"))
+        self.answer(reader, LONG)
+        self.assertTrue(wait_until(lambda: len(FakeOutput.played) == 1 and not reader.chat))
+        self.assertEqual(engine.made, [LONG])
+
+    # --- a line starts at its first sound (#78) --------------------------------------------------------------------
+
+    def test_a_line_starts_at_its_first_piece_and_gets_the_rest(self):
+        engine = StreamingEngine(pieces=3)
+        reader = self.reader({"exe": "s", "model": "m", "device": "auto", "cache": ""}, engine, loops=("play", "render"))
+        self.answer(reader, "おかえり。")
+        self.assertTrue(wait_until(lambda: len(FakeOutput.played) == 1 and not reader.chat))
+        output = FakeOutput.played[0]
+        self.assertAlmostEqual(output.length, 0.1, places=2)  # it started with the first piece alone
+        self.assertEqual(output.fed, [PIECE, PIECE])  # and was given the other two, once each
+        self.assertIn("stream=yes", self.lines("play")[0])
+        # the whole line is remembered: said again, it plays from memory as one clip
+        self.answer(reader, "おかえり。")
+        self.assertTrue(wait_until(lambda: len(FakeOutput.played) == 2 and not reader.chat))
+        self.assertAlmostEqual(FakeOutput.played[1].length, 0.3, places=2)
+        self.assertEqual(engine.made, ["おかえり。"])
+
+    def test_the_next_line_waits_whole_behind_the_one_that_sounds(self):
+        FakeOutput.hold = True
+        engine = StreamingEngine(pieces=2)
+        reader = self.reader({"exe": "s", "model": "m", "device": "auto", "cache": ""}, engine, loops=("play", "render"))
+        self.answer(reader, "おかえり。今日は何をしてたの？")
+        self.assertTrue(wait_until(lambda: len(engine.made) == 2 and len(reader.clips) == 1))
+        self.assertEqual(len(FakeOutput.played), 1)  # the first still sounds
+        self.assertFalse(isinstance(reader.clips[0][1], voice.Stream))  # the second is a whole clip, made ahead
+        reader.handle({"type": "chatStop"})
+
+    def test_a_line_that_fails_after_it_started_ends_and_the_answer_goes_on(self):
+        engine = StreamingEngine(pieces=3, fail_after=1)
+        reader = self.reader({"exe": "s", "model": "m", "device": "auto", "cache": ""}, engine, loops=("play", "render"))
+        self.answer(reader, "おかえり。")
+        self.assertTrue(wait_until(lambda: len(FakeOutput.played) == 1 and not reader.chat))
+        self.assertEqual(reader.played, 0)  # counted once, then the answer ended and the counts were cleared
+        self.assertTrue(self.lines("failed"))
+        engine.fail_after = None
+        self.answer(reader, "つぎの返事だよ。")
+        self.assertTrue(wait_until(lambda: len(FakeOutput.played) == 2 and not reader.chat))
+
+    def test_a_stop_ends_a_line_that_is_still_arriving(self):
+        FakeOutput.hold = True
+        gate = []
+        engine = StreamingEngine(pieces=3, wait=lambda: wait_until(lambda: gate, 5))
+        reader = self.reader({"exe": "s", "model": "m", "device": "auto", "cache": ""}, engine, loops=("play", "render"))
+        self.answer(reader, "おかえり。")
+        self.assertTrue(wait_until(lambda: len(FakeOutput.played) == 1))
+        reader.handle({"type": "chatStop"})
+        gate.append(1)
+        self.assertTrue(wait_until(lambda: reader.output is None and not reader.clips))
+        self.assertIn("end=stopped", self.lines("played")[0])
+        FakeOutput.hold = False
+        engine.wait = None
+        self.answer(reader, "つぎの返事だよ。")
+        self.assertTrue(wait_until(lambda: len(FakeOutput.played) == 2 and not reader.chat))
 
     # --- the log ------------------------------------------------------------------------------------------------
 
@@ -321,6 +449,21 @@ class DeviceVolumeTests(unittest.TestCase):
         calls = {int(slot) for slot in re.findall(r"com_call\(\w+, (\d+)", body)}
         self.assertEqual(sorted(calls), [2, 3, 4, 9, 15])
 
+
+
+class QuickStartTests(unittest.TestCase):
+    """#78: where a long first sentence is made in two."""
+
+    def test_a_long_first_sentence_is_cut_after_its_first_comma(self):
+        self.assertEqual(voice.quick_start(LONG), ["今日はね、", "朝からずっとひなたにいて、", "雲が流れていくのを見ていたら、", "眠っちゃってたんだ。"])
+
+    def test_short_sentences_and_sentences_without_a_comma_stay_whole(self):
+        for text in ("おかえり。今日は何をしてたの？", "それ、私も一緒に考えてみたいな。", "あ" * 40 + "。"):
+            self.assertEqual(voice.quick_start(text), [text])
+
+    def test_the_head_is_a_few_words_not_a_syllable(self):
+        self.assertEqual(voice.quick_start("あ、" + "い" * 30 + "。"), ["あ、" + "い" * 30 + "。"])
+        self.assertEqual(voice.quick_start("ねえねえ、" + "う" * 30 + "。"), ["ねえねえ、", "う" * 30 + "。"])
 
 if __name__ == "__main__":
     unittest.main()
