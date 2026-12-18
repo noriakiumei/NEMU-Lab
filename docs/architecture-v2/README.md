@@ -22,7 +22,7 @@
 
 **2026-12-17　ローカル発声の実装準備**　[発声方針と合格条件](VOICE.md) ／ [Claude Code 用の実装依頼](CLAUDE_CODE_VOICE.md)。作業場所はこのリポジトリ。
 
-**現在の開発版**　2026年12月16日、ローカルの integration/nemu-v2-local に統合。初回起動は [MIGRATION](MIGRATION.md)、制約と再開は [PROGRESS](PROGRESS.md)、試験結果は [IMPLEMENTATION_STATUS](IMPLEMENTATION_STATUS.md) を参照。Windows統合版はビルド未完了、本人認証待ち。以下の設計時点の禁止事項は [最新版の作業規則](AGENTS.md) に従って読む。
+**統合前の開発版（2026-12-16 の記録。今は NEMU-Lab の `main`）**　2026年12月16日、ローカルの integration/nemu-v2-local に統合。初回起動は [MIGRATION](MIGRATION.md)、制約と再開は [PROGRESS](PROGRESS.md)、試験結果は [IMPLEMENTATION_STATUS](IMPLEMENTATION_STATUS.md) を参照。Windows統合版はビルド未完了、本人認証待ち。以下の設計時点の禁止事項は [最新版の作業規則](AGENTS.md) に従って読む。
 
 **2026年12月15日　設計レビュー版 2.0　Windows / Rust / Tauri / TypeScript / SQLite**
 
@@ -39,7 +39,7 @@
 
 ## 読む順序
 
-初めての方は VISION → TRACEABILITY の P02・P04 → PERSONALITY の8日間 → 本ページ末尾。実装担当は AGENTS → PROGRESS → 本書 → REQUIREMENTS → ARCHITECTURE → 担当正本 → ACCEPTANCE。障害対応の設計確認では MIGRATION を先に読む。
+初めての方は VISION → TRACEABILITY の P02・P04 → PERSONALITY の8日間 → 本ページ末尾。実装担当は `node tools/dev/dev.mjs status` → AGENTS → 本書 → REQUIREMENTS → ARCHITECTURE → 担当正本 → ACCEPTANCE。障害対応の設計確認では MIGRATION を先に読む。
 
 |正本|ここで決めること|
 |---|---|
@@ -57,7 +57,7 @@
 |[MIGRATION.md](MIGRATION.md)|流用・変更・廃止、実装順、切替、復旧、ロールバック|
 |[DECISIONS.md](DECISIONS.md)|方式の比較と再検討条件、独立レビュー|
 |[TRACEABILITY.md](TRACEABILITY.md)|調査証拠、P01〜P14、旧22章、要件と試験の対応|
-|[PROGRESS.md](PROGRESS.md)|作業台帳と次の開始点|
+|[PROGRESS.md](PROGRESS.md)|2026-12-17 までの作業台帳（過去の記録。足さない。今の再開地点は `dev.mjs status`）|
 |README.md|文書索引、レビューする意思決定|
 
 情報が衝突したときは要件の優先順位に従って該当正本を修正し、関連契約を同時に再照合する。不明な場合は公開・採用・移行を止める。レビュー時には対象ID、変更したい体験、守る必要がある条件を記録する。

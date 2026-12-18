@@ -8,6 +8,8 @@
 4. V2 を入れる前に戻すときは、NEMU. を終了してから `git switch --detach 33a9629`（V2 統合の直前の `main`）。Markdown の記憶の形は変わらない。V2 の記憶は `persona-v2`、会話の短期記憶は `talk.bin` に残り、使われない。
 
 
+> ここから下は、NEMU-Lab に移る前の記録（2026-12-17 まで）。手順として使わない。「Push・PR・マージは不可」「チームの承認を待つ」などの読み替えは [README](README.md) の「古い記録の読み替え」。
+
 ## 2026-12-17　V2.1 の起動と復旧（428a90d）
 
 1. 起動方法は下の追加統合版と同じ。データの移行はない。最初の会話で `%LOCALAPPDATA%\dev.oyasumidopatec.nemu\talk.bin` ができる。
