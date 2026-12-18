@@ -64,7 +64,7 @@ node tools/dev/dev.mjs start 12 --ai claude
 | push | — | — | 作業ブランチ | 条件付き（`main` には書かない） |
 | PR を作る・本文を直す・Ready for review | — | — | PR | 条件付き |
 | Issue を作る・本文を直す・コメント | — | — | Issue | 条件付き（頼まれた作業の中で、残った作業・見つけた不具合・ほかの AI への連絡だけ） |
-| `gh workflow run`（インストーラーを作る） | — | — | Actions（利用枠を使う） | 本人の承認 |
+| `gh workflow run -R noriakiumei/NEMU-Lab`（インストーラーを作る） | — | — | Actions（利用枠を使う） | 本人の承認 |
 | `labels` | GitHub | — | ラベルを足す・直す | 本人の承認 |
 | 新しい予約を止める・止めるのをやめる | — | — | `refs/claims/hold` を作る・消す | 本人の承認（下の「予約を止めて直す」） |
 | マージ | — | — | `main` | 本人の承認（[マージの条件](QUALITY.md#マージの条件)） |
@@ -168,7 +168,7 @@ node tools/dev/dev.mjs pause 12 --next "設定画面の保存を確かめる" --
 
 | 守ること | 何が守るか |
 | --- | --- |
-| チーム版・大会版に書き込まない | `upstream` の push 先の無効化。Claude Code・Codex のフックが、書き込みのコマンドを止める |
+| チーム版・大会版に書き込まない | `upstream` の push 先の無効化。Claude Code・Codex のフックが、書き込みのコマンドを止める。`gh` は `upstream` があるとチーム版を既定に選ぶので、書き先（`-R`・URL）のない `gh` の書き込みもフックが止める |
 | Discord などに知らせない | ワークフローに通知がない。フックが、知らせる道具の呼び出しを止める |
 | 認証情報を入れない | push 前のフックと CI が、差分の文字を見る |
 | `main` に直接 push しない | GitHub の設定（ルール「main を守る」）。フックも止める |

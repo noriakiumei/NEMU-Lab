@@ -30,12 +30,18 @@ node tools/dev/dev.mjs map
 | 記録を書く・文書の置き場所を決める | [RECORDS.md](RECORDS.md) |
 | 文書・画面の文言・動きの名前を書く | [WRITING.md](WRITING.md) |
 | テストを選ぶ・CI を直す | [QUALITY.md](QUALITY.md) |
-| この基盤の問題点・なぜこうしたか | [CURRENT_STATE.md](CURRENT_STATE.md)（2026-12-17 の監査） |
-| 導入の順番・リスク・見直し方 | [ROADMAP.md](ROADMAP.md) |
-| この基盤を直す設計・監査の確かめ直し（2026-12-17、`522f9b8`） | [FOUNDATION.md](FOUNDATION.md) |
-| 基盤の改善とアプリの Issue の計画（仮 ID・依存・推奨の順） | [ISSUE-PLAN.md](ISSUE-PLAN.md) |
+| リスク・続けて直すきっかけ・バックアップと復旧 | [ROADMAP.md](ROADMAP.md) |
 
 毎回読むのは直下の `AGENTS.md` だけ。ここの文書は、その作業をするときに 1 つだけ開く。
+
+**過去の資料**（作業の決まりとして読まない。なぜ今の形にしたかを追うときだけ）：
+
+| 資料 | 中身 |
+| --- | --- |
+| [CURRENT_STATE.md](CURRENT_STATE.md) | 2026-12-17 の監査（`62bea8a`）の控え |
+| [FOUNDATION.md](FOUNDATION.md) | 信頼性の直し（#32、INF-001〜008）の設計の控え。決まりはすべて上の文書に入った |
+| [ISSUE-PLAN.md](ISSUE-PLAN.md) | 仮 ID（`INF-…`・`VOI-…` など）と Issue 番号の対応、未承認のアプリの案 |
+| `docs/records/` | 作業ごとの記録。始めるときは `status` が出す新しい記録と再開地点だけを読む |
 
 ## 全体像
 
@@ -60,4 +66,11 @@ flowchart LR
 
 ## 開発領域を足す
 
-[`tools/dev/areas.json`](../../tools/dev/areas.json) に 1 件足して `node tools/dev/dev.mjs labels` を実行する。ラベル・Issue マップの絞り込み・読む文書の案内が、すべてこの 1 か所から決まる。コードは直さない。
+[`tools/dev/areas.json`](../../tools/dev/areas.json) に 1 件足す（`key`・`name`・`color`・`docs`・`paths`）。ラベル・Issue マップの絞り込み・`start` の「先に読むもの」・記録の「領域の仕様」が、すべてこの 1 か所から決まる。コードは直さない。
+
+1. `docs` に書く仕様の文書を先に作る（なければ `repo.test.mjs` が落ちる）。`paths` もあるものだけ。
+2. `node tools/dev/dev.mjs test` を通す。
+3. GitHub のラベルは `node tools/dev/dev.mjs labels` で足す（本人の承認が要る操作。消しはしない）。
+4. 新しい最上位のフォルダを作ったときだけ、テストの選び方（`ci-plan.mjs` の `LIGHT_ONLY` か検査の条件）に足す。`plan.test.mjs` が分類漏れを知らせる。
+
+Issue のひな形・決まりの文書・フックは、領域の一覧を持たないので直さない（2026-12-18 に試した。`areas.json` だけを変えると、落ちるのは文書がないときの 1 件だけ）。

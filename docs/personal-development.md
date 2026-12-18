@@ -31,7 +31,10 @@ git clone https://github.com/noriakiumei/NEMU-Lab.git
 cd NEMU-Lab
 git remote add upstream https://github.com/OyasumiDopaTec/NEMU.git
 git remote set-url --push upstream DISABLED_NO_PUSH
+gh repo set-default noriakiumei/NEMU-Lab
 ```
+
+最後の行が要る理由：`upstream` という名前のリモートがあると、`-R` を付けない `gh` の書き込み（PR のマージ・Issue の作成など）は、チーム版を書き先に選ぶ。AI のフックは、書き先のない `gh` の書き込みを止める。
 
 そのあとは [`setup.md`](setup.md) の「入れるもの」「起動する」。Claude Code・Codex のどちらでも、直下の `AGENTS.md` から読み始める。
 

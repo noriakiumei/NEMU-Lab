@@ -1,6 +1,7 @@
 # 006: PR は、CI が作る Windows のインストーラー（NSIS）で試す
 
 - 日付：2026-12-07
+- 変更：2026-12-17、個人開発版（NEMU-Lab）では Releases への公開と NEMU.ボットへの書き込みを外した。インストーラーは実行のページの Artifacts に置き、Windows のビルドが要る変更の PR と手で動かしたときだけ作る（[042](042-personal-repository.md)、[QUALITY.md](../development/QUALITY.md) の「何を動かすか」「配布」）。下の「決めたこと」のうち Releases・NEMU.ボット・プレリリースの片づけは、チーム時代の記録
 - 決めた人：未定（この決定を足した PR のレビューで決める。案を出したのは AI）
 - 前の決定：[001: フレームワークは Tauri 2](001-use-tauri.md)、[003: アプリ本体のコードは `app/` に置く](003-app-folder.md)
 

@@ -89,17 +89,17 @@ GitHub Projects は使わない。状態の欄を手で動かすことになり�
 ### 本文の Depends on
 
 - 判定には使わない。GitHub の依存にない番号は、検査が「要確認」と出し、その Issue を自律の着手から外す（頼まれれば着手できる）。
-- 依存なら `gh issue edit <番号> --add-blocked-by <依存先>` で付ける。依存でなければ本文を直すか、`tools/dev/dependency-migration.json` の `reconciled` に番号と参照（例：`"23": ["#22"]`）を書いて照合済みにする。照合済みにしたあとで本文を変えても、依存には戻らない。新しい参照だけがまた知らせに出る。
+- 依存なら `gh issue edit <番号> -R noriakiumei/NEMU-Lab --add-blocked-by <依存先>` で付ける。依存でなければ本文を直すか、`tools/dev/dependency-migration.json` の `reconciled` に番号と参照（例：`"23": ["#22"]`）を書いて照合済みにする。照合済みにしたあとで本文を変えても、依存には戻らない。新しい参照だけがまた知らせに出る。
 - 道具は Issue の本文も依存も書き換えない。
 
 ## 依存を付ける
 
 ```powershell
-gh issue create --title "…" --label "機能,領域:画面" --parent 12 --blocked-by 15,16
+gh issue create -R noriakiumei/NEMU-Lab --title "…" --label "機能,領域:画面" --parent 12 --blocked-by 15,16
 ```
 
 ```powershell
-gh issue edit 20 --add-blocked-by 15
+gh issue edit 20 -R noriakiumei/NEMU-Lab --add-blocked-by 15
 ```
 
 - 新しい依存は、GitHub の「Blocked by」で付ける（[決定 044](../decisions/044-foundation-reliability.md) の 1）。本文には書かない。
