@@ -173,6 +173,16 @@ class PatternTests(unittest.TestCase):
         reader.handle({"type": "bubble", "text": RECORDED, "style": "neutral"})
         self.assertEqual([clip[2] for clip in reader.clips], ["recorded"])
 
+    def test_comparing_the_voices_in_the_settings_never_asks_elevenlabs(self):
+        reader = self.reader(render=True)
+        reader.handle({"type": "cloud", "key": "k", "voice": "v", "nelka": "n"})
+        asked = []
+        reader.cloud.render = lambda *key: asked.append(key) or wave_of(1)
+        reader.handle({"type": "bubble", "text": "おかえり。", "style": "neutral", "pattern": patterns.DEFAULT})
+        self.assertTrue(wait_until(lambda: self.engines and self.engines[-1].made))
+        self.assertEqual(self.engines[-1].made, [("おかえり。", "neutral", "")])
+        self.assertEqual(asked, [])
+
     # --- nothing of another voice leaves this PC, and Nelka is not NEMU. -----------------------------------------
 
     def test_only_the_first_voice_is_ever_read_by_elevenlabs(self):

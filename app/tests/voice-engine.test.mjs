@@ -17,7 +17,39 @@ const vite = await createServer({
   appType: "custom",
 });
 after(() => vite.close());
-const { engineNote, voiceConfig, VOICE_ENGINE_KEY, VOICE_LOCAL_ONLY_KEY, VOICE_KEYS } = await vite.ssrLoadModule("/src/voice.ts");
+const { engineNote, voiceConfig, VOICE_ENGINE_KEY, VOICE_LOCAL_ONLY_KEY, VOICE_KEYS, VOICE_PATTERN_KEY, VOICE_PATTERNS, patternNote, voicePattern } =
+  await vite.ssrLoadModule("/src/voice.ts");
+
+test("the voice pattern is the first one until another is chosen, and an unknown one too", () => {
+  saved.clear();
+  assert.equal(voicePattern(), "original");
+  assert.equal("pattern" in voiceConfig(), false); // the same message as before for those who never chose
+  localStorage.setItem(VOICE_PATTERN_KEY, "presentation");
+  assert.equal(voiceConfig().pattern, "presentation");
+  localStorage.setItem(VOICE_PATTERN_KEY, "a voice of a newer version");
+  assert.equal(voicePattern(), "original");
+  assert.ok(VOICE_KEYS.includes(VOICE_PATTERN_KEY));
+});
+
+test("the settings list the same voices as the worker", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const worker = await readFile(new URL("../src-tauri/voice/patterns.py", import.meta.url), "utf8");
+  for (const { id, name } of VOICE_PATTERNS) {
+    assert.ok(id === "original" ? worker.includes('DEFAULT = "original"') : worker.includes(`Pattern("${id}", "${name}"`), id);
+    assert.ok(worker.includes(`"${name}"`), name);
+  }
+  assert.equal(VOICE_PATTERNS.length, [...worker.matchAll(/^ {8}Pattern\(/gm)].length);
+});
+
+test("the note under the voice pattern says why a voice cannot be used and how to go back", () => {
+  assert.match(patternNote("original", null, "speechcpp"), /これまでの声/);
+  assert.match(patternNote("presentation", null, "speechcpp"), /この PC だけで作り/);
+  assert.match(patternNote("presentation", { id: "presentation", state: "preparing" }, "speechcpp"), /用意しています/);
+  assert.match(patternNote("presentation", { id: "presentation", state: "ready" }, "speechcpp"), /いま使えます/);
+  assert.match(patternNote("presentation", { id: "presentation", state: "failed", reason: "start" }, "speechcpp"), /用意できませんでした。パターン1を選ぶと/);
+  assert.match(patternNote("presentation", null, "irodori"), /speech.cpp でだけ作れます/);
+  assert.match(patternNote("presentation", { id: "presentation", state: "failed", reason: "engine" }, "speechcpp"), /speech.cpp でだけ作れます/);
+});
 
 test("nothing saved means auto, and ElevenLabs stays as it was set", () => {
   saved.clear();

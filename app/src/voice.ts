@@ -13,8 +13,18 @@ export const VOICE_VOLUME_KEY = "nemu.voice.volume";
 export const VOICE_ENGINE_KEY = "nemu.voice.engine";
 /** この PC だけで声を作るか（"on" なら、ElevenLabs を使わない）。NEMU-Lab #12 */
 export const VOICE_LOCAL_ONLY_KEY = "nemu.voice.localOnly";
+/** 声のパターン（VOICE_PATTERNS の id。なければ、パターン1） */
+export const VOICE_PATTERN_KEY = "nemu.voice.pattern";
 /** 声の設定の、localStorage のキー。どれかが変わったら、バックエンドに渡し直す */
-export const VOICE_KEYS: readonly string[] = [VOICE_ON_KEY, VOICE_VOLUME_KEY, VOICE_ENGINE_KEY, VOICE_LOCAL_ONLY_KEY];
+export const VOICE_KEYS: readonly string[] = [VOICE_ON_KEY, VOICE_VOLUME_KEY, VOICE_ENGINE_KEY, VOICE_LOCAL_ONLY_KEY, VOICE_PATTERN_KEY];
+/** 選べる声。id・名前は src-tauri/voice/patterns.py と同じ（声そのものの決まりはそちら）。はじめの 1 つが、選んでいないときの声 */
+export const VOICE_PATTERNS = [
+  { id: "original", name: "パターン1 オリジナル", short: "パターン1", note: "これまでの声です。録音してあるセリフと、ElevenLabs（設定したとき）も使います。" },
+  { id: "presentation", name: "パターン2 発表用NEMU.", short: "パターン2", note: "ふだんは少し眠そうで、心が動いた文だけ弾む声です。この PC だけで作り、ElevenLabs は使いません。" },
+] as const;
+export type VoicePattern = (typeof VOICE_PATTERNS)[number]["id"];
+/** 聞き比べに使う文（どの声でも、この PC で作る） */
+export const PATTERN_LINES = ["もうすぐ、発表の時間だよ。", "ガチャ回してる。", "やった、当たったよ！", "できた。もう寝ていい？", "ね、明日もネムに会いにきてね。"];
 /** 設定の画面の「聞く」で読むセリフ（録音してある。src-tauri/voice/presets.json） */
 const TRY_LINE = "さっきの作業、終わったよ。";
 
@@ -30,8 +40,8 @@ const STYLES: Record<Emotion, VoiceStyle> = {
 
 export type VoiceEngine = "speechcpp" | "irodori";
 type VoiceRequest =
-  | { type: "configure"; enabled: boolean; volume: number; engine?: VoiceEngine; localOnly: boolean }
-  | { type: "bubble"; text: string; style: VoiceStyle };
+  | { type: "configure"; enabled: boolean; volume: number; engine?: VoiceEngine; localOnly: boolean; pattern?: VoicePattern }
+  | { type: "bubble"; text: string; style: VoiceStyle; pattern?: VoicePattern };
 
 async function request(request: VoiceRequest) {
   if (isTauri()) await invoke("voice_request", { request }).catch(console.error);
@@ -58,10 +68,20 @@ export function voiceLocalOnly(): boolean {
   return localStorage.getItem(VOICE_LOCAL_ONLY_KEY) === "on";
 }
 
-/** バックエンドに渡す声の設定 */
+/** 選んである声のパターン。選んでいない・知らない名前（新しい版で選んだもの）なら、パターン1 */
+export function voicePattern(): VoicePattern {
+  const saved = localStorage.getItem(VOICE_PATTERN_KEY);
+  return VOICE_PATTERNS.find((pattern) => pattern.id === saved)?.id ?? VOICE_PATTERNS[0].id;
+}
+
+/** バックエンドに渡す声の設定（パターン1 のときは、前の版と同じ形） */
 export function voiceConfig(): Extract<VoiceRequest, { type: "configure" }> {
   const engine = voiceEngine();
-  return { type: "configure", enabled: voiceOn(), volume: voiceVolume(), ...(engine ? { engine } : {}), localOnly: voiceLocalOnly() };
+  const pattern = voicePattern();
+  return {
+    type: "configure", enabled: voiceOn(), volume: voiceVolume(), ...(engine ? { engine } : {}), localOnly: voiceLocalOnly(),
+    ...(pattern === VOICE_PATTERNS[0].id ? {} : { pattern }),
+  };
 }
 
 /** 保存してある声の設定（オン・オフ、音量、声を作るところ、この PC だけか）を、バックエンドに渡す */
@@ -70,8 +90,8 @@ export function configureVoice() {
 }
 
 /** 吹き出しのセリフを読み上げる */
-export async function speakText(text: string, emotion: Emotion = "neutral") {
-  if (voiceOn() && text.trim()) await request({ type: "bubble", text, style: STYLES[emotion] });
+export async function speakText(text: string, emotion: Emotion = "neutral", pattern?: VoicePattern) {
+  if (voiceOn() && text.trim()) await request({ type: "bubble", text, style: STYLES[emotion], ...(pattern ? { pattern } : {}) });
 }
 
 /** 設定の画面の「声」の欄 */
@@ -111,6 +131,7 @@ export async function setupVoiceSettings() {
   setupCloudSettings(available);
   setupHearSettings();
   void setupEngineSettings(available);
+  void setupPatternSettings(available, on);
   if (!available) document.querySelector("#voice-note")!.textContent = "この PC には、声を作るための speech.cpp も Irodori-TTS も入っていません（入れ方は docs/voice.md）。";
 }
 
@@ -157,6 +178,82 @@ async function setupEngineSettings(available: boolean) {
   window.addEventListener("storage", (event) => {
     if (event.key === VOICE_ENGINE_KEY || event.key === VOICE_LOCAL_ONLY_KEY || event.key === null) show();
   });
+}
+
+export type PatternState = { id: string; state: "preparing" | "ready" | "failed"; reason?: "engine" | "start" | "stalled" };
+
+/** 「声のパターン」の下に出す文：選んだ声の説明と、用意の状況・使えない理由 */
+export function patternNote(chosen: VoicePattern, state: PatternState | null, engine: VoiceEngine | null): string {
+  const pattern = VOICE_PATTERNS.find((entry) => entry.id === chosen) ?? VOICE_PATTERNS[0];
+  if (pattern.id === VOICE_PATTERNS[0].id) return pattern.note;
+  const back = `${VOICE_PATTERNS[0].short}を選ぶと、これまでの声で話します。`;
+  if (engine !== "speechcpp" || (state?.id === pattern.id && state.reason === "engine")) {
+    return `${pattern.short}は speech.cpp でだけ作れます。いまは speech.cpp で作っていないので、${VOICE_PATTERNS[0].short}の声で話します。下の「この PC で声を作るところ」で speech.cpp を選んでください。`;
+  }
+  if (state?.id !== pattern.id) return pattern.note;
+  if (state.state === "preparing") return `${pattern.short}の声を用意しています。はじめの 1 回だけ、1 分ほどかかることがあります。`;
+  if (state.state === "failed") return `${pattern.short}の声を用意できませんでした${state.reason === "stalled" ? "（声を作る処理が止まりました）" : ""}。${back}`;
+  return `${pattern.note}いま使えます。`;
+}
+
+/** 設定の画面の「声のパターン」の欄：声を選ぶ、同じ文で聞き比べる。聞くだけでは、選んである声は変わらない */
+async function setupPatternSettings(available: boolean, on: HTMLInputElement) {
+  const group = document.querySelector<HTMLElement>("#voice-pattern")!;
+  const note = document.querySelector<HTMLElement>("#voice-pattern-note")!;
+  const line = document.querySelector<HTMLSelectElement>("#voice-pattern-line")!;
+  const buttons = document.querySelector<HTMLElement>("#voice-pattern-try")!;
+  for (const text of PATTERN_LINES) line.append(new Option(text, text));
+  const choices = VOICE_PATTERNS.map((pattern) => {
+    const label = document.createElement("label");
+    const choice = document.createElement("input");
+    choice.type = "radio";
+    choice.name = "voice-pattern";
+    choice.value = pattern.id;
+    label.append(choice, pattern.name);
+    group.append(label);
+    const listen = document.createElement("button");
+    listen.type = "button";
+    listen.className = "button";
+    listen.textContent = `${pattern.short}を聞く`;
+    listen.addEventListener("click", () => void speakText(line.value, "neutral", pattern.id));
+    buttons.append(listen);
+    return { choice, listen };
+  });
+  const none: VoiceEngines = { speechcpp: false, irodori: false, auto: null };
+  const found = available ? await invoke<VoiceEngines>("voice_engines").catch(() => none) : none;
+  let state = available ? await invoke<PatternState | null>("voice_pattern_state").catch(() => null) : null;
+  const show = () => {
+    const chosen = voicePattern();
+    const engine = voiceEngine();
+    for (const { choice, listen } of choices) {
+      choice.checked = choice.value === chosen;
+      choice.disabled = !available;
+      listen.disabled = !available || !on.checked;
+    }
+    line.disabled = !available || !on.checked;
+    note.textContent = patternNote(chosen, state, engine && found[engine] ? engine : found.auto);
+  };
+  show();
+  for (const { choice } of choices) {
+    choice.addEventListener("change", () => {
+      if (!choice.checked) return;
+      localStorage.setItem(VOICE_PATTERN_KEY, choice.value);
+      state = null;
+      void configureVoice();
+      show();
+    });
+  }
+  on.addEventListener("change", show);
+  window.addEventListener("storage", (event) => {
+    if (event.key === VOICE_PATTERN_KEY || event.key === VOICE_ENGINE_KEY || event.key === VOICE_ON_KEY || event.key === null) show();
+  });
+  for (const choice of document.querySelectorAll<HTMLInputElement>('input[name="voice-engine"]')) choice.addEventListener("change", show);
+  if (isTauri()) {
+    void listen<PatternState>("voice-pattern", (event) => {
+      state = event.payload;
+      show();
+    });
+  }
 }
 
 type CloudFailure = { kind: "key" | "network" | "busy" | "credits"; reason: string };

@@ -417,6 +417,7 @@ class Job:
     name: str = ""  # for the log: "<turn>.<number>"
     # False for a recorded line asked for while an answer is being prepared (#74): it is not part of the answer
     counted: bool = True
+    local: bool = False  # made on this PC whatever is set: the settings' comparison of the voices
 
 
 class WaveFormat(ctypes.Structure):
@@ -717,7 +718,7 @@ class Reader:
         if self.rendering is not None and hasattr(engine, "cancel"):
             engine.cancel()
 
-    def add(self, parts, style, expiry=None, direct=False, pattern=None):
+    def add(self, parts, style, expiry=None, direct=False, pattern=None, local=False):
         pattern = pattern or self.pattern
         if style != NELKA and style not in pattern.styles:
             style = "neutral"
@@ -744,7 +745,7 @@ class Reader:
             for index, piece in enumerate(pieces):
                 self.numbered += 1
                 job = Job(self.turn, self.key(piece, said, pattern), time.monotonic(), expiry, f"{self.turn}.{self.numbered}",
-                          index == len(pieces) - 1)
+                          index == len(pieces) - 1, local)
                 if data is not None:
                     self.clips.append((job, *data))
                 else:
@@ -788,7 +789,7 @@ class Reader:
                     heard = self.pattern
                 parts = [text] if text in self.presets and heard.recorded else speech_parts(text, True)
                 # A newer utterance supersedes the next bubble. The deadline also drops cold results.
-                self.add(parts, style, time.monotonic() + 15, direct=True, pattern=heard)
+                self.add(parts, style, time.monotonic() + 15, direct=True, pattern=heard, local=bool(message.get("pattern")))
             elif kind == "bubble":
                 # An answer is being read or prepared: it goes first. A recorded line may still play in the quiet.
                 if message.get("pattern") or not self.aside(message["text"].strip(), message["style"]):
@@ -999,7 +1000,7 @@ class Reader:
                     if quiet:
                         stage("終わり")  # it was made here ("声の準備中"), and nothing waits or sounds
             started = time.monotonic()
-            if job and not clip and job.turn == self.turn:
+            if job and not clip and job.turn == self.turn and not job.local:
                 if self.output is None and self.cloud_ready():  # while a clip plays, the next one is made ahead
                     stage("声を作っている（ElevenLabs）")
                 try:

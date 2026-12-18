@@ -26,6 +26,21 @@ struct VoiceState {
     local_only: bool,
     /// 動いているワーカーが使っている、声を作るところ
     running: Option<Engine>,
+    /// 声のパターン（空は、はじめの声）。声そのものの決まりはワーカーにある（voice/patterns.py）
+    pattern: String,
+}
+
+/// はじめの声（パターン1）。この声だけが、録音済みのセリフと ElevenLabs を使う
+const FIRST_PATTERN: &str = "original";
+
+/// 声のパターンの名前として受け取れる形か（知らない名前は、ワーカーがはじめの声として扱う）
+fn pattern_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 32 && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// この声は、この PC だけで作る（はじめの声のほかは、設定がどうであっても外に出さない）
+fn local_pattern(pattern: &str) -> bool {
+    !pattern.is_empty() && pattern != FIRST_PATTERN
 }
 
 /// この PC で声を作るところ
@@ -64,13 +79,24 @@ pub enum VoiceRequest {
         /// この PC だけで声を作る
         #[serde(default, rename = "localOnly")]
         local_only: bool,
+        /// 声のパターン（なければ、はじめの声）
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pattern: Option<String>,
     },
+    /// 声のパターン。バックエンドだけが送る。load は、その声をいま読み込んでおくか
+    Pattern { id: String, load: bool },
     /// セリフの音量（0〜1）。ワーカーにだけ送る（次に鳴らす音から効く）
     Volume { volume: f32 },
     /// モデルの用意を始める（GPU のある PC だけ。ワーカーが決める）
     Warm,
     /// 吹き出しのセリフ
-    Bubble { text: String, style: String },
+    /// pattern は、設定の「聞く」でその声を 1 回だけ聞くとき（選んである声は変えない）
+    Bubble {
+        text: String,
+        style: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pattern: Option<String>,
+    },
     /// 使う人がチャットで話しかけた（前の読み上げを止め、モデルの用意を始める）
     ChatStart,
     /// 次の返事が始まる（前の返事の読み上げは続ける）。ネルカの返事なら nelka が true
@@ -316,6 +342,13 @@ fn start_worker(app: &AppHandle, runtime: &Runtime, engine: Engine) -> std::io::
                     cloud_failed(&app, report);
                     continue;
                 }
+                // 選んだ声の用意（用意している・使える・使えない）は、設定の画面へ
+                if let Some(report) = value.as_ref().and_then(pattern_report) {
+                    use tauri::Emitter;
+                    *PATTERN_STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(report.clone());
+                    let _ = app.emit_to("settings", "voice-pattern", report);
+                    continue;
+                }
                 // GPU で声を作っているあいだは、キャラの描画を減らす（app/src/main.ts。内蔵 GPU を分け合うため、#80）
                 if let Some(on) = value.as_ref().and_then(making_report) {
                     use tauri::Emitter;
@@ -335,6 +368,33 @@ fn start_worker(app: &AppHandle, runtime: &Runtime, engine: Engine) -> std::io::
 }
 
 /// ワーカーの「GPU で声を作りはじめた・作り終えた」の知らせ（{"making": true か false}）
+/// ワーカーが最後に知らせた、選んだ声の用意
+static PATTERN_STATE: Mutex<Option<PatternState>> = Mutex::new(None);
+
+/// 声のパターンの用意。state は preparing（用意している）・ready（使える）・failed（使えない）
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PatternState {
+    id: String,
+    state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+}
+
+/// ワーカーの {"pattern": {"id", "state", "reason"}}
+fn pattern_report(value: &serde_json::Value) -> Option<PatternState> {
+    let report = value.get("pattern")?;
+    let id = report.get("id")?.as_str().filter(|id| pattern_id(id))?;
+    let state = report.get("state")?.as_str().filter(|state| ["preparing", "ready", "failed"].contains(state))?;
+    let reason = report.get("reason").and_then(|r| r.as_str()).filter(|r| ["engine", "start", "stalled"].contains(r));
+    Some(PatternState { id: id.into(), state: state.into(), reason: reason.map(String::from) })
+}
+
+/// 設定の画面から：選んだ声の用意（まだ何も知らされていなければ None）
+#[tauri::command]
+pub fn voice_pattern_state() -> Option<PatternState> {
+    PATTERN_STATE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 fn making_report(value: &serde_json::Value) -> Option<bool> {
     value.get("making")?.as_bool()
 }
@@ -348,10 +408,13 @@ impl Voice {
     fn request(&self, app: &AppHandle, request: VoiceRequest) -> Result<(), String> {
         let mut state = self.0.lock().map_err(|error| error.to_string())?;
         let request = match request {
-            VoiceRequest::Configure { enabled, volume, engine, local_only } => {
+            VoiceRequest::Configure { enabled, volume, engine, local_only, pattern } => {
                 state.enabled = enabled;
                 state.engine = engine;
                 state.local_only = local_only;
+                state.pattern = pattern.filter(|id| pattern_id(id)).unwrap_or_default();
+                let local_only = local_only || local_pattern(&state.pattern);
+                let pattern = VoiceRequest::Pattern { id: state.pattern.clone(), load: enabled };
                 // 声を作るところを替えたら、動いているワーカーを終わらせる（次に話すときに、選んだほうで始める）
                 let wanted = runtime(app).map(|found| found.engine(engine));
                 if state.worker.is_some() && state.running != wanted {
@@ -362,6 +425,8 @@ impl Voice {
                 // 動いているワーカーには、すぐ音量を渡す（止まっていれば、起動したときに渡す）
                 if let Some(stdin) = state.worker.as_mut().and_then(|child| child.stdin.as_mut()) {
                     write_line(stdin, &VoiceRequest::Volume { volume })?;
+                    // 声のパターンを替えたら、その場で渡す（ワーカーは、前の声で作っていたものと鳴らしていたものを捨てる）
+                    write_line(stdin, &pattern)?;
                     // 「この PC だけで声を作る」を替えたら、その場でキーを渡し直す（オンなら空）。次の返事まで待つと、
                     // そのあいだの吹き出しが ElevenLabs に送られ、この PC の声の読み込みも次の返事まで始まらない（NEMU-Lab #78）
                     let (key, voice, nelka) = cloud_in_use(local_only);
@@ -380,7 +445,8 @@ impl Voice {
             return Ok(());
         }
         let volume = state.volume.unwrap_or(1.0);
-        let (chosen, local_only) = (state.engine, state.local_only);
+        let (chosen, local_only) = (state.engine, state.local_only || local_pattern(&state.pattern));
+        let pattern = VoiceRequest::Pattern { id: state.pattern.clone(), load: false };
         let state = &mut *state;
         let worker = &mut state.worker;
         if let Some(child) = worker.as_mut() {
@@ -396,6 +462,8 @@ impl Voice {
                 // 起動したワーカーには、まず ElevenLabs のキーと声を渡す
                 let (key, voice, nelka) = cloud_in_use(local_only);
                 if let Some(stdin) = child.stdin.as_mut() {
+                    // 声のパターンを先に渡す（はじめの声のほかは、ワーカーがキーを受け取っても ElevenLabs を使わない）
+                    write_line(stdin, &pattern)?;
                     write_line(stdin, &VoiceRequest::Cloud { key, voice, nelka })?;
                     write_line(stdin, &VoiceRequest::Volume { volume })?;
                 }
@@ -443,7 +511,8 @@ fn or_default(id: String, default: &str) -> String {
 /// ワーカーに渡すキーと声。声の ID を入れていなければ、既定の声にする。
 /// 「この PC だけで声を作る」がオンなら、キーを渡さない（ワーカーは、キーがなければ ElevenLabs に何も送らない。保存したキーは消さない）
 fn cloud_in_use(local_only: bool) -> (String, String, String) {
-    let (key, voice, nelka) = saved_cloud();
+    // この PC だけで作るあいだは、保存してあるキーを読みもしない
+    let (key, voice, nelka) = if local_only { Default::default() } else { saved_cloud() };
     cloud_for_worker(local_only, key, voice, nelka)
 }
 
@@ -580,7 +649,7 @@ pub fn voice_cloud_set(voice_state: State<'_, Voice>, key: Option<String>, voice
     *CLOUD_FAILURE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     KEY_TOLD.store(false, std::sync::atomic::Ordering::SeqCst);
     let mut state = voice_state.0.lock().map_err(|error| error.to_string())?;
-    let local_only = state.local_only;
+    let local_only = state.local_only || local_pattern(&state.pattern);
     if let Some(stdin) = state.worker.as_mut().and_then(|child| child.stdin.as_mut()) {
         // ワーカーが止まっていても、次に起動したときに読み直すので、ここの失敗は無視する
         let (key, voice, nelka) = cloud_in_use(local_only);
@@ -647,8 +716,11 @@ mod cloud {
 #[tauri::command]
 pub fn voice_request(app: AppHandle, voice: State<'_, Voice>, request: VoiceRequest) -> Result<(), String> {
     match &request {
-        VoiceRequest::Bubble { text, style } => {
-            if text.len() > 20_000 || !matches!(style.as_str(), "neutral" | "sleepy" | "happy" | "awkward") {
+        VoiceRequest::Bubble { text, style, pattern } => {
+            if text.len() > 20_000
+                || !matches!(style.as_str(), "neutral" | "sleepy" | "happy" | "awkward")
+                || pattern.as_deref().is_some_and(|id| !pattern_id(id))
+            {
                 return Err("読み上げの本文か話し方が無効です".into());
             }
         }
@@ -752,6 +824,37 @@ mod tests {
         assert!(matches!(request, VoiceRequest::Configure { engine: Some(Engine::Irodori), local_only: true, .. }));
         let request: VoiceRequest = serde_json::from_value(json!({"type": "configure", "enabled": true})).unwrap();
         assert!(matches!(request, VoiceRequest::Configure { engine: None, local_only: false, .. }));
+    }
+
+    #[test]
+    fn configure_reads_the_voice_pattern() {
+        let request: VoiceRequest = serde_json::from_value(json!({"type": "configure", "enabled": true, "pattern": "presentation"})).unwrap();
+        assert!(matches!(request, VoiceRequest::Configure { pattern: Some(ref id), .. } if id == "presentation"));
+        // 前の版の設定（声のパターンがない）は、はじめの声
+        let request: VoiceRequest = serde_json::from_value(json!({"type": "configure", "enabled": true})).unwrap();
+        assert!(matches!(request, VoiceRequest::Configure { pattern: None, .. }));
+        assert!(pattern_id("presentation") && pattern_id("voice-3"));
+        assert!(!pattern_id("") && !pattern_id("../x") && !pattern_id("A") && !pattern_id(&"a".repeat(33)));
+    }
+
+    #[test]
+    fn only_the_first_voice_may_leave_this_pc() {
+        assert!(!local_pattern("") && !local_pattern(FIRST_PATTERN));
+        assert!(local_pattern("presentation"));
+        // ワーカーへは {"type":"pattern","id":…,"load":…}、聞くだけのときは吹き出しに pattern を付ける
+        let line = serde_json::to_value(VoiceRequest::Pattern { id: "presentation".into(), load: true }).unwrap();
+        assert_eq!(line, json!({"type": "pattern", "id": "presentation", "load": true}));
+        let line = serde_json::to_value(VoiceRequest::Bubble { text: "a".into(), style: "neutral".into(), pattern: None }).unwrap();
+        assert_eq!(line, json!({"type": "bubble", "text": "a", "style": "neutral"}));
+    }
+
+    #[test]
+    fn worker_reports_how_far_the_chosen_voice_is() {
+        let report = pattern_report(&json!({"pattern": {"id": "presentation", "state": "failed", "reason": "engine"}})).unwrap();
+        assert_eq!(report, PatternState { id: "presentation".into(), state: "failed".into(), reason: Some("engine".into()) });
+        assert_eq!(pattern_report(&json!({"pattern": {"id": "presentation", "state": "ready"}})).unwrap().reason, None);
+        assert_eq!(pattern_report(&json!({"pattern": {"id": "x", "state": "whatever"}})), None);
+        assert_eq!(pattern_report(&json!({"stage": "読み上げ中"})), None);
     }
 
     #[test]
