@@ -27,6 +27,21 @@ test("読むだけ・NEMU-Lab への書き込みは通す", () => {
   ok("git remote set-url --push upstream DISABLED_NO_PUSH");
   ok("gh pr create -R noriakiumei/NEMU-Lab --body 'p2hacks2026/pre-06 と OyasumiDopaTec/NEMU には書き込まない'");
 });
+test("書き先を名指ししない gh の書き込みを止める（upstream があると gh はチーム版を既定に選ぶ）", () => {
+  no("gh pr merge 49 --merge --match-head-commit abc");
+  no("gh issue create --title x --label 機能");
+  no("gh issue edit 20 --add-blocked-by 15");
+  no("gh workflow run app-build.yml --ref fix/1");
+  no("gh pr create --fill");
+  no("gh api -X POST repos/{owner}/{repo}/issues -f title=x");
+  ok("gh pr merge 49 -R noriakiumei/NEMU-Lab --merge --match-head-commit abc");
+  ok("gh issue comment https://github.com/noriakiumei/NEMU-Lab/issues/1 --body x");
+  ok("gh pr view 49");
+  ok("gh issue list --state all");
+  ok("gh pr checkout 49");
+  ok("gh repo set-default noriakiumei/NEMU-Lab");
+  ok("gh api repos/{owner}/{repo}/issues");
+});
 test("GitHub のルールを API から変えるのを止める。読むのは通す", () => {
   no("gh api -X DELETE repos/noriakiumei/NEMU-Lab/rulesets/1");
   no("gh api --method=PUT repos/noriakiumei/NEMU-Lab/rulesets/1 --input x.json");
@@ -35,9 +50,9 @@ test("GitHub のルールを API から変えるのを止める。読むのは�
   ok("gh api -XPOST repos/noriakiumei/NEMU-Lab/issues/1/comments -f body=x");
 });
 test("文章・ヒアドキュメントの中の言葉では止めない", () => {
-  ok("gh pr create --body-file - <<'EOF'\ngit push origin main\ngh release create v1\nEOF");
+  ok("gh pr create -R noriakiumei/NEMU-Lab --body-file - <<'EOF'\ngit push origin main\ngh release create v1\nEOF");
   ok("git commit -m 'git push upstream をやめる; gh release create も'");
-  ok("gh pr create --body @'\ngit push origin main\n'@");
+  ok("gh pr create -R noriakiumei/NEMU-Lab --body @'\ngit push origin main\n'@");
   assert.deepEqual(commands("A=1 git push origin 'a b' && ls"), [["git", "push", "origin", "a b"], ["ls"]]);
 });
 test("main への直接の push・まとめての push・公開・デプロイを止める", () => {

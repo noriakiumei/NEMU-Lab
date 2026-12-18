@@ -19,7 +19,7 @@ node tools/dev/dev.mjs test
 | 文書だけ | 最初の 2 行だけ | Linux |
 | どこに当たるか分からないファイル・比べる元が分からない・ビルドのワークフロー | 全部 | Linux・Windows |
 
-- 画面だけの変更で、試すためのインストーラーが欲しいときは、手で動かす（`gh workflow run app-build.yml --ref <ブランチ>`、または Actions の Run workflow）。
+- 画面だけの変更で、試すためのインストーラーが欲しいときは、手で動かす（`gh workflow run app-build.yml -R noriakiumei/NEMU-Lab --ref <ブランチ>`、または Actions の Run workflow）。
 - 下書き（Draft）の PR では Windows を動かさない。直しを続ける間は下書きにし、できたら「Ready for review」にする。
 - 選び方に迷うファイルは、多めに動かす側に倒す。
 
@@ -76,7 +76,7 @@ INF-006 で増えたもの：どの PR でも「動かすものを選ぶ」（Li
 
 `AGENTS.md` の「終えるとき」と同じ文。どちらかを変えるときは両方を変える（`repo.test.mjs` が比べる）。
 
-マージの条件：本人がマージを任せている。PR の先頭の SHA で CI が通っている（`dev.mjs ci <番号>` で確かめる。Actions の利用枠が止まったときだけ、同じ SHA で手元の `dev.mjs test --all` が飛ばしなしで通り、その SHA と結果を記録と PR の本文に書けば代わりにしてよい。CI の失敗は代わりにならない）。検査そのものを変える PR は、本人がその PR のマージを明示したときだけ。`gh pr merge --merge --match-head-commit <確かめた SHA>` で入れる。
+マージの条件：本人がマージを任せている。PR の先頭の SHA で CI が通っている（`dev.mjs ci <番号>` で確かめる。Actions の利用枠が止まったときだけ、同じ SHA で手元の `dev.mjs test --all` が飛ばしなしで通り、その SHA と結果を記録と PR の本文に書けば代わりにしてよい。CI の失敗は代わりにならない）。検査そのものを変える PR は、本人がその PR のマージを明示したときだけ。`gh pr merge <番号> -R noriakiumei/NEMU-Lab --merge --match-head-commit <確かめた SHA>` で入れる。
 
 | 起きたこと | 判断 |
 | --- | --- |
@@ -94,7 +94,7 @@ INF-006 で増えたもの：どの PR でも「動かすものを選ぶ」（Li
 1. PR のブランチで `node tools/dev/dev.mjs ci <番号> --local` を動かし、PR の先頭の SHA と手元の HEAD が同じか確かめる（違えば `git pull` で合わせる）。
 2. その状態で `node tools/dev/dev.mjs test --all` を動かす。「すべて通った」と出て、「動かしていないもの」がないこと。最後に、試した SHA・環境・手元では確かめていないものが出る。
 3. 記録の「確かめたこと」と PR の本文に、SHA・環境・`test --all` の結果・止まった Actions の実行の URL を書き、「未検証」に手元で確かめていないものを書く。
-4. マージは `gh pr merge <番号> --merge --match-head-commit <その SHA>`。間にコミットが足されていれば GitHub が断る。
+4. マージは `gh pr merge <番号> -R noriakiumei/NEMU-Lab --merge --match-head-commit <その SHA>`。間にコミットが足されていれば GitHub が断る。
 
 手元の `test --all` が CI と違うところ（`ci-plan.mjs` の `CI_ONLY`）：sherpa-onnx を取って期待と合うか、モデルがアプリに埋め込まれインストーラーに入ったか、インストーラーを作れるか、PR のタイトル・本文の検査。実機での見た目・音も、この手順では確かめたことにならない。利用枠が止まっただけでは、自動でマージしない（本人がマージを任せていることが要る）。
 

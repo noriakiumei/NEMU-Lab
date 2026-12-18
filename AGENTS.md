@@ -35,7 +35,7 @@ node tools/dev/dev.mjs status
 4. PR を作る。下のマージの条件がそろっていればマージする。そろわなければ URL と足りないものを渡して止まる。
 5. マージしたら `finish <番号>`。
 
-マージの条件：本人がマージを任せている。PR の先頭の SHA で CI が通っている（`dev.mjs ci <番号>` で確かめる。Actions の利用枠が止まったときだけ、同じ SHA で手元の `dev.mjs test --all` が飛ばしなしで通り、その SHA と結果を記録と PR の本文に書けば代わりにしてよい。CI の失敗は代わりにならない）。検査そのものを変える PR は、本人がその PR のマージを明示したときだけ。`gh pr merge --merge --match-head-commit <確かめた SHA>` で入れる。
+マージの条件：本人がマージを任せている。PR の先頭の SHA で CI が通っている（`dev.mjs ci <番号>` で確かめる。Actions の利用枠が止まったときだけ、同じ SHA で手元の `dev.mjs test --all` が飛ばしなしで通り、その SHA と結果を記録と PR の本文に書けば代わりにしてよい。CI の失敗は代わりにならない）。検査そのものを変える PR は、本人がその PR のマージを明示したときだけ。`gh pr merge <番号> -R noriakiumei/NEMU-Lab --merge --match-head-commit <確かめた SHA>` で入れる。
 
 ## 必要なときに読むもの
 
@@ -66,7 +66,7 @@ node tools/dev/dev.mjs status
 
 ## してはいけないこと
 
-- `origin`（NEMU-Lab）のほかに書き込まない。`upstream`（`OyasumiDopaTec/NEMU`）と `p2hacks2026/pre-06` は読むだけ。還元は、本人が明示したときだけ。
+- `origin`（NEMU-Lab）のほかに書き込まない。`upstream`（`OyasumiDopaTec/NEMU`）と `p2hacks2026/pre-06` は読むだけ。還元は、本人が明示したときだけ。`gh` で書くときは `-R noriakiumei/NEMU-Lab` を付ける（`upstream` があると、`gh` はチーム版を既定に選ぶ）。
 - `main` に直接 push しない。force push は自分の作業ブランチだけ。履歴を残すため、squash・rebase でマージしない。
 - Discord などに知らせない。Releases・Pages などに公開しない。本番に接続・デプロイしない。有料のサービスを使わない。
 - 認証情報・個人情報・実際の会話・個人の DB・PC ごとの絶対パスを、コミット・Issue・PR に書かない。
