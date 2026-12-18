@@ -37,6 +37,7 @@ def sibling(name):
 
 
 delivery = sibling("delivery")
+patterns = sibling("patterns")  # after delivery, which it uses
 
 MODEL = "Aratako/Irodori-TTS-v5-Small"
 # The distilled model is made for 4 steps. The normal one sounds robotic with so few, so it gets more on a GPU.
@@ -68,12 +69,8 @@ CACHE_BYTES = 8 * 1024 * 1024
 # style -> (the tag in front of the text, how to speak, how long compared with what the model would make).
 # The first four are the styles of the bubbles' lines and of the recorded ones; an answer's sentences are said in
 # a feeling of delivery.FEELINGS (NEMU-Lab #82).
-STYLES = {
-    "sleepy": ("very sleepy, mumbling", "眠りに落ちる寸前。こもった小さな声で、文の終わりへ向けてどんどんゆっくり小さくなる。", 1.0),
-    "happy": ("bright and excited", "うれしさが弾けて大はしゃぎ。明るく高めの声で、元気いっぱいに。", 1.0),
-    "awkward": ("embarrassed", "少し間をおいて、照れを隠すように小さく。", 1.0),
-    **delivery.FEELINGS,
-}
+# These are the first voice's; every voice has its own (patterns.py).
+STYLES = patterns.ORIGINAL_STYLES
 OUTPUT_IDLE_SECONDS = 30  # Windows' sound output is let go after this long without a clip
 TIMING = os.environ.get("NEMU_VOICE_TIMING") == "1"
 TIMING_OUTPUT = sys.stdout
@@ -264,6 +261,18 @@ def lip_report(**fields):
     """Tell the app the mouth shapes of the clip that starts playing ({"lip": {...}}), where it is ({"lipAt": s}),
     or that it stopped ({"lip": None}). The app moves the mouth of the character on the desktop (lip-sync.ts)."""
     print(json.dumps(fields, separators=(",", ":")), flush=True)
+
+
+def pattern_report(pattern, state, reason=None):
+    """Tells the app how far the chosen voice is: "preparing", "ready" or "failed" (the settings show it)."""
+    report = {"id": pattern.id, "state": state, **({"reason": reason} if reason else {})}
+    print(json.dumps({"pattern": report}, ensure_ascii=False), flush=True)
+    note("pattern", id=pattern.id, state=state, reason=reason)
+
+
+def pattern_of(key):
+    """The voice a clip's key belongs to."""
+    return patterns.get(key[2].split(".")[0]) if len(key) > 2 else patterns.PATTERNS[patterns.DEFAULT]
 
 
 def stage(name):
@@ -669,6 +678,22 @@ class Reader:
         self.prepare = False  # make speech.cpp's voice file now, before the first answer needs it (#74)
         self.numbered = 0  # lines numbered so far, for the log
         self.deltas = 0  # pieces of the answer that arrived, for the log
+        self.pattern = patterns.PATTERNS[patterns.DEFAULT]  # the voice NEMU. speaks in (the app says which)
+        self.told = None  # the (pattern, state) last told to the app
+        self.wanted = None  # the voice the engine is being loaded for
+
+    def usable(self, pattern):
+        """Whether the engine in use can make this voice."""
+        return ("speechcpp" if self.speech else "irodori") in pattern.engines
+
+    def key(self, text, style, pattern=None):
+        """What a clip is kept under: Nelka's are not NEMU.'s, so no voice of hers is in them."""
+        return (text, style) if style == NELKA else (pattern or self.pattern).key(text, style)
+
+    def tell(self, pattern, state, reason=None):
+        if self.told != (pattern.id, state):
+            self.told = (pattern.id, state)
+            pattern_report(pattern, state, reason)
 
     def reset(self, forget=False, why="newer"):
         waiting = len(self.jobs) + len(self.clips) + bool(self.rendering) + bool(self.output)
@@ -692,17 +717,24 @@ class Reader:
         if self.rendering is not None and hasattr(engine, "cancel"):
             engine.cancel()
 
-    def add(self, parts, style, expiry=None, direct=False):
+    def add(self, parts, style, expiry=None, direct=False, pattern=None):
+        pattern = pattern or self.pattern
+        if style != NELKA and style not in pattern.styles:
+            style = "neutral"
         for text in parts:
             busy = self.rendering and self.rendering.turn == self.turn
             said = style
-            data = self.get_clip((text, style)) if direct and not self.jobs and not busy else None
+            data = self.get_clip(self.key(text, style, pattern)) if direct and not self.jobs and not busy else None
             first = not (self.jobs or self.clips or busy or self.output or self.played)
             if data is None and self.chat and style == "neutral":
                 # NEMU.'s own sentence, made here: the feeling its words show (#82). A recorded line stays as recorded.
-                said = delivery.choose(text, delivery.Context(self.mood.mood, self.mood.sleepiness, tuple(self.feelings)))
+                said = pattern.choose(text, delivery.Context(self.mood.mood, self.mood.sleepiness, tuple(self.feelings)))
                 self.feelings.append(said)
-                data = self.get_clip((text, said)) if direct and not self.jobs and not busy and said != style else None
+                data = self.get_clip(self.key(text, said, pattern)) if direct and not self.jobs and not busy and said != style else None
+            elif data is None and not pattern.recorded and style == "neutral":
+                # A line of the app's own in a voice that has no recordings: said as its words read too.
+                said = pattern.choose(text, delivery.Context(sleepiness=self.mood.sleepiness))
+                data = self.get_clip(self.key(text, said, pattern)) if direct and not self.jobs and not busy and said != style else None
             # The first words of an answer come sooner when a long first sentence is made in two (#78): its head
             # sounds while the rest is made. The head is not counted, so the answer ends after the rest.
             cut = data is None and first and self.chat and self.speech
@@ -711,24 +743,25 @@ class Reader:
                 note("uncut", chars=len(text), expected=round(delivery.first_sound(text), 2))  # starts late, on purpose (#84)
             for index, piece in enumerate(pieces):
                 self.numbered += 1
-                job = Job(self.turn, (piece, said), time.monotonic(), expiry, f"{self.turn}.{self.numbered}",
+                job = Job(self.turn, self.key(piece, said, pattern), time.monotonic(), expiry, f"{self.turn}.{self.numbered}",
                           index == len(pieces) - 1)
                 if data is not None:
                     self.clips.append((job, *data))
                 else:
                     self.jobs.append(job)
                 note("queued", id=job.name, chars=len(piece), style=said, source=data[1] if data else "make",
-                     head="yes" if index < len(pieces) - 1 else None)
+                     head="yes" if index < len(pieces) - 1 else None,
+                     pattern=pattern.id if pattern.id != patterns.DEFAULT else None)
 
     def aside(self, text, style):
         """A recorded line asked for while an answer is being prepared and nothing sounds (#74): the "listen" button
         of the settings. It plays now and the answer goes on after it. Before, it was dropped without a word, so the
         button looked broken for as long as the model was loading. Returns False when it cannot play now."""
-        clip = self.get_clip((text, style))
+        clip = self.get_clip(self.key(text, style))
         if clip is None or clip[1] != "recorded" or self.output or self.clips:
             return False
         self.numbered += 1
-        job = Job(self.turn, (text, style), time.monotonic(), time.monotonic() + 15, f"{self.turn}.{self.numbered}", False)
+        job = Job(self.turn, self.key(text, style), time.monotonic(), time.monotonic() + 15, f"{self.turn}.{self.numbered}", False)
         self.clips.append((job, *clip))
         note("queued", id=job.name, chars=len(text), style=style, source="recorded", aside="yes")
         return True
@@ -748,13 +781,32 @@ class Reader:
                 self.reset(why="bubble")
                 text = message["text"].strip()
                 style = message["style"]
-                parts = [text] if text in self.presets else speech_parts(text, True)
+                # "pattern" is the settings' "listen" of one voice: it is said in that voice, and the chosen one stays.
+                heard = patterns.get(message["pattern"]) if message.get("pattern") else self.pattern
+                if not self.usable(heard):
+                    self.tell(heard, "failed", "engine")
+                    heard = self.pattern
+                parts = [text] if text in self.presets and heard.recorded else speech_parts(text, True)
                 # A newer utterance supersedes the next bubble. The deadline also drops cold results.
-                self.add(parts, style, time.monotonic() + 15, direct=True)
+                self.add(parts, style, time.monotonic() + 15, direct=True, pattern=heard)
             elif kind == "bubble":
                 # An answer is being read or prepared: it goes first. A recorded line may still play in the quiet.
-                if not self.aside(message["text"].strip(), message["style"]):
+                if message.get("pattern") or not self.aside(message["text"].strip(), message["style"]):
                     note("dropped", turn=self.turn, lines=1, reason="answer_in_progress")
+            elif kind == "pattern":
+                chosen = patterns.get(message.get("id"))
+                if not self.usable(chosen):
+                    # this voice needs speech.cpp: the first voice speaks, and the settings say why
+                    self.tell(chosen, "failed", "engine")
+                    chosen = patterns.PATTERNS[patterns.DEFAULT]
+                if chosen is not self.pattern:
+                    # Nothing made or sounding in the other voice may be heard from here on: the turn moves on,
+                    # which drops the line being made, the lines waiting and the one that sounds.
+                    self.reset(why="pattern")
+                    self.pattern = chosen
+                    self.told = None
+                if self.speech and (message.get("load") or chosen.id != patterns.DEFAULT):
+                    self.preload = self.prepare = True  # its voice joins the model now, not inside the next answer
             elif kind == "volume":
                 self.volume = min(1.0, max(0.0, float(message["volume"])))
             elif kind == "warm":
@@ -836,7 +888,7 @@ class Reader:
 
     def get_clip(self, key):
         # The recorded lines are NEMU.'s voice.
-        if key[0] in self.presets and key[1] != NELKA:
+        if key[0] in self.presets and key[1] != NELKA and pattern_of(key).recorded:
             return self.presets[key[0]], "recorded"
         if key in self.cache:
             self.cache.move_to_end(key)
@@ -844,13 +896,14 @@ class Reader:
         return None
 
     def cloud_ready(self):
-        return self.cloud is not None and time.monotonic() >= self.cloud_paused_until
+        # only the first voice may be read outside this PC; every other one is made here, whatever is set
+        return self.cloud is not None and self.pattern.cloud and time.monotonic() >= self.cloud_paused_until
 
     def render_cloud(self, key):
         """Read with ElevenLabs. On failure, pause it and return None so that Irodori reads instead."""
         with self.changed:
             cloud = self.cloud if self.cloud_ready() else None
-        if cloud is None or not cloud.voice_for(key[1]):
+        if cloud is None or len(key) != 2 or not cloud.voice_for(key[1]):
             return None
         started = time.monotonic()
         try:
@@ -932,10 +985,14 @@ class Reader:
                 job = self.jobs.popleft() if self.jobs and not self.clips else None
                 self.rendering = job
                 clip = self.get_clip(job.key) if job else None
+                wanted = pattern_of(job.key) if job else self.pattern  # the voice the engine must know now
             streamed = []  # the Stream, when this line began to play before it was whole
             if prepare and not engine:
                 began = time.monotonic()
                 self.voice_file()
+                if wanted.id != patterns.DEFAULT and self.usable(wanted):
+                    self.tell(wanted, "preparing")
+                    self.voice_file(wanted)
                 if not job and time.monotonic() - began > 1:
                     with self.changed:
                         quiet = not (self.jobs or self.clips or self.output)
@@ -955,17 +1012,27 @@ class Reader:
             if preload or (job and not clip and job.key[1] != NELKA):
                 name = "speech.cpp" if self.speech else "Irodori"
                 try:
+                    if engine and wanted.voice not in getattr(engine, "voices", (wanted.voice,)):
+                        # the model was loaded before this voice's file was there: it starts again with it (a few seconds)
+                        note("engine", state="reloading", reason="voice", pattern=wanted.id)
+                        engine.close()
+                        engine = self.engine = None
                     if not engine:
+                        if wanted.id != patterns.DEFAULT:
+                            self.tell(wanted, "preparing")
                         if job:
                             stage("声のモデルを読み込み中")
                         loading = time.monotonic()
                         note("engine", state="loading", engine=name, id=job.name if job else None)
+                        self.wanted = wanted
                         engine = self.engine = self.load_engine(root)
                         note("engine", state="ready", engine=name, seconds=round(time.monotonic() - loading, 1))
+                    if wanted.id != patterns.DEFAULT or self.told:
+                        self.tell(wanted, "ready")
                     if job and not clip:
                         if self.output is None:  # while a clip plays, the next one is made ahead
                             stage("声を作っている（speech.cpp）" if self.speech else "声を作っている（Irodori）")
-                    if job and not clip:
+                    if job and not clip and job.key[1] != NELKA:  # the model may be loading for the next answer: never for her line
                         with self.changed:
                             if job.turn != self.turn:
                                 self.rendering = None
@@ -991,6 +1058,9 @@ class Reader:
                     # the local voice never falls back to a service outside this PC.
                     print(f"{name} error: {type(error).__name__}: {str(error)[:120]}", file=sys.stderr, flush=True)
                     timing("engine_failed", engine=name, error=type(error).__name__)
+                    if wanted.id != patterns.DEFAULT:
+                        self.told = None
+                        self.tell(wanted, "failed", "stalled" if isinstance(error, TimeoutError) else "start")
                     note("failed", id=job.name if job else None, engine=name, error=type(error).__name__,
                          seconds=round(time.monotonic() - started, 1))
                     stuck = isinstance(error, TimeoutError)
@@ -1057,18 +1127,35 @@ class Reader:
             self.changed.notify_all()
             return stream
 
-    def voice_file(self):
-        """speech.cpp's voice file for NEMU. (made on the first use, about a minute; later it is only found)."""
-        recording = self.reference.with_name("sample.wav")
+    def voice_file(self, pattern=None):
+        """speech.cpp's voice file for a voice of NEMU.'s (made on the first use, about a minute; later it is only found)."""
+        pattern = pattern or patterns.PATTERNS[patterns.DEFAULT]
+        recording = self.reference.with_name(pattern.reference)
         try:
-            return speech_voice_file(self.speech["exe"], self.speech["model"], recording, self.speech.get("cache"))
+            return speech_voice_file(self.speech["exe"], self.speech["model"], recording, self.speech.get("cache"),
+                                     name=pattern.voice)
         except Exception as error:  # the recording itself works too, only slower to load
             note("failed", step="voice_file", error=type(error).__name__)
             return recording
 
+    def voices(self, wanted):
+        """The voices the model is loaded with, name -> file: the first one, the one wanted now, and every other
+        whose file is already made. A voice nobody chose yet costs nothing: its file is made when it is chosen
+        (once, "声の準備中"), and from the next start on it is loaded with the rest, so changing voices needs no wait."""
+        found = {}
+        for pattern in patterns.PATTERNS.values():
+            if "speechcpp" not in pattern.engines:
+                continue
+            recording = self.reference.with_name(pattern.reference)
+            if pattern.id in (patterns.DEFAULT, wanted.id) or speech_voice_path(
+                    self.speech["model"], recording, self.speech.get("cache"), pattern.voice).is_file():
+                found[pattern.voice] = self.voice_file(pattern)
+        return found
+
     def load_engine(self, root):
         if self.speech:
-            return speech_engine(self.speech["exe"], self.speech["model"], self.voice_file(), self.speech["device"])
+            return speech_engine(self.speech["exe"], self.speech["model"],
+                                 self.voices(self.wanted or self.pattern), self.speech["device"])
         return SynthesisProcess(root, self.reference)
 
     def close_engine(self):
@@ -1340,8 +1427,13 @@ class SpeechCppProcess:
 
     def __init__(self, exe, model, reference, device="cpu", threads=None, popen=subprocess.Popen,
                  ready_seconds=SPEECH_READY_SECONDS, line_seconds=SPEECH_LINE_SECONDS):
-        command = [str(exe), "worker", str(model), "--add-voice", f"{SPEECH_VOICE}={reference}",
-                   "--device", device, "--codec-decoder", SPEECH_DECODER, "--threads", str(threads or speech_threads())]
+        # every voice of NEMU.'s is in the one process and the one model: a line names the voice it is said in
+        voices = reference if isinstance(reference, dict) else {SPEECH_VOICE: reference}
+        self.voices = set(voices)
+        command = [str(exe), "worker", str(model)]
+        for name, file in voices.items():
+            command += ["--add-voice", f"{name}={file}"]
+        command += ["--device", device, "--codec-decoder", SPEECH_DECODER, "--threads", str(threads or speech_threads())]
         # The warm-up compiles a GPU's kernels. On the CPU it only delays the start (36 s on a Core i5-1335U, against
         # 1 s without it); on that PC's Iris Xe the first line came in 0.4 s without it (#78). Left out on both.
         command.append("--no-warmup")
@@ -1407,18 +1499,23 @@ class SpeechCppProcess:
             self.child.stdin.write(json.dumps(message, ensure_ascii=False) + "\n")
             self.child.stdin.flush()
 
-    def render(self, text, style, early=None, piece_of_sentence=False):
-        """The line as a WAVE file. `early` is called at the first sound: the Stream it returns, if any, is fed every
-        piece as it comes, and closed at the end (with the whole clip) or when the line stops."""
-        tag, caption, length = STYLES[style]
+    def render(self, text, style, mark="", early=None, piece_of_sentence=False):
+        """The line as a WAVE file, in the voice its key names (`mark`, patterns.Pattern.key; none is the first voice).
+        `early` is called at the first sound: the Stream it returns, if any, is fed every piece as it comes, and
+        closed at the end (with the whole clip) or when the line stops."""
+        pattern = patterns.get(mark.split(".")[0])
+        if pattern.voice not in self.voices:
+            raise RuntimeError(f"speech.cpp has no voice {pattern.voice}")  # never said in another voice instead
+        tag, caption, length = pattern.styles[style]
         self.count += 1
         request = str(self.count)
         stream = None
         self.current = request
         started = time.monotonic()
         self.send({
-            "type": "synthesize", "id": request, "text": f"[{tag}]{text}", "voice": SPEECH_VOICE,
-            "instructions": caption, "language": "ja", "duration_scale": round(length * delivery.LENGTH, 3),
+            "type": "synthesize", "id": request, "text": f"[{tag}]{text}", "voice": pattern.voice,
+            **({"instructions": caption} if caption else {}),
+            "language": "ja", "duration_scale": round(length * delivery.LENGTH, 3),
         })
         tail = delivery.Tail(48000, "piece" if piece_of_sentence else "sentence")
         pcm = []
@@ -1518,7 +1615,15 @@ def speech_threads(cores=None):
         return max(2, min(8, cores * 2 // 3))
 
 
-def speech_voice_file(exe, model, reference, cache, run=subprocess.run):
+def speech_voice_path(model, reference, cache, name=None):
+    """Where a voice's file is kept: its name tells the recording and the model it was made from, so a new
+    recording or another model never finds the old file."""
+    import hashlib
+    mark = hashlib.sha256(Path(reference).read_bytes() + Path(model).name.encode()).hexdigest()[:16]
+    return Path(cache) / "speech-voice" / f"{name or SPEECH_VOICE}-{mark}.voice.gguf"
+
+
+def speech_voice_file(exe, model, reference, cache, run=subprocess.run, name=None):
     """NEMU.'s voice as a speech.cpp voice file, made once from the reference recording and kept in `cache`.
 
     The worker loads a voice file in under a second; given the recording itself it encodes it at every start,
@@ -1526,10 +1631,8 @@ def speech_voice_file(exe, model, reference, cache, run=subprocess.run):
     if not cache:
         return reference
     try:
-        import hashlib
-        mark = hashlib.sha256(Path(reference).read_bytes() + Path(model).name.encode()).hexdigest()[:16]
-        folder = Path(cache) / "speech-voice"
-        found = folder / f"{SPEECH_VOICE}-{mark}.voice.gguf"
+        found = speech_voice_path(model, reference, cache, name)
+        folder = found.parent
         if found.is_file() and found.stat().st_size:
             return found
         folder.mkdir(parents=True, exist_ok=True)
@@ -1610,7 +1713,8 @@ def main():
     Thread(target=reader.play_loop, daemon=True).start()
     timing("ready")
     note("worker", state="ready", engine="speech.cpp" if reader.speech else "Irodori",
-         python=f"{sys.version_info.major}.{sys.version_info.minor}", mouth=mouth, recorded=len(reader.presets))
+         python=f"{sys.version_info.major}.{sys.version_info.minor}", mouth=mouth, recorded=len(reader.presets),
+         patterns=len(patterns.PATTERNS))
     Thread(target=listen, daemon=True).start()
     reader.render_loop(root)
 

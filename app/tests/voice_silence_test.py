@@ -242,7 +242,7 @@ class SilenceTests(unittest.TestCase):
         """Before: it was made inside the first answer, which stayed silent for a minute or more."""
         made = []
         self.addCleanup(setattr, voice, "speech_voice_file", voice.speech_voice_file)
-        voice.speech_voice_file = lambda exe, model, recording, cache: made.append((exe, model, cache)) or recording
+        voice.speech_voice_file = lambda exe, model, recording, cache, name=None: made.append((exe, model, cache)) or recording
         reader = self.reader({"exe": "speech.exe", "model": "m.gguf", "device": "cpu", "cache": "c"}, loops=("render",))
         loaded = []
         reader.load_engine = lambda _root: loaded.append(list(made)) or self.engine
@@ -340,7 +340,10 @@ class SilenceTests(unittest.TestCase):
     def test_a_recorded_line_and_nelka_keep_their_own_way(self):
         self.assertEqual(self.styles(RECORDED + "やった！"), [("やった！", "joy")])  # the recorded one is played, not made
         self.assertEqual(len(FakeOutput.played), 2)
-        self.assertEqual(self.styles("やった！", nelka=True), [("やった！", "nelka")])
+        # Nelka's line is no feeling of NEMU.'s, and the model on this PC (which has NEMU.'s voices alone) never makes it:
+        # before, a model loading for the answer was given her line, failed on it and was closed
+        self.assertEqual(self.styles("やった！", nelka=True), [])
+        self.assertTrue(any("no_voice_for_nelka" in line for line in self.lines("dropped")))
 
     def test_only_the_first_sentence_of_an_answer_is_cut(self):
         engine = FakeEngine()
