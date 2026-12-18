@@ -9,6 +9,12 @@ import { copilotSeenNote, copilotWindowsNote, type CopilotState } from "./consen
 export const VOICE_ON_KEY = "nemu.voice.on";
 /** セリフの音量（0〜100 の %）。NEMU. のウィンドウと設定の画面で同じものを使う（#347） */
 export const VOICE_VOLUME_KEY = "nemu.voice.volume";
+/** この PC で声を作るところ（"speechcpp"・"irodori"。なければ、おまかせ）。NEMU-Lab #12 */
+export const VOICE_ENGINE_KEY = "nemu.voice.engine";
+/** この PC だけで声を作るか（"on" なら、ElevenLabs を使わない）。NEMU-Lab #12 */
+export const VOICE_LOCAL_ONLY_KEY = "nemu.voice.localOnly";
+/** 声の設定の、localStorage のキー。どれかが変わったら、バックエンドに渡し直す */
+export const VOICE_KEYS: readonly string[] = [VOICE_ON_KEY, VOICE_VOLUME_KEY, VOICE_ENGINE_KEY, VOICE_LOCAL_ONLY_KEY];
 /** 設定の画面の「聞く」で読むセリフ（録音してある。src-tauri/voice/presets.json） */
 const TRY_LINE = "さっきの作業、終わったよ。";
 
@@ -22,8 +28,9 @@ const STYLES: Record<Emotion, VoiceStyle> = {
   sad: "awkward",
 };
 
+export type VoiceEngine = "speechcpp" | "irodori";
 type VoiceRequest =
-  | { type: "configure"; enabled: boolean; volume: number }
+  | { type: "configure"; enabled: boolean; volume: number; engine?: VoiceEngine; localOnly: boolean }
   | { type: "bubble"; text: string; style: VoiceStyle };
 
 async function request(request: VoiceRequest) {
@@ -40,9 +47,26 @@ export function voiceVolume(): number {
   return Number.isFinite(percent) ? Math.min(100, Math.max(0, percent)) / 100 : 1;
 }
 
-/** 保存してある声のオン・オフと音量を、バックエンドに渡す */
+/** 設定で選んだ、声を作るところ。選んでいなければ（おまかせ）undefined */
+export function voiceEngine(): VoiceEngine | undefined {
+  const saved = localStorage.getItem(VOICE_ENGINE_KEY);
+  return saved === "speechcpp" || saved === "irodori" ? saved : undefined;
+}
+
+/** この PC だけで声を作るか */
+export function voiceLocalOnly(): boolean {
+  return localStorage.getItem(VOICE_LOCAL_ONLY_KEY) === "on";
+}
+
+/** バックエンドに渡す声の設定 */
+export function voiceConfig(): Extract<VoiceRequest, { type: "configure" }> {
+  const engine = voiceEngine();
+  return { type: "configure", enabled: voiceOn(), volume: voiceVolume(), ...(engine ? { engine } : {}), localOnly: voiceLocalOnly() };
+}
+
+/** 保存してある声の設定（オン・オフ、音量、声を作るところ、この PC だけか）を、バックエンドに渡す */
 export function configureVoice() {
-  return request({ type: "configure", enabled: voiceOn(), volume: voiceVolume() });
+  return request(voiceConfig());
 }
 
 /** 吹き出しのセリフを読み上げる */
@@ -86,7 +110,53 @@ export async function setupVoiceSettings() {
   tryButton.disabled = volume.disabled = !available || !on.checked;
   setupCloudSettings(available);
   setupHearSettings();
-  if (!available) document.querySelector("#voice-note")!.textContent = "この PC には、声を作るための Irodori-TTS が入っていません（入れ方は docs/voice.md）。";
+  void setupEngineSettings(available);
+  if (!available) document.querySelector("#voice-note")!.textContent = "この PC には、声を作るための speech.cpp も Irodori-TTS も入っていません（入れ方は docs/voice.md）。";
+}
+
+type VoiceEngines = { speechcpp: boolean; irodori: boolean; auto: VoiceEngine | null };
+const ENGINE_NAMES: Record<VoiceEngine, string> = { speechcpp: "speech.cpp", irodori: "Irodori" };
+
+/** 「この PC で声を作るところ」の下に出す文：いま使うものと、選んだものが入っていないときの知らせ */
+export function engineNote(chosen: VoiceEngine | undefined, found: VoiceEngines): string {
+  if (!found.auto) return "この PC には、どちらも入っていません。";
+  if (!chosen) return `いまは ${ENGINE_NAMES[found.auto]} で作ります。`;
+  if (found[chosen]) return `${ENGINE_NAMES[chosen]} で作ります。次の返事から変わります。`;
+  return `${ENGINE_NAMES[chosen]} はこの PC に入っていないので、${ENGINE_NAMES[found.auto]} で作ります。`;
+}
+
+/** 設定の画面の「この PC で声を作るところ」の欄（NEMU-Lab #12）：speech.cpp と Irodori の切りかえ、この PC だけで作るか */
+async function setupEngineSettings(available: boolean) {
+  const choices = [...document.querySelectorAll<HTMLInputElement>('input[name="voice-engine"]')];
+  const note = document.querySelector<HTMLElement>("#voice-engine-note")!;
+  const localOnly = document.querySelector<HTMLInputElement>("#voice-local-only")!;
+  const none: VoiceEngines = { speechcpp: false, irodori: false, auto: null };
+  const found = available ? await invoke<VoiceEngines>("voice_engines").catch(() => none) : none;
+  const show = () => {
+    const chosen = voiceEngine();
+    for (const choice of choices) choice.checked = choice.value === (chosen ?? "auto");
+    localOnly.checked = voiceLocalOnly();
+    note.textContent = engineNote(chosen, found);
+  };
+  show();
+  for (const choice of choices) {
+    choice.disabled = !available;
+    choice.addEventListener("change", () => {
+      if (!choice.checked) return;
+      if (choice.value === "auto") localStorage.removeItem(VOICE_ENGINE_KEY);
+      else localStorage.setItem(VOICE_ENGINE_KEY, choice.value);
+      void configureVoice();
+      show();
+    });
+  }
+  localOnly.disabled = !available;
+  localOnly.addEventListener("change", () => {
+    localStorage.setItem(VOICE_LOCAL_ONLY_KEY, localOnly.checked ? "on" : "off");
+    void configureVoice();
+  });
+  window.addEventListener("storage", (event) => {
+    if (event.key === VOICE_ENGINE_KEY || event.key === VOICE_LOCAL_ONLY_KEY || event.key === null) show();
+  });
 }
 
 type CloudFailure = { kind: "key" | "network" | "busy" | "credits"; reason: string };

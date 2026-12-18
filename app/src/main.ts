@@ -36,7 +36,7 @@ import { deskWindows, setDesk, type DeskWindow } from "./desk";
 import { GroundView } from "./ground-view";
 import { Shadow } from "./shadow";
 import { PX_PER_METER, SIZE, SIZE_DEFAULT, Stage } from "./stage";
-import { configureVoice, VOICE_ON_KEY, VOICE_VOLUME_KEY } from "./voice";
+import { configureVoice, VOICE_KEYS } from "./voice";
 import { lipSpeakerFits, type LipReport } from "./lip-sync";
 import { placeVoiceLabel, setupVoiceLabel } from "./voice-label";
 import { readStrollLevel, STROLL_KEY, StrollDirector } from "./stroll";
@@ -380,7 +380,7 @@ window.addEventListener("storage", (event) => {
 // 声を出すのはチャットの返事だけ（バックエンドが読む）。吹き出しのセリフは読まない（#610） ----
 void configureVoice();
 window.addEventListener("storage", (event) => {
-  if (event.key === VOICE_ON_KEY || event.key === VOICE_VOLUME_KEY || event.key === null) void configureVoice();
+  if (event.key === null || VOICE_KEYS.includes(event.key)) void configureVoice();
 });
 
 // ---- 声に合わせて口を動かす（リップシンク。lip-sync.ts）----
