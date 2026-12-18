@@ -291,15 +291,22 @@ class SilenceTests(unittest.TestCase):
         self.assertAlmostEqual(FakeOutput.played[1].length, 0.3, places=2)
         self.assertEqual(engine.made, ["おかえり。"])
 
-    def test_the_next_line_waits_whole_behind_the_one_that_sounds(self):
+    def test_the_next_line_waits_as_a_stream_behind_the_one_that_sounds(self):
         FakeOutput.hold = True
-        engine = StreamingEngine(pieces=2)
+        gate = []
+        engine = StreamingEngine(pieces=3, wait=lambda: wait_until(lambda: gate, 5))
         reader = self.reader({"exe": "s", "model": "m", "device": "auto", "cache": ""}, engine, loops=("play", "render"))
         self.answer(reader, "おかえり。今日は何をしてたの？")
+        gate.append(1)  # the first line arrives whole, and still sounds
         self.assertTrue(wait_until(lambda: len(engine.made) == 2 and len(reader.clips) == 1))
-        self.assertEqual(len(FakeOutput.played), 1)  # the first still sounds
-        self.assertFalse(isinstance(reader.clips[0][1], voice.Stream))  # the second is a whole clip, made ahead
-        reader.handle({"type": "chatStop"})
+        self.assertEqual(len(FakeOutput.played), 1)
+        # the second joined at its first piece: it starts the moment the first ends, not when all of it is made
+        self.assertIsInstance(reader.clips[0][1], voice.Stream)
+        FakeOutput.hold = False
+        FakeOutput.played[0].header.flags = 1  # the first ends
+        self.assertTrue(wait_until(lambda: len(FakeOutput.played) == 2 and not reader.chat))
+        self.assertEqual(reader.played, 0)  # both counted once, then the answer ended
+        self.assertEqual(len(self.lines("played")), 2)
 
     def test_a_line_that_fails_after_it_started_ends_and_the_answer_goes_on(self):
         engine = StreamingEngine(pieces=3, fail_after=1)

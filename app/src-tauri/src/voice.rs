@@ -351,6 +351,10 @@ impl Voice {
                 // 動いているワーカーには、すぐ音量を渡す（止まっていれば、起動したときに渡す）
                 if let Some(stdin) = state.worker.as_mut().and_then(|child| child.stdin.as_mut()) {
                     write_line(stdin, &VoiceRequest::Volume { volume })?;
+                    // 「この PC だけで声を作る」を替えたら、その場でキーを渡し直す（オンなら空）。次の返事まで待つと、
+                    // そのあいだの吹き出しが ElevenLabs に送られ、この PC の声の読み込みも次の返事まで始まらない（NEMU-Lab #78）
+                    let (key, voice, nelka) = cloud_in_use(local_only);
+                    write_line(stdin, &VoiceRequest::Cloud { key, voice, nelka })?;
                 }
                 if enabled {
                     VoiceRequest::Warm

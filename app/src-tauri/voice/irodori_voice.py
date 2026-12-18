@@ -644,7 +644,6 @@ class Reader:
         self.played = 0
         self.finishing = False
         self.output = None
-        self.taken = False  # the play thread holds a clip (from taking it to the end of its sound)
         self.rendering = None
         self.cloud = None
         self.cloud_config = None  # the (key, voice, nelka) last sent by the app
@@ -738,9 +737,9 @@ class Reader:
             elif kind == "volume":
                 self.volume = min(1.0, max(0.0, float(message["volume"])))
             elif kind == "warm":
-                # speech.cpp is not loaded here: it loads in about a second when a chat starts, and takes 2 GB.
-                # speech.cpp loads here too (#78): on this PC's own GPU it takes 9-28 s to load, which the first
-                # answer must not wait for. It stays loaded while the app runs (SPEECH_IDLE_SECONDS).
+                # speech.cpp loads here too (#78): on this PC's own GPU it takes 2-9 s to load, which the first
+                # answer must not wait for. It stays loaded while the app runs (SPEECH_IDLE_SECONDS). Not when
+                # ElevenLabs reads the answers (render_loop): then it loads only after ElevenLabs fails.
                 self.preload = self.preload or GPU or bool(self.speech)
                 # Its voice file is made here, once: made inside the first answer, that answer stayed silent
                 # for a minute or more (#74).
@@ -995,9 +994,14 @@ class Reader:
                     self.lip_for(job.key, clip[0])  # made here, while the clip before still plays
 
     def stream_for(self, job, streamed):
-        """Called at a line's first sound: when nothing sounds or waits, the line starts to play now, as a Stream."""
+        """Called at a line's first sound: the line joins the clips to play now, as a Stream that is still arriving.
+
+        Behind a line that still sounds too: it then starts the moment that one ends, not when all of it is made
+        (a line made in 1.4 s behind a 1 s line left 0.4 s of silence in the middle of a sentence). speech.cpp makes
+        sound faster than it plays where this is used (SpeechCppProcess.streams), so the rest arrives in time.
+        """
         with self.changed:
-            if job.turn != self.turn or self.clips or self.output or self.taken:
+            if job.turn != self.turn:
                 return None
             stream = Stream()
             streamed.append(stream)
@@ -1034,14 +1038,11 @@ class Reader:
                         release()  # Windows' output is not held while nothing is said
                     continue
                 job, wave, source = self.clips.popleft()
-                self.taken = True
                 self.changed.notify_all()
                 if job.turn != self.turn:
-                    self.taken = False
                     note("dropped", id=job.name, lines=1, reason="newer_before_play")
                     continue
                 if job.expiry and time.monotonic() > job.expiry:
-                    self.taken = False
                     timing("expired", source=source)
                     note("dropped", id=job.name, lines=1, reason="too_late",
                          waited=round(time.monotonic() - job.queued, 1))
@@ -1121,7 +1122,6 @@ class Reader:
                          heard=round(heard, 2) if heard is not None else None, end="whole" if whole else "stopped")
                 with self.changed:
                     self.output = None
-                    self.taken = False
                     if output:
                         output.close()
                     self.maybe_end()
