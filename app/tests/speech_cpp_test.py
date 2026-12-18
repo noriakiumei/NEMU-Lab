@@ -1,0 +1,222 @@
+"""speech.cpp as the local voice (#12), against a stand-in worker: no model, no sound. Run with Python 3.12 or later."""
+import importlib.util
+import io
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from threading import Thread
+import time
+import unittest
+import wave as wav
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("irodori_voice", HERE.parent / "src-tauri/voice/irodori_voice.py")
+voice = importlib.util.module_from_spec(spec)
+sys.modules.setdefault(spec.name, voice)
+spec.loader.exec_module(voice)
+
+FAKE = HERE / "fake_speech_worker.py"
+LINE = "おかえり。今日は何をしてたの？"
+
+
+def fake(mode="ok", step=0.01, seen=None):
+    """A popen that starts the stand-in instead of speech.exe, with the same arguments."""
+    def popen(command, **options):
+        if seen is not None:
+            seen.append(command)
+        options["env"] = dict(options["env"], FAKE_SPEECH_MODE=mode, FAKE_SPEECH_STEP=str(step))
+        options["stderr"] = subprocess.DEVNULL
+        return subprocess.Popen([sys.executable, "-X", "utf8", str(FAKE), *command[1:]], **options)
+    return popen
+
+
+def wait_until(check, seconds=10):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if check():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+class EngineTests(unittest.TestCase):
+    def start(self, **options):
+        seen = []
+        engine = voice.SpeechCppProcess("speech.exe", "model.gguf", "sample.wav", popen=fake(seen=seen, **options.pop("fake", {})), **options)
+        self.addCleanup(engine.close)
+        return engine, seen
+
+    def test_a_line_comes_back_as_a_48k_wave_and_the_text_is_not_on_the_command_line(self):
+        engine, seen = self.start()
+        data = engine.render(LINE, "neutral")
+        with wav.open(io.BytesIO(data)) as clip:
+            self.assertEqual((clip.getnchannels(), clip.getsampwidth(), clip.getframerate()), (1, 2, 48000))
+            self.assertEqual(clip.getnframes(), 24000)
+        command = seen[0]
+        self.assertEqual(command[:3], ["speech.exe", "worker", "model.gguf"])
+        self.assertIn("nemu=sample.wav", command)
+        self.assertEqual(command[command.index("--device") + 1], "cpu")
+        self.assertEqual(command[command.index("--codec-decoder") + 1], "w384-48k")
+        self.assertEqual(command[command.index("--threads") + 1], str(voice.speech_threads()))
+        self.assertIn("--no-warmup", command)
+        self.assertFalse(any("おかえり" in part for part in command))
+
+    def test_the_model_stays_for_the_next_lines(self):
+        engine, seen = self.start()
+        for _ in range(3):
+            engine.render(LINE, "neutral")
+        self.assertEqual(len(seen), 1)
+        self.assertIsNone(engine.child.poll())
+
+    def test_cancel_stops_the_line_and_keeps_the_engine(self):
+        engine, _ = self.start(fake={"step": 0.3})
+        Thread(target=lambda: (wait_until(lambda: engine.current), time.sleep(0.05), engine.cancel()), daemon=True).start()
+        started = time.monotonic()
+        with self.assertRaises(voice.Cancelled):
+            engine.render(LINE, "neutral")
+        self.assertLess(time.monotonic() - started, 1.0)
+        self.assertIsNone(engine.child.poll())
+        self.assertTrue(engine.render("つぎの返事。", "neutral"))
+
+    def test_a_worker_that_cannot_start_or_speaks_another_protocol_is_refused(self):
+        for mode in ("fatal", "old"):
+            with self.assertRaises(RuntimeError):
+                voice.SpeechCppProcess("speech.exe", "model.gguf", "sample.wav", popen=fake(mode))
+
+    def test_a_stuck_line_times_out_and_close_leaves_no_process(self):
+        engine, _ = self.start(fake={"mode": "hang"}, line_seconds=0.3)
+        with self.assertRaises(TimeoutError):
+            engine.render(LINE, "neutral")
+        engine.close()
+        self.assertIsNotNone(engine.child.poll())
+
+    def test_a_worker_that_dies_during_a_line_is_an_error(self):
+        engine, _ = self.start(fake={"mode": "crash"})
+        with self.assertRaises(RuntimeError):
+            engine.render(LINE, "neutral")
+
+
+class ReaderTests(unittest.TestCase):
+    """The chat's queue with speech.cpp as the engine (the play loop is not started: no sound)."""
+
+    def reader(self, mode="ok", step=0.01):
+        assets = TemporaryDirectory()
+        self.addCleanup(assets.cleanup)
+        root = Path(assets.name)
+        (root / "presets.json").write_text("[]", encoding="utf-8")
+        reader = voice.Reader(root, root / "reference.pt", {"exe": "speech.exe", "model": "model.gguf", "device": "cpu"})
+        self.started = []
+        popen = fake(mode, step, self.started)
+        reader.load_engine = lambda _root: voice.SpeechCppProcess("speech.exe", "model.gguf", "sample.wav", popen=popen, line_seconds=2)
+        self.addCleanup(reader.close_engine)
+        Thread(target=reader.render_loop, args=(root,), daemon=True).start()
+        return reader
+
+    def test_the_mock_answer_is_made_once_per_sentence_in_order(self):
+        reader = self.reader()
+        reader.handle({"type": "chatStart"})
+        reader.handle({"type": "chatNext"})
+        reader.handle({"type": "chatFinish", "text": LINE})
+        self.assertTrue(wait_until(lambda: reader.clips))
+        job, data, source = reader.clips[0]
+        self.assertEqual((job.key[0], source), ("おかえり。", "live"))
+        # the next sentence is made while the first one would play (one clip ahead)
+        with reader.changed:
+            reader.clips.popleft()
+            reader.changed.notify_all()
+        self.assertTrue(wait_until(lambda: reader.clips))
+        self.assertEqual(reader.clips[0][0].key[0], "今日は何をしてたの？")
+        self.assertEqual(len(self.started), 1)
+
+    def test_stop_while_a_line_is_made_drops_it_and_the_next_answer_is_read(self):
+        reader = self.reader(step=0.3)
+        reader.handle({"type": "chatStart"})
+        reader.handle({"type": "chatFinish", "text": LINE})
+        self.assertTrue(wait_until(lambda: reader.engine is not None and reader.engine.current))
+        reader.handle({"type": "chatStop"})
+        self.assertTrue(wait_until(lambda: reader.rendering is None, 2))
+        time.sleep(0.4)
+        self.assertFalse(reader.clips)
+        self.assertFalse(reader.jobs)
+        reader.handle({"type": "chatStart"})
+        reader.handle({"type": "chatFinish", "text": "つぎの返事。"})
+        self.assertTrue(wait_until(lambda: reader.clips))
+        self.assertEqual(reader.clips[0][0].key[0], "つぎの返事。")
+        self.assertEqual(len(self.started), 1)  # the model was not loaded again
+
+    def test_a_newer_answer_replaces_the_old_one(self):
+        reader = self.reader(step=0.2)
+        reader.handle({"type": "chatStart"})
+        reader.handle({"type": "chatFinish", "text": "古い返事。"})
+        self.assertTrue(wait_until(lambda: reader.engine is not None and reader.engine.current))
+        reader.handle({"type": "chatStart"})
+        reader.handle({"type": "chatFinish", "text": "新しい返事。"})
+        self.assertTrue(wait_until(lambda: reader.clips))
+        time.sleep(0.3)
+        self.assertEqual([clip[0].key[0] for clip in reader.clips], ["新しい返事。"])
+
+    def test_a_broken_engine_skips_the_line_and_sends_nothing_outside(self):
+        reader = self.reader(mode="crash")
+        sent = []
+        voice.urllib.request.urlopen, kept = (lambda *a, **k: sent.append(a)), voice.urllib.request.urlopen
+        self.addCleanup(setattr, voice.urllib.request, "urlopen", kept)
+        reader.handle({"type": "chatStart"})
+        reader.handle({"type": "chatFinish", "text": LINE})
+        self.assertTrue(wait_until(lambda: reader.played == 2 or not reader.chat))
+        self.assertFalse(reader.clips)
+        self.assertFalse(sent)
+        self.assertIsNone(reader.engine)
+
+    def test_settings_come_from_the_app(self):
+        kept = dict(os.environ)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(kept)))
+        os.environ.pop("NEMU_VOICE_ENGINE", None)
+        self.assertIsNone(voice.speech_settings())
+        os.environ.update(NEMU_VOICE_ENGINE="speechcpp", NEMU_SPEECH_EXE="a.exe", NEMU_SPEECH_MODEL="m.gguf")
+        self.assertEqual(voice.speech_settings(), {"exe": "a.exe", "model": "m.gguf", "device": "cpu", "cache": ""})
+        os.environ["NEMU_VOICE_ENGINE"] = "irodori"
+        self.assertIsNone(voice.speech_settings())
+
+
+class VoiceFileTests(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.recording = self.root / "sample.wav"
+        self.recording.write_bytes(b"recording")
+        self.runs = []
+
+    def run_voice(self, command, **options):
+        self.runs.append(command)
+        Path(command[-1]).write_bytes(b"voice")
+
+    def test_made_once_and_kept(self):
+        first = voice.speech_voice_file("speech.exe", "model.gguf", self.recording, self.root / "cache", run=self.run_voice)
+        self.assertEqual(first.read_bytes(), b"voice")
+        self.assertEqual(self.runs[0][:4], ["speech.exe", "voice", "model.gguf", str(self.recording)])
+        again = voice.speech_voice_file("speech.exe", "model.gguf", self.recording, self.root / "cache", run=self.run_voice)
+        self.assertEqual((again, len(self.runs)), (first, 1))
+        # another recording or model is another voice file
+        self.recording.write_bytes(b"another")
+        self.assertNotEqual(voice.speech_voice_file("speech.exe", "model.gguf", self.recording, self.root / "cache", run=self.run_voice), first)
+
+    def test_the_recording_is_used_when_the_file_cannot_be_made(self):
+        def broken(command, **options):
+            raise subprocess.CalledProcessError(1, command)
+        self.assertEqual(voice.speech_voice_file("speech.exe", "model.gguf", self.recording, self.root / "cache", run=broken), self.recording)
+        self.assertEqual(voice.speech_voice_file("speech.exe", "model.gguf", self.recording, ""), self.recording)
+
+    def test_threads_are_two_thirds_of_the_cores_up_to_8(self):
+        kept = os.environ.pop("NEMU_SPEECH_THREADS", None)
+        self.addCleanup(lambda: kept is not None and os.environ.update(NEMU_SPEECH_THREADS=kept))
+        self.assertEqual([voice.speech_threads(cores) for cores in (2, 4, 12, 32)], [2, 2, 8, 8])
+        os.environ["NEMU_SPEECH_THREADS"] = "5"
+        self.addCleanup(os.environ.pop, "NEMU_SPEECH_THREADS", None)
+        self.assertEqual(voice.speech_threads(12), 5)
+
+
+if __name__ == "__main__":
+    unittest.main()
