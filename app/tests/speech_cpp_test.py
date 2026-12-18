@@ -128,6 +128,16 @@ class EngineTests(unittest.TestCase):
         engine.close()
         self.assertIsNotNone(engine.child.poll())
 
+    def test_on_the_gpu_a_line_is_given_seconds_not_a_minute(self):
+        engine, _ = self.start()
+        self.assertEqual(engine.patience(20, False), 60)  # the CPU is slow, not stuck
+        engine.device = "gpu"
+        self.assertEqual(engine.patience(20, False), 7)  # to the first sound: 5 s and 0.1 s a character
+        self.assertEqual(engine.patience(200, False), 25)
+        self.assertEqual(engine.patience(200, True), 5)  # between the pieces
+        engine.line_seconds = 2
+        self.assertEqual(engine.patience(200, False), 2)
+
     def test_a_worker_that_dies_during_a_line_is_an_error(self):
         engine, _ = self.start(fake={"mode": "crash"})
         with self.assertRaises(RuntimeError):

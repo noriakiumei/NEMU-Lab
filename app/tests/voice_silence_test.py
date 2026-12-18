@@ -107,6 +107,13 @@ class StyleEngine(FakeEngine):
         return wave_of(self.level)
 
 
+class StuckEngine(FakeEngine):
+    """A speech.cpp that never answers a line."""
+
+    def render(self, text, style):
+        raise TimeoutError("speech.cpp did not answer")
+
+
 PIECE = array("h", [8000] * 4800).tobytes()  # 0.1 s
 
 
@@ -267,6 +274,40 @@ class SilenceTests(unittest.TestCase):
         self.answer(reader, LONG + "またね。")
         self.assertTrue(wait_until(lambda: len(FakeOutput.played) == 3 and not reader.chat))
         self.assertEqual(engine.made, ["今日はね、朝からずっとひなたにいて、", "雲が流れていくのを見ていたら、眠っちゃってたんだ。", "またね。"])
+
+    # --- a GPU that stops answering (#80) --------------------------------------------------------------------------
+
+    def stuck_then_fine(self, stalls):
+        """A reader whose first `stalls` engines never answer (as a stuck GPU), and the ones after them do."""
+        loaded = []
+
+        def load(_root):
+            engine = StuckEngine() if len(loaded) < stalls else StyleEngine()
+            engine.device = "gpu" if reader.speech["device"] != "cpu" else "cpu"
+            loaded.append(engine)
+            return engine
+
+        reader = self.reader({"exe": "s", "model": "m", "device": "auto", "cache": ""}, loops=("play", "render"))
+        reader.load_engine = load
+        return reader, loaded
+
+    def test_a_line_the_gpu_never_answered_is_made_again_and_not_lost(self):
+        reader, loaded = self.stuck_then_fine(1)
+        self.answer(reader, "おかえり。またね。")
+        self.assertTrue(wait_until(lambda: len(FakeOutput.played) == 2 and not reader.chat))
+        self.assertEqual([text for text, _ in loaded[1].made], ["おかえり。", "またね。"])
+        self.assertEqual(len(self.lines("retry")), 1)
+        self.assertEqual(reader.speech["device"], "auto")  # once is not a reason to leave the GPU
+
+    def test_the_cpu_makes_the_voice_after_the_gpu_got_stuck_twice(self):
+        reader, loaded = self.stuck_then_fine(2)
+        self.answer(reader, "おかえり。")
+        self.assertTrue(wait_until(lambda: not reader.chat))
+        self.assertEqual(len(FakeOutput.played), 0)  # this line was tried twice: it is skipped, the text is on the screen
+        self.answer(reader, "またね。")
+        self.assertTrue(wait_until(lambda: len(FakeOutput.played) == 1 and not reader.chat))
+        self.assertEqual((reader.speech["device"], loaded[2].device), ("cpu", "cpu"))
+        self.assertIn("step=gpu error=stalled", self.log.getvalue())
 
     # --- the feeling of a sentence (#82) ------------------------------------------------------------------------
 

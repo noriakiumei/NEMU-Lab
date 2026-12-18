@@ -271,6 +271,13 @@ def stage(name):
     print(json.dumps({"stage": name}, ensure_ascii=False), flush=True)
 
 
+def making(on):
+    """Tell the app that a line is being made on the GPU (or is no longer). The built-in GPU is shared with the
+    drawing of the character: while it draws 75 times a second the voice takes about twice as long (#80), so the
+    app draws less for these moments (app/src/main.ts)."""
+    print(json.dumps({"making": on}), flush=True)
+
+
 def cloud_status(kind=None, reason=""):
     """Tell the app the last ElevenLabs failure (kind is a CloudError kind), or None after it reads again.
     The app shows it on the settings screen. reason is ElevenLabs' error name and status; never the key."""
@@ -642,6 +649,8 @@ class Reader:
         self.chat_style = "neutral"  # whose answer is being read: "neutral" (NEMU.) or NELKA
         self.mood = delivery.Context()  # what the app said of NEMU.'s feeling when the answer began (#82)
         self.feelings = []  # the feelings of this answer's sentences so far
+        self.gpu_stalls = 0  # times speech.cpp stopped answering on the GPU (#80)
+        self.retried = None  # the line that was put back after such a stop (once)
         self.submitted = []
         self.base = 0  # submitted[:base] belongs to earlier answers of the same chat
         self.played = 0
@@ -962,11 +971,18 @@ class Reader:
                                 self.rendering = None
                                 continue
                         started = time.monotonic()
-                        if getattr(engine, "streams", False):
-                            clip = engine.render(*job.key, early=lambda job=job: self.stream_for(job, streamed),
-                                                 piece_of_sentence=not job.counted), "live"
-                        else:
-                            clip = engine.render(*job.key), "live"
+                        shared = getattr(engine, "device", "") == "gpu"
+                        if shared:
+                            making(True)
+                        try:
+                            if getattr(engine, "streams", False):
+                                clip = engine.render(*job.key, early=lambda job=job: self.stream_for(job, streamed),
+                                                     piece_of_sentence=not job.counted), "live"
+                            else:
+                                clip = engine.render(*job.key), "live"
+                        finally:
+                            if shared:
+                                making(False)
                 except Cancelled:
                     clip = None  # stopped on purpose: the model stays loaded for the next answer
                     note("dropped", id=job.name if job else None, lines=1, reason="cancelled_while_made")
@@ -977,9 +993,25 @@ class Reader:
                     timing("engine_failed", engine=name, error=type(error).__name__)
                     note("failed", id=job.name if job else None, engine=name, error=type(error).__name__,
                          seconds=round(time.monotonic() - started, 1))
+                    stuck = isinstance(error, TimeoutError)
+                    if stuck and getattr(engine, "device", "") == "gpu":
+                        self.gpu_stalls += 1
+                        if self.gpu_stalls >= GPU_STALLS and self.speech["device"] != "cpu":
+                            # the voice never needs the GPU: slower lines are better than lost ones
+                            self.speech["device"] = "cpu"
+                            note("failed", step="gpu", error="stalled", count=self.gpu_stalls)
                     if engine:
                         engine.close()
                         engine = self.engine = None
+                    if stuck and job and not streamed and self.retried != job.name:
+                        # nothing of the line was heard yet: it is made again once the worker is back, not lost
+                        self.retried = job.name
+                        with self.changed:
+                            self.rendering = None
+                            if job.turn == self.turn:
+                                self.jobs.appendleft(job)
+                                note("retry", id=job.name)
+                        job = None
             if job and clip and clip[1] != "recorded" and clip[1] != "memory":
                 level = loudness(clip[0])
                 note("made", id=job.name, source=clip[1], seconds=round(time.monotonic() - started, 2),
@@ -1276,6 +1308,11 @@ SPEECH_DECODER = "w384-48k"  # the fastest of the decoders in the PDD files
 SPEECH_VOICE = "nemu"
 SPEECH_READY_SECONDS = 180  # loading the model (a cold disk on a slow PC)
 SPEECH_LINE_SECONDS = 60  # one line; past this the worker is taken as stuck and restarted
+# On the GPU a line's first sound comes in about 0.4 s and 0.011 s a character, and the pieces after it within a
+# second of each other. Ten times that with nothing heard is a stuck GPU (seen once in #78), not a slow line (#80).
+SPEECH_GPU_FIRST = (5, 0.1)  # seconds, and seconds a character
+SPEECH_GPU_NEXT = 5
+GPU_STALLS = 2  # the GPU got stuck this many times since the app started: the CPU makes the voice from then on
 # It takes about 2 GB. Unloaded, the next answer waited 1 s (CPU) to 28 s (GPU) for it, so it stays while the app
 # runs (#78); NEMU_SPEECH_IDLE_SECONDS lets it go after that long a quiet time.
 try:
@@ -1349,6 +1386,13 @@ class SpeechCppProcess:
             self.lines.append(None)  # the worker stopped
             self.arrived.notify_all()
 
+    def patience(self, chars, sounding):
+        """How long to wait for the next message of a line of `chars` characters before the worker is taken as stuck."""
+        if self.device != "gpu":
+            return self.line_seconds
+        wait = SPEECH_GPU_NEXT if sounding else SPEECH_GPU_FIRST[0] + SPEECH_GPU_FIRST[1] * chars
+        return min(self.line_seconds, wait)
+
     def next_message(self, seconds):
         with self.arrived:
             if not self.arrived.wait_for(lambda: self.lines, seconds):
@@ -1381,7 +1425,7 @@ class SpeechCppProcess:
         first = None
         try:
             while True:
-                message = self.next_message(self.line_seconds)
+                message = self.next_message(self.patience(len(text), first is not None))
                 if message.get("id") != request:
                     continue  # an answer to a line cancelled before
                 kind = message.get("type")

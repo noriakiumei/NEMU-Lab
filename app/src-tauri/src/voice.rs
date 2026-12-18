@@ -316,6 +316,12 @@ fn start_worker(app: &AppHandle, runtime: &Runtime, engine: Engine) -> std::io::
                     cloud_failed(&app, report);
                     continue;
                 }
+                // GPU で声を作っているあいだは、キャラの描画を減らす（app/src/main.ts。内蔵 GPU を分け合うため、#80）
+                if let Some(on) = value.as_ref().and_then(making_report) {
+                    use tauri::Emitter;
+                    let _ = app.emit_to("main", "voice-making", on);
+                    continue;
+                }
                 match value.and_then(|v| v.get("stage")?.as_str().map(String::from)) {
                     Some(name) => stage(&app, &name),
                     None => {
@@ -326,6 +332,11 @@ fn start_worker(app: &AppHandle, runtime: &Runtime, engine: Engine) -> std::io::
         });
     }
     Ok(child)
+}
+
+/// ワーカーの「GPU で声を作りはじめた・作り終えた」の知らせ（{"making": true か false}）
+fn making_report(value: &serde_json::Value) -> Option<bool> {
+    value.get("making")?.as_bool()
 }
 
 /// ワーカーの口の形の知らせ（{"lip": {...}}・{"lip": null}・{"lipAt": 秒}）か
@@ -750,5 +761,8 @@ mod tests {
         assert!(is_lip_report(&json!({"lipAt": 0.42})));
         assert!(!is_lip_report(&json!({"lipAt": "0.42"})));
         assert!(!is_lip_report(&json!({"stage": "読み上げ中"})));
+        assert_eq!(making_report(&json!({"making": true})), Some(true));
+        assert_eq!(making_report(&json!({"making": false})), Some(false));
+        assert_eq!(making_report(&json!({"stage": "読み上げ中"})), None);
     }
 }
