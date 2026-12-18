@@ -265,6 +265,57 @@ def timing(event, **fields):
         print(json.dumps(dict(event=event, at=time.time(), **fields)), file=TIMING_OUTPUT, flush=True)
 
 
+# What happened to each line, in voice.log (#74): when no voice is heard, the log says at which step it stopped.
+# One short line for each step. Never the words, the sound or a key: only kinds, counts, sizes and times.
+NOTE_LIMIT = 4000  # lines for one run of the worker (about 400 KB); after that only what went wrong is written
+NOTE_ALWAYS = ("dropped", "failed", "play_error", "silent", "quiet_device", "worker")
+notes_written = 0
+
+
+def note(event, **fields):
+    """Write one line to the log: `voice 12:34:56.789 <event> key=value ...`. None values are left out."""
+    global notes_written
+    notes_written += 1
+    if notes_written > NOTE_LIMIT and event not in NOTE_ALWAYS:
+        if notes_written == NOTE_LIMIT + 1:
+            print("voice: the log is long; from here only what goes wrong is written", file=sys.stderr, flush=True)
+        return
+    now = time.time()
+    stamp = time.strftime("%H:%M:%S", time.localtime(now)) + f".{int(now * 1000) % 1000:03d}"
+    parts = [f"{key}={value}" for key, value in fields.items() if value is not None]
+    try:
+        print(" ".join(["voice", stamp, event, *parts]), file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        pass  # the log must never stop the voice
+
+
+def loudness(data):
+    """(peak, rms) of a 16-bit wave as 0-1, from every 16th sample (fast enough for each clip). None if unreadable."""
+    try:
+        with wav.open(io.BytesIO(data), "rb") as clip:
+            if clip.getsampwidth() != 2:
+                return None
+            samples = array("h", clip.readframes(clip.getnframes()))[::16]
+    except (wav.Error, EOFError, ValueError):
+        return None
+    if not samples:
+        return 0.0, 0.0
+    peak = max(max(samples), -min(samples)) / 32768
+    rms = (sum(sample * sample for sample in samples) / len(samples)) ** 0.5 / 32768
+    return round(peak, 4), round(rms, 4)
+
+
+SILENT_PEAK = 0.004  # under this (about -48 dB) a clip is taken as silent
+
+
+def wave_seconds(data):
+    try:
+        with wav.open(io.BytesIO(data), "rb") as clip:
+            return round(clip.getnframes() / clip.getframerate(), 2)
+    except (wav.Error, EOFError, ZeroDivisionError):
+        return None
+
+
 def speech_parts(text, finished):
     """Keep the words and remove Markdown decorations. Leave unfinished sentences buffered."""
     text = re.sub(r"^\s*\x60{3,}[^\n]*|^\s*~{3,}[^\n]*", "", text, flags=re.M)
@@ -291,6 +342,9 @@ class Job:
     key: tuple[str, str]
     queued: float
     expiry: float | None = None
+    name: str = ""  # for the log: "<turn>.<number>"
+    # False for a recorded line asked for while an answer is being prepared (#74): it is not part of the answer
+    counted: bool = True
 
 
 class WaveFormat(ctypes.Structure):
@@ -325,6 +379,7 @@ class WindowsOutput:
 
     def __init__(self, data, volume=1.0):
         self.driver = ctypes.windll.winmm
+        self.volume = volume
         with wav.open(io.BytesIO(data), "rb") as wave:
             channels, width, rate = wave.getnchannels(), wave.getsampwidth(), wave.getframerate()
             pcm = scaled(wave.readframes(wave.getnframes()), width, volume)
@@ -337,21 +392,30 @@ class WindowsOutput:
         if TIMING and width == 2:
             self.threshold = next((i * 2 for i, sample in enumerate(array("h", pcm)) if abs(sample) >= 128), len(pcm))
         fmt = WaveFormat(1, channels, rate, rate * self.align, self.align, width * 8, 0)
-        self.check(self.driver.waveOutOpen(ctypes.byref(self.handle), ctypes.c_uint(-1),
-                                          ctypes.byref(fmt), ctypes.c_size_t(0), ctypes.c_size_t(0), 0))
+        self.check("waveOutOpen", self.driver.waveOutOpen(
+            ctypes.byref(self.handle), ctypes.c_uint(-1), ctypes.byref(fmt), ctypes.c_size_t(0), ctypes.c_size_t(0), 0))
         try:
-            self.check(self.driver.waveOutPrepareHeader(self.handle, ctypes.byref(self.header), ctypes.sizeof(self.header)))
+            self.check("waveOutPrepareHeader", self.driver.waveOutPrepareHeader(
+                self.handle, ctypes.byref(self.header), ctypes.sizeof(self.header)))
         except OSError:
             self.driver.waveOutClose(self.handle)
             raise
 
     @staticmethod
-    def check(status):
+    def check(call, status):
         if status:
-            raise OSError(f"Windows wave output error {status}")
+            # the MMSYSERR / WAVERR number of mmeapi.h (2: no such device, 4: in use, 32: format not supported)
+            raise OSError(f"Windows wave output error {status} ({call})")
 
     def start(self):
-        self.check(self.driver.waveOutWrite(self.handle, ctypes.byref(self.header), ctypes.sizeof(self.header)))
+        self.check("waveOutWrite", self.driver.waveOutWrite(self.handle, ctypes.byref(self.header), ctypes.sizeof(self.header)))
+
+    def app_volume(self):
+        """This app's own volume in the Windows mixer as 0-1 (the louder side), or None. Read only."""
+        level = ctypes.c_uint(0)
+        if self.driver.waveOutGetVolume(self.handle, ctypes.byref(level)):
+            return None
+        return round(max(level.value & 0xFFFF, level.value >> 16) / 0xFFFF, 2)
 
     def stop(self):
         self.driver.waveOutReset(self.handle)
@@ -378,6 +442,61 @@ class WindowsOutput:
             return False
         size = position.offset if position.unit == 4 else position.offset * self.align if position.unit == 2 else 0
         return size > self.threshold
+
+
+class Guid(ctypes.Structure):
+    _fields_ = [("a", ctypes.c_uint32), ("b", ctypes.c_uint16), ("c", ctypes.c_uint16), ("d", ctypes.c_ubyte * 8)]
+
+    @classmethod
+    def of(cls, text):
+        guid = cls()
+        if ctypes.windll.ole32.CLSIDFromString(ctypes.c_wchar_p("{" + text + "}"), ctypes.byref(guid)):
+            raise OSError("bad GUID")
+        return guid
+
+
+def com_call(pointer, slot, *arguments):
+    """Call the method at `slot` of a COM object's table. Each argument is (ctypes type, value)."""
+    table = ctypes.cast(pointer, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+    method = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *(kind for kind, _ in arguments))(table[slot])
+    return method(pointer, *(value for _, value in arguments))
+
+
+def device_volume():
+    """(volume as 0-1, muted) of Windows' default output device, or None when it cannot be read.
+
+    Only reads, for the log (#74: a muted or 0% device looks the same as a broken voice). The numbers are the
+    places in IAudioEndpointVolume's table (endpointvolume.h): 9 is GetMasterVolumeLevelScalar and 15 is GetMute.
+    14 is SetMute and 7 sets the volume: never call any other slot here."""
+    held = []
+    try:
+        ole = ctypes.windll.ole32
+        ole.CoInitializeEx(None, 0)  # for this thread; calling it again is harmless
+        ole.CoCreateInstance.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p]
+        ole.CoCreateInstance.restype = ctypes.c_long
+        enumerator, device, endpoint = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_void_p()
+        if ole.CoCreateInstance(ctypes.byref(Guid.of("BCDE0395-E52F-467C-8E3D-C4579291692E")), None, 23,
+                                ctypes.byref(Guid.of("A95664D2-9614-4F35-A746-DE8DB63617E6")), ctypes.byref(enumerator)):
+            return None
+        held.append(enumerator)
+        # IMMDeviceEnumerator 4: GetDefaultAudioEndpoint(eRender, eConsole, out device)
+        if com_call(enumerator, 4, (ctypes.c_int, 0), (ctypes.c_int, 0), (ctypes.c_void_p, ctypes.byref(device))):
+            return None
+        held.append(device)
+        # IMMDevice 3: Activate(IAudioEndpointVolume, CLSCTX_ALL, null, out endpoint)
+        if com_call(device, 3, (ctypes.c_void_p, ctypes.byref(Guid.of("5CDF2C82-841E-4546-9722-0CF74078229A"))),
+                    (ctypes.c_uint32, 23), (ctypes.c_void_p, None), (ctypes.c_void_p, ctypes.byref(endpoint))):
+            return None
+        held.append(endpoint)
+        level, muted = ctypes.c_float(0), ctypes.c_int(0)
+        if com_call(endpoint, 9, (ctypes.c_void_p, ctypes.byref(level))) or com_call(endpoint, 15, (ctypes.c_void_p, ctypes.byref(muted))):
+            return None
+        return round(level.value, 2), bool(muted.value)
+    except (OSError, AttributeError, ValueError):
+        return None
+    finally:
+        for pointer in reversed(held):
+            com_call(pointer, 2)  # IUnknown 2: Release
 
 
 class Reader:
@@ -412,8 +531,14 @@ class Reader:
         self.volume = 1.0  # 0-1, set by the app; the next clip that starts playing uses it (#347)
         self.speech = speech  # speech.cpp's program and model (speech_settings()), or None for Irodori
         self.engine = None  # the loaded engine, so that a stop reaches the line it is making
+        self.prepare = False  # make speech.cpp's voice file now, before the first answer needs it (#74)
+        self.numbered = 0  # lines numbered so far, for the log
+        self.deltas = 0  # pieces of the answer that arrived, for the log
 
-    def reset(self, forget=False):
+    def reset(self, forget=False, why="newer"):
+        waiting = len(self.jobs) + len(self.clips) + bool(self.rendering) + bool(self.output)
+        if waiting:
+            note("dropped", turn=self.turn, lines=waiting, reason=why)
         self.turn += 1
         self.jobs.clear()
         self.clips.clear()
@@ -434,36 +559,67 @@ class Reader:
 
     def add(self, parts, style, expiry=None, direct=False):
         for text in parts:
-            job = Job(self.turn, (text, style), time.monotonic(), expiry)
+            self.numbered += 1
+            job = Job(self.turn, (text, style), time.monotonic(), expiry, f"{self.turn}.{self.numbered}")
             busy = self.rendering and self.rendering.turn == self.turn
             data = self.get_clip(job.key) if direct and not self.jobs and not busy else None
             if data is not None:
                 self.clips.append((job, *data))
             else:
                 self.jobs.append(job)
+            note("queued", id=job.name, chars=len(text), style=style, source=data[1] if data else "make")
+
+    def aside(self, text, style):
+        """A recorded line asked for while an answer is being prepared and nothing sounds (#74): the "listen" button
+        of the settings. It plays now and the answer goes on after it. Before, it was dropped without a word, so the
+        button looked broken for as long as the model was loading. Returns False when it cannot play now."""
+        clip = self.get_clip((text, style))
+        if clip is None or clip[1] != "recorded" or self.output or self.clips:
+            return False
+        self.numbered += 1
+        job = Job(self.turn, (text, style), time.monotonic(), time.monotonic() + 15, f"{self.turn}.{self.numbered}", False)
+        self.clips.append((job, *clip))
+        note("queued", id=job.name, chars=len(text), style=style, source="recorded", aside="yes")
+        return True
 
     def handle(self, message):
         with self.changed:
             kind = message["type"]
+            if kind == "chatDelta":
+                self.deltas += 1
+            else:
+                note("request", type=kind, chat="yes" if self.chat else "no", turn=self.turn,
+                     volume=message.get("volume") if kind == "volume" else None,
+                     chars=len(message["text"]) if kind in ("bubble", "chatFinish") else None,
+                     pieces=self.deltas if kind == "chatFinish" else None,
+                     cloud=("yes" if message.get("key") else "no") if kind == "cloud" else None)
             if kind == "bubble" and not self.chat:
-                self.reset()
+                self.reset(why="bubble")
                 text = message["text"].strip()
                 style = message["style"]
                 parts = [text] if text in self.presets else speech_parts(text, True)
                 # A newer utterance supersedes the next bubble. The deadline also drops cold results.
                 self.add(parts, style, time.monotonic() + 15, direct=True)
+            elif kind == "bubble":
+                # An answer is being read or prepared: it goes first. A recorded line may still play in the quiet.
+                if not self.aside(message["text"].strip(), message["style"]):
+                    note("dropped", turn=self.turn, lines=1, reason="answer_in_progress")
             elif kind == "volume":
                 self.volume = min(1.0, max(0.0, float(message["volume"])))
             elif kind == "warm":
                 # speech.cpp is not loaded here: it loads in about a second when a chat starts, and takes 2 GB.
                 self.preload = self.preload or GPU
+                # Its voice file is made here, once: made inside the first answer, that answer stayed silent
+                # for a minute or more (#74).
+                self.prepare = bool(self.speech)
             elif kind == "chatStart":
-                self.reset()
+                self.reset(why="chatStart")
+                self.deltas = 0
                 self.chat = self.preload = True
             elif kind == "chatNext":
                 # Another answer in the same chat waits for the previous one to finish playing.
                 if not self.chat:
-                    self.reset()
+                    self.reset(why="chatNext")
                 self.chat_style = NELKA if message.get("nelka") else "neutral"
                 self.chat = True
                 # Irodori has no voice for Nelka, so her answers do not load it.
@@ -484,7 +640,7 @@ class Reader:
                         if final != spoken:
                             break
                         heard += 1
-                    self.reset()
+                    self.reset(why="answer_revised")
                     self.chat = True
                     self.submitted = parts[:heard]
                     self.played = heard
@@ -505,7 +661,7 @@ class Reader:
                     self.cache.clear()
                     self.cache_bytes = 0
             elif kind in ("stop", "forget") or (kind == "chatStop" and self.chat):
-                self.reset(forget=kind == "forget")
+                self.reset(forget=kind == "forget", why=kind)
             self.changed.notify_all()
 
     def update_chat(self, parts):
@@ -601,7 +757,7 @@ class Reader:
             with self.changed:
                 # While a clip plays, allow one more to be generated and buffered.
                 available = self.changed.wait_for(
-                    lambda: self.preload or (self.jobs and not self.clips),
+                    lambda: self.preload or self.prepare or (self.jobs and not self.clips),
                     (SPEECH_IDLE_SECONDS if self.speech else IDLE_SECONDS) if engine else None,
                 )
                 if not available:
@@ -609,12 +765,23 @@ class Reader:
                     engine = self.engine = None
                     gc.collect()
                     timing("unloaded")
+                    note("engine", state="unloaded", reason="idle")
                     continue
                 # With ElevenLabs, load Irodori only when it is needed as the fallback.
                 preload, self.preload = self.preload and not self.cloud_ready(), False
+                prepare, self.prepare = self.prepare, False
                 job = self.jobs.popleft() if self.jobs and not self.clips else None
                 self.rendering = job
                 clip = self.get_clip(job.key) if job else None
+            if prepare and not engine:
+                began = time.monotonic()
+                self.voice_file()
+                if not job and time.monotonic() - began > 1:
+                    with self.changed:
+                        quiet = not (self.jobs or self.clips or self.output)
+                    if quiet:
+                        stage("終わり")  # it was made here ("声の準備中"), and nothing waits or sounds
+            started = time.monotonic()
             if job and not clip and job.turn == self.turn:
                 if self.output is None and self.cloud_ready():  # while a clip plays, the next one is made ahead
                     stage("声を作っている（ElevenLabs）")
@@ -626,10 +793,15 @@ class Reader:
                 clip = (wave, "cloud") if wave else None
             # Irodori has no voice for Nelka: without ElevenLabs her line is skipped (counted as played).
             if preload or (job and not clip and job.key[1] != NELKA):
+                name = "speech.cpp" if self.speech else "Irodori"
                 try:
-                    if not engine and job:
-                        stage("声のモデルを読み込み中")
-                    engine = self.engine = engine or self.load_engine(root)
+                    if not engine:
+                        if job:
+                            stage("声のモデルを読み込み中")
+                        loading = time.monotonic()
+                        note("engine", state="loading", engine=name, id=job.name if job else None)
+                        engine = self.engine = self.load_engine(root)
+                        note("engine", state="ready", engine=name, seconds=round(time.monotonic() - loading, 1))
                     if job and not clip:
                         if self.output is None:  # while a clip plays, the next one is made ahead
                             stage("声を作っている（speech.cpp）" if self.speech else "声を作っている（Irodori）")
@@ -638,39 +810,59 @@ class Reader:
                             if job.turn != self.turn:
                                 self.rendering = None
                                 continue
+                        started = time.monotonic()
                         clip = engine.render(*job.key), "live"
                 except Cancelled:
                     clip = None  # stopped on purpose: the model stays loaded for the next answer
+                    note("dropped", id=job.name if job else None, lines=1, reason="cancelled_while_made")
                 except Exception as error:
                     # The line is skipped (the text is already on the screen). Nothing is sent anywhere else:
                     # the local voice never falls back to a service outside this PC.
-                    name = "speech.cpp" if self.speech else "Irodori"
                     print(f"{name} error: {type(error).__name__}: {str(error)[:120]}", file=sys.stderr, flush=True)
                     timing("engine_failed", engine=name, error=type(error).__name__)
+                    note("failed", id=job.name if job else None, engine=name, error=type(error).__name__,
+                         seconds=round(time.monotonic() - started, 1))
                     if engine:
                         engine.close()
                         engine = self.engine = None
+            if job and clip and clip[1] != "recorded" and clip[1] != "memory":
+                level = loudness(clip[0])
+                note("made", id=job.name, source=clip[1], seconds=round(time.monotonic() - started, 2),
+                     length=wave_seconds(clip[0]), peak=level[0] if level else None, rms=level[1] if level else None)
+                if level and level[0] < SILENT_PEAK:
+                    note("silent", id=job.name, step="made", peak=level[0])
             if job and clip:
                 self.lip_for(job.key, clip[0])  # made here, while the clip before still plays
             if job:
                 with self.changed:
                     self.rendering = None
                     if job.turn != self.turn:
+                        if clip:
+                            note("dropped", id=job.name, lines=1, reason="newer_while_made")
                         continue
                     if clip:
                         if clip[1] in ("live", "cloud"):
                             self.remember(job.key, clip[0])
                         self.clips.append((job, *clip))
                     else:
+                        if job.key[1] == NELKA:
+                            note("dropped", id=job.name, lines=1, reason="no_voice_for_nelka")
                         self.played += 1
                         self.maybe_end()
                     self.changed.notify_all()
 
+    def voice_file(self):
+        """speech.cpp's voice file for NEMU. (made on the first use, about a minute; later it is only found)."""
+        recording = self.reference.with_name("sample.wav")
+        try:
+            return speech_voice_file(self.speech["exe"], self.speech["model"], recording, self.speech.get("cache"))
+        except Exception as error:  # the recording itself works too, only slower to load
+            note("failed", step="voice_file", error=type(error).__name__)
+            return recording
+
     def load_engine(self, root):
         if self.speech:
-            recording = self.reference.with_name("sample.wav")
-            voice_file = speech_voice_file(self.speech["exe"], self.speech["model"], recording, self.speech.get("cache"))
-            return SpeechCppProcess(self.speech["exe"], self.speech["model"], voice_file, device=self.speech["device"])
+            return SpeechCppProcess(self.speech["exe"], self.speech["model"], self.voice_file(), device=self.speech["device"])
         return SynthesisProcess(root, self.reference)
 
     def close_engine(self):
@@ -686,26 +878,36 @@ class Reader:
                 job, wave, source = self.clips.popleft()
                 self.changed.notify_all()
                 if job.turn != self.turn:
+                    note("dropped", id=job.name, lines=1, reason="newer_before_play")
                     continue
                 if job.expiry and time.monotonic() > job.expiry:
                     timing("expired", source=source)
+                    note("dropped", id=job.name, lines=1, reason="too_late",
+                         waited=round(time.monotonic() - job.queued, 1))
                     continue
             output = None
             shapes = self.lip_for(job.key, wave)
             lips_shown = False
+            started = heard = None
+            whole = False
             try:
                 output = WindowsOutput(wave, self.volume)
+                facts = self.play_facts(wave, output)  # read before the lock: Windows is asked for its volume
                 with self.changed:
                     if job.turn != self.turn:
+                        note("dropped", id=job.name, lines=1, reason="newer_before_play")
                         continue
                     output.start()
+                    started = time.monotonic()
                     stage("読み上げ中")
                     if shapes and shapes["frames"]:
                         lip_report(lip={"speaker": "nelka" if job.key[1] == NELKA else "nemu", **shapes})
                         lips_shown = True
                     self.output = output
-                    self.played += 1
+                    if job.counted:
+                        self.played += 1
                     timing("play_start", source=source, queued=round(time.monotonic() - job.queued, 3), size=len(wave))
+                    self.note_play(job, source, facts)
                     audible = False
                     told = time.monotonic()
                     while job.turn == self.turn and not (output.header.flags & 1):  # WHDR_DONE
@@ -718,15 +920,23 @@ class Reader:
                             if at is not None:
                                 lip_report(lipAt=round(at, 3))
                         self.changed.wait(0.01 if TIMING else 0.04)
+                    # a stop resets Windows' position to 0, so how far it played is only known for a whole clip
+                    whole = job.turn == self.turn
+                    heard = output.seconds() if whole else None
             except (OSError, ValueError) as error:
                 print(error, file=sys.stderr, flush=True)
+                note("play_error", id=job.name, error=str(error)[:80].replace(" ", "_"))
                 with self.changed:
-                    if job.turn == self.turn and self.output is None:
+                    if job.turn == self.turn and self.output is None and job.counted:
                         self.played += 1
             finally:
                 if lips_shown:
                     lip_report(lip=None)
                 timing("play_end", source=source)
+                if started is not None:
+                    # `heard` is how far Windows says it played: 0 with a long `seconds` means the device took no sound
+                    note("played", id=job.name, seconds=round(time.monotonic() - started, 2),
+                         heard=round(heard, 2) if heard is not None else None, end="whole" if whole else "stopped")
                 with self.changed:
                     self.output = None
                     if output:
@@ -735,6 +945,27 @@ class Reader:
                     if not self.clips and not self.jobs and not self.rendering:
                         stage("終わり")
                     self.changed.notify_all()
+
+
+    def play_facts(self, wave, output):
+        """What goes to Windows for a clip, and whether Windows will let it be heard (for the log)."""
+        level = loudness(wave)
+        volume = output.volume
+        return {"length": wave_seconds(wave), "volume": round(volume, 2), "rate": output.rate,
+                "peak": round(level[0] * min(volume, 1.0), 4) if level else None,
+                "app": output.app_volume(), "device": device_volume()}
+
+    @staticmethod
+    def note_play(job, source, facts):
+        device = facts["device"]
+        note("play", id=job.name, source=source, length=facts["length"], volume=facts["volume"], peak=facts["peak"],
+             rate=facts["rate"], app=facts["app"], device=device[0] if device else None,
+             muted=("yes" if device[1] else "no") if device else None,
+             waited=round(time.monotonic() - job.queued, 1))
+        if facts["peak"] is not None and facts["peak"] < SILENT_PEAK:
+            note("silent", id=job.name, step="play", peak=facts["peak"], volume=facts["volume"])
+        if device and (device[1] or device[0] == 0):
+            note("quiet_device", id=job.name, device=device[0], muted="yes" if device[1] else "no")
 
 
 class Engine:
@@ -1003,6 +1234,8 @@ def speech_voice_file(exe, model, reference, cache, run=subprocess.run):
         folder.mkdir(parents=True, exist_ok=True)
         started = time.monotonic()
         making = folder / f"{found.name}.{os.getpid()}.part"
+        note("voice_file", state="making")
+        stage("声の準備中（はじめの 1 回だけ）")
         run(
             [str(exe), "voice", str(model), str(reference), str(making)], check=True, timeout=SPEECH_READY_SECONDS,
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log_stream(),
@@ -1010,9 +1243,11 @@ def speech_voice_file(exe, model, reference, cache, run=subprocess.run):
         )
         os.replace(making, found)
         timing("speech_voice_made", seconds=round(time.monotonic() - started, 3))
+        note("voice_file", state="made", seconds=round(time.monotonic() - started, 1))
         return found
     except (OSError, subprocess.SubprocessError) as error:
         print(f"speech.cpp voice file error: {type(error).__name__}", file=sys.stderr, flush=True)
+        note("failed", step="voice_file", error=type(error).__name__)
         return reference
 
 
@@ -1068,10 +1303,13 @@ def main():
     # first clip played). Without numpy the mouth only follows the loudness.
     try:
         import numpy  # noqa: F401
+        mouth = "numpy"
     except ImportError:
-        pass
+        mouth = "loudness"
     Thread(target=reader.play_loop, daemon=True).start()
     timing("ready")
+    note("worker", state="ready", engine="speech.cpp" if reader.speech else "Irodori",
+         python=f"{sys.version_info.major}.{sys.version_info.minor}", mouth=mouth, recorded=len(reader.presets))
     Thread(target=listen, daemon=True).start()
     reader.render_loop(root)
 

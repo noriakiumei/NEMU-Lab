@@ -1,0 +1,326 @@
+"""No voice was heard and the log said nothing (NEMU-Lab #74). Against stand-ins: no model, no sound, no Windows.
+
+Run with Python 3.12 or later:  python -B -m unittest tests/voice_silence_test.py   (in app/)"""
+from array import array
+from contextlib import redirect_stderr, redirect_stdout
+import importlib.util
+import io
+from pathlib import Path
+import re
+import sys
+from tempfile import TemporaryDirectory
+from threading import Thread
+import time
+import types
+import unittest
+import wave as wav
+
+spec = importlib.util.spec_from_file_location(
+    "irodori_voice", Path(__file__).resolve().parents[1] / "src-tauri/voice/irodori_voice.py",
+)
+voice = importlib.util.module_from_spec(spec)
+sys.modules.setdefault(spec.name, voice)
+spec.loader.exec_module(voice)
+
+RECORDED = "さっきの作業、終わったよ。"  # the line of the settings' "listen" button
+SECRET = "ひみつのことば"
+
+
+def wave_of(level, seconds=0.2, rate=48000):
+    """A 16-bit mono wave whose samples are all `level` (0 is silence)."""
+    out = io.BytesIO()
+    with wav.open(out, "wb") as clip:
+        clip.setnchannels(1)
+        clip.setsampwidth(2)
+        clip.setframerate(rate)
+        clip.writeframes(array("h", [level] * int(rate * seconds)).tobytes())
+    return out.getvalue()
+
+
+def wait_until(check, seconds=5):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if check():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+class FakeOutput:
+    """Stands in for WindowsOutput: every clip "plays" at once and is remembered."""
+    played = []
+    error = None
+    hold = False  # True: a clip keeps sounding until it is stopped
+
+    def __init__(self, data, volume=1.0):
+        if FakeOutput.error:
+            raise OSError(FakeOutput.error)
+        self.volume, self.rate = volume, 48000
+        self.header = types.SimpleNamespace(flags=0)
+        self.length = voice.wave_seconds(data)
+
+    def start(self):
+        FakeOutput.played.append(self)
+        self.header.flags = 0 if FakeOutput.hold else 1  # WHDR_DONE
+
+    def stop(self):
+        pass
+
+    def close(self):
+        pass
+
+    def seconds(self):
+        return self.length
+
+    def app_volume(self):
+        return 1.0
+
+    def at_sound(self):
+        return True
+
+
+class FakeEngine:
+    def __init__(self, level=8000):
+        self.level, self.made = level, []
+
+    def render(self, text, style):
+        self.made.append(text)
+        return wave_of(self.level)
+
+    def close(self):
+        pass
+
+
+class SilenceTests(unittest.TestCase):
+    def setUp(self):
+        assets = TemporaryDirectory()
+        self.addCleanup(assets.cleanup)
+        self.root = Path(assets.name)
+        (self.root / "presets.json").write_text(
+            '[{"text":"%s","style":"neutral","file":"finished.wav"}]' % RECORDED, encoding="utf-8",
+        )
+        (self.root / "finished.wav").write_bytes(wave_of(6000))
+        FakeOutput.played, FakeOutput.error, FakeOutput.hold = [], None, False
+        self.device = (0.5, False)
+        for name, stand_in in (("WindowsOutput", FakeOutput), ("device_volume", lambda: self.device)):
+            self.addCleanup(setattr, voice, name, getattr(voice, name))
+            setattr(voice, name, stand_in)
+        self.addCleanup(setattr, voice, "notes_written", 0)
+        self.log, self.out = io.StringIO(), io.StringIO()
+        for redirect in (redirect_stderr(self.log), redirect_stdout(self.out)):
+            redirect.__enter__()
+            self.addCleanup(redirect.__exit__, None, None, None)
+
+    def reader(self, speech=None, engine=None, loops=("play",)):
+        reader = voice.Reader(self.root, self.root / "reference.pt", speech)
+        self.engine = engine or FakeEngine()
+        reader.load_engine = lambda _root: self.engine
+        if "play" in loops:
+            Thread(target=reader.play_loop, daemon=True).start()
+        if "render" in loops:
+            Thread(target=reader.render_loop, args=(self.root,), daemon=True).start()
+        return reader
+
+    def lines(self, event):
+        return [line for line in self.log.getvalue().splitlines() if line.split()[2:3] == [event]]
+
+    # --- the "listen" button ----------------------------------------------------------------------------------
+
+    def test_the_listen_button_sounds_while_an_answer_is_being_prepared(self):
+        """Before: the first answer took a minute to load the model, and every press was dropped without a word."""
+        reader = self.reader()
+        reader.handle({"type": "chatStart"})
+        reader.handle({"type": "bubble", "text": RECORDED, "style": "neutral"})
+        self.assertTrue(wait_until(lambda: len(FakeOutput.played) == 1))
+        self.assertTrue(wait_until(lambda: reader.output is None))
+        # the answer is still expected, and the recorded line was not counted as a part of it
+        self.assertTrue(reader.chat)
+        self.assertEqual(reader.played, 0)
+        reader.handle({"type": "chatNext"})
+        reader.handle({"type": "chatFinish", "text": "おかえり。"})
+        self.assertEqual([job.key[0] for job in reader.jobs], ["おかえり。"])
+        self.assertTrue(reader.chat)
+        self.assertFalse(self.lines("dropped"))
+
+    def test_the_answer_ends_as_before_after_a_listen_in_the_middle(self):
+        reader = self.reader(loops=("play", "render"))
+        reader.handle({"type": "chatStart"})
+        reader.handle({"type": "bubble", "text": RECORDED, "style": "neutral"})
+        reader.handle({"type": "chatNext"})
+        reader.handle({"type": "chatFinish", "text": "おかえり。今日は何をしてたの？"})
+        self.assertTrue(wait_until(lambda: len(FakeOutput.played) == 3 and not reader.chat))
+        self.assertEqual(self.engine.made, ["おかえり。", "今日は何をしてたの？"])
+        # afterwards the button is an ordinary bubble again
+        reader.handle({"type": "bubble", "text": RECORDED, "style": "neutral"})
+        self.assertTrue(wait_until(lambda: len(FakeOutput.played) == 4))
+
+    def test_a_line_that_must_be_made_is_still_dropped_during_an_answer_but_the_log_says_so(self):
+        reader = self.reader()
+        reader.handle({"type": "chatStart"})
+        reader.handle({"type": "bubble", "text": "録音にない文だよ。", "style": "neutral"})
+        time.sleep(0.1)
+        self.assertFalse(FakeOutput.played)
+        self.assertFalse(reader.jobs)
+        self.assertIn("reason=answer_in_progress", self.lines("dropped")[0])
+
+    def test_the_listen_button_does_not_cut_into_a_clip_that_sounds(self):
+        reader = self.reader(loops=())
+        reader.handle({"type": "chatStart"})
+        reader.output = object()  # a clip of the answer is sounding
+        reader.handle({"type": "bubble", "text": RECORDED, "style": "neutral"})
+        self.assertFalse(reader.clips)
+        self.assertIn("reason=answer_in_progress", self.lines("dropped")[0])
+
+    def test_a_chat_that_never_answers_does_not_leave_the_button_dead(self):
+        """The app sends chatStop when the AI could not start (chat/mod.rs): after it the button is a bubble again."""
+        reader = self.reader()
+        reader.handle({"type": "chatStart"})
+        reader.handle({"type": "chatStop"})
+        self.assertFalse(reader.chat)
+        reader.handle({"type": "bubble", "text": RECORDED, "style": "neutral"})
+        self.assertTrue(wait_until(lambda: len(FakeOutput.played) == 1))
+
+    # --- the first answer ---------------------------------------------------------------------------------------
+
+    def test_warm_makes_the_speech_cpp_voice_file_before_the_first_answer(self):
+        """Before: it was made inside the first answer, which stayed silent for a minute or more."""
+        made = []
+        self.addCleanup(setattr, voice, "speech_voice_file", voice.speech_voice_file)
+        voice.speech_voice_file = lambda exe, model, recording, cache: made.append((exe, model, cache)) or recording
+        reader = self.reader({"exe": "speech.exe", "model": "m.gguf", "device": "cpu", "cache": "c"}, loops=("render",))
+        reader.handle({"type": "warm"})
+        self.assertTrue(wait_until(lambda: made))
+        self.assertEqual(made, [("speech.exe", "m.gguf", "c")])
+        self.assertIsNone(reader.engine)  # the model itself (2 GB) is not loaded until an answer needs it
+
+    def test_warm_prepares_nothing_for_irodori(self):
+        reader = self.reader(loops=())
+        voice.GPU = False
+        reader.handle({"type": "warm"})
+        self.assertFalse(reader.prepare)
+        self.assertFalse(reader.preload)
+
+    # --- the log ------------------------------------------------------------------------------------------------
+
+    def test_the_log_follows_a_line_from_the_request_to_the_end_without_its_words(self):
+        reader = self.reader(loops=("play", "render"))
+        reader.handle({"type": "cloud", "key": "sk-secret-key", "voice": "voiceid", "nelka": ""})
+        reader.handle({"type": "cloud", "key": "", "voice": "", "nelka": ""})
+        reader.handle({"type": "volume", "volume": 0.5})
+        reader.handle({"type": "chatStart"})
+        reader.handle({"type": "chatNext"})
+        reader.handle({"type": "chatDelta", "text": SECRET})
+        reader.handle({"type": "chatFinish", "text": SECRET + "。"})
+        self.assertTrue(wait_until(lambda: self.lines("played")))
+        log = self.log.getvalue()
+        for event in ("request", "queued", "engine", "made", "play", "played"):
+            self.assertTrue(self.lines(event), event)
+        self.assertNotIn(SECRET, log)
+        self.assertNotIn("sk-secret-key", log)
+        self.assertNotIn("voiceid", log)
+        name = self.lines("queued")[0].split("id=")[1].split()[0]
+        made, play, played = self.lines("made")[0], self.lines("play")[0], self.lines("played")[0]
+        for line in (made, play, played):
+            self.assertIn(f"id={name} ", line + " ")
+        self.assertIn("source=live", made)
+        self.assertIn("length=0.2", made)
+        self.assertIn("peak=0.2441", made)  # 8000 / 32768
+        self.assertIn("volume=0.5 peak=0.1221", play)  # what goes to Windows, after the app's own volume
+        self.assertIn("device=0.5 muted=no", play)
+        self.assertIn("end=whole", played)
+        self.assertIn("pieces=1", [line for line in self.lines("request") if "type=chatFinish" in line][0])
+
+    def test_a_muted_or_zero_device_is_named_in_the_log(self):
+        for device in ((0.0, False), (0.4, True)):
+            self.device = device
+            reader = self.reader()
+            reader.handle({"type": "bubble", "text": RECORDED, "style": "neutral"})
+            self.assertTrue(wait_until(lambda: self.lines("played")))
+            self.assertTrue(self.lines("quiet_device"), device)
+            self.log.truncate(0)
+            self.log.seek(0)
+
+    def test_a_silent_clip_from_the_engine_is_named_in_the_log(self):
+        reader = self.reader(engine=FakeEngine(level=0), loops=("play", "render"))
+        reader.handle({"type": "chatStart"})
+        reader.handle({"type": "chatFinish", "text": "おかえり。"})
+        self.assertTrue(wait_until(lambda: self.lines("played")))
+        self.assertEqual(["step=made" in line or "step=play" in line for line in self.lines("silent")], [True, True])
+
+    def test_volume_zero_is_named_as_silent(self):
+        reader = self.reader()
+        reader.handle({"type": "volume", "volume": 0})
+        reader.handle({"type": "bubble", "text": RECORDED, "style": "neutral"})
+        self.assertTrue(wait_until(lambda: self.lines("played")))
+        self.assertIn("volume=0.0", self.lines("silent")[0])
+
+    def test_a_windows_error_is_logged_with_its_number_and_the_answer_still_ends(self):
+        FakeOutput.error = "Windows wave output error 2 (waveOutOpen)"
+        reader = self.reader(loops=("play", "render"))
+        reader.handle({"type": "chatStart"})
+        reader.handle({"type": "chatFinish", "text": "おかえり。"})
+        self.assertTrue(wait_until(lambda: not reader.chat))
+        self.assertIn("error_2_(waveOutOpen)", self.lines("play_error")[0])
+
+    def test_a_stop_while_a_clip_sounds_is_logged_as_stopped(self):
+        FakeOutput.hold = True
+        reader = self.reader()
+        reader.handle({"type": "bubble", "text": RECORDED, "style": "neutral"})
+        self.assertTrue(wait_until(lambda: reader.output is not None))
+        reader.handle({"type": "stop"})
+        self.assertTrue(wait_until(lambda: self.lines("played")))
+        self.assertIn("end=stopped", self.lines("played")[0])
+        self.assertNotIn("heard=", self.lines("played")[0])
+        self.assertIn("reason=stop", self.lines("dropped")[0])
+        self.assertEqual(len(FakeOutput.played), 1)  # and it is not played again
+
+    def test_dropped_lines_say_why(self):
+        reader = self.reader(loops=())
+        reader.handle({"type": "chatStart"})
+        reader.handle({"type": "chatFinish", "text": "おかえり。今日は何をしてたの？"})
+        reader.handle({"type": "stop"})
+        self.assertIn("lines=2 reason=stop", self.lines("dropped")[0])
+        # a bubble that waited too long for its voice (15 s) is dropped by the play loop
+        reader = self.reader()
+        job = voice.Job(reader.turn, (RECORDED, "neutral"), time.monotonic() - 20, time.monotonic() - 5, "9.9")
+        with reader.changed:
+            reader.clips.append((job, wave_of(6000), "live"))
+            reader.changed.notify_all()
+        self.assertTrue(wait_until(lambda: any("id=9.9" in line for line in self.lines("dropped"))))
+        self.assertIn("reason=too_late", self.lines("dropped")[-1])
+        self.assertFalse(FakeOutput.played)
+
+    def test_a_long_run_does_not_fill_the_disk(self):
+        voice.notes_written = voice.NOTE_LIMIT
+        voice.note("queued", id="1.1")
+        voice.note("queued", id="1.2")
+        voice.note("dropped", id="1.3", reason="stop")
+        log = self.log.getvalue()
+        self.assertEqual(log.count("queued"), 0)
+        self.assertEqual(log.count("only what goes wrong"), 1)
+        self.assertIn("dropped id=1.3", log)
+
+    def test_loudness_is_the_peak_and_the_rms(self):
+        self.assertEqual(voice.loudness(wave_of(16384)), (0.5, 0.5))
+        self.assertEqual(voice.loudness(wave_of(0)), (0.0, 0.0))
+        self.assertIsNone(voice.loudness(b"not a wave"))
+
+
+class DeviceVolumeTests(unittest.TestCase):
+    def test_it_reads_a_volume_and_a_mute_flag_or_nothing(self):
+        found = voice.device_volume()
+        if found is not None:
+            level, muted = found
+            self.assertTrue(0.0 <= level <= 1.0)
+            self.assertIsInstance(muted, bool)
+
+    def test_it_only_calls_the_two_reading_places_of_the_table(self):
+        """9 and 15 read. 7 and 14 would set the volume and the mute of the whole PC: they must never appear."""
+        source = Path(voice.__file__).read_text(encoding="utf-8")
+        body = source[source.index("def device_volume"):source.index("class Reader")]
+        calls = {int(slot) for slot in re.findall(r"com_call\(\w+, (\d+)", body)}
+        self.assertEqual(sorted(calls), [2, 3, 4, 9, 15])
+
+
+if __name__ == "__main__":
+    unittest.main()

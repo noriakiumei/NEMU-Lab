@@ -258,6 +258,8 @@ fn start_worker(app: &AppHandle, runtime: &Runtime, engine: Engine) -> std::io::
     let assets = PathBuf::from(assets.to_string_lossy().trim_start_matches(r"\\?\"));
     let logs = app.path().app_cache_dir().map_err(std::io::Error::other)?;
     fs::create_dir_all(&logs)?;
+    // 前のワーカーのログを 1 つだけ残す（起動し直すたびに消えると、声が出なかった回のことが分からなくなる。NEMU-Lab #74）
+    let _ = fs::rename(logs.join("voice.log"), logs.join("voice.previous.log"));
     let log = File::create(logs.join("voice.log"))?;
     let mut command = Command::new(&runtime.python);
     command

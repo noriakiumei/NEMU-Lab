@@ -375,7 +375,7 @@ pub async fn chat_send(
     }
     STOP.store(false, Ordering::SeqCst);
     *LAST_CHOICE.lock().unwrap_or_else(|e| e.into_inner()) = Some((brain, Setup { model: model.clone(), effort: effort.clone() }));
-    if room.partner() != Some(Owner::Nelka) {
+    if announces_answer(room) {
         voice::send(&app, VoiceRequest::ChatStart);
     }
     voice::stage(&app, "返事を考え中");
@@ -405,6 +405,12 @@ pub async fn chat_send(
     })
     .await
     .unwrap_or_else(|e| Err((Owner::Nemu, e.to_string())));
+    // 返事を読みはじめる前に失敗したとき（頭脳が見つからない・起動できない）は、上の ChatStart を取り消す。
+    // そのままだと、声のワーカーが「返事の途中」のまま残り、あとの「聞く」を鳴らさない（NEMU-Lab #74）。
+    // 読みはじめたあとの失敗は `end_speech` がもう止めているので、重ねて送っても何も起きない
+    if result.is_err() && announces_answer(room) {
+        voice::send(&app, VoiceRequest::ChatStop);
+    }
     // 声を出さないときは、ここで終わり（声を出すときは、声のワーカーが「読み上げ中」「終わり」を送る）
     if !voice::enabled(&app) {
         voice::stage(&app, "終わり");
@@ -453,6 +459,12 @@ pub async fn chat_send(
         }
     }
     Ok(())
+}
+
+/// 話しかけたときに、声のワーカーへ「返事が始まる」（ChatStart）を送る部屋か。ネルカとの個チャでは送らない
+/// （ネムの読み上げを止めないため）。送ったら、返事が来なかったときに ChatStop で取り消す
+fn announces_answer(room: Room) -> bool {
+    room.partner() != Some(Owner::Nelka)
 }
 
 /// グループチャット（#435）：最初に答える子を選び（`room::first_speaker`）、そのあと、もう 1 人・最初の子の順に、

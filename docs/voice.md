@@ -18,6 +18,7 @@ NEMU.（ネム）のチャットの返事を、[Irodori-TTS](https://github.com/
 - チャットは、使う人が送ったときにモデルの用意を始め、返事が文の区切りまで届いたところから順に作る。グループチャットでは、発言を順に読む。ネルカの返事は、ネルカの声（ElevenLabs）があるときだけ読む（#610）。
 - チャットの返事は、吹き出しにも出るが、読むのはチャットの側で 1 回だけ（`chatReply`）。吹き出しで省いた続きも読む。
 - 吹き出しの声は、15 秒以内に鳴らせなければあきらめる（遅れて鳴ると、場面と合わないため）。
+- 設定の「聞く」は、返事を読んでいる・用意しているあいだでも、何も鳴っていなければ録音したセリフを鳴らす（NEMU-Lab #74。前は黙って捨てていて、ボタンが壊れたように見えた）。返事の声が鳴っているあいだは、返事が先。鳴らさなかったときは、理由を `voice.log` に書く。
 - 設定の「声」のタブの「セリフの音量」（0〜100%、#347）は、ワーカーが鳴らす前に音声を小さくする（Windows の音量やほかのアプリの音は変えない）。変えると、次に鳴り始めるセリフから効く。値は「声を出す」と同じく localStorage に残す。
 - 作った音声は、ワーカーのメモリに 8 MiB まで覚える。チャットの記録を消すと、これも消える。ファイルには残さない。
 
@@ -26,7 +27,7 @@ NEMU.（ネム）のチャットの返事を、[Irodori-TTS](https://github.com/
 - 声のワーカー（`irodori_voice.py`）が、speech.cpp の `speech worker` を 1 つ動かし、モデルを読み込んだまま待たせる（`SpeechCppProcess`）。文ごとに JSON を 1 行送り、48 kHz の音を受け取る。再生・停止・リップシンク・録音したセリフ・音量は、Irodori のときと同じところを通る
 - 読み込むのは、チャットで話しかけたとき（約 1 秒）。15 分使わなければ終わらせて、メモリ（約 1.8 GB）を空ける。待っているあいだの CPU は 0%
 - 止めたとき・新しい返事が来たときは、作りかけの文を取り消す（`cancel`）。古い返事の声は鳴らない。モデルは読み込んだまま、次の返事を読む
-- ネムの声は、`app/src-tauri/voice/sample.wav`（音声14）から声ファイルを 1 回だけ作り、`%LOCALAPPDATA%\dev.oyasumidopatec.nemu\speech-voice\` に置く（はじめの 1 回だけ 15 秒ほどかかる）
+- ネムの声は、`app/src-tauri/voice/sample.wav`（音声14）から声ファイルを 1 回だけ作り、`%LOCALAPPDATA%\dev.oyasumidopatec.nemu\speech-voice\` に置く。作るのは、アプリの起動のとき（「声を出す」がオンのとき）で、はじめの 1 回だけ 1 分前後かかる（NEMU-Lab #74。前は最初の返事の中で作っていて、その返事の声が 1〜2 分鳴らなかった）。作っているあいだに話しかけると、声の段階に「声の準備中（はじめの 1 回だけ）」と出て、できてから読む
 - 話し方は Irodori と同じで、文の頭のタグ（`[gentle]` など）と話し方の説明（`STYLES`）で出す
 - CPU だけで動かす。スレッドは論理コアの 3 分の 2（上限 8）。変えるときは環境変数 `NEMU_SPEECH_THREADS`。GPU（Vulkan）で試すときは `NEMU_SPEECH_DEVICE=auto`（未検証）
 - モデルが壊れている・答えが 60 秒来ない・途中で落ちたときは、その文を飛ばして文字だけ出す。次の文でもう一度起動する。ほかのサービスには送らない
@@ -44,6 +45,39 @@ python tools/voice/try_worker.py <speech.cpp のフォルダ> --volume 0.6
 ```powershell
 python tools/voice/bench_speech_cpp.py <speech.cpp のフォルダ> <結果を置くフォルダ>
 ```
+
+## 声が聞こえないとき（NEMU-Lab #74）
+
+`%LOCALAPPDATA%\dev.oyasumidopatec.nemu\voice.log` に、セリフごとに、どこまで進んだかが 1 行ずつ出る。ワーカーが起動し直すと、前のログは `voice.previous.log` に 1 つだけ残る。書くのは、種類・数・長さ・秒数・音の大きさだけ。セリフの文・音声・キー・声の ID は書かない。1 回の起動で 4000 行を超えたら、うまくいかなかったことだけを書く。
+
+```text
+voice 14:06:48.912 request type=chatFinish chat=yes turn=6 chars=27 pieces=7
+voice 14:06:49.620 made id=6.2 source=live seconds=1.09 length=0.84 peak=0.6378 rms=0.1806
+voice 14:06:50.010 play id=6.2 source=live length=0.84 volume=1.0 peak=0.6378 rate=48000 app=1.0 device=0.26 muted=no waited=1.5
+voice 14:06:50.902 played id=6.2 seconds=0.89 heard=0.84 end=whole
+```
+
+| 行 | 意味 |
+| --- | --- |
+| `worker state=ready` | ワーカーが起動した。`engine` は作るところ、`mouth=numpy` は口の形に母音も出せる |
+| `request type=…` | アプリから届いた頼み（`bubble` は「聞く」、`chatStart`〜`chatFinish` は返事、`chatStop`・`stop` は止める）。`chat=yes` は返事の途中。返事の途中のかけら（`chatDelta`）は数だけを `pieces` に出す |
+| `voice_file state=making`・`made` | speech.cpp の声ファイルを作っている・できた（はじめの 1 回だけ） |
+| `engine state=loading`・`ready`・`unloaded` | モデルの読み込み・降ろした |
+| `queued` | セリフを 1 つ受け取った。`id` は「順番.通し番号」。`source=recorded` は録音、`make` はこれから作る |
+| `made` | 声ができた。`seconds` は作るのにかかった秒、`length` は音声の秒、`peak`・`rms` は音の大きさ（0〜1） |
+| `play` | Windows に渡した。`volume` は「セリフの音量」、`peak` は音量を掛けたあとの大きさ、`app` は Windows のミキサーでのこのアプリの音量、`device`・`muted` は既定の出力の音量とミュート（読むだけで、変えない）、`waited` は受け取ってからの秒 |
+| `played` | 鳴らし終えた。`end=whole` は最後まで、`end=stopped` は途中で止めた。`heard` は Windows が鳴らしたと答えた秒 |
+| `dropped … reason=…` | 鳴らさなかった。`answer_in_progress`（返事の途中に来た、録音にないセリフ）、`too_late`（15 秒に間に合わなかった）、`chatStart`・`chatStop`・`stop`・`bubble`（新しい頼みで古いものをやめた）、`no_voice_for_nelka` など |
+| `failed` | 作れなかった。`error` はエラーの種類（`TimeoutError` は 60 秒答えがなかった） |
+| `play_error` | Windows が音を受け取らなかった。`Windows wave output error 2 (waveOutOpen)` のように、Windows の番号と呼び出しが出る（2：出力がない、4：ほかが使っている、32：形式が合わない） |
+| `silent` | 音がほとんどない（作った音が無音か、「セリフの音量」が 0） |
+| `quiet_device` | Windows の既定の出力が、音量 0 かミュート。声は作れていて、Windows が鳴らしていない |
+
+見方：
+
+- `request` がない：アプリからワーカーに届いていない（「声を出す」がオフ、ワーカーが起動していない）
+- `play`・`played end=whole` まであり、`quiet_device` も `silent` もないのに聞こえない：Windows の出力先（別のスピーカーやヘッドホンに出ている）か、機器の側
+- `made` の `seconds` がとても長い・`failed … TimeoutError`：PC がほかの処理で忙しい
 
 ## 声で話しかけたとき（#595）
 
@@ -117,7 +151,7 @@ python tools/voice/bench_speech_cpp.py <speech.cpp のフォルダ> <結果を�
 
 | 測ったもの | 値 |
 | --- | ---: |
-| 声ファイルを作る（はじめの 1 回だけ） | 14〜15 秒 |
+| 声ファイルを作る（はじめの 1 回だけ） | 14〜15 秒（アプリの中では 53〜82 秒。下の注） |
 | モデルの読み込み（ファイルが OS のキャッシュにあるとき） | 1.0 秒 |
 | ワーカーの起動から声が鳴りはじめるまで（「おかえり。」、読み込みから） | 2.5 秒 |
 | 0.84 秒の文（「おかえり。」）を作る | 0.9〜1.4 秒 |
@@ -137,6 +171,8 @@ python tools/voice/bench_speech_cpp.py <speech.cpp のフォルダ> <結果を�
 - スレッドの数：2（speech.cpp の既定）は 3.4 秒、4 は 3.3 秒、6 は 2.8 秒、8 は 2.6 秒、12 は 3.3〜13 秒（1.84 秒の文）
 - 起動のときの暖機（speech.cpp の既定）を付けると、読み込みが 36 秒になる。CPU では省いた
 - 参照の録音をそのまま渡すと、起動のたびに 45〜75 秒かかる。声ファイルにした
+- 声ファイルは、アプリの中で作ると 53 秒・78 秒・79 秒・82 秒かかった（2026-12-18、同じ PC。アプリとほかの作業が動いていた。82 秒の回は Rust のビルドと重なった）。上の 14〜15 秒は、測る道具だけを動かしたときの値
+- ほかの重い処理と重なると、大きく遅くなる。Rust のビルドと重なった回は、0.84 秒の文に 178 秒かかり、次の文は 60 秒で打ち切られて飛ばされた（NEMU-Lab #74 の調査。`voice.log` には `failed … error=TimeoutError` と出る）
 - まだ測っていない：箱庭と同時に動かしたときの音切れと描画（VOICE.md の V05）、モデルのファイルが OS のキャッシュにないときの読み込み、ほかの PC
 
 ## 速さ（Irodori、CPU だけの PC）
