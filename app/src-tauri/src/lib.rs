@@ -135,6 +135,7 @@ pub fn run() {
             sync::sync_pair,
             sync::sync_set_main,
             voice::voice_available,
+            voice::voice_engines,
             voice::voice_request,
             voice::voice_cloud_get,
             voice::voice_cloud_set,

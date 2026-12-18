@@ -381,7 +381,7 @@ class WindowsOutput:
 
 
 class Reader:
-    def __init__(self, assets, reference):
+    def __init__(self, assets, reference, speech=None):
         self.reference = reference
         self.presets = {
             entry["text"]: (assets / entry["file"]).read_bytes()
@@ -410,6 +410,8 @@ class Reader:
         self.lips = OrderedDict()  # (text, style) -> (wave, mouth shapes of it) (lip_sync.track)
         self.lips_lock = Lock()  # the render and play threads both use self.lips
         self.volume = 1.0  # 0-1, set by the app; the next clip that starts playing uses it (#347)
+        self.speech = speech  # speech.cpp's program and model (speech_settings()), or None for Irodori
+        self.engine = None  # the loaded engine, so that a stop reaches the line it is making
 
     def reset(self, forget=False):
         self.turn += 1
@@ -425,6 +427,10 @@ class Reader:
             self.cache_bytes = 0
         if self.output:
             self.output.stop()
+        # speech.cpp stops the line it is making; Irodori cannot, and its late result is dropped by its turn.
+        engine = self.engine
+        if self.rendering is not None and hasattr(engine, "cancel"):
+            engine.cancel()
 
     def add(self, parts, style, expiry=None, direct=False):
         for text in parts:
@@ -449,6 +455,7 @@ class Reader:
             elif kind == "volume":
                 self.volume = min(1.0, max(0.0, float(message["volume"])))
             elif kind == "warm":
+                # speech.cpp is not loaded here: it loads in about a second when a chat starts, and takes 2 GB.
                 self.preload = self.preload or GPU
             elif kind == "chatStart":
                 self.reset()
@@ -594,11 +601,12 @@ class Reader:
             with self.changed:
                 # While a clip plays, allow one more to be generated and buffered.
                 available = self.changed.wait_for(
-                    lambda: self.preload or (self.jobs and not self.clips), IDLE_SECONDS if engine else None
+                    lambda: self.preload or (self.jobs and not self.clips),
+                    (SPEECH_IDLE_SECONDS if self.speech else IDLE_SECONDS) if engine else None,
                 )
                 if not available:
                     engine.close()
-                    engine = None
+                    engine = self.engine = None
                     gc.collect()
                     timing("unloaded")
                     continue
@@ -621,21 +629,27 @@ class Reader:
                 try:
                     if not engine and job:
                         stage("声のモデルを読み込み中")
-                    engine = engine or SynthesisProcess(root, self.reference)
+                    engine = self.engine = engine or self.load_engine(root)
                     if job and not clip:
                         if self.output is None:  # while a clip plays, the next one is made ahead
-                            stage("声を作っている（Irodori）")
+                            stage("声を作っている（speech.cpp）" if self.speech else "声を作っている（Irodori）")
                     if job and not clip:
                         with self.changed:
                             if job.turn != self.turn:
                                 self.rendering = None
                                 continue
                         clip = engine.render(*job.key), "live"
+                except Cancelled:
+                    clip = None  # stopped on purpose: the model stays loaded for the next answer
                 except Exception as error:
-                    print(f"Irodori error: {type(error).__name__}", file=sys.stderr, flush=True)
+                    # The line is skipped (the text is already on the screen). Nothing is sent anywhere else:
+                    # the local voice never falls back to a service outside this PC.
+                    name = "speech.cpp" if self.speech else "Irodori"
+                    print(f"{name} error: {type(error).__name__}: {str(error)[:120]}", file=sys.stderr, flush=True)
+                    timing("engine_failed", engine=name, error=type(error).__name__)
                     if engine:
                         engine.close()
-                        engine = None
+                        engine = self.engine = None
             if job and clip:
                 self.lip_for(job.key, clip[0])  # made here, while the clip before still plays
             if job:
@@ -651,6 +665,19 @@ class Reader:
                         self.played += 1
                         self.maybe_end()
                     self.changed.notify_all()
+
+    def load_engine(self, root):
+        if self.speech:
+            recording = self.reference.with_name("sample.wav")
+            voice_file = speech_voice_file(self.speech["exe"], self.speech["model"], recording, self.speech.get("cache"))
+            return SpeechCppProcess(self.speech["exe"], self.speech["model"], voice_file, device=self.speech["device"])
+        return SynthesisProcess(root, self.reference)
+
+    def close_engine(self):
+        """When the app goes away: no speech.cpp process is left behind."""
+        engine, self.engine = self.engine, None
+        if engine:
+            engine.close()
 
     def play_loop(self):
         while True:
@@ -790,6 +817,216 @@ class SynthesisProcess:
             self.child.wait()
 
 
+class Cancelled(Exception):
+    """The line being made was stopped (a newer answer, or the app said stop). The engine stays loaded."""
+
+
+# speech.cpp (#12, docs/architecture-v2/VOICE.md): Irodori-TTS v5 Small PDD4 in C++, on the CPU, kept loaded.
+SPEECH_MODEL = "Irodori-TTS-1.3B-PDD-4step-v5-Q8_0.gguf"
+SPEECH_DECODER = "w384-48k"  # the fastest of the decoders in the PDD files
+SPEECH_VOICE = "nemu"
+SPEECH_READY_SECONDS = 180  # loading the model (a cold disk on a slow PC)
+SPEECH_LINE_SECONDS = 60  # one line; past this the worker is taken as stuck and restarted
+SPEECH_IDLE_SECONDS = 900  # it takes about 2 GB, so it is let go after a long quiet time
+SPEECH_PROTOCOL = 4  # docs/worker.md of speech.cpp v0.19.0
+
+
+def log_stream():
+    """Where a child process writes its log: this worker's own stderr (voice.log), when it is a real file."""
+    try:
+        sys.stderr.fileno()
+        return sys.stderr
+    except (AttributeError, OSError, ValueError):
+        return subprocess.DEVNULL
+
+
+class SpeechCppProcess:
+    """`speech worker`, speech.cpp's own process: the model loads once and stays for the next lines (#12).
+
+    JSON Lines on its stdin and stdout (speech.cpp docs/worker.md, protocol 4). The text goes in a JSON member,
+    never on a command line. It is given the model's file by its path, so it never fetches anything; it never
+    asks for updates either. render() runs on one thread; cancel() may come from another."""
+
+    def __init__(self, exe, model, reference, device="cpu", threads=None, popen=subprocess.Popen,
+                 ready_seconds=SPEECH_READY_SECONDS, line_seconds=SPEECH_LINE_SECONDS):
+        command = [str(exe), "worker", str(model), "--add-voice", f"{SPEECH_VOICE}={reference}",
+                   "--device", device, "--codec-decoder", SPEECH_DECODER, "--threads", str(threads or speech_threads())]
+        if device == "cpu":
+            # The warm-up is for a GPU's kernels. On the CPU it only delays the start (36 s on a Core i5-1335U,
+            # against 1 s without it), and the first line is as fast without it.
+            command.append("--no-warmup")
+        environment = dict(os.environ, SPEECH_NO_UPDATE_CHECK="1")
+        self.child = popen(
+            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log_stream(), encoding="utf-8",
+            env=environment, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        self.line_seconds = line_seconds
+        self.lines = deque()
+        self.arrived = Condition()
+        self.write_lock = Lock()
+        self.current = None  # the id of the line being made
+        self.count = 0
+        Thread(target=self.read, daemon=True).start()
+        ready = self.next_message(ready_seconds)
+        if ready.get("type") != "ready":
+            error = ready.get("error") or {}
+            self.close()
+            raise RuntimeError(f"speech.cpp did not start: {error.get('code', ready.get('type'))}")
+        if ready.get("protocol") != SPEECH_PROTOCOL:
+            self.close()
+            raise RuntimeError(f"speech.cpp protocol {ready.get('protocol')} (expected {SPEECH_PROTOCOL})")
+        self.version = ready.get("version")
+        timing("speech_ready", version=self.version)
+
+    def read(self):
+        for line in self.child.stdout:
+            try:
+                message = json.loads(line)
+            except ValueError:
+                # docs/worker.md: a line that is not JSON is a defect of the worker
+                message = {"type": "fatal", "error": {"code": "protocol"}}
+            with self.arrived:
+                self.lines.append(message)
+                self.arrived.notify_all()
+        with self.arrived:
+            self.lines.append(None)  # the worker stopped
+            self.arrived.notify_all()
+
+    def next_message(self, seconds):
+        with self.arrived:
+            if not self.arrived.wait_for(lambda: self.lines, seconds):
+                raise TimeoutError("speech.cpp did not answer")
+            message = self.lines.popleft()
+        if message is None:
+            raise RuntimeError("speech.cpp stopped")
+        return message
+
+    def send(self, message):
+        with self.write_lock:
+            self.child.stdin.write(json.dumps(message, ensure_ascii=False) + "\n")
+            self.child.stdin.flush()
+
+    def render(self, text, style):
+        tag, caption = STYLES[style]
+        self.count += 1
+        request = str(self.count)
+        self.current = request
+        started = time.monotonic()
+        self.send({
+            "type": "synthesize", "id": request, "text": f"[{tag}]{text}", "voice": SPEECH_VOICE,
+            "instructions": caption, "language": "ja",
+        })
+        pcm = []
+        first = None
+        try:
+            while True:
+                message = self.next_message(self.line_seconds)
+                if message.get("id") != request:
+                    continue  # an answer to a line cancelled before
+                kind = message.get("type")
+                if kind == "chunk":
+                    if first is None:
+                        first = time.monotonic() - started
+                    pcm.append(base64.b64decode(message["pcm"]))
+                elif kind == "end":
+                    break
+                elif kind == "cancelled":
+                    raise Cancelled()
+                elif kind == "error":
+                    raise RuntimeError(f"speech.cpp {message.get('error', {}).get('code')}")
+        finally:
+            self.current = None
+        data = b"".join(pcm)
+        rate = 48000
+        wave = io.BytesIO()
+        with wav.open(wave, "wb") as out:
+            out.setnchannels(1)
+            out.setsampwidth(2)
+            out.setframerate(rate)
+            out.writeframes(data)
+        seconds = time.monotonic() - started
+        duration = len(data) / 2 / rate
+        timing("rendered", source="speechcpp", seconds=round(seconds, 3), first=round(first or 0, 3),
+               duration=round(duration, 3), rtf=round(seconds / duration, 3) if duration else None)
+        return wave.getvalue()
+
+    def cancel(self):
+        """Stop the line being made (it ends with "cancelled" at the next sampler step)."""
+        request = self.current
+        if request is not None:
+            try:
+                self.send({"type": "cancel", "id": request})
+            except (OSError, ValueError):
+                pass
+
+    def close(self):
+        """Stop it now: a line it is making is not waited for, and no process is left behind."""
+        try:
+            self.child.kill()
+        except OSError:
+            pass
+        for stream in (self.child.stdin, self.child.stdout):
+            try:
+                stream.close()
+            except (OSError, ValueError):
+                pass
+        try:
+            self.child.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def speech_threads(cores=None):
+    """CPU threads for speech.cpp. Its own default is the performance cores alone (2 of the 12 on a Core i5-1335U,
+    3.4 s for a short line); two thirds of the cores were the fastest there (2.6 s), and all of them much slower."""
+    try:
+        return max(1, int(os.environ["NEMU_SPEECH_THREADS"]))
+    except (KeyError, ValueError):
+        cores = cores or os.cpu_count() or 4
+        return max(2, min(8, cores * 2 // 3))
+
+
+def speech_voice_file(exe, model, reference, cache, run=subprocess.run):
+    """NEMU.'s voice as a speech.cpp voice file, made once from the reference recording and kept in `cache`.
+
+    The worker loads a voice file in under a second; given the recording itself it encodes it at every start,
+    which took 45 to 75 s on a Core i5-1335U. Returns the recording when the file cannot be made."""
+    if not cache:
+        return reference
+    try:
+        import hashlib
+        mark = hashlib.sha256(Path(reference).read_bytes() + Path(model).name.encode()).hexdigest()[:16]
+        folder = Path(cache) / "speech-voice"
+        found = folder / f"{SPEECH_VOICE}-{mark}.voice.gguf"
+        if found.is_file() and found.stat().st_size:
+            return found
+        folder.mkdir(parents=True, exist_ok=True)
+        started = time.monotonic()
+        making = folder / f"{found.name}.{os.getpid()}.part"
+        run(
+            [str(exe), "voice", str(model), str(reference), str(making)], check=True, timeout=SPEECH_READY_SECONDS,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log_stream(),
+            env=dict(os.environ, SPEECH_NO_UPDATE_CHECK="1"), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        os.replace(making, found)
+        timing("speech_voice_made", seconds=round(time.monotonic() - started, 3))
+        return found
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"speech.cpp voice file error: {type(error).__name__}", file=sys.stderr, flush=True)
+        return reference
+
+
+def speech_settings():
+    """speech.cpp's program and model when the app chose it (NEMU_VOICE_ENGINE=speechcpp), else None."""
+    if os.environ.get("NEMU_VOICE_ENGINE") != "speechcpp":
+        return None
+    exe, model = os.environ.get("NEMU_SPEECH_EXE"), os.environ.get("NEMU_SPEECH_MODEL")
+    if not exe or not model:
+        return None
+    return {"exe": exe, "model": model, "device": os.environ.get("NEMU_SPEECH_DEVICE") or "cpu",
+            "cache": os.environ.get("NEMU_SPEECH_CACHE") or ""}
+
+
 def synth_main():
     # Use stdout only for the protocol. Model dependencies also write diagnostics.
     protocol = sys.stdout
@@ -813,7 +1050,7 @@ def main():
     if GPU:
         IDLE_SECONDS = 900
     root, assets = map(Path, sys.argv[1:3])
-    reader = Reader(assets, assets / "reference.pt")
+    reader = Reader(assets, assets / "reference.pt", speech_settings())
 
     def listen():
         try:
@@ -821,9 +1058,18 @@ def main():
                 reader.handle(json.loads(line))
         finally:
             reader.handle({"type": "forget"})
+            reader.close_engine()
             # App exit must also stop inference that is already inside PyTorch.
             os._exit(0)
 
+    # numpy (for the mouth shapes and the faster voice) is loaded here, before any thread waits on stdin.
+    # On Windows, loading its DLLs later from another thread never returned while the listener was blocked
+    # reading the stdin pipe (seen with the Irodori environment's Python 3.12: the voice stopped before the
+    # first clip played). Without numpy the mouth only follows the loudness.
+    try:
+        import numpy  # noqa: F401
+    except ImportError:
+        pass
     Thread(target=reader.play_loop, daemon=True).start()
     timing("ready")
     Thread(target=listen, daemon=True).start()

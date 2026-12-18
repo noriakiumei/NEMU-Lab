@@ -2,18 +2,48 @@
 
 NEMU.（ネム）のチャットの返事を、[Irodori-TTS](https://github.com/Aratako/Irodori-TTS) で読み上げます（#343）。声は Irodori で作った候補の「音声14」です。文も音声も、この PC の外に出しません。吹き出しのひとこと（PC を操作しているときのつぶやきなど）は読みません（#610 で、声を出すのはチャットの返事だけにした）。
 
-Irodori の環境がない PC では、声は出ません（吹き出しとチャットは、今までどおり文字で出ます）。
+録音にない文をこの PC で作るところは 2 つあり、設定の「声」のタブの「この PC で声を作るところ」で選べます（NEMU-Lab #12、[045](decisions/045-speech-cpp-local-voice.md)）。
+
+- **speech.cpp**：Irodori-TTS v5 Small PDD4 を C++ で動かす。CPU だけの PC でも、短い文なら 1〜3 秒で声が出はじめる。入れ方は下の「speech.cpp を入れる」
+- **Irodori**（前の方式）：Irodori-TTS の Python。入れ方は下の「Irodori の環境を入れる」
+
+「おまかせ」は、speech.cpp が入っていれば speech.cpp、なければ Irodori で作ります。どちらもない PC では、声は出ません（吹き出しとチャットは、今までどおり文字で出ます）。
 
 ## しくみ
 
 - `app/src/voice.ts`（頼む側と、設定の「声」のタブ）→ `app/src-tauri/src/voice.rs`（ワーカーを 1 つ動かす）→ `app/src-tauri/voice/irodori_voice.py`（声を作って鳴らす）。
 - **録音したセリフ**：`app/src-tauri/voice/presets.json` にある文は、同じフォルダの音声をそのまま鳴らす。モデルを読み込まないので、すぐ鳴る。よく出るセリフは、ここに足す。
-- **ほかの文**：Irodori-TTS v5 Small の MF 版（少ない計算で作れる版）が `hf-cache` にあればそれで、なければ v5 Small で作る。NVIDIA の GPU と CUDA 版の PyTorch があれば GPU、なければ CPU で動く（`NEMU_VOICE_DEVICE` で選べる）。メモリが 6 GB 以上の GPU がある PC では、アプリの起動のときにモデルの用意を始め、15 分使わなければ降ろす。それ以外の PC では、はじめて使うときに読み込み、3 分で降ろす（4 GB の GPU では、読み込んだままだと空きが 190 MiB ほどしか残らない）。GPU のメモリが 6 GB より少なければ、最後の音にするところは CPU で行う。
+- **ほかの文（speech.cpp）**：下の「speech.cpp で作る」。
+- **ほかの文（Irodori）**：Irodori-TTS v5 Small の MF 版（少ない計算で作れる版）が `hf-cache` にあればそれで、なければ v5 Small で作る。NVIDIA の GPU と CUDA 版の PyTorch があれば GPU、なければ CPU で動く（`NEMU_VOICE_DEVICE` で選べる）。メモリが 6 GB 以上の GPU がある PC では、アプリの起動のときにモデルの用意を始め、15 分使わなければ降ろす。それ以外の PC では、はじめて使うときに読み込み、3 分で降ろす（4 GB の GPU では、読み込んだままだと空きが 190 MiB ほどしか残らない）。GPU のメモリが 6 GB より少なければ、最後の音にするところは CPU で行う。
 - チャットは、使う人が送ったときにモデルの用意を始め、返事が文の区切りまで届いたところから順に作る。グループチャットでは、発言を順に読む。ネルカの返事は、ネルカの声（ElevenLabs）があるときだけ読む（#610）。
 - チャットの返事は、吹き出しにも出るが、読むのはチャットの側で 1 回だけ（`chatReply`）。吹き出しで省いた続きも読む。
 - 吹き出しの声は、15 秒以内に鳴らせなければあきらめる（遅れて鳴ると、場面と合わないため）。
 - 設定の「声」のタブの「セリフの音量」（0〜100%、#347）は、ワーカーが鳴らす前に音声を小さくする（Windows の音量やほかのアプリの音は変えない）。変えると、次に鳴り始めるセリフから効く。値は「声を出す」と同じく localStorage に残す。
 - 作った音声は、ワーカーのメモリに 8 MiB まで覚える。チャットの記録を消すと、これも消える。ファイルには残さない。
+
+## speech.cpp で作る（NEMU-Lab #12）
+
+- 声のワーカー（`irodori_voice.py`）が、speech.cpp の `speech worker` を 1 つ動かし、モデルを読み込んだまま待たせる（`SpeechCppProcess`）。文ごとに JSON を 1 行送り、48 kHz の音を受け取る。再生・停止・リップシンク・録音したセリフ・音量は、Irodori のときと同じところを通る
+- 読み込むのは、チャットで話しかけたとき（約 1 秒）。15 分使わなければ終わらせて、メモリ（約 1.8 GB）を空ける。待っているあいだの CPU は 0%
+- 止めたとき・新しい返事が来たときは、作りかけの文を取り消す（`cancel`）。古い返事の声は鳴らない。モデルは読み込んだまま、次の返事を読む
+- ネムの声は、`app/src-tauri/voice/sample.wav`（音声14）から声ファイルを 1 回だけ作り、`%LOCALAPPDATA%\dev.oyasumidopatec.nemu\speech-voice\` に置く（はじめの 1 回だけ 15 秒ほどかかる）
+- 話し方は Irodori と同じで、文の頭のタグ（`[gentle]` など）と話し方の説明（`STYLES`）で出す
+- CPU だけで動かす。スレッドは論理コアの 3 分の 2（上限 8）。変えるときは環境変数 `NEMU_SPEECH_THREADS`。GPU（Vulkan）で試すときは `NEMU_SPEECH_DEVICE=auto`（未検証）
+- モデルが壊れている・答えが 60 秒来ない・途中で落ちたときは、その文を飛ばして文字だけ出す。次の文でもう一度起動する。ほかのサービスには送らない
+- speech.cpp はモデルをファイルの場所で受け取るので、何も取りに行かない。更新の確認もしない（`SPEECH_NO_UPDATE_CHECK=1`）
+- 「この PC だけで声を作る」をオンにすると、ElevenLabs のキーをワーカーに渡さない（保存したキーは消えない）。オフ（はじめの状態）なら、ElevenLabs の設定があればこれまでどおり ElevenLabs が先
+
+アプリなしで試す（架空の返事を声のワーカーに渡す。音量 0 なら鳴らさずに、段階と口の形だけ見られる）：
+
+```powershell
+python tools/voice/try_worker.py <speech.cpp のフォルダ> --volume 0.6
+```
+
+速さを測る（結果と WAV を、リポジトリの外のフォルダに書く）：
+
+```powershell
+python tools/voice/bench_speech_cpp.py <speech.cpp のフォルダ> <結果を置くフォルダ>
+```
 
 ## 声で話しかけたとき（#595）
 
@@ -32,7 +62,8 @@ Irodori の環境がない PC では、声は出ません（吹き出しとチ�
 - ElevenLabs で読めなかったときは、設定の「ElevenLabs ですぐ話す」の欄に、理由（キー・声の ID が違う、つながらない、混んでいる、使える量の超過）と、この PC の声で話していることを出す。キー・声の ID が違うときだけ、NEMU. が吹き出しで 1 回だけ知らせる（保存し直すまでくり返さない）。読めるようになったら消える（声のワーカーは標準出力に `{"cloud": {"failed": …, "reason": …}}` を書く。キーは入れない）
 - キーと声の ID は Windows の資格情報（資格情報マネージャーの「NEMU./ElevenLabs」）に置く。リポジトリ・ログ・ビルドには入れない
 - ネルカの返事は「ネルカの声の ID」の声で読む（入れなければ `eymz1ANTJnON6eFsgi2l`）。落ち着いた話し方は、文の頭に付ける音声タグ `[calm]` で出す。v4 には速さの設定がないので、NEMU. の話し方も音声タグで出す。NEMU. のセリフは、読点・句点などで区切った節ごとに `[sleepy]` を付け、文の頭だけ `[眠たそうな声]` も付ける。2節目からは、3割ほどの節に `[眠そうな様子で]` も付ける。NEMU. に使うタグはこの3つだけ（`nemu_tagged`）。ネルカには Irodori の声がないので、ElevenLabs が使えないときは読まない
-- 声のワーカーは Irodori の環境がある PC でしか動かない（Irodori のない PC では ElevenLabs も使えない）
+- 声のワーカーは、Irodori の環境か speech.cpp の環境がある PC でしか動かない（どちらもない PC では ElevenLabs も使えない）
+- 設定の「この PC だけで声を作る」がオンのあいだは、キーが保存してあっても ElevenLabs を使わない（NEMU-Lab #12）
 - `NEMU_VOICE_TIMING=1` を付けて起動すると、`voice.log` に `"source": "cloud"` の秒数が出る
 
 ## リップシンク
@@ -47,6 +78,27 @@ Irodori の環境がない PC では、声は出ません（吹き出しとチ�
 - 口の絵がそろっていない VRM（ドラッグ＆ドロップで入れたものなど）は、VRM の決まった aa〜oh で動かす
 - ブラウザ（`npm run dev`）では、開発者ツールで `nemuLip({ lip: { speaker: "nemu", fps: 50, frames: [[90, 100, 0, 0, 0, 0]] } })` と打つと、口だけ動かせる（数字は [開き, あ, い, う, え, お]）
 
+## speech.cpp を入れる
+
+環境変数 `NEMU_SPEECH_HOME` のフォルダか、`%APPDATA%\dev.oyasumidopatec.nemu\speech` に、次のものを置く。アプリにもリポジトリにも入っていない（自分で取る）。
+
+| 場所 | 中身 |
+| --- | --- |
+| `bin\` | speech.cpp の Windows 版の zip の中身（`speech.exe` と DLL） |
+| `models\Irodori-TTS-1.3B-PDD-4step-v5-Q8_0.gguf` | モデル |
+| `python\python.exe`（Irodori の環境があれば要らない） | 声のワーカーを動かす Python 3.12 以上。numpy があれば、口の形に母音も出る |
+
+確かめた版（2026-12-18）。取ったら SHA-256 を比べる。インストーラー（`install.ps1`）は使わない（PATH を変え、更新も取りに行くため）。
+
+| もの | 取るところ | 大きさ | SHA-256 | ライセンス |
+| --- | --- | ---: | --- | --- |
+| `speech-0.19.0-windows-x64-vulkan.zip` | [speech.cpp v0.19.0 のリリース](https://github.com/nyosegawa/speech.cpp/releases/tag/v0.19.0) | 21,048,629 | `b9f5b6f25525c8cf1573e786a306d90568cae4e5e4518726a5474e55705f358b` | MIT |
+| `Irodori-TTS-1.3B-PDD-4step-v5-Q8_0.gguf` | [sakasegawa/Irodori-TTS-v5-Small-PDD-4step-GGUF](https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-PDD-4step-GGUF)（リビジョン `555e378`。元は [dena-ai/Irodori-TTS-v5-Small-PDD-4step](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-4step)） | 1,759,757,216 | `33b87bec3b9bcc7d777b7ecdaebd2b987584883098e119949f9aaf40cb3ad25d` | MIT（コーデックの元は Apache-2.0） |
+
+- zip は 1 種類だけで、GPU がなくても CPU で動く。2026-12-18 に展開したものを Microsoft Defender で調べ、脅威は見つからなかった（無害の証明ではない）
+- モデルのカードは、法律や他人の権利に反する使い方（本人の同意のない実在の人の声のまねなど）をしないよう求めている。ネムの声（音声14）は Irodori で作った声
+- ディスクは約 1.85 GB、動いているあいだのメモリは約 1.8 GB
+
 ## Irodori の環境を入れる
 
 環境変数 `NEMU_IRODORI_HOME` のフォルダか、`%APPDATA%\dev.oyasumidopatec.nemu\irodori` に、次のものを置く。
@@ -59,7 +111,35 @@ Irodori の環境がない PC では、声は出ません（吹き出しとチ�
 
 モデルだけで約 4.8 GB のディスクを使い、動いているあいだは約 5 GB のメモリを使う。
 
-## 速さ（CPU だけの PC）
+## 速さ（speech.cpp、CPU だけの PC）
+
+2026-12-18、Core i5-1335U（論理 12 コア）・メモリ 16 GB・Windows 11。speech.cpp v0.19.0、PDD4・Q8_0・w384-48k、CPU の 8 スレッド。`tools/voice/bench_speech_cpp.py` と `tools/voice/try_worker.py` で測った（ほかのアプリも動いている、ふだんの状態。日によって 1.5 倍ほど変わる）。
+
+| 測ったもの | 値 |
+| --- | ---: |
+| 声ファイルを作る（はじめの 1 回だけ） | 14〜15 秒 |
+| モデルの読み込み（ファイルが OS のキャッシュにあるとき） | 1.0 秒 |
+| ワーカーの起動から声が鳴りはじめるまで（「おかえり。」、読み込みから） | 2.5 秒 |
+| 0.84 秒の文（「おかえり。」）を作る | 0.9〜1.4 秒 |
+| 1.84 秒の文（「今日は何をしてたの？」）を作る。5 回の中央値・最大 | 2.6 秒・2.6 秒（速いときは 1.7 秒） |
+| 4.7 秒の文を作る | 5.7 秒 |
+| 9.4 秒の文を作る | 8.3〜10.8 秒 |
+| RTF（作る時間 ÷ 音声の長さ） | 0.86〜1.6 |
+| 作っているあいだの CPU（PC 全体を 100% として） | 64% |
+| 待っているあいだの CPU | 0.0% |
+| メモリ（読み込んだあと・20 文続けたあと） | 1.73 GB・1.81 GB（増え続けない） |
+| 20 文を続けて作る | 失敗 0 |
+| 作りかけを止めてから、speech.cpp が止まるまで | 0.5〜1.2 秒（古い声は、止めた時点で鳴らなくなる） |
+| 鳴っているときに止めてから、音が止まるまで | 0.01 秒 |
+
+同じ日・同じ PC・同じ文（「おかえり。」）の Irodori（v5 Small MF、CPU）：読み込み 14〜48 秒、作るのに 7〜11 秒。
+
+- スレッドの数：2（speech.cpp の既定）は 3.4 秒、4 は 3.3 秒、6 は 2.8 秒、8 は 2.6 秒、12 は 3.3〜13 秒（1.84 秒の文）
+- 起動のときの暖機（speech.cpp の既定）を付けると、読み込みが 36 秒になる。CPU では省いた
+- 参照の録音をそのまま渡すと、起動のたびに 45〜75 秒かかる。声ファイルにした
+- まだ測っていない：箱庭と同時に動かしたときの音切れと描画（VOICE.md の V05）、モデルのファイルが OS のキャッシュにないときの読み込み、ほかの PC
+
+## 速さ（Irodori、CPU だけの PC）
 
 2026-12-10、Core i5-1335U・メモリ 16 GB の PC で、文字を出してから音が鳴りはじめるまでを測った。
 

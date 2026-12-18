@@ -1,5 +1,6 @@
 //! NEMU. の声（#343）。この PC の Irodori-TTS で読み上げるワーカー（voice/irodori_voice.py）を、アプリで 1 つだけ動かす。
-//! Irodori の環境がない PC では何もしない（吹き出しとチャットは、文字だけになる）。docs/voice.md
+//! 声を作るところは、speech.cpp（NEMU-Lab #12。モデルを読み込んだまま待つ）か、前からの Irodori の Python。設定で選ぶ。
+//! どちらもない PC では何もしない（吹き出しとチャットは、文字だけになる）。docs/voice.md
 
 use serde::{Deserialize, Serialize};
 use std::{
@@ -19,6 +20,31 @@ struct VoiceState {
     /// セリフの音量（0〜1。#347）。まだ聞いていなければ None（1 で鳴らす）
     volume: Option<f32>,
     worker: Option<Child>,
+    /// 設定で選んだ、声を作るところ（None は「おまかせ」：speech.cpp があればそれ、なければ Irodori）
+    engine: Option<Engine>,
+    /// この PC だけで声を作る（オンのあいだは、ElevenLabs にキーも文も渡さない）
+    local_only: bool,
+    /// 動いているワーカーが使っている、声を作るところ
+    running: Option<Engine>,
+}
+
+/// この PC で声を作るところ
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Engine {
+    /// speech.cpp ＋ Irodori-TTS v5 Small PDD4（NEMU-Lab #12）
+    Speechcpp,
+    /// Irodori-TTS の Python（前からの方式）
+    Irodori,
+}
+
+impl Engine {
+    fn name(self) -> &'static str {
+        match self {
+            Engine::Speechcpp => "speechcpp",
+            Engine::Irodori => "irodori",
+        }
+    }
 }
 
 #[derive(Default)]
@@ -32,6 +58,12 @@ pub enum VoiceRequest {
         enabled: bool,
         #[serde(default = "full_volume")]
         volume: f32,
+        /// 声を作るところ（なければ、おまかせ）
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        engine: Option<Engine>,
+        /// この PC だけで声を作る
+        #[serde(default, rename = "localOnly")]
+        local_only: bool,
     },
     /// セリフの音量（0〜1）。ワーカーにだけ送る（次に鳴らす音から効く）
     Volume { volume: f32 },
@@ -73,16 +105,70 @@ fn runtime_present(root: &Path) -> bool {
         && root.join("hf-cache/hub/models--Aratako--Semantic-DACVAE-Japanese-32dim").is_dir()
 }
 
-/// Irodori の環境：環境変数 NEMU_IRODORI_HOME か、アプリのデータのフォルダの irodori
-fn runtime_root(app: &AppHandle) -> Option<PathBuf> {
+/// speech.cpp のモデル（Irodori-TTS v5 Small PDD4 の Q8_0。w384-48k のデコーダーも入っている）
+const SPEECH_MODEL: &str = "Irodori-TTS-1.3B-PDD-4step-v5-Q8_0.gguf";
+
+/// speech.cpp の環境（`bin\speech.exe` と `models\` のモデル）
+#[derive(Clone, Debug, PartialEq)]
+struct Speech {
+    home: PathBuf,
+    exe: PathBuf,
+    model: PathBuf,
+}
+
+fn speech_present(home: &Path) -> Option<Speech> {
+    let exe = home.join("bin/speech.exe");
+    let model = home.join("models").join(SPEECH_MODEL);
+    (exe.is_file() && model.is_file()).then(|| Speech { home: home.to_path_buf(), exe, model })
+}
+
+/// この PC で声を作れるもの。ワーカー（irodori_voice.py）を動かす Python は、Irodori の環境のものか、speech.cpp の環境の `python\python.exe`
+#[derive(Clone, Debug, PartialEq)]
+struct Runtime {
+    python: PathBuf,
+    /// Irodori の環境（モデルまでそろっているとき）
+    irodori: Option<PathBuf>,
+    speech: Option<Speech>,
+}
+
+impl Runtime {
+    /// 設定で選んだものが使えればそれ。選んでいなければ speech.cpp、なければ Irodori。
+    /// 選んだものがこの PC になければ、もう片方で読む（どちらもこの PC の中で作る）
+    fn engine(&self, chosen: Option<Engine>) -> Engine {
+        match chosen {
+            Some(Engine::Irodori) if self.irodori.is_some() => Engine::Irodori,
+            Some(Engine::Speechcpp) if self.speech.is_some() => Engine::Speechcpp,
+            _ if self.speech.is_some() => Engine::Speechcpp,
+            _ => Engine::Irodori,
+        }
+    }
+
+    /// ワーカーを動かすフォルダ
+    fn root(&self, engine: Engine) -> &Path {
+        match (engine, &self.irodori, &self.speech) {
+            (Engine::Irodori, Some(root), _) | (_, Some(root), None) => root,
+            (_, _, Some(speech)) => &speech.home,
+            (_, None, None) => Path::new("."),
+        }
+    }
+}
+
+fn runtime_at(irodori: &Path, speech: &Path) -> Option<Runtime> {
+    let speech_python = speech.join("python/python.exe");
+    let python = python(irodori).or_else(|| speech_python.is_file().then_some(speech_python))?;
+    let runtime = Runtime { python, irodori: runtime_present(irodori).then(|| irodori.to_path_buf()), speech: speech_present(speech) };
+    (runtime.irodori.is_some() || runtime.speech.is_some()).then_some(runtime)
+}
+
+/// Irodori の環境：環境変数 NEMU_IRODORI_HOME か、アプリのデータのフォルダの irodori。
+/// speech.cpp の環境：環境変数 NEMU_SPEECH_HOME か、アプリのデータのフォルダの speech
+fn runtime(app: &AppHandle) -> Option<Runtime> {
     if !cfg!(windows) {
         return None;
     }
-    let root = match std::env::var_os("NEMU_IRODORI_HOME") {
-        Some(path) => PathBuf::from(path),
-        None => app.path().app_data_dir().ok()?.join("irodori"),
-    };
-    runtime_present(&root).then_some(root)
+    let data = app.path().app_data_dir().ok()?;
+    let folder = |variable: &str, name: &str| std::env::var_os(variable).map(PathBuf::from).unwrap_or_else(|| data.join(name));
+    runtime_at(&folder("NEMU_IRODORI_HOME", "irodori"), &folder("NEMU_SPEECH_HOME", "speech"))
 }
 
 /// デバッグ用の声の段階の表示（#595）。段階が変わるたびに、前の段階にかかった秒数と一緒に NEMU. のウィンドウへ送る。
@@ -137,23 +223,43 @@ pub fn stage(app: &AppHandle, name: &str) {
 
 /// 声を出す設定がオンで、声を作れるか
 pub fn enabled(app: &AppHandle) -> bool {
-    app.state::<Voice>().0.lock().is_ok_and(|state| state.enabled) && runtime_root(app).is_some()
+    app.state::<Voice>().0.lock().is_ok_and(|state| state.enabled) && runtime(app).is_some()
 }
 
 #[tauri::command]
 pub fn voice_available(app: AppHandle) -> bool {
-    runtime_root(&app).is_some()
+    runtime(&app).is_some()
 }
 
-fn start_worker(app: &AppHandle, root: &Path) -> std::io::Result<Child> {
+/// 設定の画面に返す、この PC で声を作れるところ
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceEngines {
+    speechcpp: bool,
+    irodori: bool,
+    /// 設定で選んでいないときに使うもの
+    auto: Option<Engine>,
+}
+
+#[tauri::command]
+pub fn voice_engines(app: AppHandle) -> VoiceEngines {
+    let found = runtime(&app);
+    VoiceEngines {
+        speechcpp: found.as_ref().is_some_and(|r| r.speech.is_some()),
+        irodori: found.as_ref().is_some_and(|r| r.irodori.is_some()),
+        auto: found.as_ref().map(|r| r.engine(None)),
+    }
+}
+
+fn start_worker(app: &AppHandle, runtime: &Runtime, engine: Engine) -> std::io::Result<Child> {
+    let root = runtime.root(engine);
     let assets = app.path().resource_dir().map_err(std::io::Error::other)?.join("voice");
     // Python が読めるように、先頭の \\?\ を外す
     let assets = PathBuf::from(assets.to_string_lossy().trim_start_matches(r"\\?\"));
     let logs = app.path().app_cache_dir().map_err(std::io::Error::other)?;
     fs::create_dir_all(&logs)?;
     let log = File::create(logs.join("voice.log"))?;
-    let python = python(root).ok_or(std::io::ErrorKind::NotFound)?;
-    let mut command = Command::new(python);
+    let mut command = Command::new(&runtime.python);
     command
         .args(["-I", "-X", "utf8", "-B", "-u"])
         .arg(assets.join("irodori_voice.py"))
@@ -164,9 +270,18 @@ fn start_worker(app: &AppHandle, root: &Path) -> std::io::Result<Child> {
         .env("HF_HUB_OFFLINE", "1")
         .env("TRANSFORMERS_OFFLINE", "1")
         .env("OPENBLAS_NUM_THREADS", "1")
+        .env("NEMU_VOICE_ENGINE", engine.name())
+        // speech.cpp は更新を確かめに行かない（ワーカーはもともと行かないが、念のため）
+        .env("SPEECH_NO_UPDATE_CHECK", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(log.try_clone()?);
+    match runtime.speech.as_ref().filter(|_| engine == Engine::Speechcpp) {
+        // モデルはファイルの場所で渡す（名前で渡すと、speech.cpp が Hugging Face から取りに行く）
+        // 声ファイル（参照の録音から 1 回だけ作る）は、ログと同じキャッシュのフォルダに置く
+        Some(speech) => command.env("NEMU_SPEECH_EXE", &speech.exe).env("NEMU_SPEECH_MODEL", &speech.model).env("NEMU_SPEECH_CACHE", &logs),
+        None => command.env_remove("NEMU_SPEECH_EXE").env_remove("NEMU_SPEECH_MODEL"),
+    };
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -212,8 +327,15 @@ impl Voice {
     fn request(&self, app: &AppHandle, request: VoiceRequest) -> Result<(), String> {
         let mut state = self.0.lock().map_err(|error| error.to_string())?;
         let request = match request {
-            VoiceRequest::Configure { enabled, volume } => {
+            VoiceRequest::Configure { enabled, volume, engine, local_only } => {
                 state.enabled = enabled;
+                state.engine = engine;
+                state.local_only = local_only;
+                // 声を作るところを替えたら、動いているワーカーを終わらせる（次に話すときに、選んだほうで始める）
+                let wanted = runtime(app).map(|found| found.engine(engine));
+                if state.worker.is_some() && state.running != wanted {
+                    retire(state.worker.take());
+                }
                 let volume = if volume.is_finite() { volume.clamp(0.0, 1.0) } else { 1.0 };
                 state.volume = Some(volume);
                 // 動いているワーカーには、すぐ音量を渡す（止まっていれば、起動したときに渡す）
@@ -233,6 +355,8 @@ impl Voice {
             return Ok(());
         }
         let volume = state.volume.unwrap_or(1.0);
+        let (chosen, local_only) = (state.engine, state.local_only);
+        let state = &mut *state;
         let worker = &mut state.worker;
         if let Some(child) = worker.as_mut() {
             if child.try_wait().map_err(|error| error.to_string())?.is_some() {
@@ -240,10 +364,12 @@ impl Voice {
             }
         }
         if worker.is_none() && matches!(request, VoiceRequest::Warm | VoiceRequest::Bubble { .. } | VoiceRequest::ChatStart | VoiceRequest::ChatNext { .. }) {
-            if let Some(root) = runtime_root(app) {
-                let mut child = start_worker(app, &root).map_err(|error| error.to_string())?;
+            if let Some(found) = runtime(app) {
+                let engine = found.engine(chosen);
+                let mut child = start_worker(app, &found, engine).map_err(|error| error.to_string())?;
+                state.running = Some(engine);
                 // 起動したワーカーには、まず ElevenLabs のキーと声を渡す
-                let (key, voice, nelka) = cloud_in_use();
+                let (key, voice, nelka) = cloud_in_use(local_only);
                 if let Some(stdin) = child.stdin.as_mut() {
                     write_line(stdin, &VoiceRequest::Cloud { key, voice, nelka })?;
                     write_line(stdin, &VoiceRequest::Volume { volume })?;
@@ -255,7 +381,7 @@ impl Voice {
             // 返事を読むたびに、保存してあるキーと声を渡し直す。起動したときに渡せていなかったり、
             // 一度失敗して ElevenLabs を止めていたりしても、「保存する」を押さずに次の返事から ElevenLabs で読む
             if matches!(request, VoiceRequest::ChatStart | VoiceRequest::ChatNext { .. }) {
-                let (key, voice, nelka) = cloud_in_use();
+                let (key, voice, nelka) = cloud_in_use(local_only);
                 write_line(stdin, &VoiceRequest::Cloud { key, voice, nelka })?;
             }
             write_line(stdin, &request)?;
@@ -289,10 +415,33 @@ fn or_default(id: String, default: &str) -> String {
     if id.is_empty() { default.to_string() } else { id }
 }
 
-/// ワーカーに渡すキーと声。声の ID を入れていなければ、既定の声にする
-fn cloud_in_use() -> (String, String, String) {
+/// ワーカーに渡すキーと声。声の ID を入れていなければ、既定の声にする。
+/// 「この PC だけで声を作る」がオンなら、キーを渡さない（ワーカーは、キーがなければ ElevenLabs に何も送らない。保存したキーは消さない）
+fn cloud_in_use(local_only: bool) -> (String, String, String) {
     let (key, voice, nelka) = cloud::load().unwrap_or_default();
+    cloud_for_worker(local_only, key, voice, nelka)
+}
+
+fn cloud_for_worker(local_only: bool, key: String, voice: String, nelka: String) -> (String, String, String) {
+    let key = if local_only { String::new() } else { key };
     (key, or_default(voice, DEFAULT_VOICE), or_default(nelka, DEFAULT_NELKA))
+}
+
+/// ワーカーを終わらせる。入力を閉じると、ワーカーは読み上げを止め、声を作る子プロセスも止めて終わる。
+/// 少し待っても終わらなければ、止める
+fn retire(worker: Option<Child>) {
+    let Some(mut child) = worker else { return };
+    drop(child.stdin.take());
+    std::thread::spawn(move || {
+        for _ in 0..30 {
+            if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    });
 }
 
 /// ElevenLabs の最後の失敗（ワーカーが知らせる。読めたら消える）。設定の画面に出す
@@ -391,9 +540,10 @@ pub fn voice_cloud_set(voice_state: State<'_, Voice>, key: Option<String>, voice
     *CLOUD_FAILURE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     KEY_TOLD.store(false, std::sync::atomic::Ordering::SeqCst);
     let mut state = voice_state.0.lock().map_err(|error| error.to_string())?;
+    let local_only = state.local_only;
     if let Some(stdin) = state.worker.as_mut().and_then(|child| child.stdin.as_mut()) {
         // ワーカーが止まっていても、次に起動したときに読み直すので、ここの失敗は無視する
-        let (key, voice, nelka) = cloud_in_use();
+        let (key, voice, nelka) = cloud_in_use(local_only);
         let _ = write_line(stdin, &VoiceRequest::Cloud { key, voice, nelka });
     }
     Ok(CloudVoice::new(&key, voice, nelka))
@@ -497,6 +647,57 @@ mod tests {
         // 段階の行や、知らない種類は、失敗として読まない
         assert_eq!(cloud_report(&json!({"stage": "読み上げ中"})), None);
         assert_eq!(cloud_report(&json!({"cloud": {"failed": "other"}})), None);
+    }
+
+    #[test]
+    fn local_only_never_gives_the_key_to_the_worker() {
+        let cloud = |local_only| cloud_for_worker(local_only, "secret".into(), String::new(), String::new());
+        assert_eq!(cloud(false), ("secret".into(), DEFAULT_VOICE.into(), DEFAULT_NELKA.into()));
+        // キーが空なら、ワーカーは ElevenLabs を使わない（irodori_voice.py の "cloud"）
+        assert_eq!(cloud(true).0, "");
+    }
+
+    #[test]
+    fn the_engine_is_the_chosen_one_when_this_pc_has_it() {
+        let speech = Speech { home: "s".into(), exe: "s/bin/speech.exe".into(), model: "s/models/m.gguf".into() };
+        let both = Runtime { python: "p".into(), irodori: Some("i".into()), speech: Some(speech.clone()) };
+        assert_eq!(both.engine(None), Engine::Speechcpp);
+        assert_eq!(both.engine(Some(Engine::Irodori)), Engine::Irodori);
+        assert_eq!(both.engine(Some(Engine::Speechcpp)), Engine::Speechcpp);
+        assert_eq!(both.root(Engine::Irodori), Path::new("i"));
+        let old = Runtime { speech: None, ..both.clone() };
+        assert_eq!(old.engine(None), Engine::Irodori);
+        assert_eq!(old.engine(Some(Engine::Speechcpp)), Engine::Irodori);
+        let new = Runtime { irodori: None, ..both };
+        assert_eq!(new.engine(Some(Engine::Irodori)), Engine::Speechcpp);
+        assert_eq!(new.root(Engine::Speechcpp), Path::new("s"));
+    }
+
+    #[test]
+    fn speech_cpp_needs_its_program_and_model() {
+        let home = std::env::temp_dir().join(format!("nemu-speech-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(home.join("bin")).unwrap();
+        fs::create_dir_all(home.join("models")).unwrap();
+        fs::write(home.join("bin/speech.exe"), b"").unwrap();
+        assert_eq!(speech_present(&home), None);
+        fs::write(home.join("models").join(SPEECH_MODEL), b"").unwrap();
+        assert!(speech_present(&home).is_some());
+        // 動かす Python がなければ、声は作れない
+        assert_eq!(runtime_at(&home.join("none"), &home), None);
+        fs::create_dir_all(home.join("python")).unwrap();
+        fs::write(home.join("python/python.exe"), b"").unwrap();
+        let found = runtime_at(&home.join("none"), &home).unwrap();
+        assert!(found.irodori.is_none() && found.speech.is_some());
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn configure_reads_the_engine_and_local_only() {
+        let request: VoiceRequest = serde_json::from_value(json!({"type": "configure", "enabled": true, "engine": "irodori", "localOnly": true})).unwrap();
+        assert!(matches!(request, VoiceRequest::Configure { engine: Some(Engine::Irodori), local_only: true, .. }));
+        let request: VoiceRequest = serde_json::from_value(json!({"type": "configure", "enabled": true})).unwrap();
+        assert!(matches!(request, VoiceRequest::Configure { engine: None, local_only: false, .. }));
     }
 
     #[test]
