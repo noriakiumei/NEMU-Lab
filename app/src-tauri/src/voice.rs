@@ -432,8 +432,20 @@ fn or_default(id: String, default: &str) -> String {
 /// ワーカーに渡すキーと声。声の ID を入れていなければ、既定の声にする。
 /// 「この PC だけで声を作る」がオンなら、キーを渡さない（ワーカーは、キーがなければ ElevenLabs に何も送らない。保存したキーは消さない）
 fn cloud_in_use(local_only: bool) -> (String, String, String) {
-    let (key, voice, nelka) = cloud::load().unwrap_or_default();
+    let (key, voice, nelka) = saved_cloud();
     cloud_for_worker(local_only, key, voice, nelka)
+}
+
+/// 保存してある ElevenLabs のキーと声。確認用の起動（`folder::isolated`）では、ないものとして扱う
+fn saved_cloud() -> (String, String, String) {
+    saved_cloud_when(crate::folder::isolated(), cloud::load)
+}
+
+fn saved_cloud_when(isolated: bool, load: impl FnOnce() -> Option<(String, String, String)>) -> (String, String, String) {
+    if isolated {
+        return Default::default();
+    }
+    load().unwrap_or_default()
 }
 
 fn cloud_for_worker(local_only: bool, key: String, voice: String, nelka: String) -> (String, String, String) {
@@ -524,7 +536,7 @@ impl CloudVoice {
 
 #[tauri::command]
 pub fn voice_cloud_get() -> CloudVoice {
-    let (key, voice, nelka) = cloud::load().unwrap_or_default();
+    let (key, voice, nelka) = saved_cloud();
     CloudVoice::new(&key, voice, nelka)
 }
 
@@ -544,10 +556,13 @@ pub fn voice_cloud_set(voice_state: State<'_, Voice>, key: Option<String>, voice
     let nelka = to_store(voice_id(nelka.as_deref().unwrap_or_default())?, DEFAULT_NELKA);
     let key = match key {
         Some(key) => key.trim().to_string(),
-        None => cloud::load().unwrap_or_default().0,
+        None => saved_cloud().0,
     };
     if key.len() > 256 || !key.chars().all(|c| c.is_ascii_graphic()) {
         return Err("API キーの形が正しくありません".into());
+    }
+    if crate::folder::isolated() {
+        return Err("確認用の起動では、ElevenLabs のキーを保存しません（ふだんのアプリのキーを変えないため）".into());
     }
     cloud::save(&key, &voice, &nelka)?;
     // 保存し直したら、前の失敗は忘れる（新しいキーで読めなければ、ワーカーがまた知らせる）
@@ -661,6 +676,15 @@ mod tests {
         // 段階の行や、知らない種類は、失敗として読まない
         assert_eq!(cloud_report(&json!({"stage": "読み上げ中"})), None);
         assert_eq!(cloud_report(&json!({"cloud": {"failed": "other"}})), None);
+    }
+
+    #[test]
+    fn an_isolated_start_never_reads_the_saved_key() {
+        let saved = || Some(("secret".to_string(), "voice".to_string(), String::new()));
+        assert_eq!(saved_cloud_when(false, saved).0, "secret");
+        // 確認用の起動では、読みにも行かない
+        assert_eq!(saved_cloud_when(true, || panic!("資格情報を読んだ")), Default::default());
+        assert_eq!(saved_cloud_when(false, || None), Default::default());
     }
 
     #[test]
