@@ -38,7 +38,9 @@ ANSWERS = (bench.SETS["normal"] + bench.SETS["emotion"] + bench.SETS["numbers"] 
 def expected_lines(voice, text, speech=True):
     parts = list(voice.speech_parts(text, True))
     if speech and parts and hasattr(voice, "quick_start"):
-        parts = voice.quick_start(parts[0]) + parts[1:]
+        # the first sentence is cut by its feeling (#82, #84); an older worker cuts by the words alone
+        feeling = [voice.delivery.choose(parts[0])] if hasattr(voice, "delivery") else []
+        parts = voice.quick_start(parts[0], *feeling) + parts[1:]
     return len(parts)
 
 
@@ -156,10 +158,13 @@ def main():
     log.close()
     text = (args.out / f"voice-{args.label}.log").read_text(encoding="utf-8", errors="replace")
     result["log"] = {kind: len(re.findall(rf"^voice \S+ {kind}\b", text, re.M))
-                     for kind in ("failed", "dropped", "play_error", "silent", "quiet_device")}
+                     for kind in ("failed", "dropped", "play_error", "silent", "quiet_device", "uncut", "cut_end")}
+    # the answers whose first sentence had no natural place to cut, and so started late on purpose (#84)
+    late = [r for r in rows if r["start"] is not None and r["start"] > 1.0]
+    result["late"] = {"answers": len(late), "of": len(rows), "starts": sorted(r["start"] for r in late)}
     result["left_running"] = worker.poll() is None
     (args.out / f"app-{args.label}.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
-    print(json.dumps({k: result[k] for k in ("start_to_ready", "summary", "log", "left_running")}, ensure_ascii=False))
+    print(json.dumps({k: result[k] for k in ("start_to_ready", "summary", "log", "late", "left_running")}, ensure_ascii=False))
 
 
 if __name__ == "__main__":

@@ -54,7 +54,8 @@ class EngineTests(unittest.TestCase):
         data = engine.render(LINE, "neutral")
         with wav.open(io.BytesIO(data)) as clip:
             self.assertEqual((clip.getnchannels(), clip.getsampwidth(), clip.getframerate()), (1, 2, 48000))
-            self.assertEqual(clip.getnframes(), 24000)
+            # 0.5 s of sound that stops mid-word, and the breath put after it (#82)
+            self.assertAlmostEqual(clip.getnframes() / 48000, 0.5 + 0.25, places=2)
         command = seen[0]
         self.assertEqual(command[:3], ["speech.exe", "worker", "model.gguf"])
         self.assertIn("nemu=sample.wav", command)
@@ -64,6 +65,17 @@ class EngineTests(unittest.TestCase):
         self.assertIn("--no-warmup", command)
         self.assertFalse(any("おかえり" in part for part in command))
 
+    def test_the_feeling_goes_to_the_worker_as_a_tag_a_way_and_a_length(self):
+        engine, _ = self.start()
+        sent = []
+        send = engine.send
+        engine.send = lambda message: sent.append(message) or send(message)
+        engine.render("もうちょっとだけ、寝ててもいい……？", "drowsy")
+        tag, how, length = voice.delivery.FEELINGS["drowsy"]
+        self.assertEqual(sent[0]["text"], f"[{tag}]もうちょっとだけ、寝ててもいい……？")
+        self.assertEqual(sent[0]["instructions"], how)
+        self.assertEqual(sent[0]["duration_scale"], round(length * voice.delivery.LENGTH, 3))
+
     def test_a_line_can_start_at_its_first_piece(self):
         """#78: the caller gets a Stream at the first sound; every piece goes into it, and the whole clip at the end."""
         engine, _ = self.start()
@@ -72,8 +84,8 @@ class EngineTests(unittest.TestCase):
         data = engine.render(LINE, "neutral", early=lambda: streams.append(voice.Stream()) or streams[0])
         parts, closed = streams[0].since(0)
         self.assertTrue(closed)
-        self.assertEqual(len(parts), 5)
-        self.assertEqual(len(b"".join(parts)), 48000)
+        self.assertEqual(len(parts), 6)  # the five pieces, and the last moments with the breath after them
+        self.assertEqual(b"".join(parts), data[44:])
         self.assertEqual(streams[0].whole, data)
         # a caller that does not want the line early gets it whole, as before
         self.assertEqual(len(engine.render(LINE, "neutral", early=lambda: None)), len(data))

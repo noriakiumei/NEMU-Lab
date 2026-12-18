@@ -22,7 +22,21 @@ from threading import Condition, Lock, Thread
 import time
 import urllib.error
 import urllib.request
+import importlib.util
 import wave as wav
+
+
+def sibling(name):
+    """A module next to this file (loaded by path: the worker runs with -I, which leaves this folder off sys.path)."""
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(f"{name}.py"))
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return sys.modules[name]
+
+
+delivery = sibling("delivery")
 
 MODEL = "Aratako/Irodori-TTS-v5-Small"
 # The distilled model is made for 4 steps. The normal one sounds robotic with so few, so it gets more on a GPU.
@@ -51,11 +65,14 @@ def roomy_gpu():
 GPU = False
 IDLE_SECONDS = 180
 CACHE_BYTES = 8 * 1024 * 1024
+# style -> (the tag in front of the text, how to speak, how long compared with what the model would make).
+# The first four are the styles of the bubbles' lines and of the recorded ones; an answer's sentences are said in
+# a feeling of delivery.FEELINGS (NEMU-Lab #82).
 STYLES = {
-    "neutral": ("gentle", "友だちに話しかける。自然でやわらかく、少しだけ気だるそう。"),
-    "sleepy": ("very sleepy, mumbling", "眠りに落ちる寸前。こもった小さな声で、文の終わりへ向けてどんどんゆっくり小さくなる。"),
-    "happy": ("bright and excited", "うれしさが弾けて大はしゃぎ。明るく高めの声で、元気いっぱいに。"),
-    "awkward": ("embarrassed", "少し間をおいて、照れを隠すように小さく。"),
+    "sleepy": ("very sleepy, mumbling", "眠りに落ちる寸前。こもった小さな声で、文の終わりへ向けてどんどんゆっくり小さくなる。", 1.0),
+    "happy": ("bright and excited", "うれしさが弾けて大はしゃぎ。明るく高めの声で、元気いっぱいに。", 1.0),
+    "awkward": ("embarrassed", "少し間をおいて、照れを隠すように小さく。", 1.0),
+    **delivery.FEELINGS,
 }
 OUTPUT_IDLE_SECONDS = 30  # Windows' sound output is let go after this long without a clip
 TIMING = os.environ.get("NEMU_VOICE_TIMING") == "1"
@@ -80,6 +97,8 @@ CLOUD_STYLES = {
     # Nelka's lines (#610): calm. Only ElevenLabs has a voice for her.
     "nelka": ({"stability": 0.6}, "[calm] "),
 }
+# An answer's feelings (#82) are Irodori's and speech.cpp's; ElevenLabs says them all as it says a plain one.
+CLOUD_STYLES.update({feeling: CLOUD_STYLES["neutral"] for feeling in delivery.FEELINGS})
 NELKA = "nelka"
 # NEMU. says every clause sleepily: [sleepy] goes in front of each one ("[sleepy]は1節1節でおく").
 NEMU_CLAUSE_TAG = "[sleepy] "
@@ -234,13 +253,10 @@ LIP_CACHE = 64  # mouth shapes kept for this many clips (the recorded lines come
 
 
 def lip_sync():
-    """lip_sync.py next to this file (loaded by path: the worker runs with -I, which leaves this folder off sys.path)."""
+    """lip_sync.py next to this file, loaded when a clip first needs it."""
     global LIP_SYNC
     if LIP_SYNC is None:
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("lip_sync", Path(__file__).with_name("lip_sync.py"))
-        LIP_SYNC = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(LIP_SYNC)
+        LIP_SYNC = sibling("lip_sync")
     return LIP_SYNC
 
 
@@ -373,22 +389,7 @@ class Stream:
             return self.parts[count:], self.closed
 
 
-# A first sentence longer than this is made in pieces at its commas (#78). On this PC's GPU a line takes about 0.4 s
-# for each second of speech: a 50-character sentence (8 s) kept the first sound waiting about 3 s. Each piece is made
-# while the one before it sounds, and a pause at a comma is where a speaker pauses anyway.
-QUICK_CHARS = 24
-QUICK_HEAD = 4  # a piece is a few words, not a syllable ("あ、" stays with what follows)
-
-
-def quick_start(text):
-    """The pieces of a long first sentence, cut after its commas; [text] when it is short or has no comma to cut at."""
-    if len(text) <= QUICK_CHARS:
-        return [text]
-    cut = next((i + 1 for i, char in enumerate(text[:QUICK_CHARS]) if char in "、，," and i + 1 >= QUICK_HEAD), None)
-    rest = text[cut:].strip() if cut else ""
-    if not cut or len(rest) < QUICK_HEAD or not any(c.isalnum() for c in rest):
-        return [text]
-    return [text[:cut]] + quick_start(rest)
+quick_start = delivery.split  # where a long first sentence is cut (#78, #84)
 
 
 @dataclass(frozen=True)
@@ -639,6 +640,8 @@ class Reader:
         self.preload = False
         self.partial = ""
         self.chat_style = "neutral"  # whose answer is being read: "neutral" (NEMU.) or NELKA
+        self.mood = delivery.Context()  # what the app said of NEMU.'s feeling when the answer began (#82)
+        self.feelings = []  # the feelings of this answer's sentences so far
         self.submitted = []
         self.base = 0  # submitted[:base] belongs to earlier answers of the same chat
         self.played = 0
@@ -683,20 +686,29 @@ class Reader:
     def add(self, parts, style, expiry=None, direct=False):
         for text in parts:
             busy = self.rendering and self.rendering.turn == self.turn
+            said = style
             data = self.get_clip((text, style)) if direct and not self.jobs and not busy else None
             first = not (self.jobs or self.clips or busy or self.output or self.played)
+            if data is None and self.chat and style == "neutral":
+                # NEMU.'s own sentence, made here: the feeling its words show (#82). A recorded line stays as recorded.
+                said = delivery.choose(text, delivery.Context(self.mood.mood, self.mood.sleepiness, tuple(self.feelings)))
+                self.feelings.append(said)
+                data = self.get_clip((text, said)) if direct and not self.jobs and not busy and said != style else None
             # The first words of an answer come sooner when a long first sentence is made in two (#78): its head
             # sounds while the rest is made. The head is not counted, so the answer ends after the rest.
-            pieces = quick_start(text) if data is None and first and self.chat and self.speech else [text]
+            cut = data is None and first and self.chat and self.speech
+            pieces = quick_start(text, said) if cut else [text]
+            if cut and delivery.late(text, said):
+                note("uncut", chars=len(text), expected=round(delivery.first_sound(text), 2))  # starts late, on purpose (#84)
             for index, piece in enumerate(pieces):
                 self.numbered += 1
-                job = Job(self.turn, (piece, style), time.monotonic(), expiry, f"{self.turn}.{self.numbered}",
+                job = Job(self.turn, (piece, said), time.monotonic(), expiry, f"{self.turn}.{self.numbered}",
                           index == len(pieces) - 1)
                 if data is not None:
                     self.clips.append((job, *data))
                 else:
                     self.jobs.append(job)
-                note("queued", id=job.name, chars=len(piece), style=style, source=data[1] if data else "make",
+                note("queued", id=job.name, chars=len(piece), style=said, source=data[1] if data else "make",
                      head="yes" if index < len(pieces) - 1 else None)
 
     def aside(self, text, style):
@@ -756,6 +768,9 @@ class Reader:
                 if not self.chat:
                     self.reset(why="chatNext")
                 self.chat_style = NELKA if message.get("nelka") else "neutral"
+                # The app may say how NEMU. feels (the persona and feeling system, V2); without it, the words decide.
+                self.mood = delivery.Context(str(message.get("mood") or ""), float(message.get("sleepiness") or 0))
+                self.feelings = []
                 self.chat = True
                 # Irodori has no voice for Nelka, so her answers do not load it.
                 self.preload = self.preload or self.chat_style != NELKA
@@ -948,7 +963,8 @@ class Reader:
                                 continue
                         started = time.monotonic()
                         if getattr(engine, "streams", False):
-                            clip = engine.render(*job.key, early=lambda job=job: self.stream_for(job, streamed)), "live"
+                            clip = engine.render(*job.key, early=lambda job=job: self.stream_for(job, streamed),
+                                                 piece_of_sentence=not job.counted), "live"
                         else:
                             clip = engine.render(*job.key), "live"
                 except Cancelled:
@@ -1199,7 +1215,7 @@ class Engine:
         timing("loaded", device=device, seconds=round(time.monotonic() - started, 3))
 
     def render(self, text, style):
-        tag, caption = STYLES[style]
+        tag, caption, _ = STYLES[style]
         started = time.monotonic()
         result = self.runtime.synthesize(self.request(
             text=f"[{tag}]{text}", style_caption=caption, **self.reference,
@@ -1347,10 +1363,10 @@ class SpeechCppProcess:
             self.child.stdin.write(json.dumps(message, ensure_ascii=False) + "\n")
             self.child.stdin.flush()
 
-    def render(self, text, style, early=None):
+    def render(self, text, style, early=None, piece_of_sentence=False):
         """The line as a WAVE file. `early` is called at the first sound: the Stream it returns, if any, is fed every
         piece as it comes, and closed at the end (with the whole clip) or when the line stops."""
-        tag, caption = STYLES[style]
+        tag, caption, length = STYLES[style]
         self.count += 1
         request = str(self.count)
         stream = None
@@ -1358,8 +1374,9 @@ class SpeechCppProcess:
         started = time.monotonic()
         self.send({
             "type": "synthesize", "id": request, "text": f"[{tag}]{text}", "voice": SPEECH_VOICE,
-            "instructions": caption, "language": "ja",
+            "instructions": caption, "language": "ja", "duration_scale": round(length * delivery.LENGTH, 3),
         })
+        tail = delivery.Tail(48000, "piece" if piece_of_sentence else "sentence")
         pcm = []
         first = None
         try:
@@ -1369,14 +1386,18 @@ class SpeechCppProcess:
                     continue  # an answer to a line cancelled before
                 kind = message.get("type")
                 if kind == "chunk":
-                    piece = base64.b64decode(message["pcm"])
-                    if first is None:
+                    piece = tail.feed(base64.b64decode(message["pcm"]))
+                    if first is None and piece:
                         first = time.monotonic() - started
-                        stream = early() if early and piece else None
+                        stream = early() if early else None
                     pcm.append(piece)
                     if stream and piece:
                         stream.feed(piece)
                 elif kind == "end":
+                    piece = tail.finish()
+                    pcm.append(piece)
+                    if stream:
+                        stream.feed(piece)
                     break
                 elif kind == "cancelled":
                     raise Cancelled()
@@ -1397,6 +1418,8 @@ class SpeechCppProcess:
         duration = len(data) / 2 / rate
         timing("rendered", source="speechcpp", seconds=round(seconds, 3), first=round(first or 0, 3),
                duration=round(duration, 3), rtf=round(seconds / duration, 3) if duration else None)
+        if tail.cut:
+            note("cut_end", style=style, chars=len(text))  # the model gave the line too little room (#82)
         return wave
 
     def cancel(self):

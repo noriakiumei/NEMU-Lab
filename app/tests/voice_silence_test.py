@@ -99,6 +99,14 @@ class FakeEngine:
         pass
 
 
+class StyleEngine(FakeEngine):
+    """Keeps the way each line was asked to be said."""
+
+    def render(self, text, style):
+        self.made.append((text, style))
+        return wave_of(self.level)
+
+
 PIECE = array("h", [8000] * 4800).tobytes()  # 0.1 s
 
 
@@ -109,7 +117,7 @@ class StreamingEngine:
     def __init__(self, pieces=3, fail_after=None, wait=None):
         self.pieces, self.fail_after, self.wait, self.made = pieces, fail_after, wait, []
 
-    def render(self, text, style, early=None):
+    def render(self, text, style, early=None, piece_of_sentence=False):
         self.made.append(text)
         stream = None
         for index in range(self.pieces):
@@ -257,8 +265,41 @@ class SilenceTests(unittest.TestCase):
         engine = FakeEngine()
         reader = self.reader({"exe": "s", "model": "m", "device": "cpu", "cache": ""}, engine, loops=("play", "render"))
         self.answer(reader, LONG + "またね。")
-        self.assertTrue(wait_until(lambda: len(FakeOutput.played) == 5 and not reader.chat))
-        self.assertEqual(engine.made, ["今日はね、", "朝からずっとひなたにいて、", "雲が流れていくのを見ていたら、", "眠っちゃってたんだ。", "またね。"])
+        self.assertTrue(wait_until(lambda: len(FakeOutput.played) == 3 and not reader.chat))
+        self.assertEqual(engine.made, ["今日はね、朝からずっとひなたにいて、", "雲が流れていくのを見ていたら、眠っちゃってたんだ。", "またね。"])
+
+    # --- the feeling of a sentence (#82) ------------------------------------------------------------------------
+
+    def styles(self, text, **said_by_the_app):
+        engine = StyleEngine()
+        reader = self.reader({"exe": "s", "model": "m", "device": "cpu", "cache": ""}, engine, loops=("play", "render"))
+        reader.handle({"type": "chatStart"})
+        reader.handle({"type": "chatNext", **said_by_the_app})
+        reader.handle({"type": "chatFinish", "text": text})
+        self.assertTrue(wait_until(lambda: not reader.chat))
+        return engine.made
+
+    def test_each_sentence_of_an_answer_is_said_in_the_feeling_its_words_show(self):
+        self.assertEqual(self.styles("やった、できたね！おかえり。ふふ、それおもしろいね。"), [
+            ("やった、できたね！", "joy"), ("おかえり。", "neutral"), ("ふふ、それおもしろいね。", "laugh")])
+
+    def test_an_answer_does_not_swing_from_a_bright_feeling_to_a_quiet_one(self):
+        self.assertEqual([style for _, style in self.styles("やった、できたね！それは悲しいね。")], ["joy", "neutral"])
+
+    def test_the_pieces_of_a_cut_sentence_share_its_feeling(self):
+        made = self.styles("えっ、そんなにたくさん、ひとりで全部やってくれたの、すごいね！")
+        self.assertGreater(len(made), 1)
+        self.assertEqual({style for _, style in made}, {"surprise"})
+
+    def test_the_app_can_say_how_she_feels_and_a_new_answer_starts_afresh(self):
+        self.assertEqual(self.styles("おかえり。", sleepiness=0.8), [("おかえり。", "drowsy")])
+        self.assertEqual(self.styles("おかえり。", mood="sad"), [("おかえり。", "sad")])
+        self.assertEqual(self.styles("おかえり。"), [("おかえり。", "neutral")])
+
+    def test_a_recorded_line_and_nelka_keep_their_own_way(self):
+        self.assertEqual(self.styles(RECORDED + "やった！"), [("やった！", "joy")])  # the recorded one is played, not made
+        self.assertEqual(len(FakeOutput.played), 2)
+        self.assertEqual(self.styles("やった！", nelka=True), [("やった！", "nelka")])
 
     def test_only_the_first_sentence_of_an_answer_is_cut(self):
         engine = FakeEngine()
@@ -459,18 +500,48 @@ class DeviceVolumeTests(unittest.TestCase):
 
 
 class QuickStartTests(unittest.TestCase):
-    """#78: where a long first sentence is made in two."""
+    """#78, #84: where a long first sentence is made in two."""
 
-    def test_a_long_first_sentence_is_cut_after_its_first_comma(self):
-        self.assertEqual(voice.quick_start(LONG), ["今日はね、", "朝からずっとひなたにいて、", "雲が流れていくのを見ていたら、", "眠っちゃってたんだ。"])
+    def test_a_long_first_sentence_is_cut_once_at_the_end_of_a_clause(self):
+        # not after every comma: the head is as long as still starts in time, and the rest is made while it sounds
+        self.assertEqual(voice.quick_start(LONG), ["今日はね、朝からずっとひなたにいて、", "雲が流れていくのを見ていたら、眠っちゃってたんだ。"])
 
     def test_short_sentences_and_sentences_without_a_comma_stay_whole(self):
-        for text in ("おかえり。今日は何をしてたの？", "それ、私も一緒に考えてみたいな。", "あ" * 40 + "。"):
+        for text in ("おかえり。今日は何をしてたの？", "それ、私も一緒に考えてみたいな。", "あ" * 40 + "。",
+                     "そっか、今日はたくさんがんばったんだね、えらいなあ。"):
             self.assertEqual(voice.quick_start(text), [text])
 
-    def test_the_head_is_a_few_words_not_a_syllable(self):
-        self.assertEqual(voice.quick_start("あ、" + "い" * 30 + "。"), ["あ、" + "い" * 30 + "。"])
-        self.assertEqual(voice.quick_start("ねえねえ、" + "う" * 30 + "。"), ["ねえねえ、", "う" * 30 + "。"])
+    def test_what_is_said_in_one_breath_is_not_cut(self):
+        for text, head in [
+            ("えへへ、そんなふうに言ってもらえると、なんだかすごく照れちゃうな。", "えへへ、そんなふうに言ってもらえると、"),  # a laugh
+            ("あ、" + "い" * 30 + "。", None),  # a syllable
+            ("りんご、みかん、ぶどう、それからバナナも買ってきたから、あとでいっしょに食べようね。", "りんご、みかん、ぶどう、それからバナナも買ってきたから、"),  # a list
+            ("会議は3、15、30日の3回あって、どれも午後からだから、午前中はゆっくりできるよ。", "会議は3、15、30日の3回あって、"),  # numbers
+            ("さっき「あとで、ちゃんと見るね」って言ってたやつ、もう見てくれたのかなって気になってたんだ。", "さっき「あとで、ちゃんと見るね」って言ってたやつ、"),  # a quotation
+        ]:
+            pieces = voice.quick_start(text)
+            self.assertEqual("".join(pieces), text)
+            self.assertEqual(pieces[0] if len(pieces) > 1 else None, head, text)
+
+    def test_a_slow_feeling_is_cut_less(self):
+        text = "んー、まだねむいから、もうちょっとだけ寝ててもいいかな……。"
+        self.assertEqual(len(text), 30)
+        self.assertEqual(len(voice.quick_start(text, "neutral")), 2)
+        self.assertEqual(voice.quick_start(text, "drowsy"), [text])
+
+    def test_a_very_long_rest_is_cut_again_only_when_it_would_not_be_ready(self):
+        # a 5-character head sounds for a second: 84 characters after it would not be ready, 41 are
+        text = "今日はね、" + "え" * 40 + "から、" + "お" * 40 + "。"
+        self.assertEqual(voice.quick_start(text), ["今日はね、", "え" * 40 + "から、", "お" * 40 + "。"])
+        self.assertEqual(len(voice.quick_start("今日はね、" + "え" * 40 + "。")), 2)
+
+    def test_a_sentence_with_no_place_to_cut_is_made_whole_and_counted_as_late(self):
+        text = "あ" * 50 + "。"
+        self.assertEqual(voice.quick_start(text), [text])
+        self.assertTrue(voice.delivery.late(text))
+        self.assertFalse(voice.delivery.late("おかえり。"))
+        self.assertFalse(voice.delivery.late(LONG))
+
 
 if __name__ == "__main__":
     unittest.main()
