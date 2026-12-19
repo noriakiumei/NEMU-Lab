@@ -10,7 +10,7 @@ const bytes = (c) => Buffer.byteLength(typeof c === "string" ? c : Array.isArray
 
 /** 1 行ずつ足していく。Claude Code は応答ごとの usage、Codex は累計（token_count）を持つ */
 export function counter(match) {
-  const s = { ai: null, here: false, at: null, replies: new Map(), codex: null, start: 0, peak: 0, toolBytes: 0 };
+  const s = { ai: null, here: false, at: null, replies: new Map(), codex: null, start: 0, peak: 0, toolBytes: 0, sub: true };
   const see = (n) => { s.start ||= n; s.peak = Math.max(s.peak, n); };
   return {
     add(l) {
@@ -22,7 +22,8 @@ export function counter(match) {
         s.ai = "claude";
         const read = u.cache_read_input_tokens ?? 0, fresh = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
         s.replies.set(l.message.id, { fresh, read, out: u.output_tokens ?? 0 });
-        if (!l.isSidechain) see(fresh + read);
+        s.sub &&= !!l.isSidechain; // すべてが子（subagent）の応答なら、子の記録
+        see(fresh + read);
       }
       if (l.type === "user" && Array.isArray(l.message?.content)) for (const c of l.message.content) if (c.type === "tool_result") s.toolBytes += bytes(c.content);
       if (l.payload?.type === "token_count" && l.payload.info) {
@@ -36,7 +37,8 @@ export function counter(match) {
     total() {
       if (!s.ai || !s.here) return null;
       const sum = s.codex ?? [...s.replies.values()].reduce((a, r) => ({ fresh: a.fresh + r.fresh, read: a.read + r.read, out: a.out + r.out, n: a.n + 1 }), { fresh: 0, read: 0, out: 0, n: 0 });
-      return { ai: s.ai, at: s.at, replies: sum.n, start: s.start, peak: s.peak, fresh: sum.fresh, read: sum.read, out: sum.out, toolKB: Math.round(s.toolBytes / 1024) };
+      if (!sum.fresh && !sum.read) return null; // 始めただけで使っていない
+      return { ai: s.ai, sub: s.ai === "claude" && s.sub, at: s.at, replies: sum.n, start: s.start, peak: s.peak, fresh: sum.fresh, read: sum.read, out: sum.out, toolKB: Math.round(s.toolBytes / 1024) };
     },
   };
 }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { RECORD, SECTIONS, addedLines, applyAuto, autoTests, belongsTo, check, issueOfBranch, needsRecord, recordName, sections, template, waivedFiles, waiver, warnings, workKey } from "../lib/records.mjs";
-import { isPush } from "../hook.mjs";
+import { isPush } from "../lib/hooks.mjs";
 
 const PATH = "docs/records/2026/2026-12-17-1430-voice.md";
 const full = SECTIONS.map((s) => `## ${s}\n\nなし\n`).join("\n");

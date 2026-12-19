@@ -8,12 +8,36 @@ const NOTIFY = /__(request_review|post_to_thread|post_digest|sync_issue|split_is
 
 /** 外のサービスで、ほかの人に届く・見せる操作（共有・送信・予定への招待） */
 const OUTWARD = /__(share_file|send_(e?mail|gmail_message|draft)|slack_\w*(send|post|schedule|create|update)\w*|(create|update|delete|respond_to)_event)$/;
+const MCP_MERGE = /__(set_auto_merge|enable_\w*auto_merge|merge_pull_request)$/;
 const MCP_READ = /__(get|list|read|search|fetch|view|download|query)_?/;
 
 /** 認証情報の入るファイル。ひな形（.env.example など）は除く */
-export const SECRET_FILE = /(^|\/)(\.env(\.(?!(example|sample|template)$)[\w.-]+)?|\.dev\.vars|\.credentials\.json|id_(rsa|ed25519|ecdsa))$|(^|\/)\.codex\/auth\.json$|\.(pem|pfx|p12)$/i;
+export const SECRET_FILE = /(^|\/)(\.env(\.(?!(example|sample|template)$)[\w.-]+)?|\.dev\.vars(\.(?!(example|sample|template)$)[\w.-]+)?|\.credentials\.json|id_(rsa|ed25519|ecdsa))$|(^|\/)\.codex\/auth\.json$|\.(pem|pfx|p12)$/i;
 /** 中身を読まない・出さないので、認証情報のファイルの名前を書いてよいコマンド */
-const NAME_ONLY = /^(ls|dir|test|\[|stat|find|echo|printf|test-path|get-childitem|get-item)$/;
+const NAME_ONLY = /^(ls|dir|test|\[|\[\[|stat|find|echo|printf|test-path|get-childitem|get-item)$/;
+/** 値が文章の引数（中に出てくるファイルの名前は、読むファイルではない） */
+const TEXT_FLAG = /^(-m|--message|-t|--title|-b|--body|--notes|--next|--reason)$/;
+const secretArg = (a) => !/\s/.test(a) && SECRET_FILE.test(a.replace(/^[<>@]+/, "").replace(/\\/g, "/").replace(/[*?]+$/, ""));
+
+/** 認証情報のファイルを読む・写す・コミットするコマンドか。プログラムの中から読むもの（node --env-file など）は止められない */
+export function touchesSecret(name, args) {
+  const to = args.findIndex((a) => /^>{1,2}$/.test(a));
+  if (to >= 0 && secretArg(args[to + 1] ?? "")) return true; // 書き込む先
+  if (NAME_ONLY.test(name) && !(name === "find" && args.some((a) => /^-(exec|execdir|delete|ok)$/.test(a)))) return false;
+  let list = args.filter((a, i) => !TEXT_FLAG.test(args[i - 1] ?? ""));
+  if (name === "git") {
+    while (list[0]?.startsWith("-")) list.splice(0, /^(-C|-c|--git-dir|--work-tree)$/.test(list[0]) ? 2 : 1);
+    const sub = list.shift();
+    if (/^(check-ignore|ls-files|rm|status)$/.test(sub ?? "")) return false;
+    if (sub === "grep") list = list.filter((a, i) => i !== list.findIndex((x) => !x.startsWith("-")));
+    list = list.map((a) => a.split(":").pop()); // git show HEAD:.env
+  } else if (name === "select-string") {
+    const at = list.findIndex((a) => /^-pattern$/i.test(a));
+    list = at >= 0 ? list.filter((a, i) => i !== at + 1) : list.filter((a, i) => i !== list.findIndex((x, k) => !x.startsWith("-") && !/^-path$/i.test(list[k - 1] ?? "")));
+  } else if (/^(grep|egrep|rg)$/.test(name)) list = list.filter((a, i) => i !== list.findIndex((x) => !x.startsWith("-")));
+  else if (/^(cp|copy|copy-item)$/.test(name)) { const plain = list.filter((a) => !a.startsWith("-")); list = plain.slice(0, -1); } // ひな形から作るのは通す
+  return list.some(secretArg);
+}
 
 /** Claude Code（Edit・Write・NotebookEdit）と Codex（apply_patch）が書こうとしているファイル */
 export function editedFiles(tool, input = {}) {
@@ -21,9 +45,6 @@ export function editedFiles(tool, input = {}) {
   if (tool !== "apply_patch") return [];
   return [...String(input.command ?? input.input ?? input.patch ?? "").matchAll(/^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$/gm)].map((m) => m[1]);
 }
-/** 書き込み・外への操作に見えるか。フックが失敗したとき、黙って通さないものを選ぶ（迷えば止める側） */
-export const looksLikeWrite = (raw) => /\bgit\b[^"\n]*\b(push|reset|clean|worktree|stash)\b|\bgh\b(?!\s+(issue|pr|run|repo)\s+(view|list|status|checks|diff)\b)|\bwrangler\b|\bdeploy\b|api\/webhooks/i.test(raw) || NOTIFY.test(/"tool_name"\s*:\s*"([^"]+)"/.exec(raw)?.[1] ?? "") || OUTWARD.test(/"tool_name"\s*:\s*"([^"]+)"/.exec(raw)?.[1] ?? "");
-
 /** コマンドを、引用符を考えて分ける。ヒアドキュメントの中身は文章なので捨てる */
 export function commands(text) {
   const src = text
@@ -42,15 +63,17 @@ export function commands(text) {
     else { word += c; some = true; }
   }
   endCommand();
-  return list.map((w) => { while (w.length && /^\w+=/.test(w[0])) w.shift(); return w; }).filter((w) => w.length);
+  return list.map((w) => { while (w.length && /^(\w+=.*|if|then|elif|else|while|until|do|!|time)$/s.test(w[0])) w.shift(); return w; }).filter((w) => w.length);
 }
 
 /**
  * input：道具に渡す中身。edits：書こうとしているファイル [{ path, main }]（main：main のままの元のフォルダの中か。hook.mjs が調べる）
+ * branchOf：フォルダ → そこのブランチ（cd・git -C の行き先を見る）
  */
-export function judge({ tool = "", command = "", branch = "", input = {}, edits = [] }) {
+export function judge({ tool = "", command = "", branch: own = "", input = {}, edits = [], branchOf = () => "" }) {
   if (tool.startsWith("mcp__")) {
     if (NOTIFY.test(tool)) return "Discord に知らせる道具は、NEMU-Lab では使わない（チームの通知先に届く）";
+    if (MCP_MERGE.test(tool)) return "マージ・自動マージは、道具からしない。dev.mjs ci が出したコマンドで入れる";
     if (OUTWARD.test(tool)) return "ほかの人に届く操作（共有・送信・予定の招待）は、開発の作業ではしない";
     if (!MCP_READ.test(tool) && (TEAM.test(`${input.owner ?? ""}/${input.repo ?? ""}`) || TEAM.test(String(input.repository ?? input.repo ?? "")))) return "チーム版・大会版の GitHub に書き込まない";
   }
@@ -59,20 +82,23 @@ export function judge({ tool = "", command = "", branch = "", input = {}, edits 
     if (e.main) return "元のフォルダ（main）のファイルは直さない。dev.mjs start で専用の作業場所を作り、そちらのファイルを直す";
   }
   if (tool === "apply_patch") return null; // 中身はコマンドではなく、直す文章
+  let dir = ""; // cd の行き先
+  const into = (d) => (!dir || /^([A-Za-z]:)?[\\/]/.test(d) ? d : `${dir}/${d}`);
   for (const [first, ...args] of commands(command)) {
     const name = first.replace(/\\/g, "/").split("/").pop().replace(/\.(exe|cmd)$/i, "").toLowerCase();
-    const searches = /^(grep|egrep|rg|select-string)$/.test(name) || (name === "git" && args[0] === "grep");
-    const named = searches ? args.filter((a, i) => i !== args.findIndex((x, j) => !x.startsWith("-") && !(name === "git" && j === 0))) : args; // 探す文字そのものは、ファイルの名前ではない
-    if (!NAME_ONLY.test(name) && !(name === "git" && /^(check-ignore|ls-files|rm)$/.test(args[0] ?? "")) && named.some((a) => SECRET_FILE.test(a.replace(/^[<>@]+/, "").replace(/\\/g, "/")))) return "認証情報の入るファイルを、読まない・写さない・コミットしない";
+    if (/^(cd|pushd|set-location|push-location)$/.test(name)) { const d = args.find((a) => !a.startsWith("-")); if (d) dir = into(d); continue; }
+    if (touchesSecret(name, args)) return "認証情報の入るファイルを、読まない・写さない・コミットしない";
     if (args.some((a) => /^https:\/\/(?:\w+\.)?discord(?:app)?\.com\/api\/webhooks\//.test(a))) return "Discord の Webhook には送らない";
     if (name === "git") {
       const rest = [...args];
-      while (rest[0]?.startsWith("-")) rest.splice(0, /^(-C|-c|--git-dir|--work-tree)$/.test(rest[0]) ? 2 : 1);
+      let at = dir;
+      while (rest[0]?.startsWith("-")) { if (rest[0] === "-C") at = into(rest[1] ?? ""); rest.splice(0, /^(-C|-c|--git-dir|--work-tree)$/.test(rest[0]) ? 2 : 1); }
+      const branch = (at && branchOf(at)) || own;
       if (rest[0] === "remote" && rest[1] === "set-url" && rest.includes("upstream") && rest.includes("--push") && !rest.includes("DISABLED_NO_PUSH")) return "upstream（チーム版）の push 先を有効にしない";
       const flag = (re) => rest.slice(1).some((a) => re.test(a));
       if (rest[0] === "worktree" && rest[1] === "remove" && flag(/^(--force|-f+)$/)) return "作業場所を力ずくで消さない（ほかの人の変更が残っているかもしれない）。dev.mjs finish を使う";
       if (rest[0] === "stash" && /^(drop|clear|pop)$/.test(rest[1] ?? "")) return "stash はすべての作業場所で共通なので、消さない・取り出して消さない（戻すのは git stash apply <SHA>）";
-      if (branch === "main" && ((rest[0] === "reset" && flag(/^--hard$/)) || (rest[0] === "clean" && flag(/^(--force|-[a-zA-Z]*f[a-zA-Z]*)$/)))) return "元のフォルダ（main）の変更を捨てない。自分のものか、本人に確かめる";
+      if (branch === "main" && ((rest[0] === "reset" && flag(/^--hard$/)) || (rest[0] === "clean" && flag(/^(--force|-[a-zA-Z]*f[a-zA-Z]*)$/)) || (rest[0] === "checkout" && flag(/^(--|\.)$/)) || (rest[0] === "restore" && !flag(/^(--staged|-S)$/)))) return "元のフォルダ（main）の変更を捨てない。自分のものか、本人に確かめる";
       if (rest[0] !== "push") continue;
       const plain = rest.slice(1).filter((a) => !a.startsWith("-"));
       const [remote, ...refs] = plain;
@@ -85,6 +111,7 @@ export function judge({ tool = "", command = "", branch = "", input = {}, edits 
       args.splice(0, args.length, ...args.flatMap((a) => /^-X./.test(a) ? ["-X", a.slice(2)] : a.startsWith("--method=") ? ["--method", a.slice(9)] : [a])); // くっつけた書き方も同じに見る
       const at = args.findIndex((a) => a === "-R" || a === "--repo");
       const repo = at >= 0 ? args[at + 1] : args.find((a) => a.startsWith("--repo="))?.slice(7);
+      if (at >= 0) args.splice(at, 2); // gh pr -R x merge の形でも、操作の名前を見つける
       const [group, action] = args;
       const reads = /^(list|view|status|checks|diff|checkout|clone|download|watch)$/;
       const target = repo ?? args.slice(2).find((a) => TEAM.test(a));
@@ -94,6 +121,8 @@ export function judge({ tool = "", command = "", branch = "", input = {}, edits 
         const explicit = args.some((a) => a === "-X" || a === "--method");
         const writes = explicit ? method !== "GET" : args.some((a) => /^(-f|-F|--field|--raw-field|--input)$/.test(a));
         if (writes && TEAM.test(path.replace(/^\/?repos\//, ""))) return "チーム版・大会版の GitHub に書き込まない";
+        if (writes && /\/pulls\/[^/]+\/merge$/.test(path)) return "マージは API からしない。dev.mjs ci が出したコマンドで入れる";
+        if (args.some((a) => /\b(mergePullRequest|enablePullRequestAutoMerge)\b/.test(a))) return "マージ・自動マージは API からしない";
         if (writes && /\/(rulesets(\/|$)|branches\/.+\/protection)/.test(path)) return "GitHub のルール（main を守る設定）は、本人が変える";
         // {owner}/{repo} は gh の既定のリポジトリに置き換わる（下と同じ理由）。commands() は { } で切るので、repos/ だけが残る
         if (writes && /^\/?repos\/(\{|$)/.test(path) && !repo) return `gh の既定のリポジトリは upstream（チーム版）になることがある。{owner}/{repo} を使わず repos/${config.repo}/… と書く`;
@@ -103,8 +132,8 @@ export function judge({ tool = "", command = "", branch = "", input = {}, edits 
       else if (!target && WRITE_GROUPS.test(group ?? "") && !reads.test(action ?? "") && !/^(set-default|clone|fork)$/.test(action ?? "")
         && !args.slice(2).some((a) => /^https:\/\/github\.com\/[^/]+\/[^/]+/i.test(a))) return `書き先のリポジトリを名指しする（-R ${config.repo}）。このフォルダの gh は upstream（チーム版）を既定に選ぶことがある`;
       if (group === "pr" && action === "merge") {
-        if (args.some((a) => /^(--auto|--admin)$/.test(a))) return "自動マージ・決まりを飛ばすマージはしない";
-        if (args.some((a) => /^(--squash|--rebase|-s|-r)$/.test(a))) return "squash・rebase でマージしない（履歴を残す）";
+        if (args.some((a) => /^--(auto|admin)(=(?!false)|$)/.test(a))) return "自動マージ・決まりを飛ばすマージはしない";
+        if (args.some((a) => /^(--(squash|rebase)(=(?!false)|$)|-[dmsr]*[sr][dmsr]*$)/.test(a))) return "squash・rebase でマージしない（履歴を残す）";
         if (!args.some((a) => /^--match-head-commit(=|$)/.test(a)) && !args.includes("--disable-auto")) return "確かめた SHA を固定してマージする（dev.mjs ci <番号> が出す --match-head-commit）";
       }
       if (group === "release" && !reads.test(action ?? "")) return "Releases には公開しない。インストーラーは Artifacts に置く";

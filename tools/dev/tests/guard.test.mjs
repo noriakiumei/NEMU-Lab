@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { SECRET_FILE, commands, editedFiles, judge, looksLikeWrite } from "../lib/guard.mjs";
-import { inMain } from "../hook.mjs";
+import { SECRET_FILE, commands, editedFiles, judge } from "../lib/guard.mjs";
+import { looksLikeWrite } from "../hook.mjs";
+import { inMain } from "../lib/hooks.mjs";
 
 const no = (command, branch = "fix/1") => assert.ok(judge({ command, branch }), `止めるはず：${command}`);
 const ok = (command, branch = "fix/1") => assert.equal(judge({ command, branch }), null, `通すはず：${command}`);
@@ -86,6 +87,14 @@ test("自動マージ・決まりを飛ばすマージ・SHA を固定しない�
   no(`${m} --auto --match-head-commit abc`);
   no(`${m} --admin --match-head-commit abc`);
   no("gh pr merge 49 -R noriakiumei/NEMU-Lab --squash --match-head-commit abc");
+  const sha = "--match-head-commit abc";
+  no(`${m} --auto=true ${sha}`);
+  no(`gh pr -R noriakiumei/NEMU-Lab merge 1 --auto ${sha}`);
+  no(`gh pr merge 49 -R noriakiumei/NEMU-Lab -sd ${sha}`);
+  no("gh api -X PUT repos/noriakiumei/NEMU-Lab/pulls/1/merge");
+  no("gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }'");
+  for (const t of ["mcp__ccd_pr__set_auto_merge", "mcp__github__merge_pull_request"]) assert.ok(judge({ tool: t, input: { owner: "noriakiumei", repo: "NEMU-Lab" } }), t);
+  ok(`${m} -d ${sha}`);
   ok(`${m} --match-head-commit abc`);
   ok(`${m} --match-head-commit=abc`);
 });
@@ -95,6 +104,13 @@ test("ほかの作業の変更を消す操作を止める。自分の作業ブ�
   no("git stash pop");
   no("git reset --hard origin/main", "main");
   no("git clean -fdx", "main");
+  no("git checkout -- .", "main");
+  no("git restore app/a.ts", "main");
+  ok("git restore --staged a", "main");
+  // 作業場所から、cd・git -C で元のフォルダ（main）を触るのも見る
+  const far = (command) => judge({ command, branch: "fix/1", branchOf: (d) => (/NEMU-Lab$/.test(d) ? "main" : "") });
+  for (const c of ["git -C C:/x/NEMU-Lab reset --hard", "cd /c/x/NEMU-Lab && git reset --hard", "cd /c/x && git -C NEMU-Lab clean -fd", "cd /c/x/NEMU-Lab && git push"]) assert.ok(far(c), c);
+  assert.equal(far("cd app && git reset --hard"), null);
   ok("git reset --hard HEAD~1");
   ok("git clean -n", "main");
   ok("git worktree remove ../x");
@@ -115,6 +131,8 @@ test("認証情報の入るファイルを、読む・写す・コミットす�
   ok("grep -rn .env docs");
   ok("git grep -n .env");
   no("grep KEY .env");
+  for (const c of ["Select-String -Path .env -Pattern KEY", "Select-String KEY .env", "find . -name .env -exec cat {} +", "cat .env*", "git show HEAD:.env", "cat .dev.vars.production", "echo x > .env", "cp .env /tmp/x"]) no(c);
+  for (const c of ['git commit -m "fix: ignore *.pem"', 'git commit -m "server/.env"', 'gh pr create -R noriakiumei/NEMU-Lab --title x --body "see server/.env"', "if [ -f .env ]; then ls; fi", "git status -- .env", "git -C . check-ignore .env", "cp .env.example .env", "Select-String -Path docs/a.md -Pattern .env"]) ok(c);
   assert.ok(judge({ tool: "Write", edits: [{ path: "server/.env", main: false }] }));
 });
 test("書こうとしているファイルを、Claude Code と Codex の両方の形から読む。直す文章の中のコマンドでは止めない", () => {
@@ -144,6 +162,10 @@ test("元のフォルダ（main）の中だけを見分ける。作業場所・�
     assert.equal(inMain(join(main, "app", "new.ts"), at), true);
     assert.equal(inMain("tmp/x.txt", at), false);
     assert.equal(inMain(join(dir, "repo.worktrees", "fix-1", "a.ts"), at), false);
+    // 元のフォルダの中に作られた worktree は、元のフォルダではない
+    git(["-c", "user.name=x", "-c", "user.email=x@example.com", "commit", "-q", "--allow-empty", "-m", "x"], { cwd: main });
+    git(["worktree", "add", "-q", "-b", "in", join(main, ".claude", "worktrees", "in")], { cwd: main });
+    assert.equal(inMain(join(main, ".claude", "worktrees", "in", "app", "a.ts"), at), false);
     git(["switch", "-q", "-c", "fix/1"], { cwd: main });
     assert.equal(inMain("a.ts", at), false);
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -155,5 +177,25 @@ test("フックが失敗したとき：書き込みは止め、読むだけの�
   for (const c of ["git push origin x", "gh pr merge 1", "npx wrangler deploy"]) { const r = bash(c); assert.equal(r.status, 2, c); assert.match(r.stderr, /フックが失敗/); }
   assert.equal(hook({ tool_name: "mcp__x__request_review", tool_input: {} }).status, 2);
   for (const c of ["ls", "git status", "gh pr view 1"]) assert.equal(bash(c).status, 0, c);
-  assert.equal(looksLikeWrite("git log"), false);
+  const w = (tool_name, tool_input) => looksLikeWrite(JSON.stringify({ tool_name, tool_input }));
+  assert.ok(w("Bash", { command: 'git -C "C:/a b" push' }));
+  assert.ok(w("PowerShell", { command: "Get-Content .env" }));
+  assert.ok(w("mcp__github__create_issue", { owner: "OyasumiDopaTec", repo: "NEMU" }));
+  assert.equal(w("mcp__hearthbot__post_message", { text: "git push" }), false, "本人への返事は止めない");
+  assert.equal(w("Edit", { file_path: "tools/dev/lib/guard.mjs" }), false, "壊れたフックを直せるようにする");
+  assert.equal(w("Bash", { command: "git log" }), false);
+  assert.ok(looksLikeWrite('{"tool_name":"Bash","tool_input":{"command":"git push'), "途中で切れた入力");
+});
+test("フックの中身が壊れて読み込めないときも、書き込みは止める。次の始まりに知らせる", () => {
+  const dir = mkdtempSync(join(tmpdir(), "nemu-hook-")), top = fileURLToPath(new URL("../../../", import.meta.url));
+  try {
+    mkdirSync(join(dir, "tools/dev/lib"), { recursive: true });
+    spawnSync("git", ["init", "-q"], { cwd: dir });
+    copyFileSync(join(top, "tools/dev/hook.mjs"), join(dir, "tools/dev/hook.mjs"));
+    writeFileSync(join(dir, "tools/dev/lib/hooks.mjs"), "<<<<<<< HEAD\n");
+    const hook = (kind, command) => spawnSync(process.execPath, ["tools/dev/hook.mjs", kind], { cwd: dir, encoding: "utf8", input: JSON.stringify({ tool_name: "Bash", tool_input: { command } }) });
+    assert.equal(hook("tool", "git push").status, 2);
+    assert.equal(hook("tool", "ls").status, 0);
+    assert.match(hook("start", "").stdout, /前にフックが失敗した（tool：/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

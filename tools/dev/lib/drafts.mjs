@@ -103,12 +103,12 @@ export function treeId(cwd) {
     return r.status === 0 ? r.stdout.trim() : null;
   } finally { nodeFs.rmSync(tmp, { force: true }); }
 }
-/** 試験のときの中身から今までに変わった、記録の要るファイル。tree が読めなければ null（分からない） */
-export function changedSince(test, { cwd, tree }) {
+/** 試験のときの中身から今までに変わった、記録の要るファイル（every なら、開発記録のほかのすべて）。tree が読めなければ null（分からない） */
+export function changedSince(test, { cwd, tree, every = false }) {
   if (!test.tree) return null;
   if (test.tree === tree) return [];
   const out = git(["diff", "--name-only", test.tree, tree], { cwd, quiet: true });
-  return out === null ? null : out.split("\n").filter((f) => f && needsRecord(f));
+  return out === null ? null : out.split("\n").filter((f) => f && (every ? !f.startsWith("docs/records/") : needsRecord(f)));
 }
 
 /** 下書きを今の事実で更新する。何も消さない（試験と区切りは足すだけ。古いものから押し出す） */

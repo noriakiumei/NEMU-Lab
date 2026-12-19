@@ -1,5 +1,5 @@
 // Skills の正本は .agents/skills/（Codex が読む場所）。Claude Code は .claude/skills/ を読むので、同じ中身の写しを置く。
-// 写しは dev.mjs skills が作る。ずれは skills.test.mjs が見つける（Windows では Git のリンクが使えないことがあるので、リンクにしない）。
+// 写しは dev.mjs skills が作る。ずれは done.test.mjs が見つける（Windows では Git のリンクが使えないことがあるので、リンクにしない）。
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 

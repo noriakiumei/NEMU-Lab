@@ -3,28 +3,37 @@
 // マージの前の確認は別（dev.mjs ci。PR の先頭の SHA の CI を見る）。
 const CI_JOBS = new Set(["core", "windows"]); // 手元では重いので、動かしていなければ CI に任せる
 
-/** Issue の本文の「受け入れ条件」か「完了条件」の行 */
+/**
+ * Issue の本文の「受け入れ条件」か「完了条件」の項目。小見出しの下も数える。
+ * 見出しがあるのに 1 つも読めなければ unread（ないのと同じにしない）
+ */
 export function criteria(body = "") {
-  const text = String(body ?? "").replace(/\r\n/g, "\n");
+  const lines = String(body ?? "").replace(/\r\n/g, "\n").split("\n");
+  let unread = false;
   for (const name of ["受け入れ条件", "完了条件"]) {
-    const m = new RegExp(`^#+\\s*${name}[^\\n]*$([\\s\\S]*?)(?=^#+\\s|(?![\\s\\S]))`, "m").exec(text);
-    const list = [...(m?.[1] ?? "").matchAll(/^\s*- \[[ xX]\]\s*(.+)$/gm)].map((x) => x[1].trim());
-    if (list.length) return list;
+    const at = lines.findIndex((l) => new RegExp(`^#+\\s*${name}`).test(l));
+    if (at < 0) continue;
+    const depth = /^#+/.exec(lines[at])[0].length, rest = lines.slice(at + 1), end = rest.findIndex((l) => (/^(#+)\s/.exec(l)?.[1].length ?? 99) <= depth);
+    const part = end < 0 ? rest : rest.slice(0, end), pick = (re) => part.map((l) => re.exec(l)?.[1].trim()).filter(Boolean);
+    const boxes = pick(/^\s*[-*+] \[[ xX]\]\s*(.+)$/), list = boxes.length ? boxes : pick(/^[-*+]\s+(.+)$/);
+    if (list.length) return { list, unread: false };
+    if (part.some((l) => l.trim())) unread = true;
   }
-  return [];
+  return { list: [], unread };
 }
 /** 記録に書いた「受け入れ条件：5/6」 */
 export function claimed(text = "") {
   const m = /^[-\s]*受け入れ条件\s*[：:]\s*(\d+)\s*\/\s*(\d+)/m.exec(text);
   return m ? { met: Number(m[1]), of: Number(m[2]) } : null;
 }
-export const reviewed = (text = "") => /^[-\s]*独立レビュー\s*[：:]\s*\S/m.test(text);
+/** 記録に書いた「独立レビュー：誰が、指摘 2 件…」。「未実施」や空欄を、済んだことにしない */
+export const reviewed = (text = "") => /^[ \t]*-?[ \t]*独立レビュー[ \t]*[：:][^\n]*(指摘[ \t]*\d+[ \t]*件|指摘なし)/m.test(text);
 
 /**
  * f：{ branch, key, dirty, changed }、level：levelOf の結果、want：選んだ検査、jobs：検査の一覧
  * tests：[{ job, result, changed: そのあとに変わったファイル | null }]、recordErrors、recordText（この作業の記録。なければ ""）
  * review：{ changed: レビューのあとに変わったファイル | null } | null
- * issue：{ n, criteria } | null（Issue のない作業）、issueError：読めなかった理由
+ * issue：{ n, criteria, unread } | null（Issue のない作業）、issueError：読めなかった理由
  */
 export function judgeDone({ f, level, want, jobs, tests, recordErrors, recordText, review, issue, issueError }) {
   const rows = [], human = [];
@@ -45,10 +54,13 @@ export function judgeDone({ f, level, want, jobs, tests, recordErrors, recordTex
   }
   if (level.review) {
     if (!review) row("独立レビュー", "no", "重い作業。dev.mjs review で差分を作り、書いた本人でない AI に見せる");
-    else if (!reviewed(recordText)) row("独立レビュー", "no", "記録の「確かめたこと」に「独立レビュー：（誰が・指摘・どう直したか）」を書く");
-    else row("独立レビュー", "ok", review.changed === null ? "レビューのあとの変化は分からない" : review.changed.length ? `レビューのあとに ${review.changed.length} 件変わった。指摘の直しのほかを変えたなら、もう一度見せる` : "");
+    else if (!reviewed(recordText)) row("独立レビュー", "no", "記録の「確かめたこと」に「独立レビュー：（誰が）、指摘 <数> 件（または、指摘なし）、どう直したか」を書く");
+    else row("独立レビュー", "ok", review.changed === null ? "レビューのあとの変化は分からない" : review.changed.length ? `レビューのあとに ${review.changed.length} 件変わった` : "");
+    if (review?.changed?.length) human.push(`レビューのあとの変更（${review.changed.slice(0, 5).join("、")}）が、指摘の直しだけか。ほかも変えたなら、もう一度見せる`);
   }
   if (issueError) row("受け入れ条件", "no", `Issue を読めない（${issueError}）`);
+  else if (issue?.unread) human.push("Issue の条件の書き方を読めなかった。本文を開いて、1 つずつ確かめる");
+  else if (issue?.criteria.length && level.key === "light") human.push(...issue.criteria); // 軽い作業に、記録を求めない
   else if (issue?.criteria.length) {
     const c = claimed(recordText), n = issue.criteria.length;
     if (!c) row("受け入れ条件", "no", `記録に「受け入れ条件：<満たした数>/${n}」を書く（残りは「未検証」に）`);

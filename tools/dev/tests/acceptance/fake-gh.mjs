@@ -64,10 +64,10 @@ function gh(fakeGitHub, args, opt = {}) {
   if (a === "api" && b === "--paginate" && c === "--slurp") return FAULT === "down" ? bad(NETWORK) : ok([refsUnder("refs/claims/")]);
   if (a === "pr" && b === "view") {
     const p = state().pulls[c];
-    return p ? ok({ headRefOid: p.sha, isDraft: false, state: "OPEN" }) : bad("not found");
+    return p ? ok({ headRefOid: p.sha, isDraft: false, state: "OPEN", changedFiles: p.files.length }) : bad("not found");
   }
   const files = /pulls\/(\d+)\/files$/.exec(c ?? ""), checks = /commits\/(\w+)\/check-runs$/.exec(c ?? "");
-  if (files) return ok(state().pulls[files[1]].files.join("\n"));
+  if (files) return ok(state().pulls[files[1]].files.map((f) => JSON.stringify([f])).join("\n"));
   if (checks) return ok((state().checks[checks[1]] ?? []).map((x) => JSON.stringify(x)).join("\n"));
   return bad(`模擬にない gh：${args.slice(0, 4).join(" ")}`);
 }

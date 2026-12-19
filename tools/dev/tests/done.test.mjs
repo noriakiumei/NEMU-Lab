@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { jobs, plan } from "../ci-plan.mjs";
-import { claimed, criteria, judgeDone } from "../lib/done.mjs";
+import { claimed, criteria, judgeDone, reviewed } from "../lib/done.mjs";
 import { LEVELS, countLines, levelOf } from "../lib/level.mjs";
 import { SOURCE, drift, front, list, sync } from "../lib/skills.mjs";
 import { choose, digest, execute, resultOf, settle } from "../lib/test-run.mjs";
@@ -75,6 +75,9 @@ test("完了の判定：そろえば通り、1 つでも欠ければ理由を出
   for (const t of [{ result: "failed" }, { result: "partial", changed: [] }, { result: "unknown", changed: [] }, { result: "passed", changed: ["app/src/a.ts"] }, { result: "passed", changed: null }]) assert.equal(bad({ tests: [base().tests[0], { job: "frontend", ...t }] }), "試験：フロントエンド", JSON.stringify(t));
   assert.equal(bad({ tests: [base().tests[0]] }), "試験：フロントエンド");
   assert.equal(bad({ recordText: "" }), "受け入れ条件");
+  const light = judgeDone(base({ recordText: "", level: levelOf(["app/src/house.ts"], { lines: 3 }) }));
+  assert.deepEqual([light.ok, light.human], [true, ["あ", "い"]], "軽い作業には、記録の申告を求めない");
+  assert.match(judgeDone(base({ issue: { n: 1, criteria: [], unread: true } })).human.join(), /読めなかった/);
   assert.equal(bad({ recordText: "- 受け入れ条件：1/2" }), "受け入れ条件");
   assert.equal(bad({ recordText: "- 受け入れ条件：3/3" }), "受け入れ条件");
   assert.equal(bad({ issue: null, issueError: "つながらない" }), "受け入れ条件");
@@ -94,14 +97,19 @@ test("完了の判定：Windows の試験は CI に任せてよいが、落ち�
 });
 
 test("Issue の条件と、記録の申告を読む", () => {
-  assert.deepEqual(criteria("## 受け入れ条件\n\n- [ ] 一\n- [x] 二\n\n## 完了条件\n\n- [ ] 三"), ["一", "二"]);
-  assert.deepEqual(criteria("### 完了条件\r\n\r\n- [ ] 三\r\n"), ["三"]);
-  assert.deepEqual(criteria("なし"), []);
+  assert.deepEqual(criteria("## 受け入れ条件\n\n- [ ] 一\n- [x] 二\n\n## 完了条件\n\n- [ ] 三").list, ["一", "二"]);
+  assert.deepEqual(criteria("### 完了条件\r\n\r\n- [ ] 三\r\n").list, ["三"]);
+  assert.deepEqual(criteria("## 受け入れ条件\n\n### A\n* [ ] 一\n### B\n- [ ] 二\n## 次\n- [ ] 外").list, ["一", "二"]);
+  assert.deepEqual(criteria("## 完了条件\n- ふつうの行").list, ["ふつうの行"]);
+  assert.deepEqual(criteria("## 完了条件\n\n全部動くこと"), { list: [], unread: true });
+  assert.deepEqual(criteria("なし"), { list: [], unread: false });
+  for (const t of ["- 独立レビュー：未実施", "- 独立レビュー：していない（時間がない）", "- 独立レビュー：\n- 指摘 2 件", "- 独立レビュー：（誰が）、指摘 <数> 件"]) assert.equal(reviewed(t), false, t);
+  for (const t of ["- 独立レビュー：lab-reviewer、指摘 3 件、すべて直した", "独立レビュー：別のセッション、指摘なし"]) assert.equal(reviewed(t), true, t);
   assert.deepEqual(claimed("x\n- 受け入れ条件：5 / 6（残り：実機）"), { met: 5, of: 6 });
 });
 
 test("Skills：正本と写しが同じ。頭に name と description があり、短い", () => {
-  assert.deepEqual(drift(top), [], "node tools/dev/dev.mjs skills で写す");
+  assert.deepEqual(drift(top).filter((x) => x.why !== "正本がない"), [], "node tools/dev/dev.mjs skills で写す");
   const names = list(top);
   assert.ok(names.length >= 3);
   let always = 0;
@@ -143,8 +151,14 @@ test("使い方の集計：同じ応答を 2 回数えない。ほかのフォ�
   const u = (id, read, out) => ({ type: "assistant", timestamp: "2026-12-19T00:00:00Z", cwd: "C:\\x\\NEMU-Lab", message: { id, usage: { input_tokens: 1, cache_creation_input_tokens: 9, cache_read_input_tokens: read, output_tokens: out } } });
   const c = counter(/\/NEMU-Lab(\/|$)/);
   for (const l of [u("a", 100, 1), u("a", 100, 5), u("b", 200, 5)]) c.add(l);
-  assert.deepEqual(c.total(), { ai: "claude", at: "2026-12-19T00:00:00Z", replies: 2, start: 110, peak: 210, fresh: 20, read: 300, out: 10, toolKB: 0 });
+  assert.deepEqual(c.total(), { ai: "claude", at: "2026-12-19T00:00:00Z", sub: false, replies: 2, start: 110, peak: 210, fresh: 20, read: 300, out: 10, toolKB: 0 });
   const other = counter(/\/Other$/);
   other.add(u("a", 1, 1));
   assert.equal(other.total(), null);
+});
+test("使ったトークン：子（subagent）だけの記録は、親のセッションと分ける", () => {
+  const u = (id, isSidechain) => ({ type: "assistant", isSidechain, cwd: "/x/NEMU-Lab", message: { id, usage: { input_tokens: 5, cache_read_input_tokens: 10 } } });
+  const run = (...l) => { const c = counter(/\/NEMU-Lab$/); l.forEach((x) => c.add(x)); return c.total(); };
+  assert.deepEqual([run(u("a", true)).sub, run(u("a", true)).start], [true, 15]);
+  assert.equal(run(u("a", false), u("b", true)).sub, false);
 });

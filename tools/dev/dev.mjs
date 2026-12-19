@@ -49,6 +49,7 @@ for (let i = 0; i < argv.length; i++) {
   const m = /^--([\w-]+)(?:=(.*))?$/s.exec(argv[i]);
   if (!m) rest.push(argv[i]);
   else opt[m[1]] = m[2] ?? (FLAGS.has(m[1]) ? true : argv[++i]);
+  if (m && opt[m[1]] === undefined) { console.error(`--${m[1]} の値がない`); process.exit(1); }
 }
 const say = (...t) => console.log(...t);
 // 自由に書ける文は、予約と Issue のコメントとして GitHub に書く。認証情報・メールアドレス・PC のパスの形は、書く前に伏せる
@@ -313,18 +314,19 @@ const run = {
     if (git(["status", "--porcelain"])) throw new Stop("コミットしていない変更がある。コミットしてから見せる（見せたものと入れるものを同じにする）");
     const diff = git(["diff", "--no-color", "--no-ext-diff", from, "HEAD", "--", ".", ":!docs/records", ":!*.lock", ":!*package-lock.json"], { cwd: top });
     if (!diff) return say("このブランチに、見せる差分はない");
+    const left = git(["diff", "--name-only", from, "HEAD", "--", "docs/records", "*.lock", "*package-lock.json"], { cwd: top }).split("\n").filter(Boolean);
     const { f } = saveFacts({ review: { tree: treeId() } });
     if (!f.key) throw new Stop("main では使わない");
     const file = join(draftDir(top), "review.diff");
     writeFileSync(file, `${diff}\n`);
     const l = levelOf(f.changed);
-    say(`差分：${shown(file)}（${Math.round(Buffer.byteLength(diff) / 1024)} KB、${f.head.slice(0, 7)}）
+    say(`差分：${shown(file)}（${Math.round(Buffer.byteLength(diff) / 1024)} KB、${f.head.slice(0, 7)}）${left.length ? `\n差分に入れなかったもの（開発記録・依存の固定ファイル。依存を変えたなら、頼む文に書き足す）：${left.join("、")}` : ""}
 ${l.review ? "" : `注：この作業は「${l.name}」なので、独立レビューは要らない\n`}lab-reviewer（Claude Code は .claude/agents/、Codex は .codex/agents/）に、次を渡す。なければ、新しいセッションに「実装せずレビューして」と頼む：
 ---
 ${f.issue ? `Issue #${f.issue} の` : ""}変更のレビュー。差分は ${shown(file)}、作業場所は ${shown(top)}。
 目的と受け入れ条件：（ここに 1〜5 行で書く。書いた人の判断や「確かめた」は書かない）
 ---
-終わったら、記録の「確かめたこと」に「独立レビュー：（誰が・指摘の数・どう直したか）」を書く`);
+終わったら、記録の「確かめたこと」に「独立レビュー：（誰が）、指摘 <数> 件、どう直したか」を書く`);
   },
 
   async done() {
@@ -336,11 +338,11 @@ ${f.issue ? `Issue #${f.issue} の` : ""}変更のレビュー。差分は ${sho
     let issue = null, issueError = "";
     if (f.issue) try {
       const i = (await loadIssues()).issues.find((x) => x.n === f.issue);
-      if (i) issue = { n: i.n, criteria: criteria(i.body) }; else issueError = "見つからない";
+      if (i) { const c = criteria(i.body); issue = { n: i.n, criteria: c.list, unread: c.unread }; } else issueError = "見つからない";
     } catch (e) { issueError = e.message.slice(0, 120); }
     const v = judgeDone({
       f, jobs, want: plan(files), level: levelOf(files, { lines }), issue, issueError,
-      tests: lastTests(draft).map((t) => ({ ...t, changed: changedSince(t, { cwd: top, tree }) })),
+      tests: lastTests(draft).map((t) => ({ ...t, changed: changedSince(t, { cwd: top, tree, every: t.job === "light" }) })),
       recordErrors: records.check(found), recordText: mine.length ? found.records[mine.at(-1)] ?? "" : "",
       review: draft?.review ? { changed: changedSince(draft.review, { cwd: top, tree }) } : null,
     });
@@ -361,13 +363,15 @@ ${f.issue ? `Issue #${f.issue} の` : ""}変更のレビュー。差分は ${sho
   },
 
   async usage() {
-    const { usage, median } = await import("./lib/usage.mjs"), list = await usage({ since: opt.since });
+    const { usage, median } = await import("./lib/usage.mjs");
+    if (opt.since && Number.isNaN(Date.parse(opt.since))) throw new Stop("--since は日付で書く（例：2026-12-19）");
+    const list = await usage({ since: opt.since });
     if (opt.json) return say(JSON.stringify(list, null, 1));
     const k = (n) => `${Math.round(n / 1000)}K`;
     say("始めた時刻・AI・応答の数・始まりの文脈・最大の文脈・新しい入力・読み直し（キャッシュ）・出力・道具の出力");
-    for (const s of list) say(`${records.jstText(s.at)}  ${s.ai}  ${s.replies}  ${k(s.start)}  ${k(s.peak)}  ${k(s.fresh)}  ${k(s.read)}  ${k(s.out)}  ${s.toolKB}KB`);
+    for (const s of list) say(`${records.jstText(s.at)}  ${s.ai}${s.sub ? "（子）" : ""}  ${s.replies}  ${k(s.start)}  ${k(s.peak)}  ${k(s.fresh)}  ${k(s.read)}  ${k(s.out)}  ${s.toolKB}KB`);
     for (const ai of ["claude", "codex"]) {
-      const l = list.filter((s) => s.ai === ai);
+      const l = list.filter((s) => s.ai === ai && !s.sub); // 子（subagent）の分は、上の一覧だけに出す
       if (l.length) say(`${ai} ${l.length} 件の中央値：始まり ${k(median(l.map((s) => s.start)))}、新しい入力 ${k(median(l.map((s) => s.fresh)))}、読み直し ${k(median(l.map((s) => s.read)))}、出力 ${k(median(l.map((s) => s.out)))}`);
     }
   },
@@ -400,7 +404,10 @@ ${f.issue ? `Issue #${f.issue} の` : ""}変更のレビュー。差分は ${sho
       if (command.startsWith("npm ") && !existsSync(join(cwd, "node_modules")) && !go(k, dir, "npm ci", "npm ci --no-audit --no-fund")) break;
       go(k, dir, command, line);
     } }
-    const after = now(), result = Object.fromEntries(names.map((k) => [k, T.settle(T.resultOf(done[k]), before, after)])), moved = names.some((k) => result[k] === "unknown");
+    const after = now();
+    // 動かすあいだに開発記録だけが変わったのは、試験の中身の変化と数えない
+    if (after.tree && before.tree && changedSince(before, { cwd: root(), tree: after.tree, every: true })?.length === 0) after.tree = before.tree;
+    const result = Object.fromEntries(names.map((k) => [k, T.settle(T.resultOf(done[k]), before, after)])), moved = names.some((k) => result[k] === "unknown");
     const whole = T.settle(T.resultOf(Object.values(done).flat()), before, after);
     if (key) try {
       for (const k of names) saveFacts({ test: { job: k, name: jobs[k].name, tree: before.tree, result: result[k], commands: done[k] } });
