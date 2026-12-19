@@ -78,7 +78,7 @@ PATTERNS = {
                 engines=("speechcpp", "irodori")),
         # Its recording is three takes of voice 14 (N14-12, N14-16, N14-11, 150 ms apart, 8.66 s), which were made
         # on this PC with Irodori-TTS from voice 14 itself. No sound from ElevenLabs is in it or was used for it.
-        Pattern("presentation", "パターン2 発表用NEMU.", "nemu-presentation", "presentation.wav", PRESENTATION_STYLES,
+        Pattern("presentation", "パターン2 発表用NEMU.（試作）", "nemu-presentation", "presentation.wav", PRESENTATION_STYLES,
                 returns=True),
     )
 }

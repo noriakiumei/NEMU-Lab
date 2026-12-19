@@ -20,7 +20,7 @@ export const VOICE_KEYS: readonly string[] = [VOICE_ON_KEY, VOICE_VOLUME_KEY, VO
 /** 選べる声。id・名前は src-tauri/voice/patterns.py と同じ（声そのものの決まりはそちら）。はじめの 1 つが、選んでいないときの声 */
 export const VOICE_PATTERNS = [
   { id: "original", name: "パターン1 オリジナル", short: "パターン1", note: "これまでの声です。録音してあるセリフと、ElevenLabs（設定したとき）も使います。" },
-  { id: "presentation", name: "パターン2 発表用NEMU.", short: "パターン2", note: "ふだんは少し眠そうで、心が動いた文だけ弾む声です。この PC だけで作り、ElevenLabs は使いません。" },
+  { id: "presentation", name: "パターン2 発表用NEMU.（試作）", short: "パターン2", note: "試作中の声で、発表用NEMU. の声はまだ再現できていません。ふだんは少し眠そうで、心が動いた文だけ弾む声です。この PC だけで作り、ElevenLabs は使いません。" },
 ] as const;
 export type VoicePattern = (typeof VOICE_PATTERNS)[number]["id"];
 /** 聞き比べに使う文（どの声でも、この PC で作る） */
