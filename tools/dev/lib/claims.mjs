@@ -1,5 +1,5 @@
 // 着手の予約。GitHub の refs/claims/issue-<番号> を使う（別の台帳やロックのサービスは作らない）。
-// 中身はコミットのメッセージ（JSON）。決まりは docs/development/WORKFLOW.md の「着手の予約」、設計は FOUNDATION 8 章と決定 044。
+// 中身はコミットのメッセージ（JSON）。決まりは docs/development/CLAIMS.md、設計は FOUNDATION 8 章と決定 044。
 //
 // - 初めての予約は ref を作る。同じ名前は 1 つしか作れないので、同時の start は片方だけが通る。
 // - 予約を変えるとき（中断・再開・引き取り・終わり）は、読んだときの SHA を親にしたコミットへ、強制しない更新で進める。

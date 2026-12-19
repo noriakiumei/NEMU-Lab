@@ -11,8 +11,8 @@ export const RUNTIME_FILES = [
   { path: /^app\/evals\/(cases|fixtures|hidden)\//, why: "評価で AI に渡す入力" },
   // AI が毎回読む決まり・権限・フック
   { path: /^(AGENTS|CLAUDE)\.md$/, why: "AI が毎回読む決まり" },
-  { path: /^docs\/development\/(WORKFLOW|QUALITY|RECORDS)\.md$/, why: "AI が従う手順・権限・マージの条件" },
-  { path: /^\.(claude|codex)\//, why: "AI の設定とフック" },
+  { path: /^docs\/development\/(WORKFLOW|CLAIMS|QUALITY|RECORDS)\.md$/, why: "AI が従う手順・権限・マージの条件" },
+  { path: /^\.(agents|claude|codex)\//, why: "AI の設定・フック・Skills" },
   // CI の設定は、拡張子にかかわらず
   { path: /^\.github\/workflows\//, why: "CI の設定" },
 ];

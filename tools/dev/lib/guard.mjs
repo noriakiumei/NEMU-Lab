@@ -6,6 +6,24 @@ const TEAM = /^(?:https:\/\/(?:[^@/]+@)?github\.com\/|git@github\.com:)?(Oyasumi
 const WRITE_GROUPS = /^(issue|pr|label|release|workflow|run|secret|variable|cache|ruleset|repo)$/;
 const NOTIFY = /__(request_review|post_to_thread|post_digest|sync_issue|split_issue|tidy_pr|link_pr|close_review)$/;
 
+/** 外のサービスで、ほかの人に届く・見せる操作（共有・送信・予定への招待） */
+const OUTWARD = /__(share_file|send_(e?mail|gmail_message|draft)|slack_\w*(send|post|schedule|create|update)\w*|(create|update|delete|respond_to)_event)$/;
+const MCP_READ = /__(get|list|read|search|fetch|view|download|query)_?/;
+
+/** 認証情報の入るファイル。ひな形（.env.example など）は除く */
+export const SECRET_FILE = /(^|\/)(\.env(\.(?!(example|sample|template)$)[\w.-]+)?|\.dev\.vars|\.credentials\.json|id_(rsa|ed25519|ecdsa))$|(^|\/)\.codex\/auth\.json$|\.(pem|pfx|p12)$/i;
+/** 中身を読まない・出さないので、認証情報のファイルの名前を書いてよいコマンド */
+const NAME_ONLY = /^(ls|dir|test|\[|stat|find|echo|printf|test-path|get-childitem|get-item)$/;
+
+/** Claude Code（Edit・Write・NotebookEdit）と Codex（apply_patch）が書こうとしているファイル */
+export function editedFiles(tool, input = {}) {
+  if (/^(Edit|Write|MultiEdit|NotebookEdit)$/.test(tool)) return [input.file_path ?? input.notebook_path].filter(Boolean);
+  if (tool !== "apply_patch") return [];
+  return [...String(input.command ?? input.input ?? input.patch ?? "").matchAll(/^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$/gm)].map((m) => m[1]);
+}
+/** 書き込み・外への操作に見えるか。フックが失敗したとき、黙って通さないものを選ぶ（迷えば止める側） */
+export const looksLikeWrite = (raw) => /\bgit\b[^"\n]*\b(push|reset|clean|worktree|stash)\b|\bgh\b(?!\s+(issue|pr|run|repo)\s+(view|list|status|checks|diff)\b)|\bwrangler\b|\bdeploy\b|api\/webhooks/i.test(raw) || NOTIFY.test(/"tool_name"\s*:\s*"([^"]+)"/.exec(raw)?.[1] ?? "") || OUTWARD.test(/"tool_name"\s*:\s*"([^"]+)"/.exec(raw)?.[1] ?? "");
+
 /** コマンドを、引用符を考えて分ける。ヒアドキュメントの中身は文章なので捨てる */
 export function commands(text) {
   const src = text
@@ -27,15 +45,34 @@ export function commands(text) {
   return list.map((w) => { while (w.length && /^\w+=/.test(w[0])) w.shift(); return w; }).filter((w) => w.length);
 }
 
-export function judge({ tool = "", command = "", branch = "" }) {
-  if (tool.startsWith("mcp__") && NOTIFY.test(tool)) return "Discord に知らせる道具は、NEMU-Lab では使わない（チームの通知先に届く）";
+/**
+ * input：道具に渡す中身。edits：書こうとしているファイル [{ path, main }]（main：main のままの元のフォルダの中か。hook.mjs が調べる）
+ */
+export function judge({ tool = "", command = "", branch = "", input = {}, edits = [] }) {
+  if (tool.startsWith("mcp__")) {
+    if (NOTIFY.test(tool)) return "Discord に知らせる道具は、NEMU-Lab では使わない（チームの通知先に届く）";
+    if (OUTWARD.test(tool)) return "ほかの人に届く操作（共有・送信・予定の招待）は、開発の作業ではしない";
+    if (!MCP_READ.test(tool) && (TEAM.test(`${input.owner ?? ""}/${input.repo ?? ""}`) || TEAM.test(String(input.repository ?? input.repo ?? "")))) return "チーム版・大会版の GitHub に書き込まない";
+  }
+  for (const e of edits) {
+    if (SECRET_FILE.test(e.path.replace(/\\/g, "/"))) return "認証情報の入るファイルは、AI が書かない";
+    if (e.main) return "元のフォルダ（main）のファイルは直さない。dev.mjs start で専用の作業場所を作り、そちらのファイルを直す";
+  }
+  if (tool === "apply_patch") return null; // 中身はコマンドではなく、直す文章
   for (const [first, ...args] of commands(command)) {
     const name = first.replace(/\\/g, "/").split("/").pop().replace(/\.(exe|cmd)$/i, "").toLowerCase();
+    const searches = /^(grep|egrep|rg|select-string)$/.test(name) || (name === "git" && args[0] === "grep");
+    const named = searches ? args.filter((a, i) => i !== args.findIndex((x, j) => !x.startsWith("-") && !(name === "git" && j === 0))) : args; // 探す文字そのものは、ファイルの名前ではない
+    if (!NAME_ONLY.test(name) && !(name === "git" && /^(check-ignore|ls-files|rm)$/.test(args[0] ?? "")) && named.some((a) => SECRET_FILE.test(a.replace(/^[<>@]+/, "").replace(/\\/g, "/")))) return "認証情報の入るファイルを、読まない・写さない・コミットしない";
     if (args.some((a) => /^https:\/\/(?:\w+\.)?discord(?:app)?\.com\/api\/webhooks\//.test(a))) return "Discord の Webhook には送らない";
     if (name === "git") {
       const rest = [...args];
       while (rest[0]?.startsWith("-")) rest.splice(0, /^(-C|-c|--git-dir|--work-tree)$/.test(rest[0]) ? 2 : 1);
       if (rest[0] === "remote" && rest[1] === "set-url" && rest.includes("upstream") && rest.includes("--push") && !rest.includes("DISABLED_NO_PUSH")) return "upstream（チーム版）の push 先を有効にしない";
+      const flag = (re) => rest.slice(1).some((a) => re.test(a));
+      if (rest[0] === "worktree" && rest[1] === "remove" && flag(/^(--force|-f+)$/)) return "作業場所を力ずくで消さない（ほかの人の変更が残っているかもしれない）。dev.mjs finish を使う";
+      if (rest[0] === "stash" && /^(drop|clear|pop)$/.test(rest[1] ?? "")) return "stash はすべての作業場所で共通なので、消さない・取り出して消さない（戻すのは git stash apply <SHA>）";
+      if (branch === "main" && ((rest[0] === "reset" && flag(/^--hard$/)) || (rest[0] === "clean" && flag(/^(--force|-[a-zA-Z]*f[a-zA-Z]*)$/)))) return "元のフォルダ（main）の変更を捨てない。自分のものか、本人に確かめる";
       if (rest[0] !== "push") continue;
       const plain = rest.slice(1).filter((a) => !a.startsWith("-"));
       const [remote, ...refs] = plain;
@@ -65,6 +102,11 @@ export function judge({ tool = "", command = "", branch = "" }) {
       // 書き込みは、-R か URL で書き先を名指しする（読むだけ・手元の設定は通す）
       else if (!target && WRITE_GROUPS.test(group ?? "") && !reads.test(action ?? "") && !/^(set-default|clone|fork)$/.test(action ?? "")
         && !args.slice(2).some((a) => /^https:\/\/github\.com\/[^/]+\/[^/]+/i.test(a))) return `書き先のリポジトリを名指しする（-R ${config.repo}）。このフォルダの gh は upstream（チーム版）を既定に選ぶことがある`;
+      if (group === "pr" && action === "merge") {
+        if (args.some((a) => /^(--auto|--admin)$/.test(a))) return "自動マージ・決まりを飛ばすマージはしない";
+        if (args.some((a) => /^(--squash|--rebase|-s|-r)$/.test(a))) return "squash・rebase でマージしない（履歴を残す）";
+        if (!args.some((a) => /^--match-head-commit(=|$)/.test(a)) && !args.includes("--disable-auto")) return "確かめた SHA を固定してマージする（dev.mjs ci <番号> が出す --match-head-commit）";
+      }
       if (group === "release" && !reads.test(action ?? "")) return "Releases には公開しない。インストーラーは Artifacts に置く";
       if (group === "repo" && action === "edit" && args.some((a) => a.startsWith("--visibility"))) return "リポジトリの公開の設定は、本人が変える";
       if (group === "repo" && /^(delete|transfer|archive|rename)$/.test(action ?? "")) return `${config.repo} そのものの削除・移動は、本人がする`;

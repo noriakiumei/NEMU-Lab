@@ -24,6 +24,7 @@
     { "key": "release", "name": "配布", "color": "1f7a4d", "docs": ["docs/setup.md", "docs/decisions/006-pr-installer.md"], "paths": ["app/src-tauri/tauri.conf.json", "app/src-tauri/windows/", "app/src-tauri/icons/"] },
     { "key": "security", "name": "セキュリティ", "color": "8b1e3f", "docs": ["docs/decisions/037-ai-consent-and-copilot-key.md"], "paths": ["app/src-tauri/src/consent", "app/src/consent", "app/src-tauri/capabilities/"] },
     { "key": "performance", "name": "パフォーマンス", "color": "8a8000", "docs": ["docs/decisions/029-draw-only-when-needed.md", "tools/gpu-bench/README.md"], "paths": ["tools/gpu-bench/"] },
-    { "key": "dev", "name": "開発基盤", "color": "5e5679", "docs": ["docs/development/README.md"], "paths": [".github/", ".claude/", ".codex/", "tools/dev/", "tools/glossary-check/", "docs/development/", "AGENTS.md", "CLAUDE.md"] }
+    { "key": "dev", "name": "開発基盤", "color": "5e5679", "docs": ["docs/development/README.md"], "paths": [".github/", ".claude/", ".codex/",
+        ".agents/", "tools/dev/", "tools/glossary-check/", "docs/development/", "AGENTS.md", "CLAUDE.md"] }
   ]
 }

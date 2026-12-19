@@ -12,7 +12,7 @@ const plain = (f) => PLAIN.test(f) && f !== "DESIGN.md" && !isRuntimeFile(f);
 
 // 軽いチェック（どの PR でも動く）だけで足りると分かっている場所。ここにもなく、どの検査にも当たらないファイルは「分からない」
 export const LIGHT_ONLY = [
-  /^docs\//, /^tools\//, /^prototypes\//, /^\.(claude|codex)\//, /^[^/]+\.md$/, /^\.gitignore$/,
+  /^docs\//, /^tools\//, /^prototypes\//, /^\.(agents|claude|codex)\//, /^[^/]+\.md$/, /^\.gitignore$/,
   /^\.github\/(ISSUE_TEMPLATE\/|pull_request_template\.md$|workflows\/(check|glossary-issue)\.yml$)/,
   /^app\/evals\//, // 評価は実際の AI が要るので、CI では動かさない（docs/evals.md）
   /^(app|server)\/[^/]+\.md$/, /^app\/src\/behavior-record\/README\.md$/, /^app\/scripts\/links\/README\.md$/,
@@ -70,11 +70,13 @@ export const CI_ONLY = [
 const EVERYTHING = /^\.github\/workflows\/app-build\.yml$/;
 
 // 検査そのもの（何を・どう確かめるか）と、AI の権限（フック・止める条件・決まり）を決めるファイル。
-// 変える PR は、AI だけでマージしない（QUALITY.md「検査を変える PR」）
+// 変える PR は、AI だけでマージしない（QUALITY.md「検査を変える PR」）。
+// 道具のフォルダは丸ごと入れ、外すものだけを書く（新しいファイルを足したときに漏れないように）
 export const GATE_FILES = [
-  /^\.github\/workflows\//, /^\.(claude|codex)\//, /^AGENTS\.md$/, /^docs\/development\/(WORKFLOW|QUALITY)\.md$/,
-  /^tools\/dev\/(dev|hook|ci-plan)\.mjs$/, /^tools\/dev\/supply\.(mjs|json)$/, /^tools\/dev\/lib\/(runtime-files|ci-gate|guard|records)\.mjs$/,
-  /^tools\/dev\/tests\/(ci-gate|guard|plan|records|repo|rules|runtime-files|supply)\.test\.mjs$/, // 上のものを見るテスト
+  /^\.github\/workflows\//, /^\.(agents|claude|codex)\//, /^\.mcp\.json$/, /^(AGENTS|CLAUDE)\.md$/,
+  /^docs\/development\/(?!(README|ROADMAP|WRITING|CURRENT_STATE|FOUNDATION|ISSUE-PLAN)\.md$)/, // 外すのは、案内・書き方・過去の資料
+  /^tools\/dev\/(?!map\/|tests\/(map|zukan|perf|demo))/, // 外すのは、見るだけの Issue マップ・図鑑と、測るだけのもの
+  /^tools\/glossary-check\//,
 ];
 
 const all = () => Object.fromEntries(Object.keys(jobs).map((k) => [k, true]));

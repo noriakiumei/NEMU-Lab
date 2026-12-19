@@ -10,7 +10,7 @@ import { atomicWrite, changedSince, createExclusive, draftDir, facts, interrupte
 import { SECTIONS, applyAuto, findRecords, jstText, latest, needsRecord, sections, template } from "./records.mjs";
 
 const NL = "\n";
-const RESULT = { passed: "通った", failed: "落ちた", partial: "一部だけ動かした（残りは動かしていない）", skipped: "動かしていない" };
+const RESULT = { passed: "通った", failed: "落ちた", unknown: "動かすあいだに中身が変わった（通ったことにしない）", partial: "一部だけ動かした（残りは動かしていない）", skipped: "動かしていない" };
 const ago = (iso, now) => { const h = Math.floor((now - Date.parse(iso)) / 36e5); return !iso ? "不明" : h < 1 ? "1 時間以内" : h < 48 ? `${h} 時間前` : `${Math.floor(h / 24)} 日前`; };
 const few = (l, n = 3) => `${l.slice(0, n).join("、")}${l.length > n ? ` ほか ${l.length - n} 件` : ""}`;
 const short = (s) => (s ? s.slice(0, 7) : "不明");
