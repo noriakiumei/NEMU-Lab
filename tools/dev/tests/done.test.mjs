@@ -77,6 +77,7 @@ test("完了の判定：そろえば通り、1 つでも欠ければ理由を出
   assert.equal(bad({ recordText: "" }), "受け入れ条件");
   const light = judgeDone(base({ recordText: "", level: levelOf(["app/src/house.ts"], { lines: 3 }) }));
   assert.deepEqual([light.ok, light.human], [true, ["あ", "い"]], "軽い作業には、記録の申告を求めない");
+  assert.equal(bad({ recordText: "", issue: { n: 1, criteria: [], unread: true } }), "受け入れ条件");
   assert.match(judgeDone(base({ issue: { n: 1, criteria: [], unread: true } })).human.join(), /読めなかった/);
   assert.equal(bad({ recordText: "- 受け入れ条件：1/2" }), "受け入れ条件");
   assert.equal(bad({ recordText: "- 受け入れ条件：3/3" }), "受け入れ条件");
@@ -102,9 +103,11 @@ test("Issue の条件と、記録の申告を読む", () => {
   assert.deepEqual(criteria("## 受け入れ条件\n\n### A\n* [ ] 一\n### B\n- [ ] 二\n## 次\n- [ ] 外").list, ["一", "二"]);
   assert.deepEqual(criteria("## 完了条件\n- ふつうの行").list, ["ふつうの行"]);
   assert.deepEqual(criteria("## 完了条件\n\n全部動くこと"), { list: [], unread: true });
+  assert.deepEqual(criteria("## 完了条件\n1. 一\n2. 二").list, ["一", "二"]);
+  assert.deepEqual(criteria("## 完了条件\n- [x] 一\n- 二").list, ["一", "二"], "印のない行を落として、全部済んだことにしない");
   assert.deepEqual(criteria("なし"), { list: [], unread: false });
-  for (const t of ["- 独立レビュー：未実施", "- 独立レビュー：していない（時間がない）", "- 独立レビュー：\n- 指摘 2 件", "- 独立レビュー：（誰が）、指摘 <数> 件"]) assert.equal(reviewed(t), false, t);
-  for (const t of ["- 独立レビュー：lab-reviewer、指摘 3 件、すべて直した", "独立レビュー：別のセッション、指摘なし"]) assert.equal(reviewed(t), true, t);
+  for (const t of ["- 独立レビュー：未実施", "- 独立レビュー：未実施（前回の指摘 2 件は別件）", "- 独立レビュー：していない（時間がない）", "- 独立レビュー：\n- 指摘 2 件", "- 独立レビュー：（誰が）、指摘 <数> 件"]) assert.equal(reviewed(t), false, t);
+  for (const t of ["- 独立レビュー：lab-reviewer、指摘 3 件、すべて直した", "独立レビュー：別のセッション、指摘なし", "- **独立レビュー**：Codex、指摘は 2 件"]) assert.equal(reviewed(t), true, t);
   assert.deepEqual(claimed("x\n- 受け入れ条件：5 / 6（残り：実機）"), { met: 5, of: 6 });
 });
 

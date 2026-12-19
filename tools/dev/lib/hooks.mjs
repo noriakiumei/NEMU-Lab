@@ -1,6 +1,7 @@
 // フック（hook.mjs）の中身。始まり・道具の前・区切りで動く。失敗したときの扱いは hook.mjs。
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { editedFiles, judge } from "./guard.mjs";
@@ -55,7 +56,7 @@ export function tool(input, top) {
   const name = String(input.tool_name ?? ""), command = String(input.tool_input?.command ?? ""), at = input.cwd ?? top;
   const edits = editedFiles(name, input.tool_input).map((path) => ({ path, main: inMain(path, { cwd: at }) }));
   const why = judge({ tool: name, command, input: input.tool_input ?? {}, edits, branch: git(["branch", "--show-current"], { cwd: top, quiet: true }) ?? "",
-    branchOf: (dir) => { try { return git(["branch", "--show-current"], { cwd: resolve(at, dir.replace(/^\/([a-zA-Z])\//, "$1:/")), quiet: true }) ?? ""; } catch { return ""; } } });
+    branchOf: (dir) => { try { return git(["branch", "--show-current"], { cwd: resolve(at, dir.replace(/^(~|\$HOME|\$\{HOME\}|\$env:USERPROFILE|\$USERPROFILE)(?=[\\/]|$)/i, () => homedir()).replace(/^\/([a-zA-Z])\//, "$1:/")), quiet: true }) ?? ""; } catch { return ""; } } });
   if (why) return refuse(`止めた：${why}。${edits.some((e) => e.main) ? "" : "本人がこの作業で頼んだ場合でも、本人に操作してもらう。"}`);
   if (name === "apply_patch" || !isPush(command) || !git(["rev-parse", "--verify", "origin/main"], { cwd: top, quiet: true })) return;
   const found = collect({ cwd: top });

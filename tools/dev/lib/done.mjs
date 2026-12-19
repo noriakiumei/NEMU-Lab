@@ -14,8 +14,7 @@ export function criteria(body = "") {
     const at = lines.findIndex((l) => new RegExp(`^#+\\s*${name}`).test(l));
     if (at < 0) continue;
     const depth = /^#+/.exec(lines[at])[0].length, rest = lines.slice(at + 1), end = rest.findIndex((l) => (/^(#+)\s/.exec(l)?.[1].length ?? 99) <= depth);
-    const part = end < 0 ? rest : rest.slice(0, end), pick = (re) => part.map((l) => re.exec(l)?.[1].trim()).filter(Boolean);
-    const boxes = pick(/^\s*[-*+] \[[ xX]\]\s*(.+)$/), list = boxes.length ? boxes : pick(/^[-*+]\s+(.+)$/);
+    const part = end < 0 ? rest : rest.slice(0, end), list = part.map((l) => /^(?:\s*[-*+]\s+\[[ xX]\]\s*|[-*+]\s+|\d+[.)]\s+)(.+)$/.exec(l)?.[1].trim()).filter(Boolean);
     if (list.length) return { list, unread: false };
     if (part.some((l) => l.trim())) unread = true;
   }
@@ -27,7 +26,7 @@ export function claimed(text = "") {
   return m ? { met: Number(m[1]), of: Number(m[2]) } : null;
 }
 /** 記録に書いた「独立レビュー：誰が、指摘 2 件…」。「未実施」や空欄を、済んだことにしない */
-export const reviewed = (text = "") => /^[ \t]*-?[ \t]*独立レビュー[ \t]*[：:][^\n]*(指摘[ \t]*\d+[ \t]*件|指摘なし)/m.test(text);
+export const reviewed = (text = "") => text.split("\n").some((l) => /^\s*-?\s*\**独立レビュー\**\s*[：:].*(指摘は?\s*\d+\s*件|指摘なし)/.test(l) && !/未実施|まだ見せて/.test(l));
 
 /**
  * f：{ branch, key, dirty, changed }、level：levelOf の結果、want：選んだ検査、jobs：検査の一覧
@@ -55,10 +54,12 @@ export function judgeDone({ f, level, want, jobs, tests, recordErrors, recordTex
   if (level.review) {
     if (!review) row("独立レビュー", "no", "重い作業。dev.mjs review で差分を作り、書いた本人でない AI に見せる");
     else if (!reviewed(recordText)) row("独立レビュー", "no", "記録の「確かめたこと」に「独立レビュー：（誰が）、指摘 <数> 件（または、指摘なし）、どう直したか」を書く");
-    else row("独立レビュー", "ok", review.changed === null ? "レビューのあとの変化は分からない" : review.changed.length ? `レビューのあとに ${review.changed.length} 件変わった` : "");
+    else if (review.changed === null) row("独立レビュー", "no", "レビューのあとの変化が分からない。dev.mjs review からやり直す");
+    else row("独立レビュー", "ok", review.changed.length ? `レビューのあとに ${review.changed.length} 件変わった` : "");
     if (review?.changed?.length) human.push(`レビューのあとの変更（${review.changed.slice(0, 5).join("、")}）が、指摘の直しだけか。ほかも変えたなら、もう一度見せる`);
   }
   if (issueError) row("受け入れ条件", "no", `Issue を読めない（${issueError}）`);
+  else if (issue?.unread && level.key !== "light" && !claimed(recordText)) row("受け入れ条件", "no", "Issue の条件の書き方を読めない。本文を見て数え、記録に「受け入れ条件：<満たした数>/<全部>」を書く");
   else if (issue?.unread) human.push("Issue の条件の書き方を読めなかった。本文を開いて、1 つずつ確かめる");
   else if (issue?.criteria.length && level.key === "light") human.push(...issue.criteria); // 軽い作業に、記録を求めない
   else if (issue?.criteria.length) {

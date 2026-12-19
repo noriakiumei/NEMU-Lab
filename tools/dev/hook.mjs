@@ -21,10 +21,10 @@ export function looksLikeWrite(raw) {
   let input = null;
   try { input = JSON.parse(raw); } catch {}
   const name = String(input?.tool_name ?? ""), args = input?.tool_input ?? {};
-  if (/^mcp__/.test(name)) return /(request_review|post_to_thread|post_digest|sync_issue|split_issue|tidy_pr|link_pr|close_review|share_file|send_e?mail|auto_merge|merge_pull_request|_event)$/.test(name) || !!(args.owner || args.repo || args.repository);
+  if (/^mcp__/.test(name)) return /(request_review|post_to_thread|post_digest|sync_issue|split_issue|tidy_pr|link_pr|close_review|share_file|send_(e?mail|gmail_message|draft)|slack_\w*(send|post|schedule|create|update)\w*|auto_merge|merge_pull_request|_event)$/.test(name) || !!(args.owner || args.repo || args.repository);
   if (input && !/^(Bash|PowerShell)$/.test(name)) return false;
   const text = input ? String(args.command ?? "") : raw;
-  return /\bgit\b[^;&|\n]*\b(push|reset|clean|restore|checkout|worktree|stash|remote)\b|\bgh\b(?!\s+(issue|pr|run|repo)\s+(view|list|status|checks|diff)\b)|\bwrangler\b|\bdeploy\b|api\/webhooks|\.env\b|\.dev\.vars|auth\.json|credentials/i.test(text);
+  return /\bgit\b[^;&|]*\b(push|reset|clean|restore|checkout|switch|worktree|stash|remote)\b|\bgh\b(?!\s+(issue|pr|run|repo)\s+(view|list|status|checks|diff)\b)|\bwrangler\b|\bdeploy\b|api\/webhooks|\.env\b|\.dev\.vars|auth\.json|credentials|\bid_(rsa|ed25519|ecdsa)\b|\.(pem|pfx|p12)\b|\bcurl\b.*(-X|--request|-d|--data|-F|--form|-T)|api\.github\.com/i.test(text);
 }
 
 /** 失敗の控え（.git の中）。次の始まりに 1 回だけ知らせる。PC のパス・メールアドレスは残さない */
