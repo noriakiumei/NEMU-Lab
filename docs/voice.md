@@ -48,6 +48,7 @@ NEMU.（ネム）のチャットの返事を、[Irodori-TTS](https://github.com/
 - **3 つ目・4 つ目を足すには**：`PATTERNS` に 1 つ足し、参照の音声を `app/src-tauri/voice/` に置き、`app/src/voice.ts` の `VOICE_PATTERNS` に名前を足す（2 つがずれるとテストが落ちる）。ワーカーのほかの場所は変えない
 - **パターン2 の音声の出どころ**：音声14（Irodori-TTS v5 Small に説明文だけを渡して作った声。人の録音ではない）と、それを参照にしてこの PC の Irodori-TTS で作った録音だけ。ElevenLabs が作った音は、参照にも、比較の目標にも、測定にも使っていない
 - 参照や話し方を 1 つずつ変えて測るには `tools/voice/pattern_lab.py`。出力はリポジトリに入れない（候補を並べて聞くページを作る `listen_patterns.py` は、候補といっしょに消した。Git の履歴にある）
+- パターン2 の候補を作り直す道具は `tools/voice/pattern2_lab.py`（2026-12-19。審査待ちで、アプリには入っていない）。話し方の計画は `tools/voice/acting.py`、音のあとの調整は `tools/voice/shape.py`、聞き比べるセリフは `tools/voice/pattern2_lines.json`。参照は、音声14 から Irodori で作った 3 分の見本（ElevenLabs のボイス「NEMU.」の元）。テストは `app/tests/voice_acting_test.py`。方式は決定 047 の追記 3
 
 ### 測った結果（2026-12-19、実機、内蔵の GPU）
 
