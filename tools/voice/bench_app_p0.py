@@ -114,7 +114,7 @@ def main():
         pool = [sentence for texts in bench.SETS.values() for text in texts for sentence in voice.speech_parts(text, True)]
         pool += ["うん、いいよ。", "ガチャ回してる。", "できた。", "ねむい……。", "えっ、ほんと？", "ふふ、そうだね。", "わかった。",
                  "それはね、たぶん設定のファイルが古いままなんだと思うから、いちど消して作り直してみてね。",
-                 "さっき窓の外を見たら、白くて小さな雲がひとつだけ、ゆっくり流れていったんだよ。",
+                 "さっき外を見たら、白くて小さな雲がひとつだけ、ゆっくり流れていったんだよ。",
                  "もし時間があったら、あとでいっしょにきのうの写真を見返して、どれがいちばん好きか教えてほしいな。"]
         kind = {"short": lambda n: n <= 10, "normal": lambda n: 10 < n <= 28, "long": lambda n: n > 28}[args.set]
         answers = list(dict.fromkeys(text for text in pool if kind(len(text))))
