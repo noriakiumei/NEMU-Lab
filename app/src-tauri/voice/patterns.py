@@ -48,38 +48,11 @@ ORIGINAL_STYLES = {
     "awkward": ("embarrassed", "少し間をおいて、照れを隠すように小さく。", 1.0),
     **delivery.FEELINGS,
 }
-# 発表用NEMU.: usually a little sleepy and languid; lively only in the sentence where her heart moves.
-# Measured on an Intel Iris Xe with the 2-step model (tools/voice/pattern_lab.py, about 480 clips):
-# - a written way of speaking ("instructions") changed the sound very little and made the first sound 0.12-0.15 s
-#   later, so there is none: the tag alone carries the feeling, and a usual sentence is whole in 0.94-0.98 s
-# - the words of the tag set how far a happy sentence leaps (median pitch: gentle 293 Hz, cheerful 317, happy 331,
-#   excited 351); "happy, bright" is the leap that still sounds like the same girl (colour 5 dB from the usual way)
-# - the usual way is "relaxed, sleepy": as clear as "gentle" in a hearing test (16 of 16 lines), where "soft" and
-#   "lazy" lost words
-PRESENTATION_STYLES = {
-    "neutral": ("relaxed, sleepy", "", 1.0),
-    "joy": ("happy, bright", "", 1.0),
-    "sad": ("sad, quiet", "", 1.05),
-    "surprise": ("surprised", "", 1.0),
-    "laugh": ("laughing through speech", "", 1.0),
-    "shy": ("hesitant, shy", "", 1.0),
-    "drowsy": ("sleepy, drowsy", "", 1.1),
-    "pout": ("pouty, sulky", "", 1.0),
-    "worry": ("worried, gentle", "", 1.0),
-    "relief": ("relieved", "", 1.0),
-    "cheer": ("warm, encouraging", "", 1.0),
-    "sleepy": ("very sleepy, mumbling", "", 1.1),
-    "happy": ("excited, bright", "", 1.0),
-    "awkward": ("embarrassed", "", 1.0),
-}
 PATTERNS = {
     pattern.id: pattern for pattern in (
         Pattern(DEFAULT, "パターン1 オリジナル", "nemu", "sample.wav", ORIGINAL_STYLES, recorded=True, cloud=True,
                 engines=("speechcpp", "irodori")),
-        # Its recording is three takes of voice 14 (N14-12, N14-16, N14-11, 150 ms apart, 8.66 s), which were made
-        # on this PC with Irodori-TTS from voice 14 itself. No sound from ElevenLabs is in it or was used for it.
-        Pattern("presentation", "パターン2 発表用NEMU.（試作）", "nemu-presentation", "presentation.wav", PRESENTATION_STYLES,
-                returns=True),
+        # Another voice is one more Pattern here, its recording beside this file, and its name in src/voice.ts.
     )
 }
 

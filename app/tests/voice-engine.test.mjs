@@ -20,7 +20,18 @@ after(() => vite.close());
 const { engineNote, voiceConfig, VOICE_ENGINE_KEY, VOICE_LOCAL_ONLY_KEY, VOICE_KEYS, VOICE_PATTERN_KEY, VOICE_PATTERNS, patternNote, voicePattern } =
   await vite.ssrLoadModule("/src/voice.ts");
 
-test("the voice pattern is the first one until another is chosen, and an unknown one too", () => {
+// The app has one voice for now: a second one of the tests' own keeps the switching checked.
+const SECOND = { id: "presentation", name: "試験の声", short: "パターン2", note: "この PC だけで作ります。" };
+const withSecond = (run) => () => {
+  VOICE_PATTERNS.push(SECOND);
+  try {
+    run();
+  } finally {
+    VOICE_PATTERNS.pop();
+  }
+};
+
+test("the voice pattern is the first one until another is chosen, and an unknown one too", withSecond(() => {
   saved.clear();
   assert.equal(voicePattern(), "original");
   assert.equal("pattern" in voiceConfig(), false); // the same message as before for those who never chose
@@ -29,7 +40,7 @@ test("the voice pattern is the first one until another is chosen, and an unknown
   localStorage.setItem(VOICE_PATTERN_KEY, "a voice of a newer version");
   assert.equal(voicePattern(), "original");
   assert.ok(VOICE_KEYS.includes(VOICE_PATTERN_KEY));
-});
+}));
 
 test("the settings list the same voices as the worker", async () => {
   const { readFile } = await import("node:fs/promises");
@@ -41,7 +52,7 @@ test("the settings list the same voices as the worker", async () => {
   assert.equal(VOICE_PATTERNS.length, [...worker.matchAll(/^ {8}Pattern\(/gm)].length);
 });
 
-test("the note under the voice pattern says why a voice cannot be used and how to go back", () => {
+test("the note under the voice pattern says why a voice cannot be used and how to go back", withSecond(() => {
   assert.match(patternNote("original", null, "speechcpp"), /これまでの声/);
   assert.match(patternNote("presentation", null, "speechcpp"), /この PC だけで作り/);
   assert.match(patternNote("presentation", { id: "presentation", state: "preparing" }, "speechcpp"), /用意しています/);
@@ -49,7 +60,7 @@ test("the note under the voice pattern says why a voice cannot be used and how t
   assert.match(patternNote("presentation", { id: "presentation", state: "failed", reason: "start" }, "speechcpp"), /用意できませんでした。パターン1を選ぶと/);
   assert.match(patternNote("presentation", null, "irodori"), /speech.cpp でだけ作れます/);
   assert.match(patternNote("presentation", { id: "presentation", state: "failed", reason: "engine" }, "speechcpp"), /speech.cpp でだけ作れます/);
-});
+}));
 
 test("nothing saved means auto, and ElevenLabs stays as it was set", () => {
   saved.clear();

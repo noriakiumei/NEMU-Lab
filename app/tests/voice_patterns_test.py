@@ -26,6 +26,17 @@ SECOND = "presentation"
 SPEECH = {"exe": "speech.exe", "model": "m.gguf", "device": "cpu", "cache": ""}
 
 
+def setUpModule():
+    """The app has one voice for now: a second one of the tests' own keeps the switching checked."""
+    styles = {name: (tag, "", length) for name, (tag, _, length) in patterns.ORIGINAL_STYLES.items()}
+    styles.update(neutral=("relaxed, sleepy", "", 1.0), joy=("happy, bright", "", 1.0))
+    patterns.PATTERNS[SECOND] = patterns.Pattern(SECOND, "試験の声", "nemu-presentation", "presentation.wav", styles, returns=True)
+
+
+def tearDownModule():
+    patterns.PATTERNS.pop(SECOND, None)
+
+
 def wave_of(level, samples=4800):
     pcm = array("h", [level] * samples).tobytes()
     return b"RIFF" + struct.pack("<I", 36 + len(pcm)) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, 48000, 96000, 2, 16) \
@@ -86,7 +97,8 @@ class PatternTests(unittest.TestCase):
             for style in ("neutral", "sleepy", "happy", "awkward", *delivery.FEELINGS):
                 tag, caption, length = pattern.styles[style]
                 self.assertTrue(tag and 0.8 <= length <= 1.3, (pattern.id, style))
-            self.assertTrue((HERE.parent / "src-tauri/voice" / pattern.reference).is_file(), pattern.reference)
+            if pattern.id != SECOND:  # the tests' own voice has no recording
+                self.assertTrue((HERE.parent / "src-tauri/voice" / pattern.reference).is_file(), pattern.reference)
         names = [pattern.voice for pattern in patterns.PATTERNS.values()]
         self.assertEqual(len(set(names)), len(names))
 

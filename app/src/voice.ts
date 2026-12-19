@@ -18,11 +18,10 @@ export const VOICE_PATTERN_KEY = "nemu.voice.pattern";
 /** 声の設定の、localStorage のキー。どれかが変わったら、バックエンドに渡し直す */
 export const VOICE_KEYS: readonly string[] = [VOICE_ON_KEY, VOICE_VOLUME_KEY, VOICE_ENGINE_KEY, VOICE_LOCAL_ONLY_KEY, VOICE_PATTERN_KEY];
 /** 選べる声。id・名前は src-tauri/voice/patterns.py と同じ（声そのものの決まりはそちら）。はじめの 1 つが、選んでいないときの声 */
-export const VOICE_PATTERNS = [
+export const VOICE_PATTERNS: { id: string; name: string; short: string; note: string }[] = [
   { id: "original", name: "パターン1 オリジナル", short: "パターン1", note: "これまでの声です。録音してあるセリフと、ElevenLabs（設定したとき）も使います。" },
-  { id: "presentation", name: "パターン2 発表用NEMU.（試作）", short: "パターン2", note: "試作中の声で、発表用NEMU. の声はまだ再現できていません。ふだんは少し眠そうで、心が動いた文だけ弾む声です。この PC だけで作り、ElevenLabs は使いません。" },
-] as const;
-export type VoicePattern = (typeof VOICE_PATTERNS)[number]["id"];
+];
+export type VoicePattern = string;
 /** 聞き比べに使う文（どの声でも、この PC で作る） */
 export const PATTERN_LINES = ["もうすぐ、発表の時間だよ。", "ガチャ回してる。", "やった、当たったよ！", "できた。もう寝ていい？", "ね、明日もネムに会いにきてね。"];
 /** 設定の画面の「聞く」で読むセリフ（録音してある。src-tauri/voice/presets.json） */
@@ -202,6 +201,8 @@ async function setupPatternSettings(available: boolean, on: HTMLInputElement) {
   const note = document.querySelector<HTMLElement>("#voice-pattern-note")!;
   const line = document.querySelector<HTMLSelectElement>("#voice-pattern-line")!;
   const buttons = document.querySelector<HTMLElement>("#voice-pattern-try")!;
+  // 選べる声が 1 つのあいだは、欄を出さない
+  group.closest<HTMLElement>("section")!.hidden = VOICE_PATTERNS.length < 2;
   for (const text of PATTERN_LINES) line.append(new Option(text, text));
   const choices = VOICE_PATTERNS.map((pattern) => {
     const label = document.createElement("label");
