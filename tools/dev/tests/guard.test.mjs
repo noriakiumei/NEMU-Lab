@@ -38,6 +38,20 @@ test("包んだ書き方・行の続き・\"$(…)\" の中も見る", () => {
   for (const c of ['bash -c "npm test"', 'git commit -m "$(cat <<\'EOF\'\ngit push origin main\nEOF\n)"', "timeout 60 npm test"]) ok(c);
   assert.deepEqual(commands("a b 2>&1 >c"), [["a", "b", ">", "c"]]);
 });
+test("前後に何が付いていても、止めるものは止める（引用符・コメント・入れ子の組み合わせ）", () => {
+  const before = ["", "ls && ", "# don't do this\n", "# note \\\n", 'echo "it\\"s" && ', "echo \"$(grep -c 'judge(' a.mjs)\" && ", "n=\"$(grep -c 'f(' a.mjs)\"; ", 'git commit -m "fix \\$( parsing" && ', 'cd "C:\\a b\\"; ', "echo 'a\\' && ", "echo `date`\n", 'x="`date`"; ', "ls # it's fine\n", "(ls; "];
+  const bad = ["git push origin main", "cat .env", "gh pr merge 5 -R noriakiumei/NEMU-Lab --admin", "gh pr --repo=noriakiumei/NEMU-Lab merge 5 --admin", "gh issue create -R other/x -t a", "git stash pop"];
+  for (const a of before) for (const b of bad) for (const c of ["", " 2>&1 | tail -3", " # it's done"]) no(a + b + c);
+  for (const a of before) ok(a + "git status");
+});
+test("3 回目のレビューで見つけた抜け道", () => {
+  for (const c of ["git log -L1,20:.env", "git log -U3 -- .env", "git log --patch-with-stat -- .env", "git diff --stat -p -- .env", "bash -c 'cat \"$1\"' _ .env", 'cmd //c "git push origin main"', 'eval "git push origin main"', 'iex "git push origin main"', "git push --repo=https://github.com/other/x",
+    "gh api repos/noriakiumei/NEMU-Lab/contents/a.md -X PUT -f branch=main", 'gh api -X PUT "repos/noriakiumei/NEMU-Lab/pulls/5/merge?x=1"', "gh api -X PUT repos/noriakiumei/NEMU-Lab/pulls/5/merge/"]) no(c);
+  for (const c of ["gh browse -R cli/cli -n", "gh extension install https://github.com/github/gh-copilot", "git log --oneline -5 -- .env", "# git push origin main"]) ok(c);
+  const at = (command) => judge({ command, branch: "main", isRef: (_, n) => ["v1.2", "fix/1"].includes(n) });
+  for (const c of ["git checkout Makefile", "git checkout src/", "git checkout HEAD a"]) assert.ok(at(c), c);
+  for (const c of ["git checkout v1.2", "git checkout fix/1", "git checkout -b x"]) assert.equal(at(c), null, c);
+});
 test("読むだけ・NEMU-Lab への書き込みは通す", () => {
   ok("git fetch upstream && git merge upstream/main");
   ok("gh issue view 1 -R p2hacks2026/pre-06");
