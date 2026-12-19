@@ -56,6 +56,8 @@ def main():
     parser.add_argument("--label", default="app")
     parser.add_argument("--python", default=sys.executable)
     parser.add_argument("--assets", type=Path, default=ASSETS, help="the voice folder of another checkout, to compare")
+    parser.add_argument("--pattern", default="", help="the voice pattern (patterns.py); none is the first voice")
+    parser.add_argument("--set", default="", help="short, normal or long: answers of one sentence of that kind alone")
     args = parser.parse_args()
     assets = args.assets
     sys.path.insert(0, str(assets))
@@ -106,6 +108,18 @@ def main():
             time.sleep(0.005)
         return False
 
+    answers = ANSWERS
+    if args.set:
+        # one sentence an answer, by its length: every sentence of the sets, and a few more short and long ones
+        pool = [sentence for texts in bench.SETS.values() for text in texts for sentence in voice.speech_parts(text, True)]
+        pool += ["うん、いいよ。", "ガチャ回してる。", "できた。", "ねむい……。", "えっ、ほんと？", "ふふ、そうだね。", "わかった。",
+                 "それはね、たぶん設定のファイルが古いままなんだと思うから、いちど消して作り直してみてね。",
+                 "さっき窓の外を見たら、白くて小さな雲がひとつだけ、ゆっくり流れていったんだよ。",
+                 "もし時間があったら、あとでいっしょにきのうの写真を見返して、どれがいちばん好きか教えてほしいな。"]
+        kind = {"short": lambda n: n <= 10, "normal": lambda n: 10 < n <= 28, "long": lambda n: n > 28}[args.set]
+        answers = list(dict.fromkeys(text for text in pool if kind(len(text))))
+    if args.pattern:
+        send(type="pattern", id=args.pattern)  # the app sends it before the key, at its start
     send(type="cloud", key="", voice="", nelka="")
     send(type="volume", volume=args.volume)
     send(type="warm")  # the app sends this at its start: the voice file and (#78) the model
@@ -113,8 +127,10 @@ def main():
     result = {"label": args.label, "model": args.model, "device": args.device, "stream": args.stream,
               "start_to_ready": round(time.time() - began, 2) if ready else None, "answers": []}
     for number in range(args.answers):
-        text = ANSWERS[number % len(ANSWERS)]
+        text = answers[number % len(answers)]
         del events[:]
+        if args.set:
+            send(type="forget")  # nothing made before is kept: every answer is made anew
         send(type="chatStart")
         send(type="chatNext")
         if args.stream:
@@ -138,6 +154,11 @@ def main():
                "start": round(starts[0] - t0, 3) if starts else None, "gaps": gaps,
                "max_gap": max(gaps) if gaps else 0.0, "end": round(ends[-1] - t0, 3) if ends else None,
                "finished": finished,
+               # speech.cpp's own times for each line: to its first sound, and to the whole of it
+               "first": [m.get("first") for m in events if m.get("event") == "rendered"],
+               "made": [m.get("seconds") for m in events if m.get("event") == "rendered"],
+               # from the answer's arrival to the moment its last line was whole (made, not played)
+               "whole": round(max([m["at"] for m in events if m.get("event") == "rendered"], default=t0) - t0, 3),
                "sources": sorted({m.get("source") for m in events if m.get("event") == "play_start"})}
         result["answers"].append(row)
         print(args.label, number + 1, row, flush=True)
@@ -147,6 +168,13 @@ def main():
     result["summary"] = {
         "start": bench.stats([r["start"] for r in live if r["start"] is not None]),
         "max_gap": bench.stats([r["max_gap"] for r in live]),
+        "first_sound_made": bench.stats([r["first"][0] for r in live if r["first"]]),
+        "one_line_made": bench.stats([r["made"][0] for r in live if len(r["made"]) == 1 and r["expected"] == 1]),
+        "one_line_made_within_1s": [sum(r["made"][0] <= 1 for r in live if len(r["made"]) == 1 and r["expected"] == 1),
+                                    sum(1 for r in live if len(r["made"]) == 1 and r["expected"] == 1)],
+        "whole_made": bench.stats([r["whole"] for r in live if r["made"]]),
+        "whole_made_within_1s": [sum(r["whole"] <= 1 for r in live if r["made"]), sum(1 for r in live if r["made"])],
+        "start_within_1s": [sum(r["start"] <= 1 for r in live if r["start"] is not None), len(live)],
         "lines_expected": sum(r["expected"] for r in rows), "lines_played": sum(r["played"] for r in rows),
         "not_finished": sum(not r["finished"] for r in rows),
     }
