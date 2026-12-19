@@ -103,16 +103,16 @@ export function treeId(cwd) {
     return r.status === 0 ? r.stdout.trim() : null;
   } finally { nodeFs.rmSync(tmp, { force: true }); }
 }
-/** 試験のときの中身から今までに変わった、記録の要るファイル。tree が読めなければ null（分からない） */
-export function changedSince(test, { cwd, tree }) {
+/** 試験のときの中身から今までに変わった、記録の要るファイル（every なら、開発記録のほかのすべて）。tree が読めなければ null（分からない） */
+export function changedSince(test, { cwd, tree, every = false }) {
   if (!test.tree) return null;
   if (test.tree === tree) return [];
   const out = git(["diff", "--name-only", test.tree, tree], { cwd, quiet: true });
-  return out === null ? null : out.split("\n").filter((f) => f && needsRecord(f));
+  return out === null ? null : out.split("\n").filter((f) => f && (every ? !f.startsWith("docs/records/") : needsRecord(f)));
 }
 
 /** 下書きを今の事実で更新する。何も消さない（試験と区切りは足すだけ。古いものから押し出す） */
-export function updateDraft(prev, f, { ai, session, now = new Date(), state, next, record, test } = {}) {
+export function updateDraft(prev, f, { ai, session, now = new Date(), state, next, record, test, review } = {}) {
   const at = now.toISOString(), tag = sessionTag(session);
   const d = prev ? structuredClone(prev) : { schemaVersion: DRAFT_VERSION, key: f.key, issue: f.issue, startedAt: at, state: "active", next: "", record: null, sessions: [], tests: [] };
   Object.assign(d, { branch: f.branch, issue: f.issue ?? d.issue, base: f.base, behind: f.behind, head: f.head, dirty: f.dirty.slice(0, MAX_FILES), changed: f.changed.slice(0, MAX_FILES), savedAt: at });
@@ -120,6 +120,7 @@ export function updateDraft(prev, f, { ai, session, now = new Date(), state, nex
   else if (d.state === "done") d.state = "active"; // 終えた作業の続きをまた始めた
   if (next !== undefined) d.next = scrub(next);
   if (record) d.record = record;
+  if (review) d.review = { tree: review.tree ?? null, sha: f.head, at };
   if (ai || session) {
     let s = d.sessions.find((x) => x.tag === tag);
     if (!s) { s = { tag, ai: aiName(ai), startedAt: at }; d.sessions.push(s); }

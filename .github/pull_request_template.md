@@ -13,7 +13,7 @@
 - [ ] 
 
 <!-- 実機・模擬・実際の AI を分ける。確かめられなかったことも書く。
-     CI の利用枠が止まって手元の test --all で代わりにしたときは、SHA・結果・止まった実行の URL を書く（docs/development/QUALITY.md の「マージの条件」） -->
+     CI の利用枠が止まったときは、手元の test --all の SHA・結果と、止まった実行の URL を書いて本人に渡す（docs/development/QUALITY.md） -->
 
 ## 開発記録
 

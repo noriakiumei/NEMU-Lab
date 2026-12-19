@@ -1,7 +1,7 @@
 // 決まりの文書どうしが食い違っていないか・権限を広げていないかを、文字で見る（静的な検査）。
 // フックが実際に動くかは見ない。それは新しいセッションで確かめて、記録に分けて書く。
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -17,7 +17,7 @@ const section = (text, name) => {
   assert.ok(m, `「${name}」の見出しがない`);
   return m[1];
 };
-const RULES = ["AGENTS.md", "docs/personal-development.md", ...readdirSync(join(top, "docs/development")).filter((f) => f.endsWith(".md")).map((f) => `docs/development/${f}`)];
+const RULES = ["AGENTS.md", ...readdirSync(join(top, ".agents/skills")).map((n) => `.agents/skills/${n}/SKILL.md`), "docs/personal-development.md", ...readdirSync(join(top, "docs/development")).filter((f) => f.endsWith(".md")).map((f) => `docs/development/${f}`)];
 const TEMPLATES = readdirSync(join(top, ".github/ISSUE_TEMPLATE")).map((f) => `.github/ISSUE_TEMPLATE/${f}`);
 
 test("マージの条件は、AGENTS.md と QUALITY.md で同じ文", () => {
@@ -40,6 +40,18 @@ test("dev.mjs のすべての操作が、WORKFLOW.md の権限の表にある", 
   for (const kind of ["自律", "条件付き", "本人の承認", "禁止"]) assert.match(table, new RegExp(`\\| ${kind}`), kind);
   // 読む・書くを分けた操作
   for (const op of ["push", "PR を作る", "マージ", "Issue を作る", "コメント", "`refs/claims/`"]) assert.ok(table.includes(op), op);
+});
+
+test("作業の重さ：WORKFLOW.md の表と level.mjs が同じ。Skills が指す操作と文書がある", async () => {
+  const { LEVELS } = await import("../lib/level.mjs"), table = section(read("docs/development/WORKFLOW.md"), "作業の重さと分担");
+  for (const l of Object.values(LEVELS)) assert.match(table, new RegExp(`^\\| ${l.name} \\|[^|]+\\| ${l.effort} \\|`, "m"), l.name);
+  const help = read("tools/dev/dev.mjs").match(/const HELP = `([\s\S]*?)`;/)[1], agents = read("AGENTS.md");
+  for (const n of readdirSync(join(top, ".agents/skills"))) {
+    assert.ok(agents.includes(`\`${n}\``), `AGENTS.md に ${n} がない`);
+    const text = read(`.agents/skills/${n}/SKILL.md`);
+    for (const [, c] of text.matchAll(/dev\.mjs (\w+)/g)) assert.match(help, new RegExp(`^ {2}${c}\\b`, "m"), `${n}: ${c}`);
+    for (const [, p] of text.matchAll(/`((?:docs|tools|\.github)\/[^`\s<]+)`/g)) assert.ok(existsSync(join(top, p)), `${n}: ${p}`);
+  }
 });
 
 test("短い頼みは、すべて期待する動きが書いてある", () => {
@@ -118,14 +130,20 @@ test("決まりの文書の中のコマンドは、してはいけない書き�
 
 test("AI の権限を広げる設定がない", () => {
   const claude = JSON.parse(read(".claude/settings.json"));
-  assert.deepEqual(Object.keys(claude).filter((k) => !["$schema", "hooks"].includes(k)), [], ".claude/settings.json はフックだけ。許可の設定は本人の承認が要る");
+  assert.deepEqual(Object.keys(claude).filter((k) => !["$schema", "hooks", "permissions"].includes(k)), [], ".claude/settings.json はフックと禁止だけ");
+  assert.deepEqual(Object.keys(claude.permissions), ["deny"], "許可（allow）・既定の権限の設定は、本人の承認が要る。入れてよいのは禁止だけ");
+  for (const f of ["Read(.env)", "Read(.dev.vars)", "Read(~/.codex/auth.json)"]) assert.ok(claude.permissions.deny.includes(f), f);
   const codex = JSON.parse(read(".codex/hooks.json"));
   assert.deepEqual(Object.keys(codex), ["hooks"], ".codex/hooks.json はフックだけ");
   // 書き込みを止めるフックが、どの道具にも掛かっている
-  assert.ok(claude.hooks.PreToolUse.some((g) => /Bash/.test(g.matcher) && /PowerShell/.test(g.matcher) && /mcp__/.test(g.matcher)), "Claude Code の PreToolUse は Bash・PowerShell・mcp__ を見る");
+  assert.ok(claude.hooks.PreToolUse.some((g) => /Bash/.test(g.matcher) && /PowerShell/.test(g.matcher) && /mcp__/.test(g.matcher) && /Edit\|Write/.test(g.matcher)), "Claude Code の PreToolUse は Bash・PowerShell・書き換え・mcp__ を見る");
   assert.ok(codex.hooks.PreToolUse.some((g) => g.matcher === ".*"), "Codex の PreToolUse はすべてを見る");
-  const tracked = git(["ls-files", ".claude", ".codex"], { cwd: top }).split("\n").filter(Boolean);
-  assert.deepEqual(tracked.sort(), [".claude/settings.json", ".codex/hooks.json"], "人ごとの設定（settings.local.json など）を入れない");
+  const tracked = git(["ls-files", ".claude", ".codex", ".agents"], { cwd: top }).split("\n").filter(Boolean);
+  const known = /^(\.claude\/settings\.json|\.codex\/hooks\.json|\.(agents|claude)\/skills\/lab-[a-z]+\/SKILL\.md|\.claude\/agents\/lab-[a-z]+\.md|\.codex\/agents\/lab-[a-z]+\.toml)$/;
+  assert.deepEqual(tracked.filter((f) => !known.test(f)), [], "人ごとの設定（settings.local.json など）を入れない");
+  // Skill と係の定義から、道具の許可を広げない・外のサービスを足さない
+  for (const f of tracked.filter((f) => /\.(md|toml)$/.test(f))) assert.doesNotMatch(read(f), /^(allowed-tools|permissionMode|mcpServers|hooks|sandbox_mode|approval_policy|mcp_servers)\b/m, f);
+  assert.equal(git(["ls-files", ".mcp.json", "**/.mcp.json", ".codex/config.toml"], { cwd: top }), "", "外のサービスの道具は、リポジトリに置かない（WORKFLOW.md の「守りの仕組み」）");
   // 決まりの側に、自分の権限を広げないことが書いてある
   assert.match(section(read("AGENTS.md"), "してはいけないこと"), /自分の権限を広げない/);
   assert.match(section(read("docs/development/WORKFLOW.md"), "権限"), /承認は、本人が書いた言葉だけ/);
