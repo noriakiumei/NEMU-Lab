@@ -124,14 +124,15 @@ export function commands(text, esc = "\\") {
 
 /**
  * input：道具に渡す中身。edits：書こうとしているファイル [{ path, main }]（main：main のままの元のフォルダの中か。hook.mjs が調べる）
- * direct：main に入るのが、main に直接入れてよいファイル（local.mjs の DIRECT）だけか（hooks.mjs が調べる）
+ * direct：main に直接入れてよいファイル（local.mjs の DIRECT）だけの、決まった形の push か（hooks.mjs の directPush が調べる）
  * branchOf：フォルダ → そこのブランチ（cd・git -C の行き先を見る）。isRef：(フォルダ, 名前) → ブランチ・タグ・コミットの名前か（分からなければ null）
  */
 export function judge({ tool = "", command = "", branch = "", input = {}, edits = [], direct = false, branchOf = () => "", isRef = () => null }) {
   if (tool.startsWith("mcp__")) {
     if (NOTIFY.test(tool)) return "NEMU.ボットの道具は使わない（チームの Discord に届く）";
     if (MCP_MERGE.test(tool)) return "マージ・自動マージは、道具からしない。dev.mjs ci が出したコマンドで入れる";
-    if (OUTWARD.test(tool) && !ALLOWED_TOOLS?.test(tool)) return "ほかの人に届く操作（共有・送信・予定の招待）は、開発の作業ではしない";
+    const guests = Object.entries(input).some(([k, v]) => /attendee|guest/i.test(k) && (Array.isArray(v) ? v.length : v)); // 予定に人を呼ぶと、招待が届く
+    if (OUTWARD.test(tool) && (guests || !ALLOWED_TOOLS?.test(tool))) return "ほかの人に届く操作（共有・送信・予定の招待）は、開発の作業ではしない";
     if (!MCP_READ.test(tool) && (TEAM.test(`${input.owner ?? ""}/${input.repo ?? ""}`) || TEAM.test(String(input.repository ?? input.repo ?? "")))) return "チーム版・大会版の GitHub に書き込まない";
   }
   for (const e of edits) {
@@ -191,7 +192,7 @@ function judgeShell({ command, own, direct, branchOf, isRef, esc }) {
       const all = rest.some((a) => a === "--all" || a === "--mirror");
       if (all) return "まとめての push（--all・--mirror）はしない。ブランチを名指しする";
       const targets = refs.length ? refs.map((r) => r.replace(/^\+/, "").split(":").pop().replace(/^refs\/heads\//, "")) : [branch];
-      if (targets.some((t) => t === "main" || (t === "HEAD" && branch === "main")) && !(direct && branch === "main" && !rest.some((a) => /^(-f|--force.*|\+.*|--delete|-d)$/.test(a)))) return "main に直接 push しない。ブランチを切って PR にする";
+      if (targets.some((t) => t === "main" || (t === "HEAD" && branch === "main")) && !(direct && branch === "main")) return "main に直接 push しない。ブランチを切って PR にする";
     } else if (name === "gh") {
       args.splice(0, args.length, ...args.flatMap((a) => /^-[XR]./.test(a) ? [a.slice(0, 2), a.slice(2)] : a.startsWith("--repo=") ? ["--repo", a.slice(7)] : a.startsWith("--method=") ? ["--method", a.slice(9)] : [a])); // くっつけた書き方も同じに見る
       const at = args.findIndex((a) => a === "-R" || a === "--repo");

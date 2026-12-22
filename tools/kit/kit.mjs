@@ -66,14 +66,18 @@ export function sync(target, child, { parent = top, commit = null, force = false
   const lost = Object.entries(files).filter(([f, text]) => existsSync(join(target, f)) && ![hash(text), old[f]].includes(hash(read(target, f)))).map(([f]) => f);
   const gone = Object.keys(old).filter((f) => f !== BLOCK && !(f in files) && existsSync(join(target, f)));
   lost.push(...gone.filter((f) => hash(read(target, f)) !== old[f]));
+  const inner = child.groups.includes("base") ? read(parent, "tools/kit/AGENTS.common.md") : null;
+  if (inner !== null) {
+    const now = existsSync(join(target, "AGENTS.md")) ? block(read(target, "AGENTS.md")) : null;
+    if (!now) throw new Stop("AGENTS.md がないか、「共通」の印がない。何も書かずに止めた");
+    if (now.text && ![hash(inner), old[BLOCK]].includes(hash(now.text))) lost.push(BLOCK);
+  }
   if (lost.length && !force) throw new Stop(`子で変えられたファイルがある。中身を見て、親に取り込むか捨てるかを決めてから --force で配る：\n${lost.map((f) => `- ${f}`).join("\n")}`);
   for (const [f, text] of Object.entries(files)) write(target, f, text);
   for (const f of gone) rmSync(join(target, f));
   const lock = { note: "親の study-plan から配られたファイルの控え。手で直さない。直すときは親で直して配り直す", parent: json(parent, "tools/kit/children.json").parent, commit, groups: child.groups, files: Object.fromEntries(Object.entries(files).map(([f, t]) => [f, hash(t)]).sort()) };
-  if (child.groups.includes("base") && existsSync(join(target, "AGENTS.md"))) {
-    const inner = read(parent, "tools/kit/AGENTS.common.md"), text = read(target, "AGENTS.md");
-    if (!block(text)) throw new Stop("AGENTS.md に「共通」の印がない");
-    write(target, "AGENTS.md", withBlock(text, inner));
+  if (inner !== null) {
+    write(target, "AGENTS.md", withBlock(read(target, "AGENTS.md"), inner));
     lock.files[BLOCK] = hash(inner);
   }
   write(target, LOCK, `${JSON.stringify(lock, null, 2)}\n`);

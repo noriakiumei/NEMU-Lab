@@ -67,4 +67,4 @@ git merge upstream/main     # 履歴を残すため merge にする
 | `issue-canvas.yml`（Pages の公開） | — | 消した（非公開の Issue・PR が公開の場所に出る経路になるため）。Issue マップは `node tools/dev/dev.mjs map` で手元に出す |
 | `nemu.yml`（NEMU.ボット） | — | 消した（チームの Discord に書くため） |
 
-リポジトリのシークレットは、「Umaのサーバー」のボットの `DISCORD_BOT_TOKEN` だけ。チーム版のシークレット・Webhook を登録しない。
+シークレットは、Environment「discord」に置く「Umaのサーバー」のボットの `DISCORD_BOT_TOKEN` だけ。チーム版のシークレット・Webhook を登録しない。

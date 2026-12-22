@@ -1,6 +1,6 @@
 # Discord の「Umaのサーバー」の、許されたチャンネル（tools/discord/channels.json）だけを読む・書く。
 # 頼まれたときに手で動かすだけで、自動では動かない。使い方は tools/discord/README.md。
-# トークンは、このリポジトリのシークレット DISCORD_BOT_TOKEN だけから読む。入力の文は、シェルに埋め込まず env で渡す。
+# トークンは、この Environment「discord」のシークレット DISCORD_BOT_TOKEN だけから読む。入力の文は、シェルに埋め込まず env で渡す。
 name: Discord
 
 on:
@@ -35,6 +35,7 @@ jobs:
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    environment: discord # main のほかのブランチからは、トークンを読めないようにする
     steps:
       - uses: actions/checkout@v7
       - name: 読む・書く

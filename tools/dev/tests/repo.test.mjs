@@ -35,13 +35,16 @@ test("自動化に、公開・通知・書き込みの広い権限がない", ()
   for (const f of readdirSync(join(top, dir))) {
     const text = read(`${dir}/${f}`).replace(/^\s*#.*$/gm, "");
     // Discord だけは、手で動かす discord.yml に閉じ込める
-    if (f === "discord.yml") {
-      assert.match(text, /\non:\n  workflow_dispatch:\n(?!  \w)/);
+    const discord = f === "discord.yml";
+    if (discord) {
+      const on = /\non:\n([\s\S]*?)\n(?=\S)/.exec(text)[1];
+      assert.deepEqual([...on.matchAll(/^ {2}(\w+):/gm)].map((m) => m[1]), ["workflow_dispatch"]);
       assert.deepEqual([...text.matchAll(/secrets\.(\w+)/g)].map((m) => m[1]), ["DISCORD_BOT_TOKEN"]);
-      assert.match(text, /\npermissions:\n  contents: read\n\n/);
-      continue;
+      assert.deepEqual([...text.matchAll(/^\s*permissions:.*\n(.*)$/gm)].map((m) => m[1].trim()), ["contents: read"]);
+      assert.match(text, /\n    environment: discord\s/);
     }
     for (const bad of [/pull_request_target/, /secrets\./, /pages:\s*write/, /contents:\s*write/, /deploy-pages/, /discord/i, /gh release/]) {
+      if (discord && /secrets|discord/i.test(bad.source)) continue;
       assert.ok(!bad.test(text), `${f}: ${bad}`);
     }
   }

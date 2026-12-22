@@ -74,7 +74,7 @@ export const GATE_FILES = [
   /^\.github\/workflows\//, /^\.(agents|claude|codex)\//, /^\.mcp\.json$/, /^(AGENTS|CLAUDE)\.md$/,
   /^docs\/development\/(?!(README|ROADMAP|WRITING|CURRENT_STATE|FOUNDATION|ISSUE-PLAN)\.md$)/, // 外すのは、案内・書き方・過去の資料
   /^tools\/dev\/(?!map\/|tests\/(map|zukan|perf|demo))/, // 外すのは、見るだけの Issue マップ・図鑑と、測るだけのもの
-  /^tools\/glossary-check\//,
+  /^tools\/(glossary-check|kit|discord)\//,
 ];
 
 // jobs の検査と、GitHub Actions のジョブの名前（check run の name）。core は Windows のジョブの中で動く
@@ -93,7 +93,7 @@ export const CONTRACTS = [
   { key: "voice-io", name: "音声の入出力", paths: [/^app\/src\/(voice|lip-sync)\.ts$/, /^app\/src-tauri\/src\/(voice\.rs|hear)/, /^app\/src-tauri\/voice\//] },
   { key: "dev-data", name: "開発 CLI のデータの形", paths: [/^tools\/dev\/lib\/(model|github|records)\.mjs$/, /^tools\/dev\/areas\.json$/] },
   { key: "claims", name: "着手の予約の形", paths: [/^tools\/dev\/lib\/claims\.mjs$/] },
-  { key: "ci", name: "CI の合否の条件", paths: [/^\.github\/workflows\//, /^tools\/dev\/ci-plan\.mjs$/, /^docs\/development\/QUALITY\.md$/] },
+  { key: "ci", name: "CI の合否の条件", paths: [/^\.github\/workflows\//, /^tools\/dev\/(ci-plan|local)\.mjs$/, /^docs\/development\/QUALITY\.md$/] },
 ];
 
 export const RUNTIME_FILES = [
@@ -116,6 +116,7 @@ export const CRITICAL = [
   [/^app\/src-tauri\/experience\/src\/(schema[^/]*\.sql|db\.rs)$|^server\/migrations\//, "保存するデータの形"],
   [/^app\/src-tauri\/(capabilities\/|src\/consent)|^app\/src\/consent/, "権限・同意"],
   [/^(app\/src-tauri\/src\/sync|server\/src)\//, "同期・外への送信"],
+  [/^tools\/discord\/(discord\.mjs|channels\.json)$|^\.github\/workflows\/discord\.yml$/, "Discord への送信"],
 ];
 
 /** start が最後に出す案内 */

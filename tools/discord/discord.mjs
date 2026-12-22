@@ -5,6 +5,7 @@
 // - 書く前に、用語辞書と、認証情報・メールアドレス・PC のパスの形を見る。引っかかれば送らない
 // Node.js だけで動く。外のライブラリは使わない。
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -20,11 +21,12 @@ const VIEW = 1n << 10n, SEND = 1n << 11n, HISTORY = 1n << 16n, ADMIN = 1n << 3n;
 
 export class Refuse extends Error {}
 
+const TEXT = [0, 5]; // テキストと、お知らせ
 /** 使うチャンネルを 1 つに決める。kind：read・write。name がなければ、書けるチャンネル */
 export function pick(rules, channels, kind, name) {
   const want = (name || rules.write[0] || "").replace(/^#/, ""), list = rules[kind];
   if (list !== "*" && !list.includes(want)) throw new Refuse(`「${want}」は、このリポジトリから${kind === "write" ? "書ける" : "読める"}チャンネルではない（許されているのは ${list.join("、")}）`);
-  const hits = channels.filter((c) => c.type === 0 && c.name === want);
+  const hits = channels.filter((c) => (kind === "write" ? c.type === 0 : TEXT.includes(c.type)) && c.name === want);
   if (hits.length !== 1) throw new Refuse(hits.length ? `「${want}」という名前のテキストチャンネルが ${hits.length} つある。名前を分ける` : `「${want}」というテキストチャンネルが見つからない（ボットに見えていないか、名前が違う）`);
   return hits[0];
 }
@@ -58,11 +60,16 @@ export function split(text, max = MAX) {
   const out = [];
   let now = "";
   for (let line of text.trim().split("\n")) {
-    while (line.length > max) { if (now) { out.push(now); now = ""; } out.push(line.slice(0, max)); line = line.slice(max); }
+    while (line.length > max) {
+      if (now) { out.push(now); now = ""; }
+      const at = /[\uD800-\uDBFF]/.test(line[max - 1]) ? max - 1 : max; // 絵文字の途中で切らない
+      out.push(line.slice(0, at));
+      line = line.slice(at);
+    }
     if (now && now.length + 1 + line.length > max) { out.push(now); now = line; } else now = now ? `${now}\n${line}` : line;
   }
-  if (now.trim()) out.push(now);
-  return out;
+  out.push(now);
+  return out.filter((p) => p.trim()); // 空白だけの 1 件は、Discord が断る
 }
 
 /** チャンネルでのボットの権限（ロールとチャンネルの上書きから計算する。Discord の文書の順） */
@@ -80,12 +87,12 @@ export function permissions({ guildId, roles, member, channel }) {
 
 /** ボットの実際の権限が、channels.json のとおりか。ずれの一覧 */
 export function audit(rules, channels, perms) {
-  const out = [], text = channels.filter((c) => c.type === 0);
-  for (const c of text) {
-    const p = perms(c), read = rules.read === "*" || rules.read.includes(c.name), write = rules.write.includes(c.name);
+  const out = [], text = channels.filter((c) => TEXT.includes(c.type));
+  for (const c of channels.filter((c) => c.type !== 4)) { // カテゴリのほかは、ボイスやフォーラムも見る
+    const isText = TEXT.includes(c.type), p = perms(c), allowed = rules.read === "*" || (isText && rules.read.includes(c.name)), read = allowed && isText, write = c.type === 0 && rules.write.includes(c.name);
     if (p.admin) return ["ボットに「管理者」の権限がある。外さないと、チャンネルごとの制限が効かない"];
     if (read && !(p.view && p.history)) out.push(`「${c.name}」を読めない（「チャンネルを見る」と「メッセージ履歴を読む」が要る）`);
-    if (!read && p.view) out.push(`「${c.name}」が見えている（見えないはず）`);
+    if (!allowed && p.view) out.push(`「${c.name}」が見えている（見えないはず）`);
     if (write && !p.send) out.push(`「${c.name}」に書けない`);
     if (!write && p.send) out.push(`「${c.name}」に書ける（書けないはず）`);
   }
@@ -93,14 +100,18 @@ export function audit(rules, channels, perms) {
   return out;
 }
 
+const UNSURE = (method) => (method === "GET" ? "" : "。届いたかは分からない。送り直す前に read で確かめる");
 /** Discord の API。混んでいる（429）ときだけ、言われた時間だけ待ってやり直す */
 export function client(token, fetcher = fetch, wait = (ms) => new Promise((r) => setTimeout(r, ms))) {
   return async (method, path, body) => {
     for (let tries = 0; ; tries++) {
-      const r = await fetcher(`https://discord.com/api/v10${path}`, { method, headers: { Authorization: `Bot ${token}`, "User-Agent": "DiscordBot (https://github.com, 1.0)", ...(body ? { "Content-Type": "application/json" } : {}) }, body: body && JSON.stringify(body) });
+      let r;
+      try { r = await fetcher(`https://discord.com/api/v10${path}`, { method, headers: { Authorization: `Bot ${token}`, "User-Agent": "DiscordBot (https://github.com, 1.0)", ...(body ? { "Content-Type": "application/json" } : {}) }, body: body && JSON.stringify(body) }); }
+      catch { throw new Refuse(`Discord につながらなかった（${method} ${path.split("?")[0]}）${UNSURE(method)}`); } // 例外の中身は、トークンが混じりうるので出さない
       if (r.status === 429 && tries < 3) { const again = (await r.json().catch(() => ({}))).retry_after ?? 1; if (again <= 30) { await wait(again * 1000 + 100); continue; } }
       if (!r.ok) throw new Refuse(`Discord が断った（${method} ${path.split("?")[0]}、HTTP ${r.status}）${r.status === 401 ? "。DISCORD_BOT_TOKEN が違う" : r.status === 403 ? "。ボットの権限が足りない" : ""}`);
-      return r.status === 204 ? null : r.json();
+      try { return r.status === 204 ? null : await r.json(); }
+      catch { throw new Refuse(`Discord の応答を読めなかった${UNSURE(method)}`); }
     }
   };
 }
@@ -134,8 +145,8 @@ export async function run({ action, rules, api, channel, limit = 50, after = "",
     if (bad.length) throw new Refuse(`送らなかった：\n${bad.map((b) => `- ${b}`).join("\n")}`);
     const parts = split(text);
     for (const [i, content] of parts.entries()) {
-      try { const m = await api("POST", `/channels/${c.id}/messages`, { content, allowed_mentions: { parse: [] } }); say(`「${c.name}」に送った（${i + 1}/${parts.length}、id=${m.id}）`); }
-      catch (e) { throw new Refuse(`${i} 件目まで送ったところで止まった（全部で ${parts.length} 件）。${e.message}`); }
+      try { const m = await api("POST", `/channels/${c.id}/messages`, { content, allowed_mentions: { parse: [] }, nonce: randomBytes(12).toString("hex"), enforce_nonce: true }); say(`「${c.name}」に送った（${i + 1}/${parts.length}、id=${m.id}）`); }
+      catch (e) { throw new Refuse(`${parts.length} 件のうち ${i} 件を送ったところで止まった。${e.message}`); }
     }
     return true;
   }
@@ -148,12 +159,12 @@ if (process.argv[1] && fileURLToPath(import.meta.url).toLowerCase() === resolve(
   try {
     const token = process.env.DISCORD_BOT_TOKEN;
     if (!token) throw new Refuse("DISCORD_BOT_TOKEN がない。GitHub の「Discord」のワークフローから動かす（tools/discord/README.md）");
+    if (!/^[\w.-]+$/.test(token)) throw new Refuse("DISCORD_BOT_TOKEN の形が違う（空白や改行が混じっている）。入れ直す");
     const rules = JSON.parse(readFileSync(join(here, "channels.json"), "utf8"));
     const ok = await run({ action, rules, api: client(token), channel: opt.channel, limit: opt.limit || 50, after: opt.after ?? "", text: opt.file ? readFileSync(opt.file, "utf8") : process.env.DISCORD_TEXT ?? "" });
     if (!ok) process.exitCode = 1;
   } catch (e) {
-    if (!(e instanceof Refuse)) throw e;
-    console.error(e.message);
+    console.error(e instanceof Refuse ? e.message : "思わぬ失敗で止まった（中身は、トークンが混じりうるので出さない）");
     process.exitCode = 1;
   }
 }

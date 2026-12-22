@@ -63,7 +63,7 @@ PR を出す前に動かす。「終わった」を AI の申告で決めず、�
 
 ## 検査を変える PR
 
-検査と、AI の権限・手順を決めるファイル（`tools/dev/` のほぼすべて・ワークフロー・`.agents/`・`.claude/`・`.codex/`・`AGENTS.md`・`docs/development/` の決まり）を変える PR は、PR 自身が検査の中身や止める条件を決めてしまう。だから、CI が通っても AI はマージしない（`dev.mjs ci` が止める。一覧は `local.mjs` の `GATE_FILES`）。本人がその PR を見て、マージを明示したときだけ入れる。
+検査と、AI の権限・手順を決めるファイル（`tools/dev/` のほぼすべて・`tools/kit/`・`tools/discord/`・ワークフロー・`.agents/`・`.claude/`・`.codex/`・`AGENTS.md`・`docs/development/` の決まり）を変える PR は、PR 自身が検査の中身や止める条件を決めてしまう。だから、CI が通っても AI はマージしない（`dev.mjs ci` が止める。一覧は `local.mjs` の `GATE_FILES`）。本人がその PR を見て、マージを明示したときだけ入れる。
 
 ## 領域ごとの確かめ方
 
