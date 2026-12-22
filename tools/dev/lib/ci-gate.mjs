@@ -2,10 +2,10 @@
 // - 合否の根拠は、PR の先頭の SHA の結果だけ。古い SHA の合格は数えない
 // - 何が要るかは、PR の CI ではなく、この道具（手元の ci-plan.mjs）が変わったファイルから選ぶ。PR がワークフローから検査を消しても、要るものは減らない
 // - 結果を読めない・まだ動いている・取り消された・飛ばされたものは、合格にしない
-import { GATE_FILES, classify } from "../ci-plan.mjs";
+import { classify } from "../ci-plan.mjs";
+import { CHECK_NAMES, GATE_FILES } from "../local.mjs";
 
-// ci-plan.mjs の検査と、GitHub Actions のジョブの名前（check run の name）。core は Windows のジョブの中で動く
-export const CHECK_NAMES = { plan: "動かすものを選ぶ", light: "check", frontend: "フロントエンド", server: "同期サーバー", windows: "Windows のインストーラー", core: "Windows のインストーラー" };
+export { CHECK_NAMES };
 
 const FAILED = new Set(["failure", "timed_out", "action_required", "startup_failure", "stale"]);
 

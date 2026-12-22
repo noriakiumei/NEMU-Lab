@@ -6,7 +6,7 @@ import { git, root } from "./lib/sh.mjs";
 const top = root(), broken = [];
 let count = 0;
 for (const f of git(["ls-files", "--cached", "--others", "--exclude-standard", "*.md"], { cwd: top }).split("\n").filter(Boolean)) {
-  if (!existsSync(join(top, f))) continue;
+  if (!existsSync(join(top, f)) || /^tools\/kit\/(start\/|AGENTS\.common\.md$)/.test(f)) continue; // ひな形のリンクは、置いた先で見る
   const text = readFileSync(join(top, f), "utf8").replace(/```[\s\S]*?```/g, "").replace(/`[^`\n]*`/g, "");
   for (const [, url] of text.matchAll(/\]\(([^)\s]+)\)/g)) {
     if (/^([a-z]+:|#|\/)/i.test(url)) continue;

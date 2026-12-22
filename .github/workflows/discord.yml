@@ -1,0 +1,48 @@
+# Discord の「Umaのサーバー」の、許されたチャンネル（tools/discord/channels.json）だけを読む・書く。
+# 頼まれたときに手で動かすだけで、自動では動かない。使い方は tools/discord/README.md。
+# トークンは、このリポジトリのシークレット DISCORD_BOT_TOKEN だけから読む。入力の文は、シェルに埋め込まず env で渡す。
+name: Discord
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: すること
+        type: choice
+        options: [check, read, post]
+        default: check
+      channel:
+        description: チャンネルの名前（空なら、書けるチャンネル）
+        default: ""
+      limit:
+        description: 読む件数（1〜100）
+        default: "50"
+      after:
+        description: このメッセージの id より後だけを読む
+        default: ""
+      text:
+        description: 書く文
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: discord-${{ github.run_id }}
+
+jobs:
+  discord:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: 読む・書く
+        env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          DISCORD_TEXT: ${{ inputs.text }}
+          ACTION: ${{ inputs.action }}
+          CHANNEL: ${{ inputs.channel }}
+          LIMIT: ${{ inputs.limit }}
+          AFTER: ${{ inputs.after }}
+        run: node tools/discord/discord.mjs "$ACTION" --channel "$CHANNEL" --limit "$LIMIT" --after "$AFTER"

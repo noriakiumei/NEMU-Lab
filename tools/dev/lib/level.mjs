@@ -1,6 +1,6 @@
 // 作業の重さ（軽い・ふつう・重い）を、変わったファイルから決める。推論の深さ・手順・独立レビューの要否は、この 1 か所から決まる。
 // 決まりは docs/development/WORKFLOW.md の「作業の重さと分担」。モデルの名前は書かない（深さの言葉は Claude Code と Codex で同じ low・medium・high）。
-import { GATE_FILES } from "../ci-plan.mjs";
+import { CRITICAL, GATE_FILES } from "../local.mjs";
 import { contractName, contractsOf } from "./contracts.mjs";
 import { needsRecord } from "./records.mjs";
 
@@ -9,12 +9,6 @@ export const LEVELS = {
   standard: { name: "ふつう", effort: "medium", steps: ["直す", "dev.mjs test", "dev.mjs record", "dev.mjs done", "PR"], review: false },
   deep: { name: "重い", effort: "high", steps: ["設計を先に書く", "落ちるテスト → 直す", "dev.mjs test", "独立レビュー（dev.mjs review）", "dev.mjs record", "dev.mjs done", "PR"], review: true },
 };
-/** 壊すと取り返しにくいところ。小さな変更でも「重い」にする */
-const CRITICAL = [
-  [/^app\/src-tauri\/experience\/src\/(schema[^/]*\.sql|db\.rs)$|^server\/migrations\//, "保存するデータの形"],
-  [/^app\/src-tauri\/(capabilities\/|src\/consent)|^app\/src\/consent/, "権限・同意"],
-  [/^(app\/src-tauri\/src\/sync|server\/src)\//, "同期・外への送信"],
-];
 /** 小さい変更の目安：コード 2 ファイル・足し引き 30 行まで */
 const SMALL = { files: 2, lines: 30 };
 

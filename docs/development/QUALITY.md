@@ -27,9 +27,9 @@ node tools/dev/dev.mjs test
 
 **選び漏れを防ぐしくみ**（INF-006）
 
-- `.md`・`.txt` でも、実行に効く文書（`tools/dev/lib/runtime-files.mjs`）は除かない。
+- `.md`・`.txt` でも、実行に効く文書（`tools/dev/local.mjs` の `RUNTIME_FILES`）は除かない。
 - rename・削除は、前と後の両方の名前で選ぶ。
-- どの検査にも当たらず、「軽いチェックで足りる」場所（`ci-plan.mjs` の `LIGHT_ONLY`）にもないファイルがあれば、全部を動かす。新しい場所を作ったら `LIGHT_ONLY` か検査の条件に足す（`plan.test.mjs` が、今のファイルがすべて分類されているかを見る）。
+- どの検査にも当たらず、「軽いチェックで足りる」場所（`local.mjs` の `LIGHT_ONLY`）にもないファイルがあれば、全部を動かす。新しい場所を作ったら `LIGHT_ONLY` か検査の条件に足す（`plan.test.mjs` が、今のファイルがすべて分類されているかを見る）。
 - 比べる元のコミットを読めないときは、「変わったものがない」とせず、全部を動かす。
 - CI は、PR の `ci-plan.mjs` と main の `ci-plan.mjs` の両方で選んで和を取る。PR の側で選び方を弱めても、main の選び方より少なくならない。
 - 変更の種類ごとの期待表は `plan.test.mjs`。前後の比較は開発記録（`docs/records/2026/2026-12-17-2243-38-ci-supply.md`）。
@@ -63,7 +63,7 @@ PR を出す前に動かす。「終わった」を AI の申告で決めず、�
 
 ## 検査を変える PR
 
-検査と、AI の権限・手順を決めるファイル（`tools/dev/` のほぼすべて・ワークフロー・`.agents/`・`.claude/`・`.codex/`・`AGENTS.md`・`docs/development/` の決まり）を変える PR は、PR 自身が検査の中身や止める条件を決めてしまう。だから、CI が通っても AI はマージしない（`dev.mjs ci` が止める。一覧は `ci-plan.mjs` の `GATE_FILES`）。本人がその PR を見て、マージを明示したときだけ入れる。
+検査と、AI の権限・手順を決めるファイル（`tools/dev/` のほぼすべて・ワークフロー・`.agents/`・`.claude/`・`.codex/`・`AGENTS.md`・`docs/development/` の決まり）を変える PR は、PR 自身が検査の中身や止める条件を決めてしまう。だから、CI が通っても AI はマージしない（`dev.mjs ci` が止める。一覧は `local.mjs` の `GATE_FILES`）。本人がその PR を見て、マージを明示したときだけ入れる。
 
 ## 領域ごとの確かめ方
 
@@ -115,9 +115,9 @@ GitHub のルール「main を守る」が、必須の検査（`check`・`動か
 1. PR のブランチで `node tools/dev/dev.mjs ci <番号> --local`（先頭の SHA と手元の HEAD が同じか）と `node tools/dev/dev.mjs test --all` を動かし、SHA・環境・結果・止まった実行の URL を、記録の「確かめたこと」と PR の本文に書く。
 2. 本人に渡して止まる。待つか、本人がルールを一時的に外して自分で入れ、すぐ戻すかは、本人が決める。AI はルールを変えない。
 
-手元の `test --all` が CI と違うところ（`ci-plan.mjs` の `CI_ONLY`）：sherpa-onnx を取って期待と合うか、モデルがアプリに埋め込まれインストーラーに入ったか、インストーラーを作れるか、PR のタイトル・本文の検査。実機での見た目・音も、この手順では確かめたことにならない。
+手元の `test --all` が CI と違うところ（`local.mjs` の `CI_ONLY`）：sherpa-onnx を取って期待と合うか、モデルがアプリに埋め込まれインストーラーに入ったか、インストーラーを作れるか、PR のタイトル・本文の検査。実機での見た目・音も、この手順では確かめたことにならない。
 
-**ジョブの名前を変える・足すとき**：ルールの必須の名前も合わせてもらう（合わないと、PR が永久に待つ）。名前の一覧は `tools/dev/lib/ci-gate.mjs` の `CHECK_NAMES`。
+**ジョブの名前を変える・足すとき**：ルールの必須の名前も合わせてもらう（合わないと、PR が永久に待つ）。名前の一覧は `tools/dev/local.mjs` の `CHECK_NAMES`。
 
 **キャッシュ**：PR で作ったものは、その PR でしか読めない。`main` で作ったものは、すべての PR が読める。Rust の依存（`Cargo.lock`）が `main` で変わったときだけ `main` でも動かし、使い回せるようにする。7 日使わないと GitHub が消すので、そのあとの最初のビルドは長い（Actions の「アプリのビルド」を `main` で動かすと作り直せる）。
 

@@ -7,6 +7,7 @@
   - 「定義済み」の用語を「使わない」に移した（名前を変えた・使うのをやめた）。「使わない」の行にも出どころが要る。
     「使う表記」が「定義済み」の新しい用語で、意味も変わっているなら、新しい行に「変更：」が要る。
   - 意味の列が同じで用語名だけ変わった（ani_ で始まらない用語だけ。ani_ の名前を変えたら、変える前の名前を必ず「使わない」に入れる）。
+  - 共通の用語辞書（docs/glossary.common.md）に、同じ意味の行を移した。
   - それ以外で消すなら、人がこのチェックを通さずにマージする。
 
 いまの用語辞書だけで見ること：
@@ -21,7 +22,7 @@ import re
 import sys
 from pathlib import Path
 
-from glossary import BANNED, DEFINED, Glossary, is_ani, parse
+from glossary import BANNED, DEFINED, Glossary, is_ani, parse, read_common
 from terms import find
 
 GUARDED = (DEFINED, BANNED)
@@ -41,8 +42,9 @@ def meaning(cells):
     return cells[1:-1]
 
 
-def check(before, after):
-    """変更前と変更後を比べる。"""
+def check(before, after, common=""):
+    """変更前と変更後を比べる。共通の用語辞書（common）に同じ行があるものは、移したとみなして、消えていてもよい。"""
+    shared, _ = parse(common)
     old, _ = parse(before)
     new, refs = parse(after)
     errors = []
@@ -64,7 +66,7 @@ def check(before, after):
     od, nd, nb = old.get(DEFINED, {}), new.get(DEFINED, {}), new.get(BANNED, {})
     added = {t: cells for t, (_, cells) in nd.items() if t not in od}
     for term in od:
-        if term in nd:
+        if term in nd or meaning(shared.get(DEFINED, {}).get(term, ("", []))[1]) == meaning(od[term][1]):
             continue
         before_meaning = meaning(od[term][1])
         if term in nb:
@@ -83,7 +85,8 @@ def check(before, after):
                 f"「定義済み」から「{term}」が消えている。名前を変えた・使うのをやめたなら「使わない」に入れる。それ以外で消すなら、人がこのチェックを通さずにマージする"
             )
     for term in old.get(BANNED, {}):
-        if term not in nb:
+        moved = shared.get(BANNED, {}).get(term, ("", []))[1][1:2] == old[BANNED][term][1][1:2]
+        if term not in nb and not moved:
             errors.append(f"「使わない」から「{term}」が消えている。人が決めたものなので、消すなら人がこのチェックを通さずにマージする")
     return errors
 
@@ -116,9 +119,14 @@ def main():
     except FileNotFoundError:
         before = ""
     after = Path(sys.argv[2]).read_text(encoding="utf-8")
-    errors = check(before, after) + consistency(after)
+    common = read_common(sys.argv[2])
+    own, shared = Glossary(after), Glossary(common)
+    mine = own.defined | own.pending | set(own.banned)
+    twice = sorted(mine & (shared.defined | shared.pending | set(shared.banned)))
+    errors = check(before, after, common) + consistency(after + "\n\n" + common)
+    errors += [f"「{t}」が、共通の用語辞書（glossary.common.md）にもある。どちらか 1 つにする" for t in twice]
     for e in errors:
-        print(f"::error file=docs/glossary.md::{e}")
+        print(f"::error file={sys.argv[2]}::{e}")
     if errors:
         sys.exit(1)
     print("用語辞書のチェック：問題なし")

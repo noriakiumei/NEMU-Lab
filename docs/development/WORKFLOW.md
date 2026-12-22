@@ -79,6 +79,8 @@ Claude Code・Codex・そのほかの AI に共通。道具は Node.js と `gh` 
 | PR を作る・本文を直す・Ready for review | — | — | PR | 条件付き |
 | Issue を作る・本文を直す・コメント | — | — | Issue | 条件付き（頼まれた作業の中で、残った作業・見つけた不具合・ほかの AI への連絡だけ） |
 | `gh workflow run -R noriakiumei/NEMU-Lab`（インストーラーを作る） | — | — | Actions（利用枠を使う） | 本人の承認 |
+| Discord を読む（`lab-discord`） | 「nemu」チャンネル | — | Actions（利用枠を使う） | 条件付き |
+| Discord に書く（`lab-discord`） | — | — | 「nemu」チャンネルへの投稿 | 本人の承認 |
 | `labels` | GitHub | — | ラベルを足す・直す | 本人の承認 |
 | 新しい予約を止める・止めるのをやめる | — | — | `refs/claims/hold` を作る・消す | 本人の承認（[CLAIMS.md](CLAIMS.md) の「予約を止めて直す」） |
 | マージ | — | — | `main` | 本人の承認（[マージの条件](QUALITY.md#マージの条件)） |
@@ -121,7 +123,7 @@ Claude Code・Codex・そのほかの AI に共通。道具は Node.js と `gh` 
 - **1 作業＝1 worktree＝1 ブランチ**。置き場所は、リポジトリの隣の `NEMU-Lab.worktrees/`。元のフォルダは `main` のまま空けておく。
 - **着手の予約**：下の「着手の予約」。2 つの AI が同時に始めても片方だけが通る。
 - **ぶつかりやすいファイル**：`node tools/dev/dev.mjs overlap` が、ほかのブランチ・worktree・PR・予約と、同じファイル（名前を変えたものは前と後の両方）・変更予定の場所（Issue の「変更予定の場所」）・共通の境目が重なっていないかを出す。`start` も、変更予定の場所がほかの予約と重なれば知らせる。止めはしない。重なったら、先に入るほうを決める。
-- **共通の境目**（`tools/dev/lib/contracts.mjs` の一覧：SQLite のスキーマ、Tauri の IPC、メッセージの形、同期のプロトコル、AI のセッションの約束、音声の入出力、開発 CLI のデータの形、予約の形、CI の合否の条件。ほかに `tokens.css`、`package.json`・`Cargo.toml`）を変えるときは、その変更だけの小さな PR を先に入れ、使う側はそのあとに作る。Issue では、使う側を「Blocked by」にする。
+- **共通の境目**（`tools/dev/local.mjs` の `CONTRACTS`：SQLite のスキーマ、Tauri の IPC、メッセージの形、同期のプロトコル、AI のセッションの約束、音声の入出力、開発 CLI のデータの形、予約の形、CI の合否の条件。ほかに `tokens.css`、`package.json`・`Cargo.toml`）を変えるときは、その変更だけの小さな PR を先に入れ、使う側はそのあとに作る。Issue では、使う側を「Blocked by」にする。
 - **マージの順**：依存される側 → 共通の境目 → 小さいもの → 大きいもの。先に何かが入ったら、残りは `main` を取り込んでテストし直す。
 - **1 人で決めない変更**：ほかの AI の作業中のブランチに push しない。要るときは、その Issue にコメントする。
 
@@ -145,7 +147,7 @@ node tools/dev/dev.mjs pause 12 --next "設定画面の保存を確かめる" --
 | 守ること | 何が守るか |
 | --- | --- |
 | チーム版・大会版に書き込まない | `upstream` の push 先の無効化。Claude Code・Codex のフックが、書き込みのコマンドを止める。`gh` は `upstream` があるとチーム版を既定に選ぶので、書き先（`-R`・URL）のない `gh` の書き込みもフックが止める |
-| Discord などに知らせない | ワークフローに通知がない。フックが、知らせる道具の呼び出しを止める |
+| Discord は「nemu」チャンネルだけ | 手で動かす `discord.yml` だけが使い、`tools/discord/channels.json` のほかを断る。NEMU.ボットの道具（チームの Discord に届く）と Webhook は使わない（フックが止める） |
 | 認証情報を入れない・読まない | push 前のフックと CI が、差分の文字を見る。フックが、`.env` などを読む・写す・コミットするコマンドを止める。Claude Code は `.claude/settings.json` の禁止（`deny`）でも読めない |
 | `main` に直接 push しない・CI の通っていない PR を入れない | GitHub の設定（ルール「main を守る」と、必須の検査 5 つ）。フックは push・自動マージ・SHA を固定しないマージも止める |
 | 元のフォルダ（`main`）を直さない | フックが、Claude Code の Edit・Write と Codex の apply_patch を止める（`start` で作った作業場所なら通る） |

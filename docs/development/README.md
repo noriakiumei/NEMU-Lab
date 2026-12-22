@@ -74,6 +74,10 @@ AI の外側のしくみを、役割ごとに 1 か所に置く。直すとき�
 
 効き目は `node tools/dev/dev.mjs usage --since <日付>` で、実際のセッションのトークンを数えて見る。トークンの 60％ 削減は、完了の条件ではなく、続けて見ていく改善の指標（本人の決定、2026-12-19）。実測と見込みを分けて書き、安全と品質の決まりを、削減のために緩めない。
 
+## 親と子
+
+進め方の道具（`tools/dev/` の `local.mjs`・`areas.json`・`supply.*`・`tests/` を除く部分）、`tools/glossary-check/`（`code_map.py`・`test_checks.py` を除く）、`tools/discord/`、Skills、共通の用語辞書の正本は、親の [study-plan](https://github.com/noriakiumei/study-plan) にある。ここにあるのは写しで、直すと `node tools/kit/kit.mjs check` が落ちる。このリポジトリだけの設定は `tools/dev/local.mjs` に書く。直したいことは、`親へ` のラベルの Issue にする。
+
 ## 4 つの原則
 
 1. **1 つの情報の正本は 1 か所**。状態（着手できる・待ち・作業中・完了）は手で書かず、GitHub と Git から計算する。
@@ -88,6 +92,6 @@ AI の外側のしくみを、役割ごとに 1 か所に置く。直すとき�
 1. `docs` に書く仕様の文書を先に作る（なければ `repo.test.mjs` が落ちる）。`paths` もあるものだけ。
 2. `node tools/dev/dev.mjs test` を通す。
 3. GitHub のラベルは `node tools/dev/dev.mjs labels` で足す（本人の承認が要る操作。消しはしない）。
-4. 新しい最上位のフォルダを作ったときだけ、テストの選び方（`ci-plan.mjs` の `LIGHT_ONLY` か検査の条件）に足す。`plan.test.mjs` が分類漏れを知らせる。
+4. 新しい最上位のフォルダを作ったときだけ、テストの選び方（`local.mjs` の `LIGHT_ONLY` か検査の条件）に足す。`plan.test.mjs` が分類漏れを知らせる。
 
 Issue のひな形・決まりの文書・フックは、領域の一覧を持たないので直さない（2026-12-18 に試した。`areas.json` だけを変えると、落ちるのは文書がないときの 1 件だけ）。

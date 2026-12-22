@@ -1,6 +1,6 @@
 ---
 name: lab-work
-description: NEMU-Lab で実装・不具合の修正・文書の変更をするときの手順。着手から PR まで。状況を聞かれただけ・レビューだけのときは使わない。
+description: このリポジトリ で実装・不具合の修正・文書の変更をするときの手順。着手から PR まで。状況を聞かれただけ・レビューだけのときは使わない。
 ---
 
 # 作業の手順
@@ -13,6 +13,6 @@ description: NEMU-Lab で実装・不具合の修正・文書の変更をする�
 6. **重い作業だけ**：コミットしてから lab-review の手順で、別の AI に見せる。
 7. **記録する**（軽い作業は、コミットか PR に「開発記録：不要（理由）」で足りる）：`node tools/dev/dev.mjs record <短い英語>`。事実は道具が入れる。判断・原因・未検証・再開地点を書く。Issue に条件があれば「受け入れ条件：<満たした数>/<全部>」を「確かめたこと」に書く。
 8. **終わったか確かめる**：コミットして `node tools/dev/dev.mjs done`。✗ があれば終わっていない。「機械では分からないこと」は 1 つずつ確かめ、確かめていないものは「未検証」に書く。
-9. **PR を作る**：`.github/pull_request_template.md` の欄を埋め、`gh pr create -R noriakiumei/NEMU-Lab`。マージは lab-merge。
+9. **PR を作る**：`.github/pull_request_template.md` の欄を埋めて PR を作る（`-R` に、`tools/dev/areas.json` の `repo` を名指しする）。マージは lab-merge。
 
 途中で止まる・別の AI に渡すときは lab-handoff。範囲の外で見つけたものは Issue にし、ここでは直さない。

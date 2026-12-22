@@ -5,7 +5,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { allLabels } from "../lib/config.mjs";
+import { allLabels, config } from "../lib/config.mjs";
 import { judge } from "../lib/guard.mjs";
 import { git } from "../lib/sh.mjs";
 
@@ -117,7 +117,7 @@ test("決まりの文書の中のコマンドは、してはいけない書き�
   ];
   for (const f of [...RULES, ".github/pull_request_template.md"]) {
     for (const line of blocks(read(f))) {
-      const command = line.replace(/\s+#.*$/, "").replace(/<[^>]+>/g, "x");
+      const command = line.replace(/\s+#.*$/, "").replace(/<(このリポジトリ|持ち主\/名前)>/g, config.repo).replace(/<[^>]+>/g, "x");
       assert.equal(judge({ command, branch: "chore/x" }), null, `${f}: ${line}`);
     }
   }

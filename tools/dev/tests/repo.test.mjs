@@ -34,6 +34,13 @@ test("自動化に、公開・通知・書き込みの広い権限がない", ()
   const dir = ".github/workflows";
   for (const f of readdirSync(join(top, dir))) {
     const text = read(`${dir}/${f}`).replace(/^\s*#.*$/gm, "");
+    // Discord だけは、手で動かす discord.yml に閉じ込める
+    if (f === "discord.yml") {
+      assert.match(text, /\non:\n  workflow_dispatch:\n(?!  \w)/);
+      assert.deepEqual([...text.matchAll(/secrets\.(\w+)/g)].map((m) => m[1]), ["DISCORD_BOT_TOKEN"]);
+      assert.match(text, /\npermissions:\n  contents: read\n\n/);
+      continue;
+    }
     for (const bad of [/pull_request_target/, /secrets\./, /pages:\s*write/, /contents:\s*write/, /deploy-pages/, /discord/i, /gh release/]) {
       assert.ok(!bad.test(text), `${f}: ${bad}`);
     }

@@ -1,7 +1,23 @@
-"""用語辞書（docs/glossary.md）を読む部品。ほかのチェック（check.py・terms.py・code_map.py など）が使う。"""
+"""用語辞書（docs/glossary.md）を読む部品。どのリポジトリでも使う言葉は、共通の用語辞書（docs/glossary.common.md。正本は study-plan）にあり、合わせて読む。
+ほかのチェック（check.py・terms.py・code_map.py など）が使う。"""
 import re
+from pathlib import Path
 
 DEFINED, PENDING, BANNED = "定義済み", "未定義", "使わない"
+
+
+COMMON = "glossary.common.md"
+
+
+def read_common(path):
+    """用語辞書のとなりにある、共通の用語辞書の中身。なければ空。"""
+    common = Path(path).with_name(COMMON)
+    return common.read_text(encoding="utf-8") if common.exists() and Path(path).name != COMMON else ""
+
+
+def read_all(path):
+    """用語辞書と、共通の用語辞書を合わせた文。同じ見出しの表は、parse が 1 つにまとめる。"""
+    return Path(path).read_text(encoding="utf-8") + "\n\n" + read_common(path)
 
 
 def parse(text):

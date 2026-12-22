@@ -44,7 +44,10 @@ jobs:
           fi
           echo "比べる元：$base"
           echo "BASE_SHA=$base" >> "$GITHUB_ENV"
+      - name: 共通のファイルが、親の study-plan と同じかを見る
+        run: node tools/kit/kit.mjs check
       - name: 道具のテスト
+        if: always()
         run: node --test "tools/dev/tests/*.test.mjs"
       - name: 開発記録の更新漏れと、秘密の文字を見る
         if: always()

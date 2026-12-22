@@ -2,8 +2,9 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DIRECT } from "../local.mjs";
 import { editedFiles, judge } from "./guard.mjs";
 import { check, collect, needsRecord, warnings } from "./records.mjs";
 import { brief, saveFacts, syncRecord } from "./resume.mjs";
@@ -28,6 +29,19 @@ function memory(id) {
   return { data, save: (d) => { mkdirSync(stateDir(), { recursive: true }); writeFileSync(file, JSON.stringify(d)); } };
 }
 
+/** main に直接入れてよいファイル（local.mjs の DIRECT）か */
+export const isDirect = (file, list = DIRECT) => list.some((re) => re.test(file.replace(/\\/g, "/")));
+/** 同じコマンドの中でコミットを作るものは、push の前に中身を見られない */
+const MAKES_COMMIT = /\bgit\b[^\n;&|]*\b(commit|merge|cherry-pick|revert|rebase|am|pull|reset|update-ref)\b/;
+/** main から push すると入るものが、直接入れてよいファイルだけか。分からなければ false */
+export function directOnly(top, list = DIRECT, run = git) {
+  if (!list.length || run(["branch", "--show-current"], { cwd: top, quiet: true }) !== "main") return false;
+  // コミットごとに見る（あとのコミットで元に戻したものも、履歴には入るため）
+  const out = run(["log", "-m", "--no-renames", "--format=", "--name-only", "origin/main..HEAD"], { cwd: top, quiet: true });
+  const files = out?.split("\n").filter(Boolean) ?? [];
+  return files.length > 0 && files.every((f) => isDirect(f, list));
+}
+
 /** 書こうとしているファイルが、main のままの元のフォルダの中か。Git が無視するもの・.git の中は数えない */
 export function inMain(file, { cwd, main = mainCheckout(), run = git } = {}) {
   const norm = (p) => resolve(p).replace(/\\/g, "/").toLowerCase(), full = isAbsolute(file) ? file : join(cwd, file);
@@ -37,6 +51,7 @@ export function inMain(file, { cwd, main = mainCheckout(), run = git } = {}) {
   while (!existsSync(dir)) dir = dirname(dir);
   if (norm(run(["rev-parse", "--show-toplevel"], { cwd: dir, quiet: true }) ?? main) !== norm(main)) return false;
   if (run(["branch", "--show-current"], { cwd: main, quiet: true }) !== "main") return false;
+  if (isDirect(relative(resolve(main), full))) return false;
   return run(["check-ignore", "-q", full], { cwd: main, quiet: true }) === null;
 }
 
@@ -56,7 +71,7 @@ export function tool(input, top) {
   const name = String(input.tool_name ?? ""), command = String(input.tool_input?.command ?? ""), at = input.cwd ?? top;
   const edits = editedFiles(name, input.tool_input).map((path) => ({ path, main: inMain(path, { cwd: at }) }));
   const place = (dir) => resolve(at, dir.replace(/^(~|\$HOME|\$\{HOME\}|\$env:USERPROFILE|\$USERPROFILE)(?=[\\/]|$)/i, () => homedir()).replace(/^\/([a-zA-Z])\//, "$1:/"));
-  const why = judge({ tool: name, command, input: input.tool_input ?? {}, edits, branch: git(["branch", "--show-current"], { cwd: top, quiet: true }) ?? "",
+  const why = judge({ tool: name, command, input: input.tool_input ?? {}, edits, direct: isPush(command) && !MAKES_COMMIT.test(command) && directOnly(top), branch: git(["branch", "--show-current"], { cwd: top, quiet: true }) ?? "",
     isRef: (dir, n) => { try { return [n, `origin/${n}`].some((r) => git(["rev-parse", "--verify", "--quiet", "--end-of-options", `${r}^{commit}`], { cwd: place(dir), quiet: true })); } catch { return null; } },
     branchOf: (dir) => { try { return git(["branch", "--show-current"], { cwd: place(dir), quiet: true }) ?? ""; } catch { return ""; } } });
   if (why) return refuse(`止めた：${why}。${edits.some((e) => e.main) ? "" : "本人がこの作業で頼んだ場合でも、本人に操作してもらう。"}`);
