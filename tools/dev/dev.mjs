@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-// NEMU. の開発の道具。使い方は `node tools/dev/dev.mjs help`、決まりは docs/development/。
+// 作業の進め方の道具。使い方は `node tools/dev/dev.mjs help`、決まりは docs/development/。
 // Node.js・git・gh だけで動く。外のライブラリは使わない。
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
+import { COMMANDS, GUIDE } from "./local.mjs";
 import { allLabels, areasOf, config } from "./lib/config.mjs";
 import { Stop, api, assertRepo, changedFiles, gh, git, mainCheckout, python, root, stateDir, worktrees } from "./lib/sh.mjs";
 import { changedWithRenames, cleanupPlan, merged, unsaved, worktreeOf } from "./lib/workspace.mjs";
@@ -34,13 +35,12 @@ const HELP = `node tools/dev/dev.mjs <すること>
   test [--all] [--only light,frontend] [--list] [--verbose]   変わったファイルに合うテストを動かす（通ったもののログは出さず、ファイルに残す）
   ci <PR の番号> [--local] [--json]   PR の先頭の SHA で、要る CI がすべて通ったか（マージの前に見る。--local は手元の HEAD とも比べる。通らなければ終了コード 1）
   map [--port 番号] [--no-open]     Issue マップを、この PC だけで開く
-  zukan [--port 番号] [--no-open]   NEMU. 図鑑（動き・できること・進み具合）を、この PC だけで開く
   trace <ID>                        要件の ID を、文書・コード・テストから探す
   skills                            .agents/skills/ の正本を .claude/skills/ に写す
   usage [--since 日付] [--json]     この PC のセッションの記録から、トークンの使い方を数える（数だけ。中身は出さない）
   labels                            areas.json のとおりに GitHub のラベルをそろえる（消しはしない）
   backup [--out フォルダ]           Issue・PR・コメントを手元に保存する
-`;
+${Object.values(COMMANDS).map((c) => `  ${c.help}\n`).join("")}`;
 
 const argv = process.argv.slice(2), command = argv.shift() ?? "help";
 const FLAGS = new Set(["json", "fresh", "here", "take", "check", "save", "all", "list", "no-open", "worktree", "help", "local", "verbose"]);
@@ -65,7 +65,7 @@ const comment = (n, body) => api("POST", `issues/${n}/comments`, { body });
 const slugOk = (s) => { if (s && !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(s)) throw new Stop("--slug は、短い英語をハイフンでつなぐ（例：chat-scroll）"); return s; };
 const shown = (p) => p.replace(/\\/g, "/");
 
-/** ブランチを用意する。--here なら今のフォルダで切り替え、なければ隣の NEMU-Lab.worktrees/ に作る */
+/** ブランチを用意する。--here なら今のフォルダで切り替え、なければ隣の <リポジトリの名前>.worktrees/ に作る */
 function place(branch) {
   git(["fetch", "--quiet", "origin"]);
   const here = worktrees().find((w) => w.branch === branch);
@@ -85,7 +85,7 @@ const guide = (path, areas = []) => {
   say(`作業場所：${shown(path)}`);
   const docs = docsFor(areas);
   if (docs.length) say(`先に読むもの：${docs.join("、")}`);
-  say("新しい worktree で app/ を動かすときは、はじめに app/ で npm ci。");
+  if (GUIDE) say(GUIDE);
 };
 
 const run = {
@@ -446,13 +446,6 @@ ${f.issue ? `Issue #${f.issue} の` : ""}変更のレビュー。差分は ${sho
 
   async map() { const { serve } = await import("./map/server.mjs"); say(`${(await serve({ port: Number(opt.port ?? 4174), open: !opt["no-open"] })).url}（この PC だけ。Ctrl+C で終わる）`); },
 
-  async zukan() {
-    say("ブラウザ版の NEMU. を作っている（1 分ほど）");
-    const { serveZukan } = await import("../nemu-zukan/serve.mjs"), out = join(stateDir(), "zukan");
-    mkdirSync(out, { recursive: true });
-    say(`${(await serveZukan({ top: root(), out, port: Number(opt.port ?? 4176), open: !opt["no-open"] })).url}（この PC だけ。Ctrl+C で終わる）`);
-  },
-
   trace() {
     const id = rest[0] ?? "";
     if (!/^[A-Z][A-Z0-9]*-?\d+$/.test(id)) throw new Stop("要件の ID を書く（例：R05）");
@@ -485,6 +478,7 @@ ${f.issue ? `Issue #${f.issue} の` : ""}変更のレビュー。差分は ${sho
 };
 
 try {
+  for (const [name, c] of Object.entries(COMMANDS)) run[name] = () => c.run({ opt, rest, say, root, stateDir }); // このリポジトリだけの操作
   if (!Object.hasOwn(run, command)) throw new Stop(`「${command}」はない\n\n${HELP}`);
   await (opt.help ? run.help : run[command])();
 } catch (e) {

@@ -1,7 +1,7 @@
 """リポジトリのファイル（ドキュメント・ひな形・コード）が用語辞書に従っているかを確かめる。見ることは terms.py と同じ。
 
 - --base を付けると（PR のチェック）、その PR で足した行のずれだけで落とす。ほかの行のずれは、注意として出すだけ。
-  ただし、用語辞書（docs/glossary.md）を変える PR では、リポジトリ全体のずれで落とす
+  ただし、用語辞書（docs/glossary.md・共通の docs/glossary.common.md）を変える PR では、リポジトリ全体のずれで落とす
   （名前を変えたら、同じ PR でリポジトリの中の古い名前も直すため）。
 - --base を付けないと、リポジトリ全体のずれで落とす。
 
@@ -16,15 +16,16 @@ import subprocess
 import sys
 from pathlib import Path
 
-from glossary import Glossary
+from glossary import Glossary, read_all
 from terms import find
 
 GLOSSARY = "docs/glossary.md"
+COMMON = "docs/glossary.common.md"
 EXTENSIONS = (
     ".md", ".txt", ".yml", ".yaml", ".toml", ".json",
     ".ts", ".tsx", ".js", ".mjs", ".cjs", ".rs", ".py", ".css", ".html",
 )
-SKIP_FILES = (GLOSSARY, "README.md")
+SKIP_FILES = (GLOSSARY, COMMON, "README.md")
 SKIP_NAMES = ("package-lock.json", "Cargo.lock")
 SKIP_FOLDERS = ("tools/glossary-check/",)
 MAX_BYTES = 1_000_000
@@ -86,14 +87,14 @@ def read_file(path):
 
 def main():
     args = sys.argv[1:]
-    glossary = Glossary(Path(args[0]).read_text(encoding="utf-8"))
+    glossary = Glossary(read_all(args[0]))
     base = args[args.index("--base") + 1] if "--base" in args else None
     paths = [p for p in git("ls-files", "-z").split("\0") if p and wanted(p)]
     found = scan(paths, glossary, read_file)
     added, whole = None, True
     if base:
         added = added_lines(git("diff", "-U0", "--no-color", base, "HEAD"))
-        whole = GLOSSARY in git("diff", "--name-only", base, "HEAD").splitlines()
+        whole = bool({GLOSSARY, COMMON} & set(git("diff", "--name-only", base, "HEAD").splitlines()))
     failed = 0
     for path, line, message in found:
         blocking = whole or line in added.get(path, ())

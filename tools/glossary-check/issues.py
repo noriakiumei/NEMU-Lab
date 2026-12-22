@@ -12,8 +12,8 @@ GitHub には gh コマンドでつなぐ（GH_TOKEN が要る）。
 import json
 import subprocess
 import sys
-from pathlib import Path
 
+from glossary import read_all
 from terms import problems
 
 MARK = "<!-- glossary-check -->"
@@ -108,7 +108,7 @@ def handle(api, issue, glossary_text, dry_run, log=print):
 
 def main():
     args = sys.argv[1:]
-    glossary_text = Path(args[0]).read_text(encoding="utf-8")
+    glossary_text = read_all(args[0])
     api = Api(args[args.index("--repo") + 1])
     dry_run = "--dry-run" in args
     if "--all" in args:

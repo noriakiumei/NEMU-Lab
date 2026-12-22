@@ -3,7 +3,7 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { git } from "./sh.mjs";
-import { areasOf } from "./config.mjs";
+import { areasOf, config } from "./config.mjs";
 import { docsFor } from "./report.mjs";
 import { contractName, contractsOf } from "./contracts.mjs";
 import { atomicWrite, changedSince, createExclusive, draftDir, facts, interrupted, lastTests, readDraft, treeId, updateDraft, writeDraft } from "./drafts.mjs";
@@ -118,7 +118,7 @@ export function fit(text, limit = 4096) {
  */
 export function brief({ cwd = process.cwd(), session, ai, issues = "", now = new Date(), limit = 4096, save = true } = {}) {
   const f = facts({ cwd });
-  const out = ["NEMU-Lab の今の状態（AGENTS.md の「始めるとき」）。書き込んでよいリモートは origin だけ。"];
+  const out = [`${config.repo.split("/")[1]} の今の状態（AGENTS.md の「始めるとき」）。書き込んでよいリモートは origin だけ。`];
   let other = latest(f.top, 3);
   if (f.key) {
     const dir = draftDir(f.top), { draft: prev, problem } = readDraft(dir, f.key);

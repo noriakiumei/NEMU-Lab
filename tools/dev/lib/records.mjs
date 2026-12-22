@@ -9,10 +9,10 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { git } from "./sh.mjs";
+import { CODE } from "../local.mjs";
 import { isRuntimeFile } from "./runtime-files.mjs";
 
 export const RECORD = /^docs\/records\/\d{4}\/\d{4}-\d{2}-\d{2}-\d{4}-[a-z0-9-]+\.md$/;
-const CODE = /^(app|server|tools|prototypes|\.github\/workflows|\.claude|\.codex)\//;
 const NOT_CODE = /\.(md|txt)$/;
 const DOCS = /^(docs\/|AGENTS\.md$|CLAUDE\.md$)/;
 export const SECTIONS = ["目的", "判断と理由", "問題と原因", "確かめたこと", "未検証・未解決", "次の再開地点"];

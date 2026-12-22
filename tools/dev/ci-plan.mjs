@@ -1,83 +1,17 @@
 // 変わったファイルから、動かすテストを選ぶ。CI（.github/workflows/）と `dev.mjs test` が同じものを使う。
 // 迷うファイルは多めに動かす側に倒す。どの検査にも当たらず、「軽いチェックで足りる」とも分かっていないファイルは、全部を動かす。
-// 決まりは docs/development/QUALITY.md。
+// 決まりは docs/development/QUALITY.md。検査の一覧など、リポジトリごとに違うものは local.mjs。
 import { appendFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { CI_ONLY, EVERYTHING, GATE_FILES, LIGHT_ONLY, PLAIN_BUT_CODE, jobs } from "./local.mjs";
 import { isRuntimeFile } from "./lib/runtime-files.mjs";
+
+export { CI_ONLY, GATE_FILES, LIGHT_ONLY, jobs };
 
 // ドキュメント・画像など、アプリの動きに関わらないもの。ただし実行に効く文書（lib/runtime-files.mjs）は除かない
 const PLAIN = /\.(md|txt)$|^docs\/|^\.github\/ISSUE_TEMPLATE\//;
-const plain = (f) => PLAIN.test(f) && f !== "DESIGN.md" && !isRuntimeFile(f);
-
-// 軽いチェック（どの PR でも動く）だけで足りると分かっている場所。ここにもなく、どの検査にも当たらないファイルは「分からない」
-export const LIGHT_ONLY = [
-  /^docs\//, /^tools\//, /^prototypes\//, /^\.(agents|claude|codex)\//, /^[^/]+\.md$/, /^\.gitignore$/,
-  /^\.github\/(ISSUE_TEMPLATE\/|pull_request_template\.md$|workflows\/(check|glossary-issue)\.yml$)/,
-  /^app\/evals\//, // 評価は実際の AI が要るので、CI では動かさない（docs/evals.md）
-  /^(app|server)\/[^/]+\.md$/, /^app\/src\/behavior-record\/README\.md$/, /^app\/scripts\/links\/README\.md$/,
-];
-
-export const jobs = {
-  light: {
-    name: "軽いチェック",
-    when: () => true,
-    local: [
-      [".", 'node --test "tools/dev/tests/*.test.mjs"'],
-      [".", "node tools/dev/dev.mjs record --check --worktree"],
-      [".", "node tools/dev/links.mjs"],
-      [".", "node tools/dev/supply.mjs pointers"],
-      [".", "python3 tools/glossary-check/repo.py docs/glossary.md --base origin/main"],
-      [".", "python3 tools/glossary-check/code_map.py docs/glossary.md docs/motions.md app"],
-    ],
-  },
-  frontend: {
-    name: "フロントエンド",
-    // バックエンドと共有するファイル（messages・ui.json など）も app/src にある。Rust だけの変更では動かさない
-    when: (f) => f === "DESIGN.md" || (f.startsWith("app/") && !f.startsWith("app/src-tauri/") && !f.startsWith("app/evals/")) || f === "app/src-tauri/src/messages.rs",
-    local: [["app", "npm test"], ["app", "npm run build"]],
-  },
-  server: {
-    name: "同期サーバー",
-    when: (f) => f.startsWith("server/"),
-    local: [["server", "npm run typecheck"]],
-  },
-  core: {
-    name: "記憶・人格の中核（Windows）",
-    when: (f) => f.startsWith("app/src-tauri/experience/"),
-    local: [
-      ["app/src-tauri/experience", "cargo fmt --check"],
-      ["app/src-tauri/experience", "cargo test --locked --features mock-sync,codex-mock"],
-      ["app/src-tauri/experience", "cargo clippy --locked --all-targets --features mock-sync,codex-mock -- -D warnings"],
-    ],
-  },
-  windows: {
-    name: "アプリ全体（Windows・インストーラー）",
-    // Rust のコードが include_str! などで読む、画面側のファイルも含める（漏れは tests/plan.test.mjs が見つける）。
-    // モデル（Git LFS）・外から取るもの（supply.json）は、取れたものが期待と合い、アプリに入ったかを Windows のビルドで見ている
-    when: (f) => f.startsWith("app/src-tauri/") || f === ".gitattributes" || /^tools\/dev\/supply\.(mjs|json)$/.test(f) || /^app\/(package(-lock)?\.json|settings\.html|chrome-extension\/.*|public\/[^/]+\.png|public\/models\/.*|tests\/fixtures\/.*|src\/.*\.json)$/.test(f),
-    local: [[".", "node tools/dev/supply.mjs models"], ["app", "npm run build"], ["app/src-tauri", "cargo test --locked"], ["app/src-tauri", "cargo clippy --locked --all-targets -- -D warnings"]],
-  },
-};
-// CI だけが確かめ、手元の `dev.mjs test --all` では動かないもの（CI の代わりにしたときは、記録の「未検証」に書く）
-export const CI_ONLY = [
-  "sherpa-onnx を取り、期待の SHA-256 と合うか（supply.mjs fetch）",
-  "2 つのモデルがアプリに埋め込まれ、インストーラーに入ったか（supply.mjs embedded）",
-  "インストーラー（NSIS）を作れるか",
-  "PR のタイトル・本文の用語と、開発記録の免除の書き方",
-];
-// ビルドのしかたそのものを変えるときは、全部を動かす
-const EVERYTHING = /^\.github\/workflows\/app-build\.yml$/;
-
-// 検査そのもの（何を・どう確かめるか）と、AI の権限（フック・止める条件・決まり）を決めるファイル。
-// 変える PR は、AI だけでマージしない（QUALITY.md「検査を変える PR」）。
-// 道具のフォルダは丸ごと入れ、外すものだけを書く（新しいファイルを足したときに漏れないように）
-export const GATE_FILES = [
-  /^\.github\/workflows\//, /^\.(agents|claude|codex)\//, /^\.mcp\.json$/, /^(AGENTS|CLAUDE)\.md$/,
-  /^docs\/development\/(?!(README|ROADMAP|WRITING|CURRENT_STATE|FOUNDATION|ISSUE-PLAN)\.md$)/, // 外すのは、案内・書き方・過去の資料
-  /^tools\/dev\/(?!map\/|tests\/(map|zukan|perf|demo))/, // 外すのは、見るだけの Issue マップ・図鑑と、測るだけのもの
-  /^tools\/glossary-check\//,
-];
+const plain = (f) => PLAIN.test(f) && !PLAIN_BUT_CODE.includes(f) && !isRuntimeFile(f);
 
 const all = () => Object.fromEntries(Object.keys(jobs).map((k) => [k, true]));
 

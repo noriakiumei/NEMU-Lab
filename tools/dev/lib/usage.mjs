@@ -4,6 +4,7 @@ import { createReadStream, existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { config } from "./config.mjs";
 
 const walk = (dir, depth = 5) => !existsSync(dir) || depth < 0 ? [] : readdirSync(dir, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walk(join(dir, e.name), depth - 1) : e.name.endsWith(".jsonl") ? [join(dir, e.name)] : []);
 const bytes = (c) => Buffer.byteLength(typeof c === "string" ? c : Array.isArray(c) ? c.map((x) => x.text ?? "").join("") : "");
@@ -43,7 +44,7 @@ export function counter(match) {
   };
 }
 
-export async function usage({ since = null, match = /\/NEMU-Lab(\/|\.worktrees\/|$)/i, home = homedir() } = {}) {
+export async function usage({ since = null, match = new RegExp(`/${config.repo.split("/")[1]}(/|\\.worktrees/|$)`, "i"), home = homedir() } = {}) {
   const out = [], from = since ? Date.parse(since) : 0;
   for (const file of [...walk(join(home, ".claude", "projects")), ...walk(join(home, ".codex", "sessions"))]) {
     if (statSync(file).mtimeMs < from) continue;

@@ -1,11 +1,14 @@
 // AI が打とうとしているコマンド・道具を見て、してはいけない書き込みを止める（フックから使う）。
 // 見落としを減らすためのもので、完全な壁ではない。文章の中に出てくる名前（PR の本文など）では止めない。
+import { ALLOWED_TOOLS, TEAM_OWNERS } from "../local.mjs";
 import { config } from "./config.mjs";
 
-const TEAM = /^(?:https:\/\/(?:[^@/]+@)?github\.com\/|git@github\.com:)?(OyasumiDopaTec|p2hacks2026)\//i;
-/** リポジトリの書き方（URL・ホスト付き・.git）をそろえて、NEMU-Lab かを見る */
+/** 読むだけにする GitHub の持ち主（local.mjs）。なければ、何にも当たらない */
+const OWNERS = TEAM_OWNERS.length ? `(${TEAM_OWNERS.join("|")})` : "(?!)";
+const TEAM = new RegExp(`^(?:https:\\/\\/(?:[^@/]+@)?github\\.com\\/|git@github\\.com:)?${OWNERS}\\/`, "i"), TEAM_ANY = new RegExp(`${OWNERS}\\/`, "i");
+/** リポジトリの書き方（URL・ホスト付き・.git）をそろえて、このリポジトリかを見る */
 const isLab = (r) => r.replace(/^(https:\/\/([^@/]+@)?github\.com\/|(ssh:\/\/)?git@github\.com[:/]|github\.com\/)/i, "").replace(/(\.git)?\/?$/, "").split("/").slice(0, 2).join("/").toLowerCase() === config.repo.toLowerCase();
-const elsewhere = (r) => /(OyasumiDopaTec|p2hacks2026)\//i.test(r) ? "チーム版・大会版の GitHub に書き込まない" : `${config.repo} のほかのリポジトリに書き込まない`;
+const elsewhere = (r) => TEAM_ANY.test(r) ? "チーム版・大会版の GitHub に書き込まない" : `${config.repo} のほかのリポジトリに書き込まない`;
 const WRITE_GROUPS = /^(issue|pr|label|release|workflow|run|secret|variable|cache|ruleset|repo)$/;
 const NOTIFY = /__(request_review|post_to_thread|post_digest|sync_issue|split_issue|tidy_pr|link_pr|close_review)$/;
 
@@ -121,13 +124,15 @@ export function commands(text, esc = "\\") {
 
 /**
  * input：道具に渡す中身。edits：書こうとしているファイル [{ path, main }]（main：main のままの元のフォルダの中か。hook.mjs が調べる）
+ * direct：main に直接入れてよいファイル（local.mjs の DIRECT）だけの、決まった形の push か（hooks.mjs の directPush が調べる）
  * branchOf：フォルダ → そこのブランチ（cd・git -C の行き先を見る）。isRef：(フォルダ, 名前) → ブランチ・タグ・コミットの名前か（分からなければ null）
  */
-export function judge({ tool = "", command = "", branch = "", input = {}, edits = [], branchOf = () => "", isRef = () => null }) {
+export function judge({ tool = "", command = "", branch = "", input = {}, edits = [], direct = false, branchOf = () => "", isRef = () => null }) {
   if (tool.startsWith("mcp__")) {
-    if (NOTIFY.test(tool)) return "Discord に知らせる道具は、NEMU-Lab では使わない（チームの通知先に届く）";
+    if (NOTIFY.test(tool)) return "NEMU.ボットの道具は使わない（チームの Discord に届く）";
     if (MCP_MERGE.test(tool)) return "マージ・自動マージは、道具からしない。dev.mjs ci が出したコマンドで入れる";
-    if (OUTWARD.test(tool)) return "ほかの人に届く操作（共有・送信・予定の招待）は、開発の作業ではしない";
+    const guests = Object.entries(input).some(([k, v]) => /attendee|guest/i.test(k) && (Array.isArray(v) ? v.length : v)); // 予定に人を呼ぶと、招待が届く
+    if (OUTWARD.test(tool) && (guests || !ALLOWED_TOOLS?.test(tool))) return "ほかの人に届く操作（共有・送信・予定の招待）は、開発の作業ではしない";
     if (!MCP_READ.test(tool) && (TEAM.test(`${input.owner ?? ""}/${input.repo ?? ""}`) || TEAM.test(String(input.repository ?? input.repo ?? "")))) return "チーム版・大会版の GitHub に書き込まない";
   }
   for (const e of edits) {
@@ -135,12 +140,12 @@ export function judge({ tool = "", command = "", branch = "", input = {}, edits 
     if (e.main) return "元のフォルダ（main）のファイルは直さない。dev.mjs start で専用の作業場所を作り、そちらのファイルを直す";
   }
   if (tool === "apply_patch") return null; // 中身はコマンドではなく、直す文章
-  const at = { command, own: branch, branchOf, isRef };
+  const at = { command, own: branch, direct, branchOf, isRef };
   return judgeShell({ ...at, esc: "\\" }) ?? judgeShell({ ...at, esc: "`" });
 }
 
 /** シェルのコマンドを見る。止める理由か null */
-function judgeShell({ command, own, branchOf, isRef, esc }) {
+function judgeShell({ command, own, direct, branchOf, isRef, esc }) {
   let dir = ""; // cd の行き先
   const stack = [];
   const into = (d) => (!dir || /^([A-Za-z]:|~|\$[\w:{}]+)?([\\/]|$)/.test(d) ? d : `${dir}/${d}`);
@@ -158,7 +163,7 @@ function judgeShell({ command, own, branchOf, isRef, esc }) {
     const inner = /^(eval|iex|invoke-expression)$/.test(name) ? 0 : /^(bash|sh|zsh|pwsh|powershell|cmd)$/.test(name) ? args.findIndex((a) => /^(-\w*c|-command|\/{1,2}c)$/i.test(a)) : -1;
     if (inner >= 0) { // bash -c "…" の中
       const text = /^(eval|iex|invoke-expression)$/.test(name) ? args.join(" ") : name === "cmd" || /^p/.test(name) ? args.slice(inner + 1).join(" ") : args[inner + 1] ?? "";
-      const why = judge({ command: text, branch: (dir && branchOf(dir)) || own, branchOf: (d) => branchOf(into(d)), isRef: (d, n) => isRef(into(d), n) });
+      const why = judge({ command: text, direct, branch: (dir && branchOf(dir)) || own, branchOf: (d) => branchOf(into(d)), isRef: (d, n) => isRef(into(d), n) });
       if (why) return why;
       if (args.some(secretArg)) return "認証情報の入るファイルを、読まない・写さない・コミットしない"; // bash -c 'cat "$1"' _ .env
       continue;
@@ -187,7 +192,7 @@ function judgeShell({ command, own, branchOf, isRef, esc }) {
       const all = rest.some((a) => a === "--all" || a === "--mirror");
       if (all) return "まとめての push（--all・--mirror）はしない。ブランチを名指しする";
       const targets = refs.length ? refs.map((r) => r.replace(/^\+/, "").split(":").pop().replace(/^refs\/heads\//, "")) : [branch];
-      if (targets.some((t) => t === "main" || (t === "HEAD" && branch === "main"))) return "main に直接 push しない。ブランチを切って PR にする";
+      if (targets.some((t) => t === "main" || (t === "HEAD" && branch === "main")) && !(direct && branch === "main")) return "main に直接 push しない。ブランチを切って PR にする";
     } else if (name === "gh") {
       args.splice(0, args.length, ...args.flatMap((a) => /^-[XR]./.test(a) ? [a.slice(0, 2), a.slice(2)] : a.startsWith("--repo=") ? ["--repo", a.slice(7)] : a.startsWith("--method=") ? ["--method", a.slice(9)] : [a])); // くっつけた書き方も同じに見る
       const at = args.findIndex((a) => a === "-R" || a === "--repo");
@@ -208,7 +213,7 @@ function judgeShell({ command, own, branchOf, isRef, esc }) {
         if (writes && /\/(rulesets(\/|$)|branches\/.+\/protection)/.test(path)) return "GitHub のルール（main を守る設定）は、本人が変える";
         // {owner}/{repo} は gh の既定のリポジトリに置き換わる（下と同じ理由）。commands() は { } で切るので、repos/ だけが残る
         if (writes && /^\/?repos(\/\{|$)/.test(path) && !repo) return `gh の既定のリポジトリは upstream（チーム版）になることがある。{owner}/{repo} を使わず repos/${config.repo}/… と書く`;
-      } else if (target && !isLab(target) && (TEAM.test(target) || /p2hacks2026\/|OyasumiDopaTec\//i.test(target) || WRITE_GROUPS.test(group ?? "") || group === "project") && !reads.test(action ?? "") && !(group === "search" && !TEAM.test(target)) && !(group === "repo" && /^(set-default|fork)$/.test(action ?? "") && !TEAM.test(target))) return elsewhere(target);
+      } else if (target && !isLab(target) && (TEAM.test(target) || TEAM_ANY.test(target) || WRITE_GROUPS.test(group ?? "") || group === "project") && !reads.test(action ?? "") && !(group === "search" && !TEAM.test(target)) && !(group === "repo" && /^(set-default|fork)$/.test(action ?? "") && !TEAM.test(target))) return elsewhere(target);
       // 書き先を書かない gh は、upstream という名前のリモートがあると、チーム版を既定に選ぶ（gh の決まり）。
       // 書き込みは、-R か URL で書き先を名指しする（読むだけ・手元の設定は通す）
       else if (!target && WRITE_GROUPS.test(group ?? "") && !reads.test(action ?? "") && !/^(set-default|clone|fork)$/.test(action ?? "")

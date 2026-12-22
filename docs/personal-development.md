@@ -62,8 +62,9 @@ git merge upstream/main     # 履歴を残すため merge にする
 | --- | --- | --- |
 | `app-build.yml`（アプリのビルド） | `app/`・`server/` が変わる PR、`main` の `Cargo.lock` の変更、手動。変わったものに要るジョブだけ（[QUALITY](development/QUALITY.md)） | Releases への公開・Discord への通知を外した。インストーラーは Artifacts |
 | `check.yml`（軽いチェック） | すべての PR | 用語辞書のチェックに、開発記録・秘密の文字・文書のリンク・道具のテストを足して 1 つにした |
+| `discord.yml`（Discord） | 手動だけ | 足した。「Umaのサーバー」の「nemu」チャンネルを読む・書く（[使い方](../tools/discord/README.md)） |
 | `glossary-issue.yml`（Issue の用語辞書チェック） | Issue、`main` の用語辞書の変更 | そのまま（自分のリポジトリの Issue にコメントするだけ） |
 | `issue-canvas.yml`（Pages の公開） | — | 消した（非公開の Issue・PR が公開の場所に出る経路になるため）。Issue マップは `node tools/dev/dev.mjs map` で手元に出す |
 | `nemu.yml`（NEMU.ボット） | — | 消した（チームの Discord に書くため） |
 
-リポジトリのシークレットは使っていない。チーム版のシークレット・Webhook を登録しない。
+シークレットは、Environment「discord」に置く「Umaのサーバー」のボットの `DISCORD_BOT_TOKEN` だけ。チーム版のシークレット・Webhook を登録しない。
