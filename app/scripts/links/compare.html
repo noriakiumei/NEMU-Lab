@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8" />
+<title>つなぎ方の見比べ</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #1d2433; }
+  iframe { position: absolute; width: 1280px; height: 720px; border: 0; transform-origin: 0 0; transform: scale(0.5); }
+  #about { position: absolute; left: 640px; top: 360px; width: 560px; padding: 40px; color: #fff; font: 22px/1.8 "Yu Gothic UI", sans-serif; white-space: pre-line; }
+</style>
+<div id="about"></div>
+<script>
+  // 同じ場面を、つなぎ方だけ変えて並べる。film.mjs --page "compare.html?set=press" で撮る
+  const SETS = {
+    press: {
+      about: "見比べるところ：\n歩きながら、いつ手を伸ばしはじめるか",
+      scene: "press",
+      list: [
+        ["A：歩きながら早めに伸ばし、着くと同時に押す", { id: "turn-walk", lead: 0.05, reach: 0.7 }],
+        ["B：着く少し前から伸ばす", { id: "turn-walk", lead: 0.05, reach: 0.4 }],
+        ["C：着いてから伸ばす", { id: "turn-walk", lead: 0.05, reach: 0.1 }],
+      ],
+    },
+    notice: {
+      about: "見比べるところ：\n新しいウィンドウに気づいたときの反応",
+      scene: "notice",
+      list: [
+        ["A：すぐ反応して、早めに歩き出す", { id: "look-turn-walk", head: 0.08, body: 0.25, walk: 0.9, near: 0.5, watch: 2.5 }],
+        ["B：しばらく見てから、歩き出す", { id: "look-turn-walk", head: 0.14, body: 0.5, walk: 2, near: 0.5, watch: 2.5 }],
+        ["C：その場で見るだけ", { id: "look-turn", head: 0.1, body: 0.35, watch: 4.5 }],
+      ],
+    },
+  };
+  const set = SETS[new URLSearchParams(location.search).get("set")] ?? SETS.press;
+  document.querySelector("#about").textContent = set.about;
+  const frames = set.list.map(([label, link], i) => {
+    const el = document.createElement("iframe");
+    el.style.left = `${(i % 2) * 640}px`;
+    el.style.top = `${Math.floor(i / 2) * 360}px`;
+    el.src = `film.html?${new URLSearchParams({ scene: set.scene, label, link: JSON.stringify(link) })}`;
+    document.body.append(el);
+    return el;
+  });
+  const timer = setInterval(() => {
+    if (!frames.every((f) => f.contentWindow.film)) return;
+    clearInterval(timer);
+    const films = frames.map((f) => f.contentWindow.film);
+    window.film = { step: (n) => films.map((f) => f.step(n)).every(Boolean), encode: films[0].encode };
+  }, 100);
+</script>
+</html>
