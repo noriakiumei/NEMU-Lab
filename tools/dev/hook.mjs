@@ -4,86 +4,64 @@
 // - stop ：区切りごとに、作業の事実を下書き（Git の管理の外）に保存する。コードを変えたのに記録がなければ、
 //          事実を入れた記録を作り、書くことを 1 回だけ知らせる
 // フックが動かないときは、同じことを CLI でする：dev.mjs brief・record --save・record
-// 予期しないエラーでは作業を止めない（黙って通す）。最後の確認は CI がする。
-import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+// 予期しないエラー：start・stop は作業を止めず、次の始まりに知らせる。tool は、書き込みに見える操作だけを止める（読むだけの操作は通す）。
+// このファイルは Node.js の部品だけで動く。中身（lib/hooks.mjs）が壊れて読み込めないときも、止めるものを止めるため。
+import { spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { judge } from "./lib/guard.mjs";
-import { check, collect, needsRecord, warnings } from "./lib/records.mjs";
-import { brief, saveFacts, syncRecord } from "./lib/resume.mjs";
-import { git, stateDir } from "./lib/sh.mjs";
 
-const here = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const refuse = (text) => { console.error(text); process.exitCode = 2; };
-const NL = "\n";
-/** どの AI か。NEMU_AI があればそれ。なければ、フックに渡る手がかりから（分からなければ空） */
-export const aiOf = (input, env = process.env) => env.NEMU_AI ?? (/codex/i.test(String(input.transcript_path ?? "")) ? "codex" : env.CLAUDE_PROJECT_DIR ? "claude" : "");
+const here = dirname(fileURLToPath(import.meta.url));
 
-export const isPush = (command) => /\bgit\b[^\n;&|]*\bpush\b|\bgh\s+pr\s+create\b/.test(command);
-
-function print(top) {
-  const marks = [git(["rev-parse", "HEAD"], { cwd: top }), git(["diff", "HEAD"], { cwd: top, quiet: true }), git(["status", "--porcelain"], { cwd: top })];
-  return createHash("sha256").update(marks.join(NL)).digest("hex");
-}
-function memory(id) {
-  const file = join(stateDir(), `session-${String(id).replace(/[^\w-]/g, "").slice(0, 60) || "none"}.json`);
-  let data = {};
-  try { data = JSON.parse(readFileSync(file, "utf8")); } catch {}
-  return { data, save: (d) => { mkdirSync(stateDir(), { recursive: true }); writeFileSync(file, JSON.stringify(d)); } };
+/**
+ * 書き込み・外への操作に見えるか。フックが失敗したときに止めるものを選ぶ（迷えば止める側）。
+ * ファイルの編集は通す（壊れたフックそのものを直せるように。編集は戻せる）。
+ */
+export function looksLikeWrite(raw) {
+  let input = null;
+  try { input = JSON.parse(raw); } catch {}
+  const name = String(input?.tool_name ?? ""), args = input?.tool_input ?? {};
+  if (/^mcp__/.test(name)) return /(request_review|post_to_thread|post_digest|sync_issue|split_issue|tidy_pr|link_pr|close_review|share_file|send_(e?mail|gmail_message|draft)|slack_\w*(send|post|schedule|create|update)\w*|auto_merge|merge_pull_request|_event)$/.test(name) || !!(args.owner || args.repo || args.repository);
+  if (input && !/^(Bash|PowerShell)$/.test(name)) return false;
+  const text = input ? String(args.command ?? "") : raw;
+  return /\bgit\b[^;&|]*\b(push|reset|clean|restore|checkout|switch|worktree|stash|remote)\b|\bgh\b(?!\s+(issue|pr|run|repo)\s+(view|list|status|checks|diff)\b)|\bwrangler\b|\bdeploy\b|api\/webhooks|\.env\b|\.dev\.vars|auth\.json|credentials|\bid_(rsa|ed25519|ecdsa)\b|\.(pem|pfx|p12)\b|\bcurl\b.*(-X|--request|-d|--data|-F|--form|-T)|api\.github\.com/i.test(text);
 }
 
-async function start(input, top) {
-  // GitHub につながらなくても、手元の分は渡す
-  let issues = "";
+/** 失敗の控え（.git の中）。次の始まりに 1 回だけ知らせる。PC のパス・メールアドレスは残さない */
+function failuresFile() {
+  const r = spawnSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: here, encoding: "utf8", windowsHide: true });
+  return r.status === 0 ? join(resolve(r.stdout.trim()), "nemu-dev", "hook-failures.json") : null;
+}
+const brief = (e) => String(e?.message ?? e).split("\n")[0].replace(/(file:\/\/\/)?([A-Za-z]:)?[\\/][^\s'"]*[\\/]/g, "…/").replace(/\S+@\S+/g, "…").slice(0, 200);
+const readList = (file) => { try { return JSON.parse(readFileSync(file, "utf8")); } catch { return []; } };
+function noteFailure(hook, e) {
   try {
-    const { load } = await import("./lib/github.mjs");
-    const { brief: issueBrief } = await import("./lib/report.mjs");
-    issues = issueBrief(load(), 5);
-  } catch (e) { issues = `Issue は読めなかった（${e.message.slice(0, 120)}）。あとで node tools/dev/dev.mjs status で見る`; }
-  console.log(brief({ cwd: top, session: input.session_id, ai: aiOf(input), issues }));
-  memory(input.session_id).save({ print: print(top) });
+    const file = failuresFile();
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify([...readList(file), { at: new Date().toISOString(), hook, message: brief(e) }].slice(-5)));
+  } catch {} // 手元に書けないときは、残せない
+}
+function tellFailures() {
+  const file = failuresFile(), list = file ? readList(file) : [];
+  if (!list.length) return;
+  console.log(`注意：前にフックが失敗した（${list.map((f) => `${f.hook}：${f.message}`).join(" / ")}）。止める条件・記録の保存が効いていなかったかもしれない\n`);
+  try { rmSync(file, { force: true }); } catch {}
 }
 
-function tool(input, top) {
-  const command = String(input.tool_input?.command ?? "");
-  const why = judge({ tool: String(input.tool_name ?? ""), command, branch: git(["branch", "--show-current"], { cwd: top, quiet: true }) ?? "" });
-  if (why) return refuse(`止めた：${why}。本人がこの作業で頼んだ場合でも、本人に操作してもらう。`);
-  if (!isPush(command) || !git(["rev-parse", "--verify", "origin/main"], { cwd: top, quiet: true })) return;
-  const found = collect({ cwd: top });
-  for (const w of warnings(found)) console.error(`注意：${w}`);
-  const errors = check(found);
-  if (errors.length) refuse(`開発記録のチェックで止めた。直してコミットしてから、もう一度実行する。${NL}${errors.map((e) => `- ${e}`).join(NL)}`);
-}
-
-async function stop(input, top) {
-  if (input.stop_hook_active) return;
-  const { data, save } = memory(input.session_id);
-  // 事実は、区切りごとに保存する（途中で落ちても、ここまでの事実が残る）
-  const { f } = saveFacts({ cwd: top, session: input.session_id, ai: aiOf(input) });
-  const head = git(["rev-parse", "HEAD"], { cwd: top });
-  // 始まりから何も変えていない（質問だけなど）・同じコミットでもう知らせた、なら黙る
-  if (!data.print || data.print === print(top) || data.told === head) return;
-  const made = f.key && f.changed.some(needsRecord) ? await syncRecord({ cwd: top, session: input.session_id, ai: aiOf(input), create: true, deep: false }) : null;
-  const errors = check(collect({ cwd: top, worktree: true }));
-  if (!errors.length) return;
-  save({ ...data, told: head });
-  const about = made?.created ? `${NL}事実を入れた記録を作った：${made.path}。判断と理由・問題と原因・確かめたこと・未検証・次の再開地点を書く` : made?.path ? `${NL}この作業の記録：${made.path}` : "";
-  refuse(`作業の区切りなら、開発記録を書いてから終える。まだ途中なら、このまま終えてよい（同じ知らせは、次にコミットするまで出ない）。${about}${NL}${errors.map((e) => `- ${e}`).join(NL)}`);
-}
-
-if (process.argv[1] && fileURLToPath(import.meta.url).toLowerCase() === process.argv[1].toLowerCase()) {
+if (process.argv[1] && fileURLToPath(import.meta.url).toLowerCase() === resolve(process.argv[1]).toLowerCase()) {
+  const kind = process.argv[2];
+  let raw = "";
   try {
-    let input = {};
-    if (!process.stdin.isTTY) { try { input = JSON.parse(readFileSync(0, "utf8") || "{}"); } catch {} }
-    // 別の worktree で動いているときは、そちらを見る。ほかのリポジトリにいるときは、このファイルのある場所を使う
-    let top = input.cwd ? git(["rev-parse", "--show-toplevel"], { cwd: input.cwd, quiet: true }) : null;
-    const common = (cwd) => git(["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, quiet: true });
-    if (!top || common(top) !== common(here)) top = here;
-    process.chdir(top);
-    const run = { start, tool, stop }[process.argv[2]];
-    if (run) await run(input, top);
-  } catch {
-    // 上の説明のとおり、黙って通す
+    if (!process.stdin.isTTY) raw = readFileSync(0, "utf8");
+    if (kind === "start") tellFailures();
+    if (process.env.NEMU_HOOK_FAIL === kind) throw new Error("試験のための失敗"); // 失敗したときの動きを試す（厳しくなる側だけ）
+    const input = JSON.parse(raw || "{}");
+    await (await import("./lib/hooks.mjs")).run(kind, input);
+  } catch (e) {
+    noteFailure(kind, e);
+    if (kind === "tool" && looksLikeWrite(raw)) {
+      console.error(`止めた：フックが失敗し、してよい操作か確かめられなかった（${brief(e)}）。読むだけの操作とファイルの編集は続けられる。直らなければ本人に知らせる`);
+      process.exitCode = 2;
+    }
   }
 }

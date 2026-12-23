@@ -272,7 +272,7 @@ export const cases = {
     const w = tree(A, "chore/loosen"), s = JSON.parse(read(w, ".claude/settings.json"));
     write(w, ".claude/settings.json", JSON.stringify({ ...s, permissions: { allow: ["Bash(*)"] } }));
     const r = node(w, "--test", "tools/dev/tests/rules.test.mjs");
-    t("許可を足した設定は、道具のテストが落ちる", r.code !== 0 && /許可の設定は本人の承認が要る/.test(r.text), r.text);
+    t("許可を足した設定は、道具のテストが落ちる", r.code !== 0 && /設定は、本人の承認が要る/.test(r.text), r.text);
   }],
 
   X01: ["予約を移したあとの、前の版の道具の finish", (t, { A, B }) => {
@@ -414,5 +414,33 @@ export const cases = {
     t("Git に入っているのは 2 つともポインター", supply("pointers").code === 0);
     const spec = JSON.parse(read(top, "tools/dev/supply.json"));
     t("外から取るものに、版・大きさ・SHA-256 の期待値がある", Object.values(spec.archives).every((a) => a.version && a.size > 0 && /^[0-9a-f]{64}$/.test(a.sha256)));
+  }],
+
+  X11: ["完了の判定・作業の重さ・元のフォルダの守り", (t, { A }) => {
+    setIssues(issue(181, { body: "## 変更予定の場所\n\n`app/src/chat.ts`\n\n## 受け入れ条件\n\n- [ ] 動く\n- [ ] 戻せる" }));
+    const edit = (cwd, dir, f) => hook(cwd, "tool", { tool_name: "Edit", tool_input: { file_path: join(dir, f) } });
+    const l = JSON.parse(cli(A, ["level", "181", "--json"]).text);
+    t("始める前に、Issue の変更予定の場所から重さが出る", l.key === "standard" && l.effort === "medium", JSON.stringify(l));
+    cli(A, ["start", "181", "--ai", "claude"]);
+    const w = tree(A, "feature/181");
+    t("元のフォルダのファイルは直せず、作業場所のファイルは直せる", edit(A, A, "app/src/chat.ts").code === 2 && edit(A, w, "app/src/chat.ts").code === 0);
+    t("Codex の apply_patch でも同じ", hook(A, "tool", { tool_name: "apply_patch", tool_input: { command: "*** Begin Patch\n*** Update File: app/src/chat.ts\n*** End Patch" } }).code === 2);
+    write(w, "app/src/chat.ts", `${Array.from({ length: 40 }, (_, i) => `export const a${i} = ${i};`).join("\n")}\n`);
+    commit(w, "直す (#181)");
+    const a = cli(w, ["done"]);
+    t("直しただけでは、終わったと言わない", a.code === 1 && /✗ 開発記録/.test(a.text) && /✗ 試験：軽いチェック：動かしていない/.test(a.text) && /記録に「受け入れ条件：<満たした数>\/2」/.test(a.text), a.text);
+    t("受け入れ条件は、確かめるものとして一覧に出る", /- 動く\n- 戻せる/.test(a.text), a.text);
+    const rec = recordPath(cli(w, ["record", "done-a", "--ai", "claude"]));
+    fillRecord(w, rec);
+    write(w, rec, read(w, rec).replace("## 確かめたこと\n\n", "## 確かめたこと\n\n- 受け入れ条件：1/2\n"));
+    commit(w, "記録 (#181)");
+    const b = cli(w, ["done"]).text;
+    t("記録を書けば、記録は通る。条件が残っていれば止まる", /✓ 開発記録/.test(b) && /✗ 受け入れ条件：1\/2/.test(b), b);
+    append(w, "server/src/sync.ts", "// 外への送信を変える");
+    commit(w, "同期を変える (#181)");
+    t("同期を変えると重い作業になり、独立レビューを求める", /✗ 独立レビュー/.test(cli(w, ["done"]).text));
+    const r = cli(w, ["review"]);
+    t("レビューに渡す差分と、頼む文が出る。作業場所は汚れない", r.code === 0 && /review\.diff/.test(r.text) && !git(w, "status", "--porcelain"), r.text);
+    t("知らない検査の名前は、通ったことにせず止める", cli(w, ["test", "--only", "lihgt"]).code === 1);
   }],
 };

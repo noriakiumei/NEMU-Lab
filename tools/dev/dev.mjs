@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-// NEMU. の開発の道具。使い方は `node tools/dev/dev.mjs help`、決まりは docs/development/。
+// 作業の進め方の道具。使い方は `node tools/dev/dev.mjs help`、決まりは docs/development/。
 // Node.js・git・gh だけで動く。外のライブラリは使わない。
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
+import { COMMANDS, GUIDE } from "./local.mjs";
 import { allLabels, areasOf, config } from "./lib/config.mjs";
 import { Stop, api, assertRepo, changedFiles, gh, git, mainCheckout, python, root, stateDir, worktrees } from "./lib/sh.mjs";
 import { changedWithRenames, cleanupPlan, merged, unsaved, worktreeOf } from "./lib/workspace.mjs";
@@ -11,7 +12,7 @@ import { brief, docsFor } from "./lib/report.mjs";
 import { STATUS, explain, judge } from "./lib/model.mjs";
 import * as records from "./lib/records.mjs";
 import { brief as resumeBrief, saveFacts, syncRecord } from "./lib/resume.mjs";
-import { createExclusive, scrub, treeId } from "./lib/drafts.mjs";
+import { changedSince, createExclusive, draftDir, lastTests, scrub, treeId } from "./lib/drafts.mjs";
 
 const HELP = `node tools/dev/dev.mjs <すること>
 
@@ -24,26 +25,31 @@ const HELP = `node tools/dev/dev.mjs <すること>
   resume <番号> --ai 名前 [--take --reason 理由] [--here]   中断した作業を続ける・動いていない着手を引き取る
   finish <番号> [--take --reason 理由 --ai 名前]   自分の予約を「終了」にし、main に入った worktree とブランチを片づける
   overlap                           ほかの worktree・PR・予約と、同じファイル・変更予定・共通の境目が重なっていないか見る
+  level [番号]                      作業の重さ（軽い・ふつう・重い）と、合う推論の深さ・手順。番号なしは今の差分から
+  review                            独立レビューに渡す差分をファイルに書き、頼む文を出す（重い作業のとき）
+  done                              PR を出してよいか（記録・試験・レビュー・受け入れ条件）。足りなければ終了コード 1
   record [英語] [--title 題] [--ai 名前]   この作業の記録を作る。もうあれば見つけて、自動の欄（事実）を新しくする
   record --save [--next 次にすること]      作業の事実を下書き（Git の管理の外）に保存する（フックがないとき）
   record --check [--base 元] [--body ファイル] [--worktree]   開発記録の漏れを見る
   brief [--ai 名前]                 始めるときの短い要約（フックの start と同じもの。GitHub は読まない）
-  test [--all] [--only light,frontend] [--list]   変わったファイルに合うテストを動かす
+  test [--all] [--only light,frontend] [--list] [--verbose]   変わったファイルに合うテストを動かす（通ったもののログは出さず、ファイルに残す）
   ci <PR の番号> [--local] [--json]   PR の先頭の SHA で、要る CI がすべて通ったか（マージの前に見る。--local は手元の HEAD とも比べる。通らなければ終了コード 1）
   map [--port 番号] [--no-open]     Issue マップを、この PC だけで開く
-  zukan [--port 番号] [--no-open]   NEMU. 図鑑（動き・できること・進み具合）を、この PC だけで開く
   trace <ID>                        要件の ID を、文書・コード・テストから探す
+  skills                            .agents/skills/ の正本を .claude/skills/ に写す
+  usage [--since 日付] [--json]     この PC のセッションの記録から、トークンの使い方を数える（数だけ。中身は出さない）
   labels                            areas.json のとおりに GitHub のラベルをそろえる（消しはしない）
   backup [--out フォルダ]           Issue・PR・コメントを手元に保存する
-`;
+${Object.values(COMMANDS).map((c) => `  ${c.help}\n`).join("")}`;
 
 const argv = process.argv.slice(2), command = argv.shift() ?? "help";
-const FLAGS = new Set(["json", "fresh", "here", "take", "check", "save", "all", "list", "no-open", "worktree", "help", "local"]);
+const FLAGS = new Set(["json", "fresh", "here", "take", "check", "save", "all", "list", "no-open", "worktree", "help", "local", "verbose"]);
 const opt = {}, rest = [];
 for (let i = 0; i < argv.length; i++) {
   const m = /^--([\w-]+)(?:=(.*))?$/s.exec(argv[i]);
   if (!m) rest.push(argv[i]);
   else opt[m[1]] = m[2] ?? (FLAGS.has(m[1]) ? true : argv[++i]);
+  if (m && opt[m[1]] === undefined) { console.error(`--${m[1]} の値がない`); process.exit(1); }
 }
 const say = (...t) => console.log(...t);
 // 自由に書ける文は、予約と Issue のコメントとして GitHub に書く。認証情報・メールアドレス・PC のパスの形は、書く前に伏せる
@@ -59,7 +65,7 @@ const comment = (n, body) => api("POST", `issues/${n}/comments`, { body });
 const slugOk = (s) => { if (s && !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(s)) throw new Stop("--slug は、短い英語をハイフンでつなぐ（例：chat-scroll）"); return s; };
 const shown = (p) => p.replace(/\\/g, "/");
 
-/** ブランチを用意する。--here なら今のフォルダで切り替え、なければ隣の NEMU-Lab.worktrees/ に作る */
+/** ブランチを用意する。--here なら今のフォルダで切り替え、なければ隣の <リポジトリの名前>.worktrees/ に作る */
 function place(branch) {
   git(["fetch", "--quiet", "origin"]);
   const here = worktrees().find((w) => w.branch === branch);
@@ -79,7 +85,7 @@ const guide = (path, areas = []) => {
   say(`作業場所：${shown(path)}`);
   const docs = docsFor(areas);
   if (docs.length) say(`先に読むもの：${docs.join("、")}`);
-  say("新しい worktree で app/ を動かすときは、はじめに app/ で npm ci。");
+  if (GUIDE) say(GUIDE);
 };
 
 const run = {
@@ -282,72 +288,163 @@ const run = {
 
   brief() { say(resumeBrief({ ai: opt.ai ?? process.env.NEMU_AI ?? "" })); },
 
+  async level() {
+    const { levelOf, countLines } = await import("./lib/level.mjs");
+    let files, lines = null, about = "今の差分";
+    if (rest.length) {
+      const { plannedPaths } = await import("./lib/contracts.mjs");
+      const n = number(), i = (await loadIssues()).issues.find((x) => x.n === n);
+      if (!i) throw new Stop(`#${n} という Issue はない`);
+      const planned = plannedPaths(i.body);
+      [files, about] = [planned.length ? planned : null, `#${n} の「変更予定の場所」`];
+    } else {
+      files = changedFiles();
+      const from = git(["merge-base", "origin/main", "HEAD"], { quiet: true });
+      if (!files?.length) files = null;
+      else if (from && !git(["ls-files", "--others", "--exclude-standard"])) lines = countLines(git(["diff", "--numstat", from], { cwd: root() }));
+    }
+    const l = levelOf(files, { lines });
+    if (opt.json) return say(JSON.stringify(l));
+    say(`重さ：${l.name}（${about}から。理由：${l.why.join("。")}）\n推論の深さ：${l.effort}\n手順：${l.steps.join(" → ")}`);
+  },
+
+  async review() {
+    const { levelOf } = await import("./lib/level.mjs"), top = root(), from = git(["merge-base", "origin/main", "HEAD"], { quiet: true });
+    if (!from) throw new Stop("比べる元（origin/main）を読めない");
+    if (git(["status", "--porcelain"])) throw new Stop("コミットしていない変更がある。コミットしてから見せる（見せたものと入れるものを同じにする）");
+    const diff = git(["diff", "--no-color", "--no-ext-diff", from, "HEAD", "--", ".", ":!docs/records", ":!*.lock", ":!*package-lock.json"], { cwd: top });
+    if (!diff) return say("このブランチに、見せる差分はない");
+    const left = git(["diff", "--name-only", from, "HEAD", "--", "docs/records", "*.lock", "*package-lock.json"], { cwd: top }).split("\n").filter(Boolean);
+    const { f } = saveFacts({ review: { tree: treeId() } });
+    if (!f.key) throw new Stop("main では使わない");
+    const file = join(draftDir(top), "review.diff");
+    writeFileSync(file, `${diff}\n`);
+    const l = levelOf(f.changed);
+    say(`差分：${shown(file)}（${Math.round(Buffer.byteLength(diff) / 1024)} KB、${f.head.slice(0, 7)}）${left.length ? `\n差分に入れなかったもの（開発記録・依存の固定ファイル。依存を変えたなら、頼む文に書き足す）：${left.join("、")}` : ""}
+${l.review ? "" : `注：この作業は「${l.name}」なので、独立レビューは要らない\n`}lab-reviewer（Claude Code は .claude/agents/、Codex は .codex/agents/）に、次を渡す。なければ、新しいセッションに「実装せずレビューして」と頼む：
+---
+${f.issue ? `Issue #${f.issue} の` : ""}変更のレビュー。差分は ${shown(file)}、作業場所は ${shown(top)}。
+目的と受け入れ条件：（ここに 1〜5 行で書く。書いた人の判断や「確かめた」は書かない）
+---
+終わったら、記録の「確かめたこと」に「独立レビュー：（誰が）、指摘 <数> 件、どう直したか」を書く`);
+  },
+
+  async done() {
+    const { judgeDone, criteria } = await import("./lib/done.mjs"), { levelOf, countLines } = await import("./lib/level.mjs"), { jobs, plan } = await import("./ci-plan.mjs");
+    const { f, draft } = saveFacts({}), top = f.top, tree = treeId();
+    const found = records.collect({ worktree: true });
+    const { mine } = f.key ? records.findRecords({ top, key: f.key, issue: f.issue, files: f.changed }) : { mine: [] };
+    const files = changedFiles(), lines = f.base ? countLines(git(["diff", "--numstat", f.base], { cwd: top })) : null;
+    let issue = null, issueError = "";
+    if (f.issue) try {
+      const i = (await loadIssues()).issues.find((x) => x.n === f.issue);
+      if (i) { const c = criteria(i.body); issue = { n: i.n, criteria: c.list, unread: c.unread }; } else issueError = "見つからない";
+    } catch (e) { issueError = e.message.slice(0, 120); }
+    const v = judgeDone({
+      f, jobs, want: plan(files), level: levelOf(files, { lines }), issue, issueError,
+      tests: lastTests(draft).map((t) => ({ ...t, changed: changedSince(t, { cwd: top, tree, every: t.job === "light" }) })),
+      recordErrors: records.check(found), recordText: mine.length ? found.records[mine.at(-1)] ?? "" : "",
+      review: draft?.review ? { changed: changedSince(draft.review, { cwd: top, tree }) } : null,
+    });
+    if (opt.json) say(JSON.stringify(v, null, 1));
+    else {
+      const mark = { ok: "✓", no: "✗", ci: "…" };
+      for (const r of v.rows) say(`${mark[r.state]} ${r.name}${r.detail ? `：${r.detail}` : ""}`);
+      if (v.human.length) say(`\n機械では分からないこと（1 つずつ確かめる）：\n${v.human.map((x) => `- ${x}`).join("\n")}`);
+      say(v.ok ? "\n✓ PR を出してよい。マージの前は dev.mjs ci <PR の番号>" : "\n✗ まだ終わっていない。✗ を直す");
+    }
+    if (!v.ok) process.exitCode = 1;
+  },
+
+  async skills() {
+    const { sync } = await import("./lib/skills.mjs"), changed = sync(root());
+    for (const c of changed) say(c.why === "正本がない" ? `注意：.claude/skills/${c.name} は正本（.agents/skills/）がない。消さずに残した` : `写した：${c.name}（${c.why}）`);
+    if (!changed.length) say("正本と写しは同じ");
+  },
+
+  async usage() {
+    const { usage, median } = await import("./lib/usage.mjs");
+    if (opt.since && Number.isNaN(Date.parse(opt.since))) throw new Stop("--since は日付で書く（例：2026-12-19）");
+    const list = await usage({ since: opt.since });
+    if (opt.json) return say(JSON.stringify(list, null, 1));
+    const k = (n) => `${Math.round(n / 1000)}K`;
+    say("始めた時刻・AI・応答の数・始まりの文脈・最大の文脈・新しい入力・読み直し（キャッシュ）・出力・道具の出力");
+    for (const s of list) say(`${records.jstText(s.at)}  ${s.ai}${s.sub ? "（子）" : ""}  ${s.replies}  ${k(s.start)}  ${k(s.peak)}  ${k(s.fresh)}  ${k(s.read)}  ${k(s.out)}  ${s.toolKB}KB`);
+    for (const ai of ["claude", "codex"]) {
+      const l = list.filter((s) => s.ai === ai && !s.sub); // 子（subagent）の分は、上の一覧だけに出す
+      if (l.length) say(`${ai} ${l.length} 件の中央値：始まり ${k(median(l.map((s) => s.start)))}、新しい入力 ${k(median(l.map((s) => s.fresh)))}、読み直し ${k(median(l.map((s) => s.read)))}、出力 ${k(median(l.map((s) => s.out)))}`);
+    }
+  },
+
   async test() {
-    const { jobs, classify, CI_ONLY } = await import("./ci-plan.mjs");
+    const { jobs, classify, CI_ONLY } = await import("./ci-plan.mjs"), T = await import("./lib/test-run.mjs");
     const c = opt.all ? null : classify(changedFiles());
-    const want = opt.all ? Object.fromEntries(Object.keys(jobs).map((k) => [k, true])) : c.want;
-    const only = opt.only?.split(","), names = Object.keys(jobs).filter((k) => (only ? only.includes(k) : want[k]));
-    if (c?.reason) say(`全部を選んだ：${c.reason}${c.unknown.length ? `（${c.unknown.slice(0, 5).join("、")}）` : ""}`);
+    if (c?.reason && opt.only === undefined) say(`全部を選んだ：${c.reason}${c.unknown.length ? `（${c.unknown.slice(0, 5).join("、")}）` : ""}`);
+    const { names, error } = T.choose({ all: !!opt.all, only: opt.only, want: c?.want, jobs });
+    if (error) throw new Stop(error);
     say(`動かすもの：${names.map((k) => jobs[k].name).join("、")}`);
     if (opt.list) return;
-    const failed = [], skipped = [], py = python(), done = {};
-    // 試験の対象（今の中身）を、動かす前に決めておく。結果は記録の下書きに、SHA と一緒に残す
-    const tree = treeId();
-    for (const k of names) for (const [dir, command] of jobs[k].local) {
+    const failed = [], skipped = [], py = python(), done = {}, key = saveFacts({}).f.key;
+    const logs = join(draftDir(root()), "logs"), verbose = !!opt.verbose;
+    mkdirSync(logs, { recursive: true });
+    // 試験の対象（今の中身）を、動かす前に決めておく。終わったときに変わっていたら、結果は「不明」にする
+    const now = () => ({ tree: treeId(), head: git(["rev-parse", "HEAD"], { quiet: true }) }), before = now();
+    const go = (k, dir, command, line) => {
+      const start = Date.now(), r = T.execute(line, { cwd: join(root(), dir), verbose }), log = join(logs, `${k}-${done[k].length + 1}.log`);
+      if (!verbose) writeFileSync(log, r.output);
+      done[k].push({ command, status: r.status });
+      say(`${r.status === "passed" ? "✓" : "✗"} ${dir}：${command}（${Math.round((Date.now() - start) / 1000)} 秒${r.why ? `、${r.why}` : ""}）`);
+      if (r.status === "failed") { failed.push(`${dir}：${command}（${r.why}）`); if (!verbose) say(`${T.digest(r.output)}\n（全部のログ：${shown(log)}）`); }
+      return r.status === "passed";
+    };
+    for (const k of names) { done[k] = []; for (const [dir, command] of jobs[k].local) {
       const cwd = join(root(), dir), line = command.replace(/^python3/, () => py);
-      say(`\n▶ ${dir}：${line}`);
-      (done[k] ??= []);
       if (command.startsWith("python3") && !py) { skipped.push(`${command}（Python がない）`); done[k].push({ command, status: "skipped" }); continue; }
-      // 新しい worktree には node_modules がない
-      if (command.startsWith("npm ") && !existsSync(join(cwd, "node_modules"))) spawnSync("npm ci --no-audit --no-fund", { cwd, shell: true, stdio: "inherit" });
-      const bad = spawnSync(line, { cwd, shell: true, stdio: "inherit" }).status;
-      if (bad) failed.push(`${dir}：${command}`);
-      done[k].push({ command, status: bad ? "failed" : "passed" });
-    }
-    const resultOf = (list) => list.some((c) => c.status === "failed") ? "failed" : list.every((c) => c.status === "skipped") ? "skipped" : list.some((c) => c.status === "skipped") ? "partial" : "passed";
-    try {
-      for (const [k, list] of Object.entries(done)) saveFacts({ test: { job: k, name: jobs[k].name, tree, result: resultOf(list), commands: list } });
-      if (opt.all) saveFacts({ test: { job: "all", name: "test --all", tree, result: resultOf(Object.values(done).flat()), commands: [] } });
+      // 新しい worktree には node_modules がない。準備に失敗したら、その検査は落ちた扱い（先には進まない）
+      if (command.startsWith("npm ") && !existsSync(join(cwd, "node_modules")) && !go(k, dir, "npm ci", "npm ci --no-audit --no-fund")) break;
+      go(k, dir, command, line);
+    } }
+    const after = now();
+    // 動かすあいだに開発記録だけが変わったのは、試験の中身の変化と数えない
+    if (after.tree && before.tree && changedSince(before, { cwd: root(), tree: after.tree, every: true })?.length === 0) after.tree = before.tree;
+    const result = Object.fromEntries(names.map((k) => [k, T.settle(T.resultOf(done[k]), before, after)])), moved = names.some((k) => result[k] === "unknown");
+    const whole = T.settle(T.resultOf(Object.values(done).flat()), before, after);
+    if (key) try {
+      for (const k of names) saveFacts({ test: { job: k, name: jobs[k].name, tree: before.tree, result: result[k], commands: done[k] } });
+      if (opt.all) saveFacts({ test: { job: "all", name: "test --all", tree: before.tree, result: whole, commands: [] } });
     } catch { say("注意：試験の結果を下書きに残せなかった"); }
     if (skipped.length) say(`\n- 動かしていないもの（CI で確かめる）：\n${skipped.join("\n")}`);
-    // CI の代わりにするときに要るもの（QUALITY.md「マージの条件」）：試した SHA・中身・環境と、手元では確かめられない検査
     if (opt.all) {
-      const head = git(["rev-parse", "HEAD"], { quiet: true }), dirty = !!git(["status", "--porcelain"], { quiet: true });
-      say(`\n試した SHA：${head}${dirty ? "（コミットしていない変更がある。CI の代わりにはならない）" : ""}\n環境：${process.platform} ${process.arch}、Node ${process.version}\n手元では確かめていないもの（記録の「未検証」に書く）：\n${CI_ONLY.map((x) => `- ${x}`).join("\n")}`);
+      const dirty = !!git(["status", "--porcelain"], { quiet: true });
+      say(`\n試した SHA：${before.head}${dirty ? "（コミットしていない変更がある）" : ""}\n環境：${process.platform} ${process.arch}、Node ${process.version}\n手元では確かめていないもの（記録の「未検証」に書く）：\n${CI_ONLY.map((x) => `- ${x}`).join("\n")}`);
     }
-    say(failed.length ? `\n✗ 落ちたもの：\n${failed.join("\n")}` : "\n✓ 動かしたものは、すべて通った");
-    if (failed.length) process.exitCode = 1;
+    say(failed.length ? `\n✗ 落ちたもの：\n${failed.join("\n")}` : moved ? "\n✗ 動かすあいだに中身が変わった。通ったことにしない（もう一度動かす）" : skipped.length ? "\n… 一部だけ動かした。動かしたものは通った（「すべて通った」ではない）" : "\n✓ 動かしたものは、すべて通った");
+    if (failed.length || moved) process.exitCode = 1;
   },
 
   async ci() {
     const n = number(), { verdict } = await import("./lib/ci-gate.mjs");
     // 読めないものは null のまま渡し、合格にしない
     const read = (args) => { try { return gh(args); } catch { return null; } };
-    const view = read(["pr", "view", String(n), "-R", config.repo, "--json", "headRefOid,isDraft,state"]);
+    const view = read(["pr", "view", String(n), "-R", config.repo, "--json", "headRefOid,isDraft,state,changedFiles"]);
     const p = view && JSON.parse(view);
-    const files = p && read(["api", "--paginate", `repos/${config.repo}/pulls/${n}/files`, "--jq", ".[] | .filename, (.previous_filename // empty)"]);
+    const files = p && read(["api", "--paginate", `repos/${config.repo}/pulls/${n}/files`, "--jq", ".[] | [.filename, .previous_filename // empty] | @json"]);
+    const rows = files?.split("\n").filter(Boolean).map((l) => JSON.parse(l)) ?? null;
     const runs = p && read(["api", "--paginate", `repos/${config.repo}/commits/${p.headRefOid}/check-runs`, "--jq", ".check_runs[] | {id, name, status, conclusion, head_sha, html_url, app: {slug: .app.slug}} | @json"]);
     const head = git(["rev-parse", "HEAD"], { quiet: true }), branchHead = opt.local ? head : null;
-    const v = verdict({ pr: p && { number: n, headSha: p.headRefOid, isDraft: p.isDraft, files: files === null ? null : [...new Set(files.split("\n").filter(Boolean))] }, runs: runs === null ? null : runs.split("\n").filter(Boolean).map((l) => JSON.parse(l)), localHead: branchHead });
+    const v = verdict({ pr: p && { number: n, headSha: p.headRefOid, isDraft: p.isDraft, files: rows && [...new Set(rows.flat())], count: rows?.length, changedFiles: p.changedFiles }, runs: runs === null ? null : runs.split("\n").filter(Boolean).map((l) => JSON.parse(l)), localHead: branchHead });
     if (p && p.state !== "OPEN") v.problems.push(`PR が開いていない（${p.state}）`), (v.ok = false);
     if (opt.json) say(JSON.stringify(v, null, 2));
     else {
       say(`PR #${n} の先頭：${v.sha ?? "読めない"}`);
       for (const r of v.rows) say(`- ${r.name}：${r.say}${r.required ? "" : "（今回は要らない）"}`);
       for (const x of v.notes ?? []) say(`注：${x}`);
-      say(v.ok ? `\n✓ マージできる。SHA を固定して入れる：gh pr merge ${n} --merge --match-head-commit ${v.sha}` : `\n✗ まだマージしない：\n${v.problems.map((x) => `- ${x}`).join("\n")}`);
+      say(v.ok ? `\n✓ マージできる。SHA を固定して入れる：gh pr merge ${n} -R ${config.repo} --merge --match-head-commit ${v.sha}` : `\n✗ まだマージしない：\n${v.problems.map((x) => `- ${x}`).join("\n")}`);
     }
     if (!v.ok) process.exitCode = 1;
   },
 
   async map() { const { serve } = await import("./map/server.mjs"); say(`${(await serve({ port: Number(opt.port ?? 4174), open: !opt["no-open"] })).url}（この PC だけ。Ctrl+C で終わる）`); },
-
-  async zukan() {
-    say("ブラウザ版の NEMU. を作っている（1 分ほど）");
-    const { serveZukan } = await import("../nemu-zukan/serve.mjs"), out = join(stateDir(), "zukan");
-    mkdirSync(out, { recursive: true });
-    say(`${(await serveZukan({ top: root(), out, port: Number(opt.port ?? 4176), open: !opt["no-open"] })).url}（この PC だけ。Ctrl+C で終わる）`);
-  },
 
   trace() {
     const id = rest[0] ?? "";
@@ -381,6 +478,7 @@ const run = {
 };
 
 try {
+  for (const [name, c] of Object.entries(COMMANDS)) run[name] = () => c.run({ opt, rest, say, root, stateDir }); // このリポジトリだけの操作
   if (!Object.hasOwn(run, command)) throw new Stop(`「${command}」はない\n\n${HELP}`);
   await (opt.help ? run.help : run[command])();
 } catch (e) {

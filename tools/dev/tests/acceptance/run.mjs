@@ -79,7 +79,7 @@ function clone(name) {
 function setup() {
   mkdirSync(bare, { recursive: true });
   git(bare, "init", "-q", "--bare", "-b", "main");
-  const list = git(top, "ls-files", "-co", "--exclude-standard", "--", "AGENTS.md", "CLAUDE.md", "DESIGN.md", "README.md", ".claude", ".codex", ".github", ".gitignore", "docs", "tools", "app/README.md", "app/package.json", "app/src-tauri/src/messages.rs", "app/src-tauri/src/chat/nemu-character.md").split("\n");
+  const list = git(top, "ls-files", "-co", "--exclude-standard", "--", "AGENTS.md", "CLAUDE.md", "DESIGN.md", "README.md", ".agents", ".claude", ".codex", ".github", ".gitignore", "docs", "tools", "app/README.md", "app/package.json", "app/src-tauri/src/messages.rs", "app/src-tauri/src/chat/nemu-character.md").split("\n");
   for (const f of list) {
     if (!existsSync(join(top, f)) || !statSync(join(top, f)).isFile()) continue;
     mkdirSync(dirname(join(seed, f)), { recursive: true });

@@ -26,13 +26,14 @@ node tools/dev/dev.mjs map
 | したいこと | 読むもの |
 | --- | --- |
 | 作業を始める・終える・中断する・並行で進める | [WORKFLOW.md](WORKFLOW.md) |
+| 着手の予約が取れない・引き取る・壊れた | [CLAIMS.md](CLAIMS.md) |
 | Issue を作る・依存を付ける・Issue マップを見る | [ISSUES.md](ISSUES.md) |
 | 記録を書く・文書の置き場所を決める | [RECORDS.md](RECORDS.md) |
 | 文書・画面の文言・動きの名前を書く | [WRITING.md](WRITING.md) |
 | テストを選ぶ・CI を直す | [QUALITY.md](QUALITY.md) |
 | リスク・続けて直すきっかけ・バックアップと復旧 | [ROADMAP.md](ROADMAP.md) |
 
-毎回読むのは直下の `AGENTS.md` だけ。ここの文書は、その作業をするときに 1 つだけ開く。
+毎回読むのは直下の `AGENTS.md` だけ。ふだんの手順は Skills（`lab-work` など）にある。ここの文書は、その作業をするときに、要る見出しだけを開く。
 
 **過去の資料**（作業の決まりとして読まない。なぜ今の形にしたかを追うときだけ）：
 
@@ -57,6 +58,26 @@ flowchart LR
   P --> V
 ```
 
+## 7 つの層
+
+AI の外側のしくみを、役割ごとに 1 か所に置く。直すときは、その層の場所だけを直す。[決定 047](../decisions/047-harness-layers.md)。
+
+| 層 | 置き場所 | 効き方 |
+| --- | --- | --- |
+| 1. 推論の深さ | `tools/dev/lib/level.mjs`、Skill と係の `effort` | `dev.mjs level` が深さと手順を出す |
+| 2. 記憶 | `AGENTS.md`（毎回・8 KB まで）、`docs/development/`（要るときだけ） | お願い。長い作業の途中で忘れることがある |
+| 3. 手順 | `.agents/skills/`（正本）、`.claude/skills/`（写し。`dev.mjs skills`） | 使うときだけ読む。毎回読むのは名前と説明だけ |
+| 4. 道具 | 置かない（MCP なし）。`gh` と `dev.mjs` だけ | フックが、外に届く操作を止める |
+| 5. 分担 | `.claude/agents/`・`.codex/agents/` の `lab-reviewer` | 重い作業だけ。Claude Code では書き換える道具を渡さない |
+| 6. 安全 | `tools/dev/lib/guard.mjs`・`hook.mjs`、`.claude/settings.json` の禁止、GitHub のルール | 必ず動く。破られたら困ることはここに置く |
+| 7. 完了 | `dev.mjs test`・`done`・`ci` | 事実で決める。AI の申告を合格にしない |
+
+効き目は `node tools/dev/dev.mjs usage --since <日付>` で、実際のセッションのトークンを数えて見る。トークンの 60％ 削減は、完了の条件ではなく、続けて見ていく改善の指標（本人の決定、2026-12-19）。実測と見込みを分けて書き、安全と品質の決まりを、削減のために緩めない。
+
+## 親と子
+
+進め方の道具（`tools/dev/` の `local.mjs`・`areas.json`・`supply.*`・`tests/` を除く部分）、`tools/glossary-check/`（`code_map.py`・`test_checks.py` を除く）、`tools/discord/`、Skills、共通の用語辞書の正本は、親の [study-plan](https://github.com/noriakiumei/study-plan) にある。ここにあるのは写しで、直すと `node tools/kit/kit.mjs check` が落ちる。このリポジトリだけの設定は `tools/dev/local.mjs` に書く。直したいことは、`親へ` のラベルの Issue にする。
+
 ## 4 つの原則
 
 1. **1 つの情報の正本は 1 か所**。状態（着手できる・待ち・作業中・完了）は手で書かず、GitHub と Git から計算する。
@@ -71,6 +92,6 @@ flowchart LR
 1. `docs` に書く仕様の文書を先に作る（なければ `repo.test.mjs` が落ちる）。`paths` もあるものだけ。
 2. `node tools/dev/dev.mjs test` を通す。
 3. GitHub のラベルは `node tools/dev/dev.mjs labels` で足す（本人の承認が要る操作。消しはしない）。
-4. 新しい最上位のフォルダを作ったときだけ、テストの選び方（`ci-plan.mjs` の `LIGHT_ONLY` か検査の条件）に足す。`plan.test.mjs` が分類漏れを知らせる。
+4. 新しい最上位のフォルダを作ったときだけ、テストの選び方（`local.mjs` の `LIGHT_ONLY` か検査の条件）に足す。`plan.test.mjs` が分類漏れを知らせる。
 
 Issue のひな形・決まりの文書・フックは、領域の一覧を持たないので直さない（2026-12-18 に試した。`areas.json` だけを変えると、落ちるのは文書がないときの 1 件だけ）。
