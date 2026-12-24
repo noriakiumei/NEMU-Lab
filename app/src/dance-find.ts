@@ -16,21 +16,32 @@ interface Found {
 interface Answer {
   found: Found[];
   pages: Link[];
+  /** 途中でやめた理由 */
+  stopped: string | null;
 }
 
 const SAMPLE: Answer = {
   found: [{ title: "【MMD】見本の曲【モーション配布】", url: "https://www.nicovideo.jp/watch/sm9", links: [{ place: "BowlRoll", url: "https://bowlroll.net/file/1" }], terms: ["改変は自由です。商用利用は禁止です"] }],
   pages: [{ place: "BowlRoll", url: "https://bowlroll.net/" }, { place: "BOOTH", url: "https://booth.pm/ja" }],
+  stopped: null,
 };
 
 export function setupDanceFind() {
   const select = document.querySelector<HTMLSelectElement>("#dance-find-song")!;
+  const name = document.querySelector<HTMLInputElement>("#dance-find-name")!;
   const go = document.querySelector<HTMLButtonElement>("#dance-find-go")!;
   const status = document.querySelector<HTMLElement>("#dance-find-status")!;
   const list = document.querySelector<HTMLElement>("#dance-find-list")!;
   let songs: DanceSong[] = [];
   let busy = false;
 
+  const ready = () => (go.disabled = busy || !name.value.trim());
+  /** 選んだ曲から、探す曲名の案を欄に入れる（送るのは「探す」を押したとき） */
+  const fill = async () => {
+    const song = songs[Number(select.value)];
+    if (song) name.value = isTauri() ? await invoke<string>("dance_find_name", { title: song.title, artist: song.artist }) : song.title;
+    ready();
+  };
   const load = async () => {
     try {
       const before = songs[Number(select.value)];
@@ -40,7 +51,7 @@ export function setupDanceFind() {
       const again = songs.findIndex((s) => s.title === before?.title && s.artist === before?.artist);
       if (again >= 0) select.value = String(again);
       select.disabled = songs.length === 0;
-      go.disabled = busy || songs.length === 0;
+      if (!name.value) await fill();
     } catch (error) {
       console.error(error);
       status.textContent = "聞いた曲を読めませんでした";
@@ -96,23 +107,26 @@ export function setupDanceFind() {
   };
 
   go.addEventListener("click", async () => {
-    const song = songs[Number(select.value)];
-    if (!song || busy) return;
+    const words = name.value.trim();
+    if (!words || busy) return;
     busy = go.disabled = true;
     list.replaceChildren();
-    status.textContent = "探しています…（10 秒ほどかかることがあります）";
+    status.textContent = "探しています…（ニコニコ動画が混んでいると、1〜2 分かかることがあります）";
     try {
-      const answer = isTauri() ? await invoke<Answer>("dance_find", { title: song.title }) : SAMPLE;
+      const answer = isTauri() ? await invoke<Answer>("dance_find", { name: words }) : SAMPLE;
       show(answer);
-      status.textContent = answer.found.length > 0 ? `${answer.found.length} 件見つかりました` : "ニコニコ動画では見つかりませんでした";
+      const count = answer.found.length > 0 ? `${answer.found.length} 件見つかりました` : "";
+      status.textContent = [count, answer.stopped ?? (count ? "" : "ニコニコ動画では見つかりませんでした")].filter(Boolean).join("。");
     } catch (error) {
       console.error(error);
       status.textContent = typeof error === "string" ? error : "探せませんでした";
     } finally {
       busy = false;
-      go.disabled = songs.length === 0;
+      ready();
     }
   });
+  name.addEventListener("input", ready);
+  select.addEventListener("change", () => void fill().catch(console.error));
   // 聞いた曲は、開いているあいだにも増える
   select.addEventListener("pointerenter", () => {
     if (document.activeElement !== select) void load();

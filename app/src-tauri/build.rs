@@ -108,6 +108,7 @@ fn main() {
             "dance_songs",
             "dance_try",
             "dance_find",
+            "dance_find_name",
             "dance_find_open",
             "dance_learning",
             "dance_learning_set",
