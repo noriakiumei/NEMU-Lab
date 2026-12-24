@@ -295,6 +295,7 @@ const local = new THREE.Vector3();
 const swing = new THREE.Quaternion();
 const twist = new THREE.Quaternion();
 const whole = new THREE.Quaternion();
+const level = new THREE.Quaternion();
 const DOWN = new THREE.Vector3(0, -1, 0);
 const UP = new THREE.Vector3(0, 1, 0);
 const FRONT = new THREE.Vector3(0, 0, 1);
@@ -337,8 +338,8 @@ function poseLegsByBones(pose: Pose, rig: Rig, d: DancePose, k: number, body: Da
     twist.setFromUnitVectors(rest, local);
     turnBone(pose, `${side}UpperLeg`, swing, k);
     turnBone(pose, `${side}LowerLeg`, twist, k);
-    // 足の裏：床の近くでは床と平行に。上げた足は、半分だけすねについて行く
-    whole.copy(swing).multiply(twist).invert();
+    // 足の裏：床の近くでは床と平行に（腰を傾けたぶんも戻す）。上げた足は、半分だけすねについて行く
+    whole.copy(swing).multiply(twist).invert().multiply(level.setFromAxisAngle(FRONT, -tilt));
     return { side, deep, level: whole.clone() };
   });
   const low = Math.max(feet[0]!.deep, feet[1]!.deep);
