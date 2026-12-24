@@ -48,6 +48,8 @@ export interface Dance {
   name: string;
   /** テンポがはっきり読めなかった（自分から曲に選ぶときには使わない） */
   unsure?: true;
+  /** 踊るあいだの手の形。point は人差し指を立てる、grip は軽くにぎる。書いていなければ、手をひらく */
+  hands?: "point" | "grip";
   /** この曲が流れたら踊る。決めていない曲では踊らない */
   songs: DanceSong[];
   /** 踊りの元のテンポ（BPM）と長さ（拍） */
@@ -74,7 +76,7 @@ export function parseDance(raw: unknown): Dance | null {
     if (!Array.isArray(frame) || frame.length !== CHANNELS.length || !frame.every((v) => Number.isFinite(v) && Math.abs(v) <= LIMIT)) return null;
   }
   const songs = (Array.isArray(d.songs) ? d.songs : []).map((s) => ({ title: text(s?.title, 200), artist: text(s?.artist, 200), ...(s?.own === true ? { own: true as const } : {}), ...(s?.part === "hype" || s?.part === "some" ? { part: s.part } : {}) })).filter((s) => s.title);
-  return { version: 1, id: d.id, name: text(d.name, 60) || d.id, ...(d.unsure === true ? { unsure: true as const } : {}), songs, bpm, beats, source: text(d.source, 300), frames };
+  return { version: 1, id: d.id, name: text(d.name, 60) || d.id, ...(d.unsure === true ? { unsure: true as const } : {}), ...(d.hands === "point" || d.hands === "grip" ? { hands: d.hands } : {}), songs, bpm, beats, source: text(d.source, 300), frames };
 }
 
 /** 踊りの at 拍めの形。最後まで行ったら、はじめに戻って続ける */

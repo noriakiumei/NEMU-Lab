@@ -27,7 +27,7 @@ import { interruptForCommand } from "./command-interruptions";
 import { CueView } from "./cue-view";
 import { shuffleTopics } from "./cue-topics";
 import { allDances } from "./dance/dance";
-import firstDances from "./dance/first-dances.json";
+import { builtInDances } from "./dance/built-in";
 import { practiceDances } from "./dance/practice";
 import type { BodyCommand, Emotion, SampleMotion } from "./messages";
 import { asFeeling } from "./characters/feelings";
@@ -1294,7 +1294,7 @@ let fakeCursor: { x: number; y: number } | null = null;
 /** 曲に合わせて揺れる見本の曲の番号。本物の曲（1 から増える）と重ならないよう、マイナスにする */
 let sampleSong = 0;
 /** はじめから入っている踊りと、覚えた踊り */
-let dances = allDances([], firstDances);
+let dances = allDances([], builtInDances);
 
 function runScript(time: number, step: (k: number) => void, end: () => void) {
   stopScript();
@@ -1770,7 +1770,7 @@ await backend.onMusic((music) => nemu.setMusic(music));
 // 覚えた踊り（設定の「ネムの踊り」）。はじめから入っている踊りと合わせて渡す
 nemu.setDances(dances);
 await backend.onDances((saved) => {
-  dances = allDances(saved, firstDances);
+  dances = allDances(saved, builtInDances);
   nemu.setDances(dances);
 });
 await practiceDances();
