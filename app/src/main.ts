@@ -43,7 +43,7 @@ import { deskWindows, setDesk, type DeskWindow } from "./desk";
 import { GroundView } from "./ground-view";
 import { Shadow } from "./shadow";
 import { PX_PER_METER, SIZE, SIZE_DEFAULT, Stage } from "./stage";
-import { configureVoice, VOICE_KEYS } from "./voice";
+import { configureVoice, sayBubble, speakText, VOICE_KEYS, voiceOn, type BubbleQueue } from "./voice";
 import { lipSpeakerFits, type LipReport } from "./lip-sync";
 import { placeVoiceLabel, setupVoiceLabel } from "./voice-label";
 import { GoingHome } from "./going-home";
@@ -394,6 +394,7 @@ function applyCharacter(load: number, body: CharacterBody, character?: Character
   // 出てきたときの向きは、360° のどの向きにもなる（使う人のほうを向いて出てくるとは決めない）
   body.setFacing?.((Math.random() * 2 - 1) * Math.PI);
   nemu.setBody(body);
+  stage.releaseImages(body.object);
   activeCharacter = character;
   lastSample = undefined;
   return true;
@@ -463,8 +464,19 @@ window.addEventListener("storage", (event) => {
   if (event.key === SIZE_KEY) useSize(event.newValue);
 });
 // ---- 声（#343）。オン・オフと音量（#347）は設定の画面と同じ localStorage。
-// 声を出すのはチャットの返事だけ（バックエンドが読む）。吹き出しのセリフは読まない（#610） ----
+// チャットの返事はバックエンドが読む。ほかの吹き出しは、出したときにここから頼む（NEMU-Lab #74） ----
 void configureVoice();
+/** 声があるのはネムだけ（ほかのキャラのセリフを、ネムの声で読まない） */
+const hasVoice = () => activeCharacter?.id === DEFAULT_CHARACTER;
+function sayAloud(text: string, emotion: Emotion | undefined, queue: BubbleQueue) {
+  if (hasVoice()) sayBubble(text, emotion, queue);
+}
+/** 終わりのあいさつ。声が言い終わる前に消えないように、声を出すときは吹き出しを少し長く出す（足す時間を返す、ミリ秒） */
+function sayFarewell(line: string): number {
+  if (!hasVoice() || !voiceOn()) return 0;
+  void speakText(line, "relaxed");
+  return 800;
+}
 window.addEventListener("storage", (event) => {
   if (event.key === null || VOICE_KEYS.includes(event.key)) void configureVoice();
 });
@@ -502,7 +514,7 @@ let speech = 0;
 /** 曲を聞いている途中で話しかけられたときの、聞き返すひとこと */
 const ASK_BACK_LINE = "……ん、何？";
 
-function speak(lines: string[], emotion: Emotion | undefined, onEnd: (interrupted: boolean) => void) {
+function speak(lines: string[], emotion: Emotion | undefined, onEnd: (interrupted: boolean) => void, aloud = true) {
   const turn = ++speech;
   const next = (i: number) => {
     // 前のセリフの終わりの処理（表情を戻す）が先に走るので、表情は show のあとで変える
@@ -521,6 +533,7 @@ function speak(lines: string[], emotion: Emotion | undefined, onEnd: (interrupte
     });
     nemu.setEmotion(emotion ?? "neutral");
     nemu.talking = true;
+    if (aloud) sayAloud(lines[i], emotion, i === 0 ? "next" : "more");
   };
   if (lines.length > 0) next(0);
   else onEnd(false);
@@ -686,7 +699,7 @@ function handle(command: BodyCommand) {
       break;
     case "chatReply":
       if (nemu.panelAmount > 0.02) panel.step(command.text);
-      speak([command.text], undefined, done);
+      speak([command.text], undefined, done, false); // 声は、チャットの側が返事の全文を読む
       nemu.sayReply(command.said, asFeeling(command.mood), bubbleMs(command.text) / 1000);
       break;
     case "sayLines":
@@ -773,7 +786,7 @@ function handle(command: BodyCommand) {
       const line = chooseLine(activeCharacter?.farewellLines ?? GENERIC_FAREWELL_LINES, localStorage.getItem(FAREWELL_KEY));
       localStorage.setItem(FAREWELL_KEY, line);
       nemu.setEmotion("relaxed");
-      bubble.show(line, () => void fadeOut().catch(console.error));
+      bubble.show(line, () => void fadeOut().catch(console.error), sayFarewell(line));
       break;
     }
     case "vanish": {
@@ -873,6 +886,7 @@ function showReactionLine(line: string, besideHead = false) {
     if (!interrupted) nemu.talking = false;
   });
   headBumpBubble = besideHead;
+  sayAloud(line, besideHead ? "surprised" : "relaxed", "light");
 }
 
 nemu.onHeadBump = () => {
@@ -1537,7 +1551,7 @@ function playSample(motion: SampleMotion) {
             if (!quitting) playOpening();
           }, EXIT_AWAY),
         );
-      });
+      }, sayFarewell(line));
       break;
     }
     default:

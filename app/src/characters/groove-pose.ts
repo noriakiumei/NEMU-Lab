@@ -1,7 +1,9 @@
 import type { Motion } from "../character";
 import { partHips } from "./dance-pose";
+import { chance, downAt, risingAt, strike, wander } from "./human-beat";
 import { poseArm } from "./idle-pose";
 import { curlFingers, type HandGoal, reachHand } from "./arm-reach";
+import { reachEase } from "./gesture/play";
 import { addRotation, bendLegs, moveFoot, plantFeet, type Pose, type Rig, soleOf } from "./motion";
 
 // 人型が曲に合わせて揺れるとき（Motion.groove。#204）の骨の角度と顔。いつ・どのくらいかはアプリ（actor/groove.ts）が決める。
@@ -69,8 +71,12 @@ const DRIFT = { x: 0.085, heel: 0.02, lean: 0.065, head: 0.1, headLag: 0.45, arm
 const TWIST = { hips: 0.2, chest: 0.15, arm: 0.2, armLag: 0.1, elbow: 0.45, knee: 0.07, head: 0.03 };
 const SWING = { x: 0.065, heel: 0.015, lean: 0.07, head: 0.08, arm: 0.16, armLag: 0.66, elbow: 0.25, elbowBase: 0.3, knee: 0.05 };
 const MARCH = { x: 0.035, heel: 0.045, knee: 0.06, hips: 0.08, arm: 0.2, elbow: 0.3, lean: 0.02 };
-/** 手拍子：打つところ（体の真ん中からの横）と開いたときの横・高さ・前（arm-reach.ts の長さ）、拍の前後の速さ、ひざの深さ */
-const CLAP = { shut: 0.08, open: 0.62, up: -0.2, front: 0.72, before: 0.2, after: 0.22, knee: 0.05 };
+/**
+ * 手拍子：打つところ（体の真ん中からの横）と、そこから開く長さ・高さ・前（arm-reach.ts の長さ）、ひざの深さ。
+ * hold は手のひらが触れたままの長さ、top はいちばん開くところ（拍の進み）。開くほうがゆっくりで、打つほうが速い。
+ * lead はひじと肩が手より先に動く長さ、lag は手首があとからついてくる長さ（拍）。main は利き手（右）・other は反対の手の、開く大きさ
+ */
+const CLAP = { shut: 0.08, open: 0.36, up: -0.36, front: 0.7, hold: 0.09, top: 0.6, knee: 0.05, lead: 0.07, lag: 0.03, main: 1.2, other: 0.78 };
 /**
  * ジャンプ：1 拍に 1 回跳ぶ。拍の少し前（land）に着いて沈み、拍のあと（leave）に跳ぶ（拍 = 0 からの進み）。
  * height は跳ぶ高さ・tuck は宙で足を引き上げる高さ（脚の長さとの比）、toe は宙でつま先を下げる角度、knee は着いたあとのひざの深さ
@@ -80,7 +86,16 @@ const JUMP = { land: 0.18, leave: 0.27, height: 0.15, tuck: 0.05, toe: 0.4, knee
  * 両手の人差し指：2 拍で 1 回、縮んでから横へ開く。開く側は毎回入れかわる。
  * Eve「心予報」の公式ショートを見て、形とタイミングだけを NEMU. の体に合わせて作った
  */
-const POINT = { gather: 0.16, burst: 0.17, knee: 0.2, x: 0.07, heel: 0.03, lean: 0.13, head: 0.1, dip: 0.12 };
+const POINT = { gather: 0.2, burst: 0.2, knee: 0.2, x: 0.07, heel: 0.03, lean: 0.13, head: 0.1, dip: 0.12 };
+/** 手を決めた場所へ動かす乗り方で、ひじが手より先に動く長さと、手首があとからついてくる長さ（拍） */
+const ARM_LEAD = 0.07;
+const WRIST_LAG = 0.13;
+/** 毎回の大きさのずれ（1 に対する割合） */
+const UNEVEN = 0.16;
+/** 下ろした腕：手首が、ひじより遅れて曲がる角度（ラジアン） */
+const WRIST = 0.16;
+/** 手を使う乗り方のあいだ、4 拍かけて上体の向きがゆっくり変わる角度（ラジアン） */
+const ROAM = 0.05;
 /** 片腕・片手：手を上げ下げする高さ（上のとき・下のとき）と、反動で沈むひざの深さ */
 const WAVE = { knee: 0.06, lean: 0.035 };
 /** 体全体で：腰を前後へ動かす長さ・拍と拍のあいだに背伸びする高さ（脚の長さとの比）、上半身を前後へ倒す角度、沈むひざの深さ */
@@ -200,9 +215,94 @@ function jumpAt(b: number): { air: number; sink: number } {
 function pointAt(b: number): { open: number; side: number } {
   const u = b / 2 - Math.floor(b / 2);
   const shut = 1 - POINT.burst;
-  const open = u >= shut ? smooth((u - shut) / POINT.burst) : 1 - smooth((u - 0.46) / POINT.gather);
+  const open = u >= shut ? reachEase((u - shut) / POINT.burst) : 1 - reachEase((u - 0.42) / POINT.gather);
   const turn = Math.floor(b / 2 + POINT.burst + 0.05);
   return { open, side: turn % 2 === 0 ? 1 : -1 };
+}
+
+/** a から b への途中。場所は t、ひじは先に動く elbow、手首の向きはあとからついてくる wrist の進みで決める */
+const reaching = (a: HandGoal, b: HandGoal, t: number, elbow: number, wrist: number): HandGoal => ({
+  ...between(a, b, t),
+  elbow: between(a, b, elbow).elbow,
+  palm: between(a, b, wrist).palm,
+  fingers: between(a, b, wrist).fingers,
+});
+const moved = (g: HandGoal, out: number, up: number, front: number): HandGoal => ({ ...g, out: g.out + out, up: g.up + up, front: g.front + front });
+
+/** 速い曲ほど、手の動く道を短くする（人の手拍子と同じ。110 BPM で 1） */
+const paceOf = (bpm: number) => Math.min(1.1, Math.max(0.8, 1.25 - (0.25 * bpm) / 110));
+
+/** 手拍子の手。mine は体の左の手が 1、右が -1。利き手（右）が大きく動いて、反対の手を打つ */
+function clapHand(b: number, mine: 1 | -1, pace: number): HandGoal {
+  const main = mine === -1;
+  const n = Math.floor(b);
+  const u = b - n;
+  const size = pace * (main ? CLAP.main : CLAP.other) * (1 + UNEVEN * chance(n, main ? 1 : 2));
+  const open = strike(b, CLAP.hold, CLAP.top) * size;
+  const late = strike(b - CLAP.lag, CLAP.hold, CLAP.top) * size;
+  const early = strike(b + CLAP.lead, CLAP.hold, CLAP.top) * size;
+  // 打つ場所は毎回少しずれる（両手いっしょに）。開くときは下を、閉じるときは上を通る
+  const x = 0.03 + 0.03 * wander(b, 3);
+  return {
+    out: CLAP.shut + CLAP.open * open + mine * x,
+    up: CLAP.up + 0.03 * wander(b, 4) - 0.05 * Math.sin(2 * Math.PI * u) * open + (main ? 0.05 : -0.05) * open,
+    front: CLAP.front + 0.02 * wander(b, 5) - 0.1 * open,
+    elbow: [0.55 + 0.45 * early, -1, -0.1 - 0.25 * early],
+    palm: [-1, main ? -0.12 : 0.12, 0.05 + 0.4 * late],
+    // 両手の指は、そろえずに少しななめに重なる
+    fingers: main ? [-0.05 + 0.3 * late, 0.7, 0.75] : [0.05 + 0.25 * late, 0.95, 0.45],
+  };
+}
+
+/** 片腕・片手を振る手。先にひじが動き、手首が遅れてしなる。上げる道と下ろす道は少し違う */
+function waveHand(b: number, big: boolean, pace: number): HandGoal {
+  const [top, low] = big ? [ARM_UP, ARM_LOW] : [HAND_UP, HAND_LOW];
+  // 2 拍に 1 回、少し大きい。上がりきる高さは毎回違う
+  const size = 1 - 0.12 * (1 - Math.cos(Math.PI * (b - 0.5))) + UNEVEN * wander(b - 0.5, 6);
+  const at = (t: number) => 1 - (1 - downAt(t)) * size * pace;
+  const rising = risingAt(b);
+  const hand = moved(reaching(top, low, at(b), at(b + ARM_LEAD), at(b - WRIST_LAG)), 0.05 * rising + 0.04 * wander(b, 8, 2), 0, 0.06 * rising);
+  const drag = risingAt(b - 0.06);
+  return { ...hand, fingers: [hand.fingers[0] + 0.08 * wander(b, 9), hand.fingers[1] - 0.35 * drag, hand.fingers[2] + 0.2 * drag] };
+}
+
+/** 跳ぶときの手。体が上がると少し遅れて浮き、着くと遅れて下がる */
+function jumpHand(b: number, mine: 1 | -1): HandGoal {
+  const float = (t: number) => (1 + Math.cos(2 * Math.PI * (t - 0.58 - 0.03 * mine))) / 2;
+  const size = 1 + UNEVEN * wander(b, mine === 1 ? 10 : 11);
+  const t = float(b);
+  const drag = Math.sin(2 * Math.PI * (b - 0.58 - 0.06));
+  return {
+    ...moved(JUMP_ARMS, (0.08 * float(b + ARM_LEAD) + 0.03 * wander(b, 12, 2)) * size, 0.2 * t * size + 0.02 * mine, -0.05 * t),
+    elbow: [1, -0.8 + 0.35 * float(b + ARM_LEAD), -0.3],
+    fingers: [0.1, 0.55 + 0.35 * drag, 1],
+  };
+}
+
+/** 体全体で乗るときの、にぎった手。左右で少しずらして、前へ丸く回す */
+function rockHand(b: number, mine: 1 | -1, pace: number): HandGoal {
+  const at = b - 0.12 - 0.04 * mine;
+  // 2 拍に 1 回ずつ、かわりばんこに大きくなる
+  const size = pace * (1 + 0.3 * mine * Math.cos(Math.PI * b) + UNEVEN * wander(b, mine === 1 ? 13 : 14));
+  const drag = risingAt(at - 0.08);
+  return {
+    ...moved(FISTS, 0.03 * wander(b, 15, 2), 0.22 * (1 - downAt(at)) * size, 0.07 * risingAt(at) * size),
+    elbow: [0.8 + 0.3 * (1 - downAt(at + ARM_LEAD)), -1, -0.4],
+    fingers: [-0.1, 0.4 - 0.3 * drag, 1],
+  };
+}
+
+/** 両手の人差し指。開く側の手が少し先に出る。開いたまま止まらず、拍に合わせて少しはずむ */
+function pointHand(b: number, mine: 1 | -1, side: number, sink: number): HandGoal {
+  const high = mine === side;
+  const at = high ? b : b - 0.05;
+  const open = pointAt(at).open;
+  const goal = reaching(GATHER, high ? BURST_HIGH : BURST_LOW, open, pointAt(at + ARM_LEAD).open, pointAt(at - 0.08).open);
+  // まっすぐではなく、外へふくらんだ道を通る
+  const arc = 4 * open * (1 - open);
+  const n = Math.floor(b / 2 + POINT.burst + 0.05);
+  const uneven = open * chance(n, mine === 1 ? 16 : 17);
+  return moved(goal, 0.05 * uneven, 0.05 * arc + 0.06 * uneven - 0.04 * open * sink, 0.12 * arc);
 }
 
 /** 曲に合わせて揺れる動きを、ポーズに足す */
@@ -213,8 +313,10 @@ export function poseGroove(pose: Pose, rig: Rig, m: Motion, hip: HipSize): Groov
   const leg = rig.thigh + rig.shin;
   const legs = g.legs;
   const b = g.beat;
-  const sink = pulse(b, 0.14, 0.3);
-  const nod = pulse(b - NOD_LAG, 0.16, 0.26);
+  // 沈む深さ・うなずく大きさは、毎回少しずつ違う
+  const sink = pulse(b, 0.14, 0.3) * (1 + UNEVEN * wander(b, 20));
+  const nod = pulse(b - NOD_LAG, 0.16, 0.26) * (1 + UNEVEN * wander(b, 21));
+  const pace = paceOf(g.bpm);
   const bounce = g.bounce;
   // 左右：偶数の拍で体の左の足、奇数の拍で右の足に乗る。乗せかえは拍と拍のあいだ
   const side = Math.cos(Math.PI * b) * g.sway;
@@ -250,7 +352,7 @@ export function poseGroove(pose: Pose, rig: Rig, m: Motion, hip: HipSize): Groov
     const x = (SWAY_X * side + DRIFT.x * drift + (SWING.x * swing + MARCH.x * march) * turn + POINT.x * burst) * leg * legs;
     // 足踏みは、拍で片方の足に乗りきり、反対の足のかかとがいちばん上がる。乗せかえは拍と拍のあいだ
     const free = SWAY_HEEL * Math.abs(side) + DRIFT.heel * Math.abs(drift) + (SWING.heel * swing + MARCH.heel * march) * Math.abs(turn) + POINT.heel * Math.abs(burst);
-    const both = ROCK.heel * rock * (1 - sink);
+    const both = ROCK.heel * rock * Math.max(0, 1 - sink);
     // 沈む深さは bendLegs と同じ。上半身を少し前へかがめるのも同じ
     const depth = knee * legs;
     addRotation(pose, "spine", depth * 0.45, 0, 0);
@@ -284,6 +386,11 @@ export function poseGroove(pose: Pose, rig: Rig, m: Motion, hip: HipSize): Groov
   const pitch = -ROCK.lean * rock * turn;
   addRotation(pose, "spine", pitch * 0.6, -SWAY_TWIST * 0.5 * side + chestTurn * 0.5, -lean * 0.6);
   addRotation(pose, "chest", 0.03 * sink * bounce + pitch * 0.4, chestTurn * 0.5, -lean * 0.4);
+  // 手を使う乗り方：上体は 4 拍かけてゆっくり向きを変える。手拍子は、開くときに胸も少し開く
+  const roam = ROAM * Math.max(clap, jump, wave, rock) * (Math.sin((Math.PI * b) / 2) + 0.5 * wander(b, 22, 4));
+  addRotation(pose, "spine", 0, roam, 0);
+  addRotation(pose, "head", 0, -roam * 0.5, 0);
+  addRotation(pose, "chest", -0.035 * clap * strike(b + CLAP.lead, CLAP.hold, CLAP.top), 0, 0);
   // 頭：ひざより遅れてうなずき、腰より遅れて横へ傾く。鳴り始めには、顔を上げて少し首をかしげる（お？）
   addRotation(
     pose,
@@ -301,35 +408,39 @@ export function poseGroove(pose: Pose, rig: Rig, m: Motion, hip: HipSize): Groov
   // 座っているときは、手をふちについたまま（腕は上半身についていくだけ）
   if (legs <= 0) return out;
   const hang = ARM_SWING * sideLate(ARM_LAG) + DRIFT.arm * drifted(DRIFT.armLag);
+  /** 下ろした腕の手首の曲がり：ふりこの先のように、腕よりさらに遅れて振れる */
+  const flick = 1.6 * ARM_SWING * sideLate(ARM_LAG + 0.2) + DRIFT.arm * drifted(DRIFT.armLag + 0.35);
   // twist：腰が体の左へ回る（左の腰が引ける）とき、左手が前。march：上げた足と同じ側の手が前。swing：両手がそろって、腰より遅れて前へ
-  const pump = (1 - turnLate(SWING.armLag)) / 2;
-  const shut = pulse(b, CLAP.before, CLAP.after);
-  const clapping: HandGoal = {
-    out: mix(CLAP.open, CLAP.shut, shut),
-    up: CLAP.up - 0.06 * (1 - shut),
-    front: CLAP.front,
-    elbow: [1, -1, -0.2],
-    palm: [-1, 0, 0.1],
-    fingers: [0, 0.75, 0.65],
-  };
-  // 片腕・片手は、拍で下り、拍と拍のあいだで上がる。体全体・ジャンプの手は、体の上下に少し遅れてついてくる
-  const down = (1 + Math.cos(2 * Math.PI * b)) / 2;
-  const late = (1 + Math.cos(2 * Math.PI * (b - 0.12))) / 2;
+  const pump = (lag: number) => (1 - turnLate(SWING.armLag + lag)) / 2;
   for (const arm of ["right", "left"] as const) {
     const sign = arm === "right" ? 1 : -1;
-    const fore = sign * (TWIST.arm * twist * turnLate(TWIST.armLag) + MARCH.arm * march * turn) + SWING.arm * swing * pump;
-    addRotation(pose, `${arm}UpperArm`, -fore, 0, sign * shrug + lean - hang - sign * ARM_OPEN * level);
-    const bend = TWIST.elbow * twist + (SWING.elbowBase + SWING.elbow * pump) * swing + MARCH.elbow * march * (0.5 + 0.5 * sign * turn);
-    poseArm(pose, arm, 0, 0, ELBOW * level + bend);
-
     const mine = arm === "left" ? 1 : -1;
-    reachHand(pose, rig, arm, clapping, smooth(clap));
-    reachHand(pose, rig, arm, { ...JUMP_ARMS, up: JUMP_ARMS.up + 0.2 * high(hop.air) }, smooth(jump));
-    reachHand(pose, rig, arm, { ...FISTS, up: FISTS.up + 0.22 * (1 - late) }, smooth(rock));
-    reachHand(pose, rig, arm, between(GATHER, mine === finger.side ? BURST_HIGH : BURST_LOW, finger.open), smooth(point));
-    if (mine === g.waveArm) reachHand(pose, rig, arm, g.waveBig ? between(ARM_UP, ARM_LOW, down) : between(HAND_UP, HAND_LOW, down), smooth(wave));
+    // 左右の腕は、大きさも時刻も少しずつ違う
+    const size = 1 + UNEVEN * wander(b, mine === 1 ? 18 : 19, 2);
+    const off = 0.03 * mine;
+    const fore = (sign * (TWIST.arm * twist * turnLate(TWIST.armLag + off) + MARCH.arm * march * turnLate(off)) + SWING.arm * swing * pump(off)) * size;
+    addRotation(pose, `${arm}UpperArm`, -fore, 0, sign * shrug + lean - hang - sign * ARM_OPEN * level);
+    // ひじは上腕より、手首はひじより、あとからついてくる
+    const bend = TWIST.elbow * twist * (1 + 0.2 * sign * turnLate(TWIST.armLag + 0.15)) + (SWING.elbowBase + SWING.elbow * pump(0.12 + off)) * swing + MARCH.elbow * march * (0.5 + 0.5 * sign * turnLate(0.1 + off));
+    const drag = WRIST * (sign * (twist * turnLate(TWIST.armLag + 0.4) + march * turnLate(0.35)) - swing * turnLate(SWING.armLag + 0.35)) * size;
+    poseArm(pose, arm, 0, 0, ELBOW * level + bend, 0, 0, [0, drag, sign * flick]);
+
+    // 手拍子で開くとき、肩も少し後ろへ引く（打つところでは 0 なので、手はずれない）
+    const pull = strike(b + CLAP.lead, CLAP.hold, CLAP.top) * clap;
+    addRotation(pose, `${arm}Shoulder`, 0, mine * 0.08 * pull, -sign * 0.03 * pull);
+    // 腕を上げ下げするときは、肩もいっしょに（少し先に）上がる
+    const lift = mine === g.waveArm && g.waveBig ? (1 - downAt(b + ARM_LEAD)) * wave : 0;
+    addRotation(pose, `${arm}Shoulder`, 0, 0, -sign * 0.12 * lift);
+
+    reachHand(pose, rig, arm, clapHand(b, mine, pace), smooth(clap));
+    reachHand(pose, rig, arm, jumpHand(b, mine), smooth(jump));
+    reachHand(pose, rig, arm, rockHand(b, mine, pace), smooth(rock));
+    reachHand(pose, rig, arm, pointHand(b, mine, finger.side, pulse(b, 0.14, 0.3)), smooth(point));
+    if (mine === g.waveArm) reachHand(pose, rig, arm, waveHand(b, g.waveBig, pace), smooth(wave));
     const fist = Math.max(0.55 * jump, 0.8 * rock);
-    curlFingers(pose, arm, Math.max(fist, point), fist * (1 - point));
+    // 手拍子・振る手は、力を抜いて指を少し曲げる
+    const loose = Math.max(clap * (0.06 + 0.1 * strike(b - 0.05, CLAP.hold, CLAP.top)), mine === g.waveArm ? wave * (0.16 + 0.08 * risingAt(b - 0.2)) : 0);
+    curlFingers(pose, arm, Math.max(fist, point, loose), Math.max(fist, loose) * (1 - point));
   }
   return out;
 }

@@ -276,8 +276,9 @@ export type PatMood = "startled" | "smile" | "tickled" | "melty" | "sleepy" | "m
  * 度合いは、乗り始めは少しずつ上がり、やめるときは少しずつ下がる
  */
 export interface Groove {
-  /** 拍の数（体を揺らすテンポで。整数のところで拍ちょうど） */
+  /** 拍の数（体を揺らすテンポで。整数のところで拍ちょうど）と、そのテンポ（BPM） */
   beat: number;
+  bpm: number;
   /** 頭でうなずく・ひざでリズムを取る・左右に揺れる度合い（0〜1） */
   nod: number;
   bounce: number;
