@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { SECRET_FILE, commands, editedFiles, judge } from "../lib/guard.mjs";
 import { looksLikeWrite } from "../hook.mjs";
 import { inMain } from "../lib/hooks.mjs";
+import "./tmp.mjs";
 
 const no = (command, branch = "fix/1") => assert.ok(judge({ command, branch }), `止めるはず：${command}`);
 const ok = (command, branch = "fix/1") => assert.equal(judge({ command, branch }), null, `通すはず：${command}`);

@@ -309,3 +309,50 @@ for (const part of PARTS) {
     }
   });
 }
+
+/** 乗りきってから 16 拍分の、拍と両手首の場所（胸から見て。左手は左右を裏返す）・右手首の曲がり */
+function hands(kind, bpm = 120) {
+  const actor = stand();
+  actor.sampleGroove(kind, bpm, 40);
+  const { spine, leftHand, rightHand } = actor.body.rig.bones;
+  const rows = [];
+  for (let t = 0; t < 7 + (17 * 60) / bpm; t += DT) {
+    actor.update(DT);
+    if (t < 7) continue;
+    actor.root.updateWorldMatrix(true, true);
+    const [l, r] = [leftHand, rightHand].map((b) => spine.worldToLocal(b.getWorldPosition(new Vector3())));
+    l.x *= -1;
+    rows.push({ b: actor.grooveClock.beatNow, l, r, bend: rightHand.quaternion.clone(), leftBend: leftHand.quaternion.clone(), arm: actor.grooveClock.waveArm });
+  }
+  actor.dispose?.();
+  return rows;
+}
+
+for (const kind of KINDS) {
+  test(`腕が機械のように動かない（${nameOf(kind)}）：左右が同じ形にならず、手首も動く`, () => {
+    const rows = hands(kind);
+    const apart = rows.reduce((sum, p) => sum + p.l.distanceTo(p.r), 0) / rows.length;
+    assert.ok(apart > 0.01, `左右のちがい ${(apart * 1000).toFixed(1)} mm`);
+    const bend = Math.max(...rows.map((p) => (p.arm === 1 && kind === "wave" ? p.leftBend.angleTo(rows[0].leftBend) : p.bend.angleTo(rows[0].bend))));
+    assert.ok(bend > 0.1, `手首の動き ${bend.toFixed(2)} rad`);
+  });
+}
+
+test("手拍子：毎回、開く大きさが少しずつ違う。開くほうより、打つほうが速い", () => {
+  const rows = hands("clap");
+  const wide = new Map();
+  let out = 0;
+  let shut = 0;
+  rows.slice(1).forEach((p, i) => {
+    const n = Math.floor(p.b);
+    const now = p.l.x + p.r.x;
+    const v = Math.abs(now) - Math.abs(rows[i].l.x + rows[i].r.x);
+    out = Math.max(out, v);
+    shut = Math.max(shut, -v);
+    wide.set(n, Math.max(wide.get(n) ?? 0, Math.abs(now)));
+  });
+  const all = [...wide.values()].slice(1, -1);
+  const spread = (Math.max(...all) - Math.min(...all)) / Math.max(...all);
+  assert.ok(spread > 0.04 && spread < 0.5, `開く大きさのちがい ${(spread * 100).toFixed(0)}%`);
+  assert.ok(shut > out * 1.2, `打つ速さ ${shut.toFixed(3)}・開く速さ ${out.toFixed(3)}`);
+});

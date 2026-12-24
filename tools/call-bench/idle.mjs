@@ -138,6 +138,11 @@ try {
   await measure("家：体を止める", { stopBody: true });
   await measure("家：家を止める", { stopHouse: true });
   await measure("家：体も家も止める", { stopBody: true, stopHouse: true });
+  // 家の絵も、設定の「動きのなめらかさ」に合わせて描き直す回数を減らす（NEMU-Lab #160）
+  for (const [level, label] of [["normal", "ふつう"], ["light", "軽い"], ["smooth", "なめらか"]]) {
+    await house.eval(`localStorage.setItem("nemu.smoothness", ${JSON.stringify(level)})`);
+    await measure(`家：なめらかさ「${label}」`);
+  }
   const profiles = {};
   if (PROFILE) {
     await body.eval("__bench.resume()");

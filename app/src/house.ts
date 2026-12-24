@@ -5,6 +5,7 @@
 // 歩いているキャラは、夜は昼と夜の家の絵の明るさの比（lightmap）を掛けて暗くし、足もとに影を置く。
 // ネムとネルカは、バックエンドの生活シミュレーション（src-tauri/src/life/）の `life_now` と "life" のイベントに合わせて、
 // 家の中の場所へ歩いていく。学校・お出かけのあいだは玄関から出ていく。昼と夜の絵は PC の時計で切り替える（夕方は混ぜる）。
+import { SMOOTHNESS, smoothness } from "./smoothness";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Effects, type EffectKind } from "./effects";
@@ -1176,7 +1177,9 @@ export async function setupHouse(container: HTMLElement, options: HouseOptions):
     frame(dt);
     const key = pictureKey();
     const fxActive = nemu.fx.active || nelka.fx.active || puffs.length > 0;
-    if (key !== drawnKey || ((fxActive || fxDrawn) && now - drawnAt >= FX_FRAME)) {
+    // 歩いているあいだは、絵が毎フレーム変わる。設定の「動きのなめらかさ」を下げてあれば、描き直す回数もそれに合わせる（NEMU-Lab #160）
+    const walkFrame = 1000 / SMOOTHNESS[smoothness()].busy - 2;
+    if ((key !== drawnKey && now - drawnAt >= walkFrame) || ((fxActive || fxDrawn) && now - drawnAt >= FX_FRAME)) {
       drawnKey = key;
       drawnAt = now;
       fxDrawn = fxActive;

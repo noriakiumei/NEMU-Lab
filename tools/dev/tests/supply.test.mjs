@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { brotliCompressSync } from "node:zlib";
 import { archiveProblem, checkEmbedded, checkModels, checkPointers, fetchArchive, glbProblem, parsePointer, sha256, spec, top } from "../supply.mjs";
+import "./tmp.mjs";
 
 const glb = (body = "x".repeat(40)) => {
   const b = Buffer.alloc(12 + body.length);

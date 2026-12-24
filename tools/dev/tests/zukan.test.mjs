@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { handler } from "../../nemu-zukan/serve.mjs";
+import "./tmp.mjs";
 
 const top = fileURLToPath(new URL("../../../", import.meta.url)), page = readFileSync(join(top, "tools/nemu-zukan/index.html"), "utf8");
 test("図鑑は、作ったフォルダの中だけを返す", async (t) => {
