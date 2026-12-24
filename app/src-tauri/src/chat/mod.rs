@@ -1221,6 +1221,8 @@ fn speak(app: &AppHandle, slot: &mut Option<Agent>, room: Room, prompt: &str, sa
         // 使う人が聞いている曲・最近聞いた曲（決定 050）。曲の話についていけるように
         inner + &crate::talk::for_chat(owner, room, agent.conversation, agent.fresh, toast.as_deref()) + &crate::music::for_chat(owner, agent.conversation)
     };
+    // 性格のつまみ（設定）：ネムだけ。ふだんのまま・前に渡したのと同じなら空
+    let inner = if owner == Owner::Nemu { inner + &crate::dials::for_chat(app, agent.conversation) } else { inner };
     let sent = match (agent.fresh, memory::startup_context(owner)) {
         (true, Some(context)) => format!("{context}{told}{note}{inner}{prompt}"),
         _ => format!("{news}{told}{note}{inner}{prompt}"),
@@ -1377,6 +1379,8 @@ fn begin_speech(app: &AppHandle, owner: Owner, room: Room) {
     *SPEECH.lock().unwrap_or_else(|e| e.into_inner()) = (String::new(), 0);
     // NEMU. のいまの気分と眠さを、声に渡す（声のパターンによっては、話し方に出る。docs/voice.md）
     let (mood, activation) = crate::persona::feeling(room).unwrap_or(("平常", 0.0));
+    // テンションのつまみ（設定）を、高ぶりに足す（ネムだけ）
+    let activation = if owner == Owner::Nemu { crate::dials::lift(activation, crate::dials::tension(app)) } else { activation };
     let sleepiness = voice::sleepiness_at(chrono::Timelike::hour(&chrono::Local::now()), activation);
     let mood = voice::feeling_of(mood).map(String::from);
     voice::chat(app, owner, VoiceRequest::ChatNext { nelka: false, mood, sleepiness: Some(sleepiness) });

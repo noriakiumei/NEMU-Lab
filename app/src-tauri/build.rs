@@ -100,6 +100,8 @@ fn main() {
             "consent_set",
             "notify_level",
             "set_notify_level",
+            "dials_get",
+            "dial_set",
             "notify_try",
         ]),
     ))
