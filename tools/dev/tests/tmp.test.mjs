@@ -33,7 +33,7 @@ test("使用中で消せなくても、試験の合否は変えない", () => {
 test("一時フォルダを使う試験は、どれも tmp.mjs を読み込む", () => {
   const bad = readdirSync(here).filter((f) => f.endsWith(".test.mjs")).filter((f) => {
     const t = readFileSync(join(here, f), "utf8");
-    return /mkdtemp|tmpdir\(|treeId\(/.test(t) && !/from "\.\/tmp\.mjs"|^import "\.\/tmp\.mjs";/m.test(t);
+    return /mkdtemp|tmpdir\(|treeId\(|saveFacts\(|syncRecord\(/.test(t) && !/from "\.\/tmp\.mjs"|^import "\.\/tmp\.mjs";/m.test(t);
   });
   assert.deepEqual(bad, []);
 });
