@@ -54,7 +54,7 @@ import { POCKET_TIME, POCKET_JOIN_UNTIL, POCKET_STORED, popTimeline, type Pocket
 import { FollowActor } from "./actor/follow";
 import type { WalkPace } from "./actor/base";
 import { CursorWatch } from "./actor/watch";
-import { GrooveClock } from "./actor/groove";
+import { GrooveClock, type HumanGroove } from "./actor/groove";
 import { Links } from "./actor/links";
 import { linkNumber, SETTINGS } from "./behavior-record";
 import type { DeskWindow } from "./desk";
@@ -928,6 +928,23 @@ export class Actor extends FollowActor {
     this.headphones("off");
   }
 
+  private grooveSample: { t: number; time: number; bpm: number } | null = null;
+  /** 人の動きから取った乗り方の見本：曲が流れているふりをして、その乗り方だけをする（「動きを見る」・検証画面） */
+  sampleGroove(kind: HumanGroove, bpm = 120, time = 14) {
+    this.grooveClock.only = kind;
+    this.grooveSample = { t: 0, time, bpm };
+  }
+  private feedGrooveSample(dt: number) {
+    const s = this.grooveSample;
+    if (!s) return;
+    s.t += dt;
+    const playing = s.t < s.time;
+    this.grooveClock.setMusic({ playing, song: -1000, bpm: playing ? s.bpm : 0, phase: ((s.t * s.bpm) / 60) % 1, confidence: playing ? 0.6 : 0, energy: playing ? 1 : 0 });
+    if (playing) return;
+    this.grooveSample = null;
+    this.grooveClock.only = null;
+  }
+
   /** ヘッドホンを着けて乗っているあいだ、ときどき拍に合わせて少し進む（指示書 G③） */
   private maybeBeatWalk(dt: number, grooving: boolean) {
     if (!grooving || !this.headphoneClock.worn || this.headphoneClock.active || !this.canStroll) return;
@@ -1616,6 +1633,7 @@ export class Actor extends FollowActor {
     const grooveOk =
       patOk && !pat && !this.busy && !this.dodge && this.hopT < 0 && this.crouchAmount <= 0.01 &&
       (this.state === "idle" || this.state === "done") && !this.idle && !sitMoving;
+    this.feedGrooveSample(dt);
     const groove = this.grooveClock.update(dt, grooveOk);
     // 腰かけきっているときは、脚を使わずに上半身だけで揺れる（腰かける・立つ途中は揺れない）
     if (groove) groove.legs = this.sitClock.seated ? 0 : 1;

@@ -98,7 +98,12 @@ const smooth = (x: number) => {
 /** 差を、-period/2〜period/2 にする */
 const wrap = (d: number, period: number) => d - period * Math.round(d / period);
 
+/** 人の動きから取った乗り方の名前 */
+export type HumanGroove = "twist" | "swing" | "march";
+
 export class GrooveClock {
+  /** 見本（「動きを見る」・検証画面）：鳴り始めを短くして、この乗り方だけをする */
+  only: HumanGroove | null = null;
   /** 曲が鳴り始めた（待機の動きをやめるのに使う） */
   onSongStart?: () => void;
 
@@ -208,7 +213,7 @@ export class GrooveClock {
     switch (this.phase) {
       case "notice":
         this.left -= dt;
-        if (this.left <= 0) this.begin("intro", INTRO, between(INTRO_BEATS));
+        if (this.left <= 0) this.begin("intro", INTRO, this.only ? 4 : between(INTRO_BEATS));
         break;
       case "intro":
       case "groove":
@@ -303,7 +308,9 @@ export class GrooveClock {
     const beats = BAR * Math.max(2, Math.round(between(GROOVE_BEATS) / BAR));
     // 区切りまでの残りを足して、次に変わるのも区切りのところにする
     const toBar = BAR - (((this.beat % BAR) + BAR) % BAR);
-    this.begin("groove", pick(this.slow, this.style), beats + (toBar < BAR / 2 ? toBar : toBar - BAR), wait);
+    const only = this.only;
+    const style = (only && STYLES.find((e) => e[0][only] === 1)?.[0]) || pick(this.slow, this.style);
+    this.begin("groove", style, beats + (toBar < BAR / 2 ? toBar : toBar - BAR), wait);
   }
 
   private quiet() {

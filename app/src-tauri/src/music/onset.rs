@@ -121,3 +121,32 @@ fn fft(re: &mut [f64], im: &mut [f64]) {
         len <<= 1;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_kick_stands_out_from_a_steady_tone() {
+        let rate = 48_000.0;
+        let mut onsets = Onsets::new(rate);
+        let mut strengths = Vec::new();
+        // 2 秒：ずっと鳴っている 440 Hz の音に、1 秒のところで 60 Hz のキックが入る
+        for n in 0..(rate as usize * 2) {
+            let t = n as f64 / rate;
+            let tone = 0.2 * (std::f64::consts::TAU * 440.0 * t).sin();
+            let since = t - 1.0;
+            let kick = if since >= 0.0 { 0.8 * (-since * 18.0).exp() * (std::f64::consts::TAU * 60.0 * since).sin() } else { 0.0 };
+            if let Some(a) = onsets.push(tone + kick) {
+                strengths.push((t, a));
+            }
+        }
+        // 1 秒に 100 個くらい出る
+        assert!((190..=200).contains(&strengths.len()), "{}", strengths.len());
+        let peak = strengths.iter().cloned().fold((0.0, Attack { all: 0.0, low: 0.0 }), |best, s| if s.1.low > best.1.low { s } else { best });
+        assert!((peak.0 - 1.0).abs() < 0.05, "キックのところがいちばん強い（{:.2} 秒）", peak.0);
+        // 鳴り続けているだけのところ（0.3〜0.9 秒）は、キックよりずっと弱い
+        let quiet = strengths.iter().filter(|s| s.0 > 0.3 && s.0 < 0.9).map(|s| s.1.low).fold(0.0, f64::max);
+        assert!(quiet < peak.1.low * 0.2, "{quiet} / {}", peak.1.low);
+    }
+}

@@ -1351,6 +1351,15 @@ function playSample(motion: SampleMotion) {
       );
       break;
     }
+    case "grooveTwist":
+      nemu.sampleGroove("twist", 150);
+      break;
+    case "grooveSwing":
+      nemu.sampleGroove("swing", 108);
+      break;
+    case "grooveMarch":
+      nemu.sampleGroove("march", 120);
+      break;
     case "groove":
     case "grooveSlow": {
       // 曲が流れているふり。groove は 118 BPM：静かに始まる → サビで盛り上がる → 静かになる → また盛り上がる → 止まる。
