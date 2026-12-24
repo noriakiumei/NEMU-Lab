@@ -20,7 +20,7 @@ import { FaceClock } from "./face";
 import { Coat } from "./coat";
 import { HumanoidBody, type HumanoidModel } from "./humanoid";
 import { headphones } from "./headphones";
-import { hemCloth } from "./hem";
+import { hemCloth, sleeveCloths } from "./hem";
 import { seatDepthOf } from "./sit-pose";
 import type { ArmFit } from "./arm-fit";
 import { BONES, type BoneName, type Rig } from "./motion";
@@ -343,6 +343,8 @@ function vrmModel(loaded: VRM, random: () => number): HumanoidModel {
   /** コートのすそ。1 枚の布として動かす。すその骨が体を囲んでいないモデルなら null（VRM のゆれのまま） */
   const cloth = hemCloth(loaded, hem.map((h) => h.joint), [floor, seatEdge]);
   if (cloth) hem.length = 0;
+  /** 袖。骨の列が細かいモデルだけ、輪につながった布として動かす */
+  const sleeves = sleeveCloths(loaded);
   const shift = new THREE.Vector3();
   const edgeAt = new THREE.Vector3();
   /** ふちの角の丸みの度合い（0〜1） */
@@ -517,10 +519,11 @@ function vrmModel(loaded: VRM, random: () => number): HumanoidModel {
       // ゆれの計算は、骨の長さを前のコマの位置から測る。体を動かしたあとで位置をそろえておかないと、速く動いたときに長さがくるう
       loaded.scene.updateWorldMatrix(true, true);
       loaded.update(dt);
-      if (cloth) {
+      if (cloth || sleeves.length > 0) {
         // 体のポーズは loaded.update() で決まる。当たり判定を、そのポーズに合わせてから布を動かす
         loaded.scene.updateWorldMatrix(false, true);
-        cloth.update(dt, shift, { drape: seatEdgeK });
+        for (const sleeve of sleeves) sleeve.update(dt, shift, { drape: 0 });
+        cloth?.update(dt, shift, { drape: seatEdgeK });
       }
       rig.headphones?.place(m.headphones?.k ?? 0, !!m.headphones);
     },
@@ -539,6 +542,7 @@ function vrmModel(loaded: VRM, random: () => number): HumanoidModel {
       loaded.scene.updateWorldMatrix(true, true);
       loaded.springBoneManager?.reset();
       cloth?.reset();
+      for (const sleeve of sleeves) sleeve.reset();
     },
     dispose() {
       VRMUtils.deepDispose(loaded.scene);

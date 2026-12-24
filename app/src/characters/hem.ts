@@ -26,16 +26,8 @@ export function hemCloth(loaded: VRM, joints: VRMSpringBoneJoint[], ground: VRMS
   const hips = h.getRawBoneNode("hips");
   const manager = loaded.springBoneManager;
   if (!hips || !manager) return null;
-  const mine = new Map(joints.map((joint) => [joint.bone, joint]));
-  const columns: THREE.Object3D[][] = [];
-  for (const { bone } of joints) {
-    if (bone.parent !== hips) continue;
-    const column: THREE.Object3D[] = [];
-    for (let o: THREE.Object3D | null | undefined = bone; o; o = mine.get(o)?.child) column.push(o);
-    columns.push(column);
-  }
-  const length = columns[0]?.length ?? 0;
-  if (columns.length < CLOTH_COLUMNS || length < 2 || columns.some((c) => c.length !== length)) return null;
+  const columns = columnsUnder(hips, joints);
+  if (!columns) return null;
 
   const scale = loaded.scene.getWorldScale(new THREE.Vector3()).x;
   const inner = new Set<VRMSpringBoneCollider>();
@@ -71,18 +63,80 @@ export function hemCloth(loaded: VRM, joints: VRMSpringBoneJoint[], ground: VRMS
     addLimb(`${side}LowerArm`, `${side}Hand`, FOREARM_RADIUS);
     addLimb(`${side}Hand`, `${side}MiddleDistal`, HAND_RADIUS);
   }
-  const limbs = [...inner].filter((c): c is VRMSpringBoneCollider & ClothLimb => "radius" in c.shape && "offset" in c.shape);
+  const limbs = [...inner].filter(isLimb);
   const thickness = Math.max(...joints.map((joint) => joint.settings.hitRadius)) / scale;
   for (const joint of joints) manager.deleteJoint(joint);
-  return new Cloth(hips, ringFromOpening(columns, hips), thickness, { inner: limbs, outer, ground, thighs });
+  return new Cloth(hips, ringFromOpening(columns), thickness, { inner: limbs, outer, ground, thighs });
+}
+
+/** 袖が元の形に戻ろうとする速さ（Hz。腕の側・袖口の側）。すそより短く、形がしっかりしている */
+const SLEEVE_HZ = [5, 3.2] as const;
+
+/**
+ * 袖のように、1 本の骨のまわりを輪に囲む骨の列を見つけて、輪につながった布にする。布にした骨は、VRM のゆれから外す。
+ * 列が少ないモデル（いまの NEMU. は 4 列）では、何もしない。もとの姿勢（T ポーズ）で、hemCloth のあとに呼ぶ
+ */
+export function sleeveCloths(loaded: VRM): Cloth[] {
+  const manager = loaded.springBoneManager;
+  if (!manager) return [];
+  const h = loaded.humanoid;
+  const scale = loaded.scene.getWorldScale(new THREE.Vector3()).x;
+  const cloths: Cloth[] = [];
+  for (const side of ["left", "right"] as const) {
+    const upper = h.getRawBoneNode(`${side}UpperArm`);
+    const hand = h.getRawBoneNode(`${side}Hand`);
+    if (!upper || !hand) continue;
+    const joints = [...manager.joints].filter(({ bone }) => isUnder(bone, upper));
+    const parents = new Set(joints.map(({ bone }) => bone.parent!).filter((parent) => !joints.some(({ bone }) => bone === parent)));
+    for (const parent of parents) {
+      const columns = columnsUnder(parent, joints);
+      if (!columns) continue;
+      const along = hand.getWorldPosition(new THREE.Vector3()).sub(upper.getWorldPosition(new THREE.Vector3())).normalize();
+      const ring = ringFromOpening(columns, along);
+      const mine = joints.filter(({ bone }) => columns.some((column) => column.includes(bone)));
+      const colliders = new Set(mine.flatMap((joint) => joint.colliderGroups.flatMap((group) => group.colliders)));
+      const limbs = [...colliders].filter(isLimb);
+      const inner = limbs.filter((c) => isUnder(c, upper));
+      const thickness = Math.max(...mine.map((joint) => joint.settings.hitRadius)) / scale;
+      for (const joint of mine) manager.deleteJoint(joint);
+      cloths.push(new Cloth(parent, ring, thickness, { inner, outer: [], ground: [], thighs: [], free: limbs.filter((c) => !inner.includes(c)) }, { closed: true, shapeHz: SLEEVE_HZ }));
+    }
+  }
+  return cloths;
+}
+
+const isLimb = (c: VRMSpringBoneCollider): c is VRMSpringBoneCollider & ClothLimb => "radius" in c.shape && "offset" in c.shape;
+function isUnder(bone: THREE.Object3D, top: THREE.Object3D) {
+  for (let o: THREE.Object3D | null = bone; o; o = o.parent) if (o === top) return true;
+  return false;
+}
+
+/** parent から下がる骨の列。列が少ない・長さがそろっていないなら null */
+function columnsUnder(parent: THREE.Object3D, joints: VRMSpringBoneJoint[]): THREE.Object3D[][] | null {
+  const mine = new Map(joints.map((joint) => [joint.bone, joint]));
+  const columns: THREE.Object3D[][] = [];
+  for (const { bone } of joints) {
+    if (bone.parent !== parent) continue;
+    const column: THREE.Object3D[] = [];
+    for (let o: THREE.Object3D | null | undefined = bone; o; o = mine.get(o)?.child) column.push(o);
+    columns.push(column);
+  }
+  const length = columns[0]?.length ?? 0;
+  if (columns.length < CLOTH_COLUMNS || length < 2 || columns.some((c) => c.length !== length)) return null;
+  return columns;
 }
 
 /** 列を体のまわりの順に並べる。いちばん広く空いているところ（コートの前）を、始まりと終わりにする */
-function ringFromOpening(columns: THREE.Object3D[][], hips: THREE.Object3D) {
+function ringFromOpening(columns: THREE.Object3D[][], axis = new THREE.Vector3(0, 1, 0)) {
+  const center = columns.reduce((sum, c) => sum.add(c[0]!.getWorldPosition(new THREE.Vector3())), new THREE.Vector3()).divideScalar(columns.length);
+  // 腰なら体の前（z）、袖なら上を 0 度にして、軸のまわりの角度を測る
+  const zero = Math.abs(axis.y) > 0.5 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(0, 1, 0);
+  zero.projectOnPlane(axis).normalize();
+  const side = new THREE.Vector3().crossVectors(axis, zero);
   const order = columns
     .map((column) => {
-      const p = hips.worldToLocal(column[0]!.getWorldPosition(new THREE.Vector3()));
-      return { column, angle: Math.atan2(p.x, p.z) };
+      const p = column[0]!.getWorldPosition(new THREE.Vector3()).sub(center);
+      return { column, angle: Math.atan2(p.dot(side), p.dot(zero)) };
     })
     .sort((p, q) => p.angle - q.angle);
   let start = 0;

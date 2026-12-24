@@ -28,6 +28,14 @@ export interface ClothBody {
   ground: ClothGround[];
   /** 太もも：付け根とひざ。腰かけたとき、前と横の布がこれに沿う */
   thighs: [THREE.Object3D, THREE.Object3D][];
+  /** 当たった向きのまま布を押すもの（袖に当たる体や頭） */
+  free?: ClothLimb[];
+}
+export interface ClothOptions {
+  /** 最後の列と最初の列もつながっているか（袖）。つながっていなければ、あいだは開いている（コートの前） */
+  closed?: boolean;
+  /** 元の形に戻ろうとする速さ（Hz。上の段・下の段） */
+  shapeHz?: Range;
 }
 
 /** 場面で変える性質 */
@@ -42,7 +50,8 @@ const MAX_STEPS = 6;
 /** 1 刻みの中で、つなぎと当たりを直す回数 */
 const ITERATIONS = 3;
 /** 元の形に戻ろうとする速さ（Hz。上の段・下の段）。下ほどやわらかく、遅れてついてくる */
-const SHAPE_HZ = [3, 1.9] as const;
+const SHAPE_HZ: Range = [3, 1.9];
+type Range = readonly [number, number];
 /** 腰かけたときに残す、形を保つ力の割合 */
 const DRAPE_SHAPE = 0.06;
 /** 腰かけたとき、前と横の布を太ももに沿わせる力（立っているときの形を保つ力との比） */
@@ -55,14 +64,15 @@ const GRAVITY = 9.8;
 const FOLLOW_PARENT = 0.3;
 /** もとの姿勢で布に当たらないように、脚の当たり判定を細くするときの下限（もとの太さとの比） */
 const RADIUS_MIN = 0.6;
-/** となり合う上下の骨が折れてよい角度の上限（余弦）。すそがめくれて丸まらないようにする */
-const BEND_COS = Math.cos(THREE.MathUtils.degToRad(55));
+/** となり合う上下の骨が折れてよい角度の上限（骨の長さ 1 メートルあたりの度と、1 か所での上限の度）。すそがめくれて丸まらないようにする */
+const BEND_PER_METER = 500;
+const BEND_MAX = 55;
 /** となりの列との間隔。もとの長さとの比で、これより縮まない・伸びない（縮むほうは、しわになるのでゆるい） */
 const SIDE_MIN = 0.7;
 const SIDE_MAX = 1.06;
-/** 面に置く点の、となりの列とのあいだの分け方と、骨の上下の分け方 */
-const ACROSS = [0, 1 / 3, 2 / 3];
-const ALONG = [0.5, 1];
+/** 面に置く点の間隔の目安（メートル。横・縦）。骨の細かいモデルでは、骨の先だけで足りる */
+const SAMPLE_ACROSS = 0.03;
+const SAMPLE_ALONG = 0.055;
 /** 腕が布を押す強さ（1 回に、入った深さのどれだけを直すか）。脚とのあいだにはさまれた布が、横へはじけないように弱くする */
 const ARM_PUSH = 0.15;
 /** 床・ふちが布を押し出す速さの上限（メートル/秒。モデルの長さ）。腰かけた瞬間に台の中へ入った布が、一気に跳ね上がらないようにする */
@@ -83,6 +93,9 @@ interface Particle {
   /** 腰から見た、もとの骨の向き */
   direction: THREE.Vector3;
   length: number;
+  /** 上の骨と折れてよい角度の余弦と正弦 */
+  bendCos: number;
+  bendSin: number;
   at: THREE.Vector3;
   before: THREE.Vector3;
 }
@@ -107,16 +120,18 @@ interface Sample {
 const UP = new THREE.Vector3(0, 1, 0);
 
 export class Cloth {
-  /** 列ごとの、上からの点 */
+  /** 列ごとの、上からの点（腰の布なら hips、袖なら前腕の骨から下がる） */
   private readonly grid: Particle[][];
   private readonly samples: Sample[] = [];
   /** となりの列とのつなぎ：[列, 段, もとの間隔] */
-  private readonly sides: { column: number; row: number; rest: number }[] = [];
+  private readonly sides: { column: number; next: number; row: number; rest: number }[] = [];
   private readonly roots: THREE.Vector3[];
   /** 列ごとの、沿う太ももと、沿う度合い（前と横は 1、後ろは 0） */
   private readonly laps: { thigh: [THREE.Object3D, THREE.Object3D] | undefined; amount: number; along: THREE.Vector3 }[];
   private readonly inner: Capsule[];
   private readonly outer: Capsule[];
+  private readonly free: Capsule[];
+  private readonly shapeHz: Range;
   private readonly total: number;
   /** 腰から見た、もとの姿勢での真上 */
   private readonly up: THREE.Vector3;
@@ -146,7 +161,9 @@ export class Cloth {
     /** 布の厚み（半分。モデルの長さ） */
     private readonly thickness: number,
     private readonly body: ClothBody,
+    { closed = false, shapeHz = SHAPE_HZ }: ClothOptions = {},
   ) {
+    this.shapeHz = shapeHz;
     hips.updateWorldMatrix(true, true);
     this.up = UP.clone().applyQuaternion(hips.getWorldQuaternion(new THREE.Quaternion()).invert());
     const toHips = this.m1.copy(hips.matrixWorld).invert().clone();
@@ -156,9 +173,12 @@ export class Cloth {
         const tip = bones[row + 1]!;
         const direction = local(tip).sub(local(bone));
         const at = new THREE.Vector3().setFromMatrixPosition(tip.matrixWorld);
+        const long = direction.length();
+        const bend = THREE.MathUtils.degToRad(Math.min(BEND_MAX, BEND_PER_METER * long));
         return {
+          bendCos: Math.cos(bend), bendSin: Math.sin(bend),
           bone, tip, rest: bone.quaternion.clone(), offset: tip.position.clone(),
-          length: direction.length(), direction: direction.normalize(), at, before: at.clone(),
+          length: long, direction: direction.normalize(), at, before: at.clone(),
         };
       }),
     );
@@ -166,6 +186,7 @@ export class Cloth {
     const capsules = (limbs: ClothLimb[]) => limbs.map(() => ({ a: new THREE.Vector3(), ab: new THREE.Vector3(), square: 0, radius: 0 }));
     this.inner = capsules(body.inner);
     this.outer = capsules(body.outer);
+    this.free = capsules(body.free ?? []);
     this.total = Math.max(...this.grid.map((c) => c.reduce((sum, p) => sum + p.length, 0)));
 
     const rows = this.grid[0]!.length;
@@ -180,19 +201,24 @@ export class Cloth {
     });
     const position = (column: number, row: number) => local(columns[column]![row + 1]!);
     for (let c = 0; c < columns.length; c++) {
-      const last = c === columns.length - 1;
+      const next = closed ? (c + 1) % columns.length : Math.min(c + 1, columns.length - 1);
       for (let row = 0; row < rows; row++) {
-        if (!last) this.sides.push({ column: c, row, rest: position(c, row).distanceTo(position(c + 1, row)) });
-        for (const s of last ? [0] : ACROSS) {
-          for (const t of ALONG) {
+        const wide = position(c, row).distanceTo(position(next, row));
+        if (next !== c) this.sides.push({ column: c, next, row, rest: wide });
+        const across = Math.max(1, Math.round(wide / SAMPLE_ACROSS));
+        const down = Math.max(1, Math.round(this.grid[c]![row]!.length / SAMPLE_ALONG));
+        for (let i = 0; i < across; i++) {
+          for (let k = 1; k <= down; k++) {
+            const s = i / across;
+            const t = k / down;
             const corners = [
               { column: c, row, weight: (1 - s) * t },
               { column: c, row: row - 1, weight: (1 - s) * (1 - t) },
-              { column: c + 1, row, weight: s * t },
-              { column: c + 1, row: row - 1, weight: s * (1 - t) },
-            ].filter((k) => k.weight > 0);
-            const out = corners.reduce((sum, k) => sum.addScaledVector(position(k.column, k.row), k.weight), new THREE.Vector3());
-            const square = corners.reduce((sum, k) => sum + (k.row < 0 ? 0 : k.weight ** 2), 0);
+              { column: next, row, weight: s * t },
+              { column: next, row: row - 1, weight: s * (1 - t) },
+            ].filter((q) => q.weight > 0);
+            const out = corners.reduce((sum, q) => sum.addScaledVector(position(q.column, q.row), q.weight), new THREE.Vector3());
+            const square = corners.reduce((sum, q) => sum + (q.row < 0 ? 0 : q.weight ** 2), 0);
             this.samples.push({ corners, square, out: outward(out) });
           }
         }
@@ -242,6 +268,7 @@ export class Cloth {
     }
     this.body.inner.forEach((limb, i) => this.place(limb, this.inner[i]!));
     this.body.outer.forEach((limb, i) => this.place(limb, this.outer[i]!));
+    this.body.free?.forEach((limb, i) => this.place(limb, this.free[i]!));
     for (const { thigh, along } of this.laps) {
       if (thigh) along.setFromMatrixPosition(thigh[1].matrixWorld).sub(this.v1.setFromMatrixPosition(thigh[0].matrixWorld)).normalize();
     }
@@ -290,7 +317,7 @@ export class Cloth {
       const lap = this.laps[c]!;
       this.bend.identity();
       column.forEach((p, row) => {
-        const hz = THREE.MathUtils.lerp(SHAPE_HZ[0], SHAPE_HZ[1], column.length > 1 ? row / (column.length - 1) : 0);
+        const hz = THREE.MathUtils.lerp(this.shapeHz[0], this.shapeHz[1], column.length > 1 ? row / (column.length - 1) : 0);
         const force = (2 * Math.PI * hz * step) ** 2 * THREE.MathUtils.lerp(1, THREE.MathUtils.lerp(DRAPE_SHAPE, LAP_SHAPE, lap.amount), drape);
         const straight = this.v1.copy(p.direction).applyQuaternion(this.hipsTurn);
         if (lap.thigh) straight.lerp(lap.along, lap.amount * drape).normalize();
@@ -309,9 +336,9 @@ export class Cloth {
 
   /** となりの列と、離れすぎ・寄りすぎないようにする */
   private keepSides() {
-    for (const { column, row, rest } of this.sides) {
+    for (const { column, next, row, rest } of this.sides) {
       const a = this.grid[column]![row]!.at;
-      const b = this.grid[column + 1]![row]!.at;
+      const b = this.grid[next]![row]!.at;
       const d = this.v1.subVectors(b, a);
       const length = d.length();
       if (length < 1e-6) continue;
@@ -331,10 +358,10 @@ export class Cloth {
         if (row > 0) {
           const above = this.v2.subVectors(from, row > 1 ? column[row - 2]!.at : this.roots[c]!).normalize();
           const cos = d.dot(above);
-          if (cos < BEND_COS) {
+          if (cos < p.bendCos) {
             // 折れた向きはそのままで、角度だけ上限まで戻す
             d.addScaledVector(above, -cos);
-            if (d.lengthSq() > 1e-8) d.normalize().multiplyScalar(Math.sqrt(1 - BEND_COS * BEND_COS)).addScaledVector(above, BEND_COS);
+            if (d.lengthSq() > 1e-8) d.normalize().multiplyScalar(p.bendSin).addScaledVector(above, p.bendCos);
             else d.copy(above);
           }
         }
@@ -357,8 +384,9 @@ export class Cloth {
     }
     for (const sample of this.samples) {
       const out = this.v3.copy(sample.out).applyQuaternion(this.hipsTurn);
-      for (const limb of this.outer) this.push(sample, limb, out, false);
-      for (const limb of this.inner) this.push(sample, limb, out, true);
+      for (const limb of this.outer) this.push(sample, limb, out, -1);
+      for (const limb of this.free) this.push(sample, limb, out, 0);
+      for (const limb of this.inner) this.push(sample, limb, out, 1);
     }
   }
 
@@ -371,17 +399,17 @@ export class Cloth {
     return n.length();
   }
 
-  /** outside は、布を当たるものの外の側（体から遠いほう）へ出すか。腕のときは体の側へ出す */
-  private push(sample: Sample, limb: Capsule, out: THREE.Vector3, outside: boolean) {
+  /** side は、布があるはずの側。1：当たるものの外の側（体から遠いほう）、-1：体の側、0：当たった向きのまま */
+  private push(sample: Sample, limb: Capsule, out: THREE.Vector3, side: 1 | 0 | -1) {
     const length = this.reach(sample, limb);
     if (length >= limb.radius) return;
     const n = this.normal;
     let depth = limb.radius - length;
     const facing = n.dot(out);
-    if (outside) {
+    if (side === 1) {
       // 速い動きで、布が脚の芯を越えて反対の側へ抜けかけたら、もとの側へ押し戻す
       if (length < limb.radius * 0.5 && facing < 0) n.addScaledVector(out, -facing).addScaledVector(out, limb.radius);
-    } else {
+    } else if (side === -1) {
       // 腕より外にある布（袖に乗ったすそなど）は、腕で押さない
       if (facing >= 0) return;
       depth *= ARM_PUSH;
