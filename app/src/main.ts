@@ -28,6 +28,7 @@ import { CueView } from "./cue-view";
 import { shuffleTopics } from "./cue-topics";
 import { allDances } from "./dance/dance";
 import firstDances from "./dance/first-dances.json";
+import { practiceDances } from "./dance/practice";
 import type { BodyCommand, Emotion, SampleMotion } from "./messages";
 import { asFeeling } from "./characters/feelings";
 import { setupMotionDemo } from "./motion-demo";
@@ -1772,6 +1773,7 @@ await backend.onDances((saved) => {
   dances = allDances(saved, firstDances);
   nemu.setDances(dances);
 });
+await practiceDances();
 playOpening();
 requestAnimationFrame(frame);
 await backend.send({ type: "ready" });

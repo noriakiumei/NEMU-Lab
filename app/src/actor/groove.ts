@@ -13,7 +13,8 @@ import { clamp } from "../stage";
 // - 曲が静かになったときだけ、しばらく控えめにうなずくだけにする（止まりはしない）。盛り上がったら、また大きく乗る
 // - 乗り始めは拍の少し前から（タメ）、やめるときは揺れが少しずつ小さくなって収まる（フォロースルー）
 // - 拍に合わせられないとき（テンポが分からない・拍がはっきりしない）は、うなずきとひざを控えめにして、体を横にゆったり揺らす
-// - 覚えた踊り（dance/dance.ts）があれば、それも乗り方の 1 つとして踊る。その曲で踊ると決めてある踊りは、鳴り始めから曲の終わりまで踊る。
+// - 覚えた踊り（dance/dance.ts）は、その曲で踊ると決めてあるときだけ踊る（フルなら鳴り始めから曲の終わりまで。サビだけ・一部だけにもできる）。
+//   決めていない曲では踊らず、曲に乗るだけにする（本人の指定、2026-12-24）。
 //   踊りは拍ちょうどから始め、立っている形からなめらかに移る。話しているあいだは、踊りと手拍子・ジャンプ・人差し指・片腕を振るのをやめて、軽くうなずくだけにする
 // - 曲やその場面の雰囲気（使う人が貼ったコメントから読んだもの。決定 053）が分かっていれば、合う乗り方を選びやすくし、大きさも少し変える。
 //   場面が変わったら、次の 8 拍の区切りで乗り方を選び直す
@@ -52,6 +53,9 @@ const QUIET: [number, number] = [4, 10];
 /** 盛り上がっている・静かとみなす大きさ（ここ十数秒の平均の何倍か） */
 const HYPE = 1.15;
 const CALM = 0.8;
+/** 「サビだけ」で踊り始める大きさと、踊り続ける大きさ。サビが続くと平均のほうが追いつくので、続けるほうは低くする（サビが終わると 1 より下がる） */
+const CHORUS = 1.1;
+const CHORUS_KEEP = 0.95;
 /** 盛り上がったときに大きく乗り直す・静かなときに控えめにする、1 秒あたりの見込み */
 const HYPE_CHANCE = 0.35;
 const CALM_CHANCE = 0.12;
@@ -61,7 +65,7 @@ const EASE_OUT = 0.55;
 const EASE_AWAY = 6;
 /** 決めてある踊りがある曲の、鳴り始めの長さ（拍） */
 const DANCE_INTRO = 4;
-/** 「どの曲でも」の踊りがあるとき、次の乗り方に踊りを選ぶ割合 */
+/** 「一部だけ」の曲で、次の乗り方に踊りを選ぶ割合 */
 const DANCE_CHANCE = 0.4;
 /** 踊りに入る・抜ける速さ（1 拍あたり） */
 const DANCE_IN = 0.6;
@@ -205,7 +209,7 @@ export class GrooveClock {
     // 同じ踊りは、前のものを使い続ける（名前や曲を変えただけで、踊りが途中で切りかわらないように）
     this.dances = dances.map((next) => {
       const before = this.dances.find((d) => d.id === next.id);
-      return before ? Object.assign(before, { name: next.name, any: next.any, songs: next.songs }) : next;
+      return before ? Object.assign(before, { name: next.name, songs: next.songs }) : next;
     });
     const now = this.style.dance;
     if (now && now !== this.only && !this.dances.includes(now)) this.left = 0;
@@ -216,10 +220,21 @@ export class GrooveClock {
     return this.danceK > 0.02;
   }
 
+  /** 曲の始まりから終わりまで踊ると決めてある踊り（試すときの踊りも）を踊っているか */
+  get inFullDance(): boolean {
+    const now = this.dancing?.dance;
+    return this.inDance && now !== undefined && (now === this.full || now === this.only);
+  }
+
   /** この曲で踊ると決めてある踊り */
   private get assigned(): Dance | null {
     const id = this.music?.dance;
     return (id && this.dances.find((d) => d.id === id)) || null;
+  }
+
+  /** この曲を、始まりから終わりまで踊ると決めてある踊り */
+  private get full(): Dance | null {
+    return this.music?.part ? null : this.assigned;
   }
 
   /** いまの拍の数（体を揺らすテンポで。整数のところで拍ちょうど） */
@@ -313,7 +328,7 @@ export class GrooveClock {
     switch (this.phase) {
       case "notice":
         this.left -= dt;
-        if (this.left <= 0) this.begin("intro", INTRO, this.only ? 4 : this.assigned ? DANCE_INTRO : between(INTRO_BEATS));
+        if (this.left <= 0) this.begin("intro", INTRO, this.only ? 4 : this.full ? DANCE_INTRO : between(INTRO_BEATS));
         break;
       case "intro":
       case "groove":
@@ -322,7 +337,11 @@ export class GrooveClock {
           this.left -= beats;
         }
         // 踊ると決めてある曲だと、あとから分かった（曲名は遅れて届く）・設定で選ばれた
-        if (this.assigned && this.style.dance !== this.assigned && !this.only) this.left = Math.min(this.left, DANCE_INTRO);
+        if (this.full && this.style.dance !== this.full && !this.only) this.left = Math.min(this.left, DANCE_INTRO);
+        // 「サビだけ」の曲は、盛り上がってきたら、いまの乗り方を切り上げて踊る
+        if (this.phase === "groove" && this.music?.part === "hype" && this.assigned && !this.style.dance && !this.only && this.energy > CHORUS && this.into >= BAR) this.left = 0;
+        // 踊っている途中で、この曲から外された・別の踊りに替えられたら、早めに切り上げる
+        if (this.style.dance && !this.only && this.style.dance !== this.assigned) this.left = Math.min(this.left, DANCE_INTRO);
         // 曲が静かになったら、しばらく控えめにうなずくだけにする
         if (this.phase === "groove" && !this.style.dance && this.energy < CALM && Math.random() < dt * CALM_CHANCE) this.quiet();
         // 止まらずに、次の乗り方へ移る
@@ -451,7 +470,7 @@ export class GrooveClock {
     const rest = toBar < BAR / 2 ? toBar : toBar - BAR;
     const dance = this.only && typeof this.only === "object" ? this.only : this.pickDance();
     if (dance) {
-      // 決めてある踊り・見本は続けて踊る。ほかは、1 回りして（短い踊りはくり返して）から次の乗り方へ
+      // フルの踊り・見本は続けて踊る。ほかは、1 回りして（短い踊りはくり返して）から次の乗り方へ
       const turns = Math.max(1, Math.round(GROOVE_BEATS[1] / 2 / dance.beats));
       this.begin("groove", style({ dance }), (dance.beats * turns) / danceRate(dance, this.tempo) + rest, wait);
       return;
@@ -461,12 +480,12 @@ export class GrooveClock {
     this.begin("groove", next, (next.jump > 0 ? Math.min(usual, JUMP_BEATS) : usual) + rest, wait);
   }
 
-  /** 次に踊る踊り。この曲に決めてあればそれ、なければときどき「どの曲でも」の中から（続けては選ばない）。踊らないなら null */
+  /** 次に踊る踊り。踊るのは、この曲に決めてあるときだけ（覚えていない曲では踊らない）。サビだけなら盛り上がっているあいだ、一部だけならところどころ。踊らないなら null */
   private pickDance(): Dance | null {
     if (this.only) return null;
-    if (this.assigned) return this.assigned;
-    const free = this.dances.filter((d) => d.any && !this.style.dance);
-    return free.length > 0 && Math.random() < DANCE_CHANCE ? free[Math.floor(Math.random() * free.length)]! : null;
+    if (this.music?.part === "hype") return this.energy > (this.style.dance ? CHORUS_KEEP : CHORUS) ? this.assigned : null;
+    if (this.music?.part === "some") return !this.style.dance && Math.random() < DANCE_CHANCE ? this.assigned : null;
+    return this.full;
   }
 
   private quiet() {

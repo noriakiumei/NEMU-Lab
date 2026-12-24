@@ -29,9 +29,16 @@ const LIMIT = 2;
 export const MIN_BEATS = 8;
 export const MAX_BEATS = 64;
 
+/** 曲のどこで踊るか。フルは始まりから終わりまで、サビだけは盛り上がったところ、一部だけはところどころ。ほかのところは「曲にノル」 */
+export type DancePart = "full" | "hype" | "some";
+
 export interface DanceSong {
   title: string;
   artist: string;
+  /** ネムが自分で選んだ（使う人が選んだのではない） */
+  own?: true;
+  /** 踊るところ。書いていなければフル */
+  part?: Exclude<DancePart, "full">;
 }
 
 export interface Dance {
@@ -39,9 +46,9 @@ export interface Dance {
   /** ファイルの名前にもなる（英小文字・数字・ハイフン） */
   id: string;
   name: string;
-  /** どの曲でも、ときどき踊る */
-  any: boolean;
-  /** この曲が流れたら、必ず踊る */
+  /** テンポがはっきり読めなかった（自分から曲に選ぶときには使わない） */
+  unsure?: true;
+  /** この曲が流れたら踊る。決めていない曲では踊らない */
   songs: DanceSong[];
   /** 踊りの元のテンポ（BPM）と長さ（拍） */
   bpm: number;
@@ -66,8 +73,8 @@ export function parseDance(raw: unknown): Dance | null {
   for (const frame of frames) {
     if (!Array.isArray(frame) || frame.length !== CHANNELS.length || !frame.every((v) => Number.isFinite(v) && Math.abs(v) <= LIMIT)) return null;
   }
-  const songs = (Array.isArray(d.songs) ? d.songs : []).map((s) => ({ title: text(s?.title, 200), artist: text(s?.artist, 200) })).filter((s) => s.title);
-  return { version: 1, id: d.id, name: text(d.name, 60) || d.id, any: d.any === true, songs, bpm, beats, source: text(d.source, 300), frames };
+  const songs = (Array.isArray(d.songs) ? d.songs : []).map((s) => ({ title: text(s?.title, 200), artist: text(s?.artist, 200), ...(s?.own === true ? { own: true as const } : {}), ...(s?.part === "hype" || s?.part === "some" ? { part: s.part } : {}) })).filter((s) => s.title);
+  return { version: 1, id: d.id, name: text(d.name, 60) || d.id, ...(d.unsure === true ? { unsure: true as const } : {}), songs, bpm, beats, source: text(d.source, 300), frames };
 }
 
 /** 踊りの at 拍めの形。最後まで行ったら、はじめに戻って続ける */
