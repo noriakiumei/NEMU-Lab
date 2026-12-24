@@ -136,7 +136,10 @@ test("she does not walk on her own to where the user works, but an instruction s
   step(s, 60, () => assert.ok(!s.actor.walk));
   assert.equal(s.actor.x, x);
   s.actor.walkTo(300);
-  assert.ok(s.actor.walk);
+  // 自分から座っていたら、立ってから歩く
+  let walked = false;
+  step(s, 3, () => { walked ||= !!s.actor.walk; });
+  assert.ok(walked);
 });
 
 test("only a window that was not there before is new", () => {
