@@ -1328,8 +1328,8 @@ export function poseIdle(pose: Pose, rig: Rig, m: Motion, armDown: number, hip: 
 }
 
 /**
- * 待機の動きのときの顔。expression は NEMU. のモデルに足してある表情の名前（yawn・sleepy・drowsy・squeeze・laugh）か
- * VRM の決まった表情（surprised）。closed は目を閉じている度合い（0〜1）。しゃべって表情を変えているあいだは何もしない
+ * 待機の動きのときの顔。expression は NEMU. のモデルに足してある表情の名前（yawn・sleepy・drowsy・squeeze・laugh・cat・sparkle）か
+ * VRM の決まった表情（surprised・sad・relaxed）。closed は目を閉じている度合い（0〜1）。しゃべって表情を変えているあいだは何もしない
  */
 export function idleFace(m: Motion): { expression: string | null; closed: number } {
   const none = { expression: null, closed: 0 };
@@ -1359,6 +1359,33 @@ export function idleFace(m: Motion): { expression: string | null; closed: number
     case "sigh":
       // 吐いているあいだと、吐ききった間は、目を半分ふせる
       return k > 0.3 && k < 0.82 ? { expression: null, closed: 0.45 } : none;
+    case "scratch":
+      // 頭をかく：困ったな
+      return k > 0.2 && k < 0.8 ? { expression: "sad", closed: 0 } : none;
+    case "toeTap":
+    case "heelTap":
+      // 退屈で、まぶたが少し下がる
+      return k > 0.25 && k < 0.8 ? { expression: null, closed: 0.45 } : none;
+    case "swing":
+    case "sitSwingBack":
+    case "claspBehind":
+    case "handsBack":
+      // ごきげん
+      return k > 0.15 && k < 0.85 ? { expression: "cat", closed: 0 } : none;
+    case "wallLean":
+    case "kneeHug":
+      return k > 0.3 && k < 0.8 ? { expression: "relaxed", closed: 0.5 } : none;
+    case "gazeUp":
+    case "crossLookUp":
+      // ぼんやり上を見る・考えこむ
+      return k > 0.3 && k < 0.7 ? { expression: null, closed: 0.4 } : none;
+    case "lookUpHigh":
+      // 高いところに、気になるものがある
+      return k > 0.35 && k < 0.7 ? { expression: "sparkle", closed: 0 } : none;
+    case "peekDown":
+      return k > 0.4 && k < 0.6 ? { expression: "surprised", closed: 0 } : none;
+    case "reachFront":
+      return k > 0.35 && k < 0.65 ? { expression: "squeeze", closed: 1 } : none;
     case "deepBreath":
       // 頂点から吐き始めまで、目を軽く閉じる
       return k > 0.3 && k < 0.62 ? { expression: null, closed: 0.8 } : none;

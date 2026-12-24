@@ -218,12 +218,33 @@ pub fn to_desktop(app: &AppHandle, who: Who, at: Option<PhysicalPosition<f64>>) 
     changed(app);
 }
 
-/// 体のウィンドウを見せて、`who` を出す（体のキャラがちがえば、先に替える）
+/// 体のウィンドウを見せて、`who` を出す（体のキャラがちがえば、先に替える）。
+/// `at` が別のモニターなら、先にそこへ移る。`at` がなければ、ふだんいる画面（`screens.rs`）に出す
 fn appear(app: &AppHandle, who: Who, at: Option<PhysicalPosition<f64>>) {
     let Some(body) = app.get_webview_window("main") else {
         return;
     };
     set_body_character(app, who.id());
+    let moved = match at {
+        Some(p) => crate::stage::go_to_point(&body, p.x as i32, p.y as i32),
+        None => crate::screens::settle(app, &body),
+    };
+    if !moved {
+        show_body(app, &body, who, at);
+        return;
+    }
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        // ウィンドウの大きさ・表示倍率が変わり、体が新しい舞台の床に乗るのを待つ
+        std::thread::sleep(Duration::from_millis(450));
+        // 待っているあいだに家へ戻された・ほかのキャラに替えられたら、出さない
+        if out() == Some(who) {
+            show_body(&handle, &body, who, at);
+        }
+    });
+}
+
+fn show_body(app: &AppHandle, body: &tauri::WebviewWindow, who: Who, at: Option<PhysicalPosition<f64>>) {
     if let Err(e) = body.show() {
         eprintln!("{}をデスクトップに出せなかった: {e}", who.name());
     }

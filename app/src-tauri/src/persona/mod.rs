@@ -491,6 +491,14 @@ pub fn mood(room: Room) -> Option<&'static str> {
     attempt(|_, db| Ok(db.person(place(room))?.mood.label()))
 }
 
+/// 部屋 `room` での、いまの気分の名前と高ぶり（-1〜1）。声の話し方に使う
+pub fn feeling(room: Room) -> Option<(&'static str, f64)> {
+    attempt(|_, db| {
+        let mood = db.person(place(room))?.mood;
+        Ok((mood.label(), mood.activation))
+    })
+}
+
 // ---- 記憶の道具（`memory/`）から ----
 
 /// 頭脳の `memory_search` に足す、使う人が自分で言ったこと

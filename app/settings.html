@@ -137,7 +137,17 @@
                   <option value="high">よく</option>
                 </select>
               </label>
-              <p class="row-note">しばらく何も頼まないでいると、NEMU. が画面に見えているアイコンやボタンのほうへ歩いて、少し手前で眺めます。眺めるだけで、押したり開いたりはしません。</p>
+              <p class="row-note">しばらく何も頼まないでいると、NEMU. が画面に見えているアイコンやボタンのほうへ歩いて、少し手前で眺めます。眺めるだけで、押したり開いたりはしません。作業しているウィンドウやカーソルの近くへは行きません。</p>
+            </section>
+
+            <section class="card" data-ui="usual-screen" aria-labelledby="usual-screen-title">
+              <h3 id="usual-screen-title" class="card-title">ふだんいる画面</h3>
+              <div id="usual-screen" class="segmented" role="radiogroup" aria-labelledby="usual-screen-title">
+                <label><input type="radio" name="usual-screen" value="main" />メインの画面</label>
+                <label><input type="radio" name="usual-screen" value="away" />別の画面</label>
+              </div>
+              <p class="row-note">「別の画面」にすると、ふだんはメインでない画面にいます。AI に任せる作業を頼んだときだけメインの画面に来て、終わると戻ります。iPad も、Windows の拡張ディスプレイとしてつなぐと使えます。</p>
+              <p id="usual-screen-status" class="card-note" role="status"></p>
             </section>
           </div>
 
@@ -165,6 +175,13 @@
                 </span>
                 <button id="voice-try" class="button" type="button"><span data-icon="voice"></span>聞く</button>
               </div>
+            </section>
+            <section class="card" data-ui="voice-pattern" aria-labelledby="voice-pattern-title">
+              <h3 id="voice-pattern-title" class="card-title">声を選ぶ</h3>
+              <p class="card-note">NEMU. の声を選びます。選ぶと、次の文からその声で話します（話している途中の文は止まります）。アプリを開き直しても、選んだ声のままです。</p>
+              <label class="field"><span class="field-label">「聞く」で読む文</span><select id="voice-pattern-line" class="select"></select><span class="field-note">同じ文で聞き比べられます。聞くだけでは、選んである声は変わりません。どの声も、この PC で作って読みます。</span></label>
+              <div id="voice-pattern" role="group" aria-labelledby="voice-pattern-title"></div>
+              <p id="voice-pattern-note" class="row-note" role="status"></p>
             </section>
             <section class="card" data-ui="voice-engine" aria-labelledby="voice-engine-title">
               <h3 id="voice-engine-title" class="card-title">この PC で声を作るところ</h3>

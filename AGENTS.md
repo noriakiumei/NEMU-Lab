@@ -14,7 +14,7 @@ node tools/dev/dev.mjs status
 
 状況を聞かれた・調べてと頼まれただけなら、読んで答えるだけにする。`start`・Issue の作成・コメント・push はしない。「次を進めて」「続き」などの短い頼みの受け取り方と、操作ごとに頼まれなくてよいか・本人の承認が要るかは [`WORKFLOW.md`](docs/development/WORKFLOW.md) の「短い頼み」と「権限」。
 
-作業の手順は Skills にある（正本は `.agents/skills/<名前>/SKILL.md`。Skills の使えない AI は、そのファイルを読む）：`lab-work`（実装・修正・文書。着手から PR まで）、`lab-handoff`（中断・引き継ぎ・再開）、`lab-review`（重い変更のレビュー）、`lab-merge`（マージと片づけ）、`lab-discord`（Discord を読む・書く）。
+作業の手順は Skills にある（正本は `.agents/skills/<名前>/SKILL.md`。Skills の使えない AI は、そのファイルを読む）：`lab-work`（実装・修正・文書。着手から PR まで）、`lab-handoff`（中断・引き継ぎ・再開）、`lab-review`（重い変更のレビュー）、`lab-merge`（マージと片づけ）、`lab-skill`（採用した方式を Skill に残す）、`lab-discord`（Discord を読む・書く）。
 
 - 必ず `dev.mjs start` で作った作業場所で直す。元のフォルダ（`main`）のファイルは直さない。
 - 「作業中」と出た Issue を重ねて始めない。自分のものでない差分・ブランチは、消さない・巻き戻さない。

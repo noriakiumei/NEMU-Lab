@@ -41,6 +41,7 @@ mod policy;
 mod preview;
 mod routine;
 mod screen;
+mod screens;
 mod settings;
 mod shortcut;
 mod shortcut_icon;
@@ -51,6 +52,7 @@ mod talk;
 mod tasks;
 mod topmost;
 mod tray;
+mod typing;
 mod ui;
 mod vdesk;
 mod voice;
@@ -70,6 +72,10 @@ pub fn run() {
             stage::stage_follow_cursor,
             stage::stage_neighbors,
             stage::stage_walk_over,
+            screens::stage_go_home,
+            screens::stage_may_go_home,
+            screens::screen_mode,
+            screens::set_screen_mode,
             frames::find_frames,
             frames::find_grounds,
             ledges::window_ledges,
@@ -136,6 +142,7 @@ pub fn run() {
             sync::sync_set_main,
             voice::voice_available,
             voice::voice_engines,
+            voice::voice_pattern_state,
             voice::voice_request,
             voice::voice_cloud_get,
             voice::voice_cloud_set,

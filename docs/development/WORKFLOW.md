@@ -4,7 +4,7 @@ Claude Code・Codex・そのほかの AI に共通。道具は Node.js と `gh` 
 
 ## 流れ
 
-手順は Skills（`.agents/skills/`）にある：`lab-work`（着手 → 直す → 確かめる → 記録 → PR）、`lab-handoff`（中断・再開）、`lab-review`、`lab-merge`。Skills を読んだら、この文書を通して読まなくてよい。
+手順は Skills（`.agents/skills/`）にある：`lab-work`（着手 → 直す → 確かめる → 記録 → PR）、`lab-handoff`（中断・再開）、`lab-review`、`lab-merge`、`lab-skill`（採用した方式を残す）。Skills を読んだら、この文書を通して読まなくてよい。
 
 - **選ぶ**：本人の頼みが最優先。頼みがなければ `優先:高` → ほかを多く止めているもの → 古いもの。広く変わりそうなら、先に Issue を分ける。
 - **PR の先**：マージを任されていれば、マージまで行う。任されていなければ PR の URL を渡して止まる。

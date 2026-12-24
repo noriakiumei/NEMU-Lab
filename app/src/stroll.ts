@@ -104,6 +104,8 @@ export interface StrollBody {
   walkTo(x: number, onArrive?: (interrupted: boolean) => void, pace?: "free"): void;
   lookAt(point: { x: number; y: number } | null): void;
   wake(): void;
+  /** 自分から x へ歩いてよいか（使う人が作業している場所へは行かない・横切らない。keep-clear.ts） */
+  clearWay?(x: number): boolean;
 }
 
 /** となりのモニターへ歩いて行く（要望33） */
@@ -134,6 +136,8 @@ export class StrollDirector {
   private refreshTimer = 0;
   private token = 0;
   private lookBack = false;
+  /** デバッグの「今すぐ」：作業している場所でも行く */
+  private forced = false;
 
   constructor(
     private readonly body: StrollBody,
@@ -153,6 +157,7 @@ export class StrollDirector {
     if (token !== this.token) return true;
     if (!left && !right) return false;
     const dir = right && (!left || this.random() < 0.5) ? 1 : -1;
+    if (!this.mayWalk(dir > 0 ? this.stageWidth() : 0)) return false;
     this.phase = "cross";
     this.body.wake();
     this.note(`となりの画面へ行く（${dir > 0 ? "右" : "左"}）`);
@@ -163,13 +168,21 @@ export class StrollDirector {
         this.cancel("となりの画面へ行けなかった");
         return;
       }
-      this.walk((dir > 0 ? 0 : this.stageWidth()) + dir * (220 + 240 * this.random()) * this.scale(), () => {
+      const arrived = () => {
         this.phase = "off";
         this.sinceLast = 0;
         this.note("となりの画面に着いた");
-      });
+      };
+      const to = (dir > 0 ? 0 : this.stageWidth()) + dir * (220 + 240 * this.random()) * this.scale();
+      // 使う人が作業しているところなら、中へは進まず、端で止まる
+      if (this.mayWalk(to)) this.walk(to, arrived);
+      else arrived();
     });
     return true;
+  }
+
+  private mayWalk(x: number): boolean {
+    return this.body.clearWay?.(x) ?? true;
   }
 
   private note(text: string) {
@@ -201,7 +214,9 @@ export class StrollDirector {
     if (token !== this.token) return;
     const frames = await this.findFrames().catch(() => [] as FrameRect[]);
     if (token !== this.token || (!force && !this.body.canStroll)) return;
-    const target = pickTarget(strollTargets(frames, this.body.x, this.stageWidth(), this.last, this.scale()), this.random);
+    const targets = strollTargets(frames, this.body.x, this.stageWidth(), this.last, this.scale())
+      .filter((t) => force || this.mayWalk(this.standFor(t)));
+    const target = pickTarget(targets, this.random);
     if (!target) {
       this.note("眺めるものが見つからなかった");
       this.sinceLast = 0;
@@ -209,6 +224,7 @@ export class StrollDirector {
     }
     this.target = target;
     this.last = target;
+    this.forced = force;
     // 気づく：まだ動かず、目だけ先に向ける
     this.phase = "notice";
     this.t = 0;
@@ -216,6 +232,10 @@ export class StrollDirector {
     this.body.wake();
     this.body.lookAt({ x: target.x, y: target.y });
     this.note(`気づいた（${target.kind}、x ${Math.round(target.x)}）`);
+  }
+
+  private standFor(target: StrollTarget): number {
+    return standPoint(target, this.body.x, this.stageWidth(), 70 * this.scale());
   }
 
   private walk(x: number, then: () => void) {
@@ -260,9 +280,13 @@ export class StrollDirector {
     switch (this.phase) {
       case "notice":
         if (this.t >= this.wait) {
+          // 気づいているあいだに、使う人がそこで作業を始めていたら、行かずに見るだけにする
+          if (!this.forced && !this.mayWalk(this.standFor(target))) {
+            this.startWatch(1.2 + this.random());
+            break;
+          }
           this.phase = "approach";
-          const room = 70 * this.scale();
-          this.walk(standPoint(target, this.body.x, this.stageWidth(), room), () => this.startWatch(2.2 + 1.6 * this.random()));
+          this.walk(this.standFor(target), () => this.startWatch(2.2 + 1.6 * this.random()));
         }
         break;
       case "watch":
@@ -273,9 +297,9 @@ export class StrollDirector {
         }
         if (this.t >= this.wait) {
           // 興味が続いた回だけ、横へ一歩ずれてもう一度見る
-          if (this.random() < 0.35) {
+          const step = (this.body.x < target.x ? -1 : 1) * 40 * this.scale();
+          if (this.random() < 0.35 && this.mayWalk(this.body.x + step)) {
             this.phase = "shift";
-            const step = (this.body.x < target.x ? -1 : 1) * 40 * this.scale();
             this.walk(this.body.x + step, () => this.startWatch(1.2 + this.random()));
             this.note("横へずれてもう一度見る");
           } else {
@@ -331,14 +355,21 @@ export class StrollDirector {
     const away = this.body.x < target.x ? -1 : 1;
     const dist = (120 + 160 * this.random()) * this.scale();
     const token = this.token;
-    this.body.walkTo(this.body.x + away * dist, () => {
+    const end = () => {
       if (token !== this.token) return;
       this.phase = "off";
       this.target = null;
       this.sinceLast = 0;
       this.body.lookAt(null);
       this.note("離れた");
-    }, "free");
+    };
+    // 離れる先で使う人が作業していたら、反対側へ。どちらも空いていなければ、その場で見るのをやめる
+    const to = [away, -away].map((side) => this.body.x + side * dist).find((x) => this.mayWalk(x));
+    if (to === undefined) {
+      end();
+      return;
+    }
+    this.body.walkTo(to, end, "free");
     // 歩き出しで見る先が消えるので、離れはじめは対象を見たまま（目が遅れて離れる）
     this.body.lookAt({ x: target.x, y: target.y });
     this.note("離れる");
