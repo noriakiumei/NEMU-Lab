@@ -14,6 +14,7 @@ import { listen } from "@tauri-apps/api/event";
 import { rebase, same } from "./chat-history";
 import { createChatIme } from "./chat-ime";
 import { mockBrains, mockModels, mockReply, mockStop } from "./chat-mock";
+import { Unspoken, type SkipReason } from "./chat-unspoken";
 import { icon, type IconName } from "./icons";
 import { renderMarkdown } from "./markdown";
 import { setupTasks } from "./tasks";
@@ -132,6 +133,8 @@ let busyRoom: Room | null = null;
 let busySpeaker: Speaker | null = null;
 /** 返事の途中まで届いた文字 */
 let partial = "";
+/** 声を出せなかった返事 */
+const unspoken = new Unspoken();
 
 function firstRoom(): Room {
   const saved = localStorage.getItem(ROOM_KEY);
@@ -174,9 +177,11 @@ function react(r: Room, from: Speaker, emoji: string) {
   if (r !== room) unread.add(r);
 }
 
-function push(r: Room, turn: Turn) {
-  turns(r).push({ ...turn, id: newId(), at: turn.at ?? Date.now() });
+function push(r: Room, turn: Turn): string {
+  const id = newId();
+  turns(r).push({ ...turn, id, at: turn.at ?? Date.now() });
   if (r !== room && turn.from !== "user") unread.add(r);
+  return id;
 }
 
 function newId(): string {
@@ -338,6 +343,13 @@ function bubble(turn: Turn, prev?: Turn): HTMLLIElement {
     const note = document.createElement("small");
     note.className = "stopped-note";
     note.textContent = "（ここで止めたよ）";
+    text.append(note);
+  }
+  const silent = unspoken.note(turn.id);
+  if (silent) {
+    const note = document.createElement("small");
+    note.className = "stopped-note";
+    note.textContent = silent;
     text.append(note);
   }
   // リアクションは、LINE のように発言の下のすみに絵文字だけ重ねて出す（同じ絵文字は 1 つにまとめて数を付ける）
@@ -825,6 +837,7 @@ async function send(text: string, photo: string | null = null) {
   if (text) push(to, { from: "user", text });
   save();
   partial = "";
+  unspoken.start();
   busyRoom = to;
   busySpeaker = null;
   showWaiting(true);
@@ -893,7 +906,7 @@ async function collect() {
     if (answer.reaction) react(to, from, answer.reaction);
     // リアクションだけの返事は、発言を足さない
     if (answer.text || answer.failed || answer.stopped || !answer.reaction) {
-      push(to, {
+      const id = push(to, {
         from,
         text: answer.text,
         stopped: answer.stopped,
@@ -901,6 +914,7 @@ async function collect() {
         scene: answer.scene ?? undefined,
         photo: answer.photo ?? undefined,
       });
+      if (from === "nemu" && !answer.failed) unspoken.answered(id);
     }
   }
   partial = status.busy ? status.partial : "";
@@ -1113,6 +1127,10 @@ export async function setupChat() {
       onDelta(event.payload.all, { room: event.payload.room, speaker: event.payload.speaker, reaction: event.payload.reaction }),
     );
     await listen("chat-done", () => void collect());
+    await listen<SkipReason>("voice-skipped", (event) => {
+      unspoken.skipped(event.payload, waiting && busySpeaker === "nemu", ROOMS.flatMap((r) => turns(r)));
+      render();
+    });
     await listen("ai-confirm", () => void showConfirm());
     // デスクトップ通知を押した（#621、src-tauri/src/notify.rs）：その部屋を開く
     await listen<Room>("chat-open-room", (event) => {

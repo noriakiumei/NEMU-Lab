@@ -300,6 +300,12 @@ def making(on):
     print(json.dumps({"making": on}), flush=True)
 
 
+def skipped(busy):
+    """Tell the app that a sentence of NEMU.'s answer stays without a voice (#75). The chat says so under that answer;
+    `busy` is whether other programs kept every core busy while it was made."""
+    print(json.dumps({"skipped": "busy" if busy else "failed"}), flush=True)
+
+
 def cloud_status(kind=None, reason=""):
     """Tell the app the last ElevenLabs failure (kind is a CloudError kind), or None after it reads again.
     The app shows it on the settings screen. reason is ElevenLabs' error name and status; never the key."""
@@ -1035,6 +1041,8 @@ class Reader:
                     if quiet:
                         stage("終わり")  # it was made here ("声の準備中"), and nothing waits or sounds
             started = time.monotonic()
+            cores = cpu_times()
+            unmade = False  # this line failed for good (not stopped, not one to make again)
             if job and not clip and job.turn == self.turn and not job.local:
                 if self.output is None and self.cloud_ready():  # while a clip plays, the next one is made ahead
                     stage("声を作っている（ElevenLabs）")
@@ -1106,6 +1114,7 @@ class Reader:
                     note("failed", id=job.name if job else None, engine=name, error=type(error).__name__,
                          seconds=round(time.monotonic() - started, 1))
                     stuck = isinstance(error, TimeoutError)
+                    unmade = True
                     # The worker had ended, while it waited or during this line (#96). One that cannot even start
                     # (no engine) is not tried again here.
                     ended = engine is not None and isinstance(error, WorkerEnded)
@@ -1152,6 +1161,8 @@ class Reader:
                     elif not streamed:  # a line that already sounds was counted when it started
                         if job.key[1] == NELKA:
                             note("dropped", id=job.name, lines=1, reason="no_voice_for_nelka")
+                        if unmade and self.chat:
+                            skipped(cpu_busy(cores, cpu_times()) >= BUSY_CPU)
                         self.played += 1
                         self.maybe_end()
                     self.tell_voicing()

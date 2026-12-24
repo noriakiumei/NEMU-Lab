@@ -301,6 +301,27 @@ class ReaderTests(unittest.TestCase):
         self.assertTrue(wait_until(lambda: reader.engine not in (None, first)))
         self.assertEqual(len(self.started), 2)
 
+    def skips(self, reader, text, finished):
+        told = []
+        self.addCleanup(setattr, voice, "skipped", voice.skipped)
+        voice.skipped = told.append
+        self.say(reader, text)
+        self.assertTrue(wait_until(finished))
+        return told
+
+    def test_the_app_is_told_when_a_sentence_stays_without_a_voice(self):
+        """#75: the words are on the screen and nothing is heard: the chat says so under the answer."""
+        reader = self.reader("crash")
+        self.assertEqual(len(self.skips(reader, "つぎの返事。", lambda: not reader.chat)), 1)
+
+    def test_nothing_is_told_when_the_sentence_was_made_again_or_stopped(self):
+        reader = self.reader("crash", "ok")
+        self.assertEqual(self.skips(reader, "つぎの返事。", lambda: reader.clips), [])
+        reader = self.reader(step=0.3)
+        self.assertEqual(self.skips(reader, "つぎの返事。", lambda: reader.engine is not None and reader.engine.current), [])
+        reader.handle({"type": "chatStop"})
+        self.assertTrue(wait_until(lambda: reader.rendering is None))
+
     def test_a_sentence_that_already_sounds_is_not_read_again_from_its_start(self):
         reader = self.reader("late", "ok")
         load = reader.load_engine

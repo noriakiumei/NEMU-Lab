@@ -426,6 +426,12 @@ fn start_worker(app: &AppHandle, runtime: &Runtime, engine: Engine) -> std::io::
                     let _ = app.emit_to("main", "voice-making", on);
                     continue;
                 }
+                // 返事の声を出せなかった文がある：その返事の下に小さく出す（app/src/chat.ts、NEMU-Lab #75）
+                if let Some(reason) = value.as_ref().and_then(skipped_report) {
+                    use tauri::Emitter;
+                    let _ = app.emit_to("settings", "voice-skipped", reason);
+                    continue;
+                }
                 match value.and_then(|v| v.get("stage")?.as_str().map(String::from)) {
                     Some(name) => stage(&app, &name),
                     None => {
@@ -465,6 +471,15 @@ fn pattern_report(value: &serde_json::Value) -> Option<PatternState> {
 #[tauri::command]
 pub fn voice_pattern_state() -> Option<PatternState> {
     PATTERN_STATE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// ワーカーの {"skipped": "busy" か "failed"}。ほかの値は受け取らない
+fn skipped_report(value: &serde_json::Value) -> Option<&'static str> {
+    match value.get("skipped")?.as_str()? {
+        "busy" => Some("busy"),
+        "failed" => Some("failed"),
+        _ => None,
+    }
 }
 
 fn making_report(value: &serde_json::Value) -> Option<bool> {
@@ -1039,5 +1054,13 @@ mod tests {
         assert_eq!(making_report(&json!({"making": true})), Some(true));
         assert_eq!(making_report(&json!({"making": false})), Some(false));
         assert_eq!(making_report(&json!({"stage": "読み上げ中"})), None);
+    }
+
+    #[test]
+    fn worker_reports_a_sentence_without_a_voice() {
+        assert_eq!(skipped_report(&json!({"skipped": "busy"})), Some("busy"));
+        assert_eq!(skipped_report(&json!({"skipped": "failed"})), Some("failed"));
+        assert_eq!(skipped_report(&json!({"skipped": "other"})), None);
+        assert_eq!(skipped_report(&json!({"stage": "読み上げ中"})), None);
     }
 }
