@@ -289,6 +289,17 @@ export interface Groove {
   twist: number;
   swing: number;
   march: number;
+  /**
+   * 手拍子・拍ごとのジャンプ・両手の人差し指を立てて縮んでは横へ開く・片腕か片手だけ上下に振る・体全体で前後と上下に乗る度合い（0〜1）
+   */
+  clap: number;
+  jump: number;
+  point: number;
+  wave: number;
+  rock: number;
+  /** wave で振る腕（1 で体の左、-1 で右）と、腕ごと大きく振るか（false なら、ひじは下げたまま片手だけ） */
+  waveArm: 1 | -1;
+  waveBig: boolean;
   /** 覚えた踊りを踊っている様子：踊り・度合い（0〜1）・踊りの何拍めか。踊っていなければ null */
   dance: { dance: Dance; k: number; at: number } | null;
   /** 曲の鳴り始めに「お？」と気づく度合い（0〜1。0.7 秒くらいで上がって下がる） */

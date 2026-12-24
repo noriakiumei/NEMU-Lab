@@ -349,7 +349,7 @@ nemu.send({ type: "setShadow", on: false }); // 影を消す（true でつける
 | `src/task-chip.ts` | AI に任せた作業のあいだ、NEMU. のそばに出す「いまやっていること」と「止める」の札（#434） |
 | `src/bubble.ts` | 吹き出しと、頭の上の「！」 |
 | `settings.html`・`src/settings.ts` | 家とチャットのウィンドウ。チャットの画面と、タブで分けた設定の画面 |
-| `src/dance/`・`src/dance-settings.ts`・`dance-video.html` | 踊りを覚える：BVH（`bvh.ts`）か動画（`video.ts`。外への通信を止めた別のページで動かす）から関節を読み、拍で数えた踊りにする（`learn.ts`）。踊りのデータの形は `dance.ts`、はじめから入れる踊りは `first-dances.json`、設定の画面は `dance-settings.ts` |
+| `src/dance/`・`src/dance-settings.ts`・`dance-video.html` | 踊りを覚える：BVH（`bvh.ts`）・MMD のモーション（`vmd.ts`）・動画（`video.ts`。外への通信を止めた別のページで動かす）から関節を読み、拍で数えた踊りにする（`learn.ts`）。踊りのデータの形は `dance.ts`、はじめから入れる踊りは `first-dances.json`、自分から覚えるときの練習用の踊りは `stock-dances.json`、設定の画面は `dance-settings.ts` |
 | `../DESIGN.md`・`scripts/design-tokens.mjs`・`src/tokens.css` | 見た目の決まり（色・文字・角丸・余白・動き）。`npm run design` で DESIGN.md の YAML から `tokens.css`（CSS 変数）を作る。ずれていると `npm run build` が落ちる |
 | `src/ui.css`・`src/ui.ts`・`src/icons.ts` | どの画面でも使う部品（ボタン・スイッチ・スライダー・カード・タブ・トースト）とアイコン |
 | `src/theme.ts` | 色のテーマ。家の時刻に合わせて昼（明るい）と夜（暗い）を切り替え、空の色を決める。設定の「色のテーマ」で固定できる |
@@ -367,6 +367,7 @@ nemu.send({ type: "setShadow", on: false }); // 影を消す（true でつける
 | `src-tauri/src/cursor.rs` | マウスの位置をフロントエンドに送る |
 | `src-tauri/src/voice.rs`・`src-tauri/voice/`・`src/voice.ts` | NEMU. の声（#343）。吹き出しのセリフとチャットの返事を、この PC の Irodori-TTS で読み上げる。[`docs/voice.md`](../docs/voice.md) |
 | `src-tauri/src/music/` | 使う人が曲を聞いているか（SMTC と音量メーター）と、テンポ・拍の位置（曲が流れているあいだだけ、出力先の音の波形から測る。決定 050）、聞いた曲の記憶（`heard.rs`）をフロントエンドに送る（#204）。`beat.rs` にテンポと拍の推定、`windows.rs` に Windows の中身 |
+| `src-tauri/src/dances/practice.rs` | 自分から踊りを覚える：使っていないあいだに、よく聞く曲へ踊りを付け、練習のフォルダのファイルを読ませる（決定 055） |
 | `src-tauri/src/music/about.rs`・`search.rs` | 曲ごとの雰囲気（使う人が貼ったコメントから読む）と、ネットで調べたテンポ（使う人が入れたときだけ、MusicBrainz と AcousticBrainz に聞く。決定 053） |
 | `src-tauri/src/dances.rs` | 覚えた踊りの置き場所（`ドキュメント\NEMU\dances\`）と、いまの曲に決めた踊り（決定 052） |
 | `src-tauri/src/messages.rs` | メッセージの形（`src/messages.ts` と同じ） |

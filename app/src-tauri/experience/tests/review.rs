@@ -74,9 +74,9 @@ fn rv02_recent_failures_against_long_success() {
     assert_eq!(p.self_image(), "この手のバグ、最近は割といける");
 }
 
-/// RV-03　数値だけで言い方が変わり、理由が付かないところ。
+/// RV-03　習慣の数値で言い方が変わるとき、もとになった記録を診断でたどれる。
 #[test]
-fn rv03_number_only_switch_has_no_evidence() {
+fn rv03_habit_switch_is_traceable_in_diagnostics() {
     let mut db = Store::open(&root()).unwrap();
     let before = say(&mut db, "テスト落ちた");
     assert!(before.reply.starts_with("どこで落ちた"));
@@ -87,30 +87,44 @@ fn rv03_number_only_switch_has_no_evidence() {
         say(&mut db, "ログから失敗");
     }
     next(&mut db, 31);
+    let pre = db.start_inspection(Room::Nemu).unwrap();
     let after = say(&mut db, "テスト落ちた");
-    println!(
-        "RV-03 {} -> {} evidence={:?}",
-        before.reply, after.reply, after.evidence
-    );
     assert!(after.reply.starts_with("最小の例に絞れる"));
+    // 返事の根拠（evidence）は、本人に引用する記録だけ。習慣のもとは、診断でたどれる（#121）。
     assert!(after.evidence.is_empty());
+    let key = db.switch(Room::Nemu).unwrap();
+    let report = serde_json::to_value(db.inspect(&key, &after, pre, "say").unwrap()).unwrap();
+    assert_eq!(report["current"]["habit"], "最小再現");
+    let kinds = report["causes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["kind"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    println!("RV-03 {} -> {} causes={kinds:?}", before.reply, after.reply);
+    assert_eq!(kinds.iter().filter(|k| *k == "repro_ok").count(), 3);
+    assert_eq!(kinds.iter().filter(|k| *k == "log_fail").count(), 3);
 }
 
-/// RV-05　休眠を決める式。使った日数と新しさを最大にしても、しきい値 0.45 に届かない。
+/// RV-05　休眠を決める式。使った日数が効く（#122）。
 #[test]
-fn rv05_review_formula_never_reaches_threshold() {
-    let mut best: f64 = 0.;
-    for days in 0..=400 {
-        for last in [None, Some(0), Some(1), Some(30), Some(365)] {
-            best = best.max(importance(1, days, last, 0., 0.2, 1., false));
-        }
-    }
-    println!("RV-05 best review importance {best:.3}");
-    assert!(best < 0.45);
-    // だから、大事な 1 回のメモも、ささいなメモも、固定しなければ 2 回の見直し（約 2 か月）で同じように休眠する。
+fn rv05_used_notes_outlive_unused_ones() {
+    // 見直しの式は、使った日数を回数にも数える。
+    let score = |days: u32, last: Option<i64>| importance(1 + days, days, last, 0., 0.2, 1., false);
+    assert!(score(0, None) < 0.45);
+    assert!(score(1, Some(0)) < 0.45);
+    assert!(score(2, Some(30)) >= 0.45 && score(2, Some(90)) < 0.45);
+    assert!(score(3, Some(3650)) >= 0.45);
+    // 3 日使ったメモは残り、使っていないメモは 2 回の見直し（約 2 か月）で休眠する。
     let mut db = Store::open(&root()).unwrap();
     let rare = say(&mut db, "祖母の命日は三月九日").history[0].id.clone();
     let used = say(&mut db, "机の上に青い付箋").history[0].id.clone();
+    for _ in 0..3 {
+        next(&mut db, 1);
+        let key = db.switch(Room::Nemu).unwrap();
+        db.observe(&key, &new_id().unwrap(), std::slice::from_ref(&used), true)
+            .unwrap();
+    }
     let archived = |db: &Store, id: &str| {
         db.snapshot(Room::Nemu)
             .unwrap()
@@ -120,14 +134,15 @@ fn rv05_review_formula_never_reaches_threshold() {
             .map(|n| n.archived)
     };
     let mut log = vec![];
-    for _ in 0..2 {
+    for _ in 0..6 {
         next(&mut db, 31);
         db.dream(Room::Nemu).unwrap();
         log.push((archived(&db, &rare), archived(&db, &used)));
     }
-    println!("RV-05 archived (rare, used) per month: {log:?}");
+    println!("RV-05 archived (unused, used 3 days) per month: {log:?}");
     assert_eq!(log[0], (Some(false), Some(false)));
-    assert_eq!(log[1], (Some(true), Some(true)));
+    assert_eq!(log[1], (Some(true), Some(false)));
+    assert_eq!(log[5], (Some(true), Some(false)));
 }
 
 /// RV-06　好みだけを 1 日 100 件ためたときの容量。
