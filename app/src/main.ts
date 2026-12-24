@@ -1,3 +1,4 @@
+import { SMOOTHNESS, SMOOTHNESS_KEY, smoothness } from "./smoothness";
 import { PARTS } from "./actor/groove-parts";
 import "./fonts";
 import { BODY_SMOKE_SECONDS, Effects, drawBodySmoke } from "./effects";
@@ -176,8 +177,11 @@ let quitting = false;
 // 動いているあいだは 1 秒に 75 回まで、ほとんど動いていないあいだ（Actor.calm）は 30 回まで（#461）。
 // 家にいるあいだ（体のウィンドウは隠れている）は描かず、動かすものがなければ体も進めない
 /** 1 秒に描く回数の上限。動いているとき・ほとんど動いていないとき */
-const BUSY_FPS = 75;
-const CALM_FPS = 30;
+// 上限は、設定の「動きのなめらかさ」で変えられる（smoothness.ts。選んでいなければ 75 回・30 回）
+let { busy: busyFps, calm: calmFps } = SMOOTHNESS[smoothness()];
+window.addEventListener("storage", (event) => {
+  if (event.key === SMOOTHNESS_KEY) ({ busy: busyFps, calm: calmFps } = SMOOTHNESS[smoothness(event.newValue)]);
+});
 // GPU で声を作っているあいだの回数（#80）。内蔵 GPU を声と分け合うので、75 回描いていると声が出るまでが約 2 倍になる。
 // まだ声が出ていないあいだ（口は動いていない）は 10 回、話しながら次の文を作っているあいだは 20 回まで
 const VOICE_WAIT_FPS = 10;
@@ -1696,10 +1700,10 @@ function resting(now: number): boolean {
  * カーソルが近くにあるあいだは、Actor.calm が false になるので減らさない（クリックの受け取りを遅らせない）
  */
 function frameRate(): number {
-  if (inRoom && !quitting) return CALM_FPS; // 見えていないので、少なくてよい
+  if (inRoom && !quitting) return calmFps; // 見えていないので、少なくてよい
   const moving = !nemu.calm || bubble.shown || quitting || script !== null || fx.active || entering();
   if (moving) keepBusy();
-  const usual = performance.now() < busyUntil ? BUSY_FPS : CALM_FPS;
+  const usual = performance.now() < busyUntil ? busyFps : calmFps;
   if (performance.now() >= voiceMakingUntil || quitting) return usual;
   return Math.min(usual, nemu.lipSync.active ? VOICE_SPEAK_FPS : VOICE_WAIT_FPS);
 }
@@ -1713,7 +1717,7 @@ function frame(now: number) {
   }
   // 台本・話しているあいだは、見せる動きなので減らさない（AI に任せて自分は打つことが多いので、作業中は減らす）
   const showing = script !== null || bubble.shown || quitting || entering();
-  if (now - last < 1000 / (showing ? frameRate() : work.fps(frameRate(), CALM_FPS)) - FRAME_SLACK) return;
+  if (now - last < 1000 / (showing ? frameRate() : work.fps(frameRate(), calmFps)) - FRAME_SLACK) return;
   const dt = Math.min((now - last) / 1000, 0.1);
   last = now;
   stepScript(dt);

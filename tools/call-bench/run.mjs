@@ -3,8 +3,9 @@
 // - 実際の AI（Claude Code の CLI）を 1 回呼ぶ。本人が明示したときだけ動かす。
 // - 確認用の nemu.exe は、別の identifier で作ったデバッグビルド（docs/setup.md「隔離して試す」）。ふだんの NEMU. は止めない・触らない。
 // - Codex と Antigravity は、何もしない身代わりを PATH の先頭に置いて、呼ばれないようにする。
-import { spawn, execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
+import { Page, launch, sleep } from "./lib.mjs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -14,84 +15,13 @@ const PORT = Number(process.env.BENCH_PORT ?? 9344);
 const IDLE_SEC = Number(process.env.BENCH_IDLE_SEC ?? 30);
 const TEXT = process.env.BENCH_TEXT ?? "こんにちは。今日はいい天気だね。";
 const here = dirname(fileURLToPath(import.meta.url));
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// 身代わり：呼ばれても、すぐ終わるだけ
-const fakes = resolve(devRoot, "..", "fake-cli");
-mkdirSync(fakes, { recursive: true });
-for (const name of ["codex", "agy"]) writeFileSync(join(fakes, `${name}.cmd`), "@echo off\r\nexit /b 1\r\n");
-mkdirSync(devRoot, { recursive: true });
-
-class Page {
-  constructor(ws) {
-    this.ws = ws;
-    this.id = 0;
-    this.waiting = new Map();
-    ws.addEventListener("message", (e) => {
-      const m = JSON.parse(e.data);
-      const w = this.waiting.get(m.id);
-      if (w) {
-        this.waiting.delete(m.id);
-        w(m);
-      }
-    });
-  }
-  static async open(url) {
-    const ws = new WebSocket(url);
-    await new Promise((ok, ng) => {
-      ws.addEventListener("open", ok);
-      ws.addEventListener("error", ng);
-    });
-    return new Page(ws);
-  }
-  send(method, params = {}) {
-    const id = ++this.id;
-    return new Promise((ok) => {
-      this.waiting.set(id, ok);
-      this.ws.send(JSON.stringify({ id, method, params }));
-    });
-  }
-  async eval(expression) {
-    const r = await this.send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-    if (r.result?.exceptionDetails) throw new Error(JSON.stringify(r.result.exceptionDetails).slice(0, 400));
-    return r.result?.result?.value;
-  }
-}
-const targets = async () => {
-  try {
-    return await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json();
-  } catch {
-    return [];
-  }
-};
-
-const env = {
-  ...process.env,
-  PATH: `${fakes};${process.env.PATH}`,
-  NEMU_DEV_ROOT: resolve(devRoot),
-  WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}`,
-};
-// 外側の Claude Code の環境変数は渡さない（アプリも外すが、念のため）
-for (const key of Object.keys(env)) if (key.startsWith("CLAUDE") || key.startsWith("CCR_")) delete env[key];
-const child = spawn(exe, [], { env, stdio: "ignore" });
-const stop = () => {
-  try {
-    execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
-  } catch {}
-};
-process.on("exit", stop);
+const { child, stop, pages } = await launch(exe, devRoot, PORT);
 
 try {
-  let list = [];
-  for (let i = 0; i < 120; i++) {
-    list = (await targets()).filter((t) => t.type === "page");
-    if (list.some((t) => /settings\.html/.test(t.url))) break;
-    await sleep(1000);
-  }
-  const target = list.find((t) => /settings\.html/.test(t.url));
-  if (!target) throw new Error("設定の画面が見つからない: " + JSON.stringify(list.map((t) => t.url)));
+  const target = (await pages()).find((t) => /settings\.html/.test(t.url));
   const page = await Page.open(target.webSocketDebuggerUrl);
-  const invoke = (cmd, args = {}) => page.eval(`window.__TAURI_INTERNALS__.invoke(${JSON.stringify(cmd)}, ${JSON.stringify(args)})`);
+  const invoke = (cmd, args) => page.invoke(cmd, args);
   await sleep(15000); // 読み込みを待つ
 
   // 読む道具を、全部のあいだ動かす
