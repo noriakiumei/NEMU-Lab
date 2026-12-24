@@ -105,6 +105,11 @@ pub struct Personality {
     interrupted: Option<i64>,
     #[serde(default)]
     choices: u64,
+    /// 直近の成功（1）と失敗（0）。新しいものが下の桁。
+    #[serde(default)]
+    recent: u8,
+    #[serde(default)]
+    recent_count: u8,
 }
 const INITIAL: [f64; 8] = [0.50, 0.25, 0.45, 0.45, 0.15, 0.15, 0.70, 0.20];
 impl Default for Personality {
@@ -122,6 +127,8 @@ impl Default for Personality {
             last_week: -1,
             interrupted: None,
             choices: 0,
+            recent: 0,
+            recent_count: 0,
         }
     }
 }
@@ -130,11 +137,18 @@ impl Personality {
         (2. + self.successes as f64) / (4. + self.successes as f64 + self.failures as f64)
     }
     pub fn self_image(&self) -> &'static str {
-        if self.successes + self.failures >= 5 && self.skill() >= 0.70 {
+        // 「最近は」と言うので、生涯の合計だけでなく、直近 8 回の半分以上が成功のときだけ。
+        let recent_ok =
+            self.recent_count < 4 || 2 * self.recent.count_ones() >= u32::from(self.recent_count);
+        if self.successes + self.failures >= 5 && self.skill() >= 0.70 && recent_ok {
             "この手のバグ、最近は割といける"
         } else {
             "まだ決めつけないで確認する"
         }
+    }
+    fn outcome(&mut self, success: bool) {
+        self.recent = (self.recent << 1) | u8::from(success);
+        self.recent_count = (self.recent_count + 1).min(8);
     }
     fn change(&mut self, i: usize, k: f64) {
         let x = self.relationship[i];
@@ -261,12 +275,14 @@ impl Personality {
                 q[0] = 1.;
                 q[7] = 1.;
                 self.successes += 1;
+                self.outcome(true);
             }
             "failure" => {
                 q[1] = 1.;
                 q[3] = 0.6;
                 q[5] = 1.;
                 self.failures += 1;
+                self.outcome(false);
             }
             "upset" => {
                 q[1] = 0.6;
