@@ -2,45 +2,45 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Unspoken } from "../src/chat-unspoken.ts";
 
-const said = [
-  { id: "a", from: "nemu", at: 1 },
-  { id: "b", from: "user", at: 2 },
-  { id: "c", from: "nemu", at: 3 },
-  { id: "d", from: "nelka", at: 4 },
-  { id: "e", from: "nemu", at: 5, failed: true },
-];
+const BUSY = "声を出せませんでした（PC が混んでいます）";
 
-test("声を出せなかった印は、ネムの最後の返事にだけ付く", () => {
+test("声を出せなかった印は、番号の合う返事にだけ付く", () => {
   const unspoken = new Unspoken();
-  unspoken.skipped("busy", false, said);
-  assert.equal(unspoken.note("c"), "声を出せませんでした（PC が混んでいます）");
-  for (const id of ["a", "b", "d", "e", undefined]) assert.equal(unspoken.note(id), null);
+  unspoken.answered("a", 1);
+  unspoken.answered("b", 2);
+  unspoken.answered("c", 3);
+  unspoken.skipped({ answer: 2, reason: "busy" });
+  assert.deepEqual(["a", "b", "c", "x", undefined].map((id) => unspoken.note(id)), [null, BUSY, null, null, null]);
 });
 
 test("混んでいないときは、PC のせいにしない", () => {
   const unspoken = new Unspoken();
-  unspoken.skipped("failed", false, said);
-  assert.equal(unspoken.note("c"), "声を出せませんでした");
+  unspoken.answered("a", 1);
+  unspoken.skipped({ answer: 1, reason: "failed" });
+  assert.equal(unspoken.note("a"), "声を出せませんでした");
 });
 
-test("返事の途中で声が飛んだら、書き終わった返事に付く（前の返事には付けない）", () => {
+test("返事を書いている途中で声が飛んだら、その返事が届いたときに付く", () => {
   const unspoken = new Unspoken();
-  unspoken.skipped("busy", true, said);
-  assert.equal(unspoken.note("c"), null);
-  unspoken.answered("new");
-  unspoken.answered("next");
-  assert.ok(unspoken.note("new"));
+  unspoken.answered("before", 1);
+  unspoken.skipped({ answer: 2, reason: "busy" });
+  assert.equal(unspoken.note("before"), null);
+  unspoken.answered("new", 2);
+  assert.equal(unspoken.note("new"), BUSY);
+});
+
+test("届かなかった返事（失敗・止めた・PASS）の印は、次の返事に付かない", () => {
+  const unspoken = new Unspoken();
+  unspoken.skipped({ answer: 1, reason: "busy" });
+  unspoken.answered("next", 2);
   assert.equal(unspoken.note("next"), null);
 });
 
-test("次に話しかけたら、待っていた印は消える", () => {
+test("続けて送る返事では、最後の発言にだけ付く", () => {
   const unspoken = new Unspoken();
-  unspoken.skipped("busy", true, said);
-  unspoken.start();
-  unspoken.answered("new");
-  assert.equal(unspoken.note("new"), null);
-});
-
-test("発言がないときは、何も起きない", () => {
-  new Unspoken().skipped("failed", false, []);
+  unspoken.answered("first", 1);
+  unspoken.skipped({ answer: 1, reason: "busy" });
+  unspoken.answered("second", 1);
+  assert.equal(unspoken.note("first"), null);
+  assert.equal(unspoken.note("second"), BUSY);
 });

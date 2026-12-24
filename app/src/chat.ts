@@ -14,7 +14,7 @@ import { listen } from "@tauri-apps/api/event";
 import { rebase, same } from "./chat-history";
 import { createChatIme } from "./chat-ime";
 import { mockBrains, mockModels, mockReply, mockStop } from "./chat-mock";
-import { Unspoken, type SkipReason } from "./chat-unspoken";
+import { Unspoken, type Skipped } from "./chat-unspoken";
 import { icon, type IconName } from "./icons";
 import { renderMarkdown } from "./markdown";
 import { setupTasks } from "./tasks";
@@ -61,6 +61,8 @@ type Answer = {
   reaction?: string | null;
   scene?: string | null;
   photo?: string | null;
+  /** 読み上げた返事の番号（声を出せなかったときの印に使う） */
+  speech?: number | null;
 };
 /** chat/ の ChatStatus と同じ */
 /** heard は、声で話しかけられたことば（#569）。使う人の発言として出す */
@@ -837,7 +839,6 @@ async function send(text: string, photo: string | null = null) {
   if (text) push(to, { from: "user", text });
   save();
   partial = "";
-  unspoken.start();
   busyRoom = to;
   busySpeaker = null;
   showWaiting(true);
@@ -914,7 +915,7 @@ async function collect() {
         scene: answer.scene ?? undefined,
         photo: answer.photo ?? undefined,
       });
-      if (from === "nemu" && !answer.failed) unspoken.answered(id);
+      if (answer.speech && !answer.failed && !answer.stopped) unspoken.answered(id, answer.speech);
     }
   }
   partial = status.busy ? status.partial : "";
@@ -1127,8 +1128,8 @@ export async function setupChat() {
       onDelta(event.payload.all, { room: event.payload.room, speaker: event.payload.speaker, reaction: event.payload.reaction }),
     );
     await listen("chat-done", () => void collect());
-    await listen<SkipReason>("voice-skipped", (event) => {
-      unspoken.skipped(event.payload, waiting && busySpeaker === "nemu", ROOMS.flatMap((r) => turns(r)));
+    await listen<Skipped>("voice-skipped", (event) => {
+      unspoken.skipped(event.payload);
       render();
     });
     await listen("ai-confirm", () => void showConfirm());

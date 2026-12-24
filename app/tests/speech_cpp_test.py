@@ -342,18 +342,41 @@ class ReaderTests(unittest.TestCase):
         self.assertTrue(wait_until(lambda: reader.engine not in (None, first)))
         self.assertEqual(len(self.started), 2)
 
-    def skips(self, reader, text, finished):
+    def skips(self, reader, text, finished, nelka=False):
         told = []
         self.addCleanup(setattr, voice, "skipped", voice.skipped)
-        voice.skipped = told.append
-        self.say(reader, text)
+        voice.skipped = lambda answer, busy: told.append((answer, busy))
+        reader.handle({"type": "chatStart"})
+        reader.handle({"type": "chatNext", "nelka": nelka, "answer": 7})
+        reader.handle({"type": "chatFinish", "text": text})
         self.assertTrue(wait_until(finished))
         return told
 
     def test_the_app_is_told_when_a_sentence_stays_without_a_voice(self):
         """#75: the words are on the screen and nothing is heard: the chat says so under the answer."""
-        reader = self.reader("crash")
-        self.assertEqual(len(self.skips(reader, "つぎの返事。", lambda: not reader.chat)), 1)
+        self.addCleanup(setattr, voice, "cpu_busy", voice.cpu_busy)
+        for used in (0.1, 1.0):  # says whether the PC was busy, and which answer it was
+            voice.cpu_busy = lambda *_: used
+            reader = self.reader("crash")
+            self.assertEqual(self.skips(reader, "つぎの返事。", lambda: not reader.chat), [(7, used == 1.0)])
+
+    def test_the_app_is_told_when_a_sentence_stops_in_the_middle(self):
+        reader = self.reader("late", "ok")
+        load = reader.load_engine
+
+        def streaming(root):
+            engine = load(root)
+            engine.streams = True
+            return engine
+
+        reader.load_engine = streaming
+        told = self.skips(reader, "つぎの返事。", lambda: reader.clips and reader.clips[0][1].since(0)[1] and reader.rendering is None)
+        self.assertEqual([answer for answer, _ in told], [7])
+
+    def test_nothing_is_told_of_nelka_who_has_no_voice_here(self):
+        reader = self.reader()
+        reader.load_engine = lambda root: (_ for _ in ()).throw(RuntimeError("no model"))
+        self.assertEqual(self.skips(reader, "つぎの返事。", lambda: not reader.chat, nelka=True), [])
 
     def test_nothing_is_told_when_the_sentence_was_made_again_or_stopped(self):
         reader = self.reader("crash", "ok")
