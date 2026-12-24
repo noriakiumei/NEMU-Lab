@@ -127,7 +127,7 @@ pub use keys::{parse_key, BaseKey, KeySpec};
 #[cfg(windows)]
 pub use windows_impl::{click_anywhere, find_frames, find_grounds, fullscreen_app_running, Screen};
 #[cfg(windows)]
-pub(crate) use windows_impl::hide_current_cursor;
+pub(crate) use windows_impl::{hide_current_cursor, open_page};
 
 #[cfg(not(windows))]
 pub use stub::{click_anywhere, find_frames, find_grounds, fullscreen_app_running, Screen};

@@ -72,7 +72,7 @@ fn get(agent: &ureq::Agent, go: &dyn Fn() -> bool, url: &str, query: &[(&str, &s
 }
 
 /// 比べるために、記号と空白を外して小文字にする
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
@@ -92,7 +92,7 @@ fn without_brackets(text: &str) -> String {
 }
 
 /// 動画の題名などから、曲名らしいところを順に出す（「だれか - 曲名 (Official Video)」「だれか MV「曲名」」）
-fn names(title: &str) -> Vec<String> {
+pub(crate) fn names(title: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     for (open, close) in [('「', '」'), ('『', '』')] {
         if let Some((_, rest)) = title.split_once(open) {
