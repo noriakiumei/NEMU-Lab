@@ -1048,6 +1048,11 @@ class Reader:
             if preload or (job and not clip and job.key[1] != NELKA):
                 name = "speech.cpp" if self.speech else "Irodori"
                 try:
+                    if engine and getattr(engine, "gone", lambda: False)():
+                        # it ended while it waited (#96): loaded again now, beside the AI's thinking, not at the first line
+                        note("engine", state="reloading", reason="ended")
+                        engine.close()
+                        engine = self.engine = None
                     if engine and wanted.voice not in getattr(engine, "voices", (wanted.voice,)):
                         # the model was loaded before this voice's file was there: it starts again with it (a few seconds)
                         note("engine", state="reloading", reason="voice", pattern=wanted.id)
@@ -1101,15 +1106,16 @@ class Reader:
                     note("failed", id=job.name if job else None, engine=name, error=type(error).__name__,
                          seconds=round(time.monotonic() - started, 1))
                     stuck = isinstance(error, TimeoutError)
-                    if stuck and getattr(engine, "device", "") == "gpu":
-                        self.gpu_stalls += 1
-                        if self.gpu_stalls >= GPU_STALLS and self.speech["device"] != "cpu":
-                            # the voice never needs the GPU: slower lines are better than lost ones
-                            self.speech["device"] = "cpu"
-                            note("failed", step="gpu", error="stalled", count=self.gpu_stalls)
                     # The worker had ended, while it waited or during this line (#96). One that cannot even start
                     # (no engine) is not tried again here.
                     ended = engine is not None and isinstance(error, WorkerEnded)
+                    if (stuck or ended and error.making) and getattr(engine, "device", "") == "gpu":
+                        self.gpu_stalls += 1
+                        if self.gpu_stalls >= GPU_STALLS and self.speech["device"] != "cpu":
+                            # the voice never needs the GPU: slower lines are better than lost ones. A driver that
+                            # ends the worker at every line counts too.
+                            self.speech["device"] = "cpu"
+                            note("failed", step="gpu", error="stalled" if stuck else "ended", count=self.gpu_stalls)
                     if engine:
                         engine.close()
                         engine = self.engine = None
@@ -1438,7 +1444,11 @@ class Cancelled(Exception):
 
 
 class WorkerEnded(RuntimeError):
-    """speech.cpp's process is gone (it crashed or was ended from outside)."""
+    """speech.cpp's process is gone (it crashed or was ended from outside): while `making` a line, or while it waited."""
+
+    def __init__(self, making):
+        super().__init__("speech.cpp stopped")
+        self.making = making
 
 
 # speech.cpp (#12, docs/architecture-v2/VOICE.md): Irodori-TTS v5 Small PDD (2 or 4 steps) in C++, kept loaded.
@@ -1544,7 +1554,7 @@ class SpeechCppProcess:
                 raise TimeoutError("speech.cpp did not answer")
             message = self.lines.popleft()
         if message is None:
-            raise WorkerEnded("speech.cpp stopped")
+            raise WorkerEnded(making=True)
         return message
 
     def send(self, message):
@@ -1573,7 +1583,7 @@ class SpeechCppProcess:
             })
         except OSError as error:  # it ended while it waited for this line: nobody reads the pipe any more
             self.current = None
-            raise WorkerEnded("speech.cpp stopped") from error
+            raise WorkerEnded(making=False) from error
         tail = delivery.Tail(48000, "piece" if piece_of_sentence else "sentence")
         pcm = []
         first = None
@@ -1619,6 +1629,10 @@ class SpeechCppProcess:
         if tail.cut:
             note("cut_end", style=style, chars=len(text))  # the model gave the line too little room (#82)
         return wave
+
+    def gone(self):
+        """Whether the process has ended by itself or from outside."""
+        return self.child.poll() is not None
 
     def cancel(self):
         """Stop the line being made (it ends with "cancelled" at the next sampler step)."""
