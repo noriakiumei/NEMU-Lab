@@ -1,4 +1,4 @@
-import { CHANNELS, type Channel, type DancePose, MAX_BEATS, MIN_BEATS, PER_BEAT } from "./dance";
+import { CHANNELS, type Channel, type DancePose, LEG_CHANNELS, MAX_BEATS, MIN_BEATS, PER_BEAT } from "./dance";
 
 // 人の踊りの記録（関節の場所の並び）から、踊りを覚える。
 // 1. 体の部分ごとの動きの値（dance.ts の CHANNELS）に直す。体の大きさ・立っている場所・向いている方角は、ここで消える
@@ -24,8 +24,13 @@ export interface Skeleton {
 export interface Learned {
   bpm: number;
   beats: number;
+  /** 踊った人の、体の真ん中から肩までの長さ（肩から手首まで = 1） */
+  shoulder?: number;
   frames: number[][];
 }
+
+/** 覚える値の並び：体・足・腕と、脚の向き */
+const NAMES = [...CHANNELS, ...LEG_CHANNELS] as const;
 
 const sub = (a: Vec, b: Vec): Vec => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const mid = (a: Vec, b: Vec): Vec => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
@@ -201,6 +206,10 @@ export function toChannels({ fps, frames, faced }: Skeleton, beat: number): Danc
     const head = inChest(sub(f.head, neck));
     const bone = (to: JointName, start: JointName) => inChest(unit(sub(f[to], f[start])));
     const [lf, rf] = [from(f.leftAnkle), from(f.rightAnkle)];
+    // 脚の向きは、腰から見る（X は体の左、Y は上、Z は前）
+    const inHips = (v: Vec): Vec => [dot(v, hipLeft), v[1], dot(v, hipFront)];
+    const limb = (to: JointName, start: JointName) => inHips(unit(sub(f[to], f[start])));
+    const [lt, ls, rt, rs] = [limb("leftKnee", "leftHip"), limb("leftAnkle", "leftKnee"), limb("rightKnee", "rightHip"), limb("rightAnkle", "rightKnee")];
     const [la, lw] = [bone("leftElbow", "leftShoulder"), bone("leftWrist", "leftElbow")];
     const [ra, rw] = [bone("rightElbow", "rightShoulder"), bone("rightWrist", "rightElbow")];
     return {
@@ -221,6 +230,8 @@ export function toChannels({ fps, frames, faced }: Skeleton, beat: number): Danc
       rightFootY: (f.rightAnkle[1] - floor.right) / leg,
       leftArmX: la[0], leftArmY: la[1], leftArmZ: la[2], leftForeX: lw[0], leftForeY: lw[1], leftForeZ: lw[2],
       rightArmX: ra[0], rightArmY: ra[1], rightArmZ: ra[2], rightForeX: rw[0], rightForeY: rw[1], rightForeZ: rw[2],
+      leftThighX: lt[0], leftThighY: lt[1], leftThighZ: lt[2], leftShinX: ls[0], leftShinY: ls[1], leftShinZ: ls[2],
+      rightThighX: rt[0], rightThighY: rt[1], rightThighZ: rt[2], rightShinX: rs[0], rightShinY: rs[1], rightShinZ: rs[2],
     };
   });
   // ふだんの形（まん中の値）からのずれにする。体つきや、カメラの傾きのくせも消える
@@ -230,7 +241,7 @@ export function toChannels({ fps, frames, faced }: Skeleton, beat: number): Danc
     for (const p of raw) p[c] -= usual;
   }
   // 細かいふるえを消す
-  for (const c of CHANNELS) average(raw.map((p) => p[c]), Math.round(fps * 0.025)).forEach((v, i) => (raw[i]![c] = v));
+  for (const c of NAMES) average(raw.map((p) => p[c]!), Math.round(fps * 0.025)).forEach((v, i) => (raw[i]![c] = v));
   return raw;
 }
 
@@ -246,19 +257,20 @@ export function learnDance(skeleton: Skeleton, beat: Beat = beatOfMotion(skeleto
   const period = 60 / beat.bpm;
   const poses = toChannels(skeleton, period);
   const total = Math.floor(((frames.length - 1) / fps - beat.first) / period);
-  const length = LENGTHS.find((n) => n + SEAM <= total);
+  // 曲の一部をちょうど切り取った動画（8 拍の倍数に、あと 1 拍ほど足りない）は、終わりの形を伸ばして、はじめから全部を覚える
+  const length = LENGTHS.find((n) => n <= total + 1);
   if (!length) throw new Error("踊りが短すぎます。8 拍（5 秒くらい）より長いものを選んでください");
   /** はじめの拍から数えた、s 区切りめの形 */
   const at = (s: number): number[] => {
     const t = (beat.first + (s / PER_BEAT) * period) * fps;
     const i = Math.min(poses.length - 1, Math.floor(t));
     const j = Math.min(poses.length - 1, i + 1);
-    return CHANNELS.map((c) => poses[i]![c] + (poses[j]![c] - poses[i]![c]) * (t - i));
+    return NAMES.map((c) => poses[i]![c]! + (poses[j]![c]! - poses[i]![c]!) * (t - i));
   };
-  const all = Array.from({ length: total * PER_BEAT + 1 }, (_, s) => at(s));
+  const all = Array.from({ length: Math.max(total, length) * PER_BEAT + 1 }, (_, s) => at(s));
   const apart = (a: number[], b: number[]) => a.reduce((sum, v, k) => sum + (v - b[k]!) ** 2, 0);
   // 終わりとはじめの形が近く、よく動いている区間を選ぶ
-  let start = SEAM;
+  let start = length + SEAM <= total ? SEAM : 0;
   let best = Infinity;
   for (let s = SEAM; s + length <= total; s++) {
     const from = s * PER_BEAT;
@@ -275,8 +287,12 @@ export function learnDance(skeleton: Skeleton, beat: Beat = beatOfMotion(skeleto
     const now = all[start * PER_BEAT + k]!;
     const u = (k - (length - SEAM) * PER_BEAT) / (SEAM * PER_BEAT);
     const w = u <= 0 ? 0 : u * u * (3 - 2 * u);
-    const lead = w > 0 ? all[start * PER_BEAT + k - length * PER_BEAT]! : now;
+    const lead = w > 0 ? all[Math.max(0, start * PER_BEAT + k - length * PER_BEAT)]! : now;
     out.push(now.map((v, c) => Math.round(Math.min(2, Math.max(-2, v + (lead[c]! - v) * w)) * 1000) / 1000));
   }
-  return { bpm: Math.round(beat.bpm * 10) / 10, beats: length, frames: out };
+  // 肩幅と腕の長さの比。両手を合わせる所を、体つきの違うモデルでも合わせるのに使う
+  const across = median(frames.map((f) => size(sub(f.leftShoulder, f.rightShoulder)) / 2));
+  const arm = median(frames.map((f) => (size(sub(f.leftElbow, f.leftShoulder)) + size(sub(f.leftWrist, f.leftElbow)) + size(sub(f.rightElbow, f.rightShoulder)) + size(sub(f.rightWrist, f.rightElbow))) / 2));
+  const shoulder = arm > 0 ? Math.round(Math.min(0.7, Math.max(0.15, across / arm)) * 1000) / 1000 : undefined;
+  return { bpm: Math.round(beat.bpm * 10) / 10, beats: length, ...(shoulder ? { shoulder } : {}), frames: out };
 }

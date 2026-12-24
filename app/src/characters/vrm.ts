@@ -18,6 +18,7 @@ import type { Motion } from "../character";
 import type { LipShape, LipVowel } from "../lip-sync";
 import { clamp } from "../stage";
 import { FaceClock } from "./face";
+import { measureBody } from "./body-shape";
 import { Coat } from "./coat";
 import { HumanoidBody, type HumanoidModel } from "./humanoid";
 import { mouthPart } from "./gesture/surface";
@@ -311,6 +312,9 @@ function vrmModel(loaded: VRM, random: () => number): HumanoidModel {
     headphones: headphones(loaded.scene, bones),
   };
 
+  // 体と服の太さ（踊りの腕を、体の外に出すのに使う）。T ポーズのうちに測る
+  const shape = measureBody(loaded, height, headZone(loaded, height));
+
   clipIris(loaded.scene);
   showEyesThroughHair(loaded.scene);
   /** コートの形を腕に合わせる。コートの形が入っていない VRM なら null */
@@ -469,6 +473,7 @@ function vrmModel(loaded: VRM, random: () => number): HumanoidModel {
       eyeWant.y = y;
     },
     head: headZone(loaded, height),
+    shape,
     crownOffset: measureCrown(loaded, bones.head),
     syncPose() {
       loaded.humanoid.update();

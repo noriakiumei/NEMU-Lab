@@ -13,6 +13,7 @@ export const PER_BEAT = 8;
  * - headPitch・headRoll：胸から見た頭の、前へ・体の左への傾き
  * - 〜FootZ・X・Y：足が前へ・体の左へ・上へ動いた長さ
  * - 〜Arm・〜Fore の X・Y・Z：胸から見た、上腕・前腕の向き（X は体の左、Y は上、Z は前。長さ 1）
+ * - 〜Thigh・〜Shin の X・Y・Z（LEG_CHANNELS。ない踊りもある）：腰から見た、もも・すねの向き。あれば、足の場所の代わりにこれで脚を作る
  */
 export const CHANNELS = [
   "x", "z", "down", "yaw", "pitch", "roll", "twist", "headPitch", "headRoll",
@@ -21,7 +22,16 @@ export const CHANNELS = [
   "rightArmX", "rightArmY", "rightArmZ", "rightForeX", "rightForeY", "rightForeZ",
 ] as const;
 export type Channel = (typeof CHANNELS)[number];
-export type DancePose = Record<Channel, number>;
+/** 脚の向き。ひざを曲げて上げる・横へけり上げるなど、足の場所だけでは決まらない形を覚える。入っている踊りは、1 コマが 39 個 */
+export const LEG_CHANNELS = [
+  "leftThighX", "leftThighY", "leftThighZ", "leftShinX", "leftShinY", "leftShinZ",
+  "rightThighX", "rightThighY", "rightThighZ", "rightShinX", "rightShinY", "rightShinZ",
+] as const;
+export type LegChannel = (typeof LEG_CHANNELS)[number];
+export type DancePose = Record<Channel, number> & Partial<Record<LegChannel, number>>;
+const NAMES: readonly (Channel | LegChannel)[] = [...CHANNELS, ...LEG_CHANNELS];
+/** 踊った人の、体の真ん中から肩までの長さ（腕の長さ = 1）。書いていない踊りは、この目安を使う */
+export const SHOULDER = 0.36;
 
 /** 値の範囲。外から来たファイルの値が大きすぎても、体が壊れないようにする */
 const LIMIT = 2;
@@ -52,6 +62,8 @@ export interface Dance {
   unsure?: true;
   /** 踊るあいだの手の形。point は人差し指を立てる、grip は軽くにぎる。書いていなければ、手をひらく */
   hands?: "point" | "grip";
+  /** 踊った人の、体の真ん中から肩までの長さ（肩から手首まで = 1）。両手を合わせる所を、体つきの違うネムでも合わせるのに使う */
+  shoulder?: number;
   /** この曲が流れたら踊る。決めていない曲では踊らない */
   songs: DanceSong[];
   /** 踊りの元のテンポ（BPM）と長さ（拍） */
@@ -59,7 +71,7 @@ export interface Dance {
   beats: number;
   /** 何から覚えたか（ファイルの名前。はじめから入っているものは、出どころと利用条件も） */
   source: string;
-  /** beats × PER_BEAT 個。それぞれ CHANNELS の並び */
+  /** beats × PER_BEAT 個。それぞれ CHANNELS の並び（脚の向きもある踊りは、続けて LEG_CHANNELS） */
   frames: number[][];
 }
 
@@ -88,11 +100,13 @@ export function parseDance(raw: unknown): Dance | null {
   if (typeof beats !== "number" || !Number.isInteger(beats) || beats % 8 !== 0 || beats < MIN_BEATS || beats > MAX_BEATS) return null;
   if (typeof bpm !== "number" || !(bpm >= 30 && bpm <= 300)) return null;
   if (!Array.isArray(frames) || frames.length !== beats * PER_BEAT) return null;
+  const width = Array.isArray(frames[0]) ? frames[0].length : 0;
+  if (width !== CHANNELS.length && width !== NAMES.length) return null;
   for (const frame of frames) {
-    if (!Array.isArray(frame) || frame.length !== CHANNELS.length || !frame.every((v) => Number.isFinite(v) && Math.abs(v) <= LIMIT)) return null;
+    if (!Array.isArray(frame) || frame.length !== width || !frame.every((v) => Number.isFinite(v) && Math.abs(v) <= LIMIT)) return null;
   }
   const songs = (Array.isArray(d.songs) ? d.songs : []).map((s) => ({ title: text(s?.title, 200), artist: text(s?.artist, 200), ...(s?.own === true ? { own: true as const } : {}), ...(s?.part === "hype" || s?.part === "some" ? { part: s.part } : {}), ...(starts(s?.at).length > 0 ? { at: starts(s?.at) } : {}) })).filter((s) => s.title);
-  return { version: 1, id: d.id, name: text(d.name, 60) || d.id, ...(d.unsure === true ? { unsure: true as const } : {}), ...(d.hands === "point" || d.hands === "grip" ? { hands: d.hands } : {}), songs, bpm, beats, source: text(d.source, 300), frames };
+  return { version: 1, id: d.id, name: text(d.name, 60) || d.id, ...(d.unsure === true ? { unsure: true as const } : {}), ...(d.hands === "point" || d.hands === "grip" ? { hands: d.hands } : {}), ...(typeof d.shoulder === "number" && d.shoulder >= 0.15 && d.shoulder <= 0.7 ? { shoulder: d.shoulder } : {}), songs, bpm, beats, source: text(d.source, 300), frames };
 }
 
 /** 踊りの at 拍めの形。最後まで行ったら、はじめに戻って続ける */
@@ -103,7 +117,9 @@ export function danceAt(dance: Dance, at: number): DancePose {
   const u = s - Math.floor(s);
   const [a, b, c, d] = [-1, 0, 1, 2].map((k) => dance.frames[(i + k + n) % n]!);
   const out = {} as DancePose;
-  CHANNELS.forEach((name, k) => {
+  const width = b!.length;
+  NAMES.forEach((name, k) => {
+    if (k >= width) return;
     // となり合う 4 点を通る、なめらかな曲線（Catmull-Rom）
     const [p, q, r, t] = [a![k]!, b![k]!, c![k]!, d![k]!];
     out[name] = q + 0.5 * u * (r - p + u * (2 * p - 5 * q + 4 * r - t + u * (3 * (q - r) + t - p)));

@@ -6,6 +6,9 @@ import { rank, type JointName, type Skeleton, type Vec } from "./learn";
 // MediaPipe の「体の大きさでの場所」（worldLandmarks）は、いつも腰が原点なので、体が沈む・横へ動くのが分からない。
 // 床についている足は動かない、とみなして、腰の動きを戻す（standOnFloor）。
 // 跳んだ高さは、画面の中で両足が床の高さから上がったぶんから読む（leaps）。
+//
+// 腕と脚の向きは、画面の中の見え方に合わせて直す（matchScreen）。「体の大きさでの場所」は、上げた脚・前へ出した腕を控えめに読むことがあり、
+// 画面の中の場所（2D）のほうが正確なので、画面での向きはそのまま使い、奥行きは、骨が短く見えるぶんから決める。
 
 /** 1 秒に見るコマ数と、覚えるのに使ういちばん長い時間（秒） */
 const FPS = 24;
@@ -24,6 +27,8 @@ type Landmark = { x: number; y: number; z: number };
 /** 1 コマで見つかった人：体の大きさでの場所と、画面の中の足（どちらの単位も、脚の長さで割れば比べられる） */
 interface Found {
   frame: Frame;
+  /** 画面の中の場所 */
+  seen: Frame;
   /** 低いほうの足首の、画面での高さ（下が大きい）と、脚の長さ */
   foot: number;
   leg: number;
@@ -37,6 +42,65 @@ export function fromLandmarks(points: readonly Landmark[]): Frame {
       return [joint, [mean("x"), -mean("y"), -mean("z")]];
     }),
   ) as Frame;
+}
+
+/** 画面の中の関節の場所（ピクセル。x は右、y は上。z は使わない） */
+export function onScreen(points: readonly Landmark[], width: number, height: number): Frame {
+  return Object.fromEntries(
+    Object.entries(LANDMARKS).map(([joint, at]) => {
+      const mean = (axis: "x" | "y") => at.reduce((sum, i) => sum + points[i]![axis], 0) / at.length;
+      return [joint, [mean("x") * width, -mean("y") * height, 0]];
+    }),
+  ) as Frame;
+}
+
+/** 腕と脚の骨（つけ根から先へ）と、反対側の同じ骨 */
+const LIMBS: [JointName, JointName, number][] = [
+  ["leftHip", "leftKnee", 2], ["leftKnee", "leftAnkle", 3], ["rightHip", "rightKnee", 0], ["rightKnee", "rightAnkle", 1],
+  ["leftShoulder", "leftElbow", 6], ["leftElbow", "leftWrist", 7], ["rightShoulder", "rightElbow", 4], ["rightElbow", "rightWrist", 5],
+];
+/**
+ * 骨がまっすぐ画面に映っているときの長さ：その骨の長さを並べた、この順位の長さ（脚・腕）。
+ * 脚は、立っていればたいていまっすぐ映る。腕は、前へ出していることが多いので、長く映ったほうを取る
+ */
+const FLAT = [0.75, 0.9];
+/** 短く見える度合い（1 −（見えた長さ ÷ まっすぐの長さ）²）が、ここから奥行きを見え方で決めはじめ、ここで決めきる。読み取りの揺れは、これより小さい */
+const SHORT = [0.12, 0.3];
+
+/**
+ * 腕と脚の向きを、画面の中の見え方に合わせる。seen は、同じコマの画面の中の場所（onScreen）。
+ * 画面での向きは見えたとおりにし、奥行きは、骨が短く見えるぶんから決める（手前か奥かは、体の大きさでの場所から取る）。
+ * 胴（腰・肩・頭）は変えない
+ */
+export function matchScreen(frames: readonly Frame[], seen: readonly Frame[], fps: number): Frame[] {
+  const long = (f: Frame, a: JointName, b: JointName) => Math.hypot(f[a][0] - f[b][0], f[a][1] - f[b][1], f[a][2] - f[b][2]);
+  // 人の映っている大きさ：前後 1 秒で、長いほうの脚が長く映ったときの長さ（近づく・離れるのを追う）
+  const legs = seen.map((s) => Math.max(long(s, "leftHip", "leftKnee") + long(s, "leftKnee", "leftAnkle"), long(s, "rightHip", "rightKnee") + long(s, "rightKnee", "rightAnkle")));
+  const span = Math.round(fps);
+  const size = legs.map((_, i) => rank(legs.slice(Math.max(0, i - span), i + span + 1), 0.8));
+  if (!(Math.min(...size) > 0)) return [...frames];
+  const own = LIMBS.map(([a, b], k) => rank(seen.map((s, i) => long(s, a, b) / size[i]!), FLAT[k < 4 ? 0 : 1]!));
+  const flat = own.map((v, k) => Math.max(v, own[LIMBS[k]![2]]!));
+  // 手前か奥か：前後 2 コマの平均で決める（真横に近いときに、1 コマごとに入れかわらないように）
+  const depth = LIMBS.map(([a, b]) => frames.map((f) => f[b][2] - f[a][2]));
+  return frames.map((f, i) => {
+    const out = { ...f };
+    LIMBS.forEach(([a, b], k) => {
+      const s = seen[i]!;
+      const [dx, dy] = [s[b][0] - s[a][0], s[b][1] - s[a][1]];
+      const shown = Math.hypot(dx, dy);
+      const length = long(f, a, b);
+      if (!(shown > 1e-6) || !(length > 0)) return;
+      const short = 1 - (shown / (flat[k]! * size[i]!)) ** 2;
+      const u = Math.min(1, Math.max(0, (short - SHORT[0]!) / (SHORT[1]! - SHORT[0]!)));
+      const near = depth[k]!.slice(Math.max(0, i - 2), i + 3).reduce((sum, v) => sum + v, 0);
+      const world = (f[b][2] - f[a][2]) / length;
+      const z = Math.min(0.98, Math.max(-0.98, world + ((near < 0 ? -1 : 1) * Math.sqrt(Math.max(0, short)) - world) * u * u * (3 - 2 * u)));
+      const across = Math.sqrt(1 - z * z) / shown;
+      out[b] = [out[a][0] + dx * across * length, out[a][1] + dy * across * length, out[a][2] + z * length];
+    });
+    return out;
+  });
 }
 
 /** 画面の中の、低いほうの足首の高さと、脚の長さ */
@@ -171,10 +235,11 @@ export async function readVideo(file: File, progress: (done: number) => void, si
       await seeked;
       const { worldLandmarks, landmarks } = landmarker.detectForVideo(video, Math.round(at * 1000));
       const [points, seen] = [worldLandmarks[0], landmarks[0]];
-      found.push(points && seen ? { frame: fromLandmarks(points), ...feetOnScreen(seen, video.videoWidth, video.videoHeight) } : null);
+      found.push(points && seen ? { frame: fromLandmarks(points), seen: onScreen(seen, video.videoWidth, video.videoHeight), ...feetOnScreen(seen, video.videoWidth, video.videoHeight) } : null);
       if (i % 5 === 0) progress(i / count);
     }
-    return { fps: FPS, frames: standOnFloor(dropSpikes(fillGaps(found.map((f) => f && f.frame))), leaps(found, FPS)), faced: true };
+    const read = (key: "frame" | "seen") => dropSpikes(fillGaps(found.map((f) => f && f[key])));
+    return { fps: FPS, frames: standOnFloor(matchScreen(read("frame"), read("seen"), FPS), leaps(found, FPS)), faced: true };
   } finally {
     landmarker?.close();
     video.removeAttribute("src");

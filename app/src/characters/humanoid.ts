@@ -293,6 +293,8 @@ export interface HumanoidModel {
   armLength: number;
   /** 肩が体の真ん中から横にずれている長さ（メートル） */
   shoulderX: number;
+  /** 体と頭の太さ（測れるモデルだけ。body-shape.ts）。踊りの腕を、体の外へ出すのに使う */
+  shape?: import("./body-shape").BodyShape;
   /** 撫でられる頭の場所（立っているとき）：真ん中の高さと半径（メートル）。省くと、背の高さからの目安 */
   head?: { y: number; r: number };
   /** 髪や飾りを除いた頭頂の位置（頭の骨のローカル座標） */
@@ -361,6 +363,7 @@ export class HumanoidBody implements CharacterBody {
   private readonly shoulder: number;
   private readonly armLength: number;
   private readonly shoulderX: number;
+  private readonly bodyShape?: import("./body-shape").BodyShape;
   /** 歩いている度合い（0〜1）と、足の運びの進み（ラジアン）、進む向き */
   private walkWeight = 0;
   private stepPhase = 0;
@@ -491,6 +494,7 @@ export class HumanoidBody implements CharacterBody {
     this.shoulder = model.shoulder;
     this.armLength = model.armLength;
     this.shoulderX = model.shoulderX;
+    this.bodyShape = model.shape;
     this.width = this.measureWidth();
     this.top = model.height;
     // 押すのは左腕（画面の右の肩）
@@ -775,7 +779,7 @@ export class HumanoidBody implements CharacterBody {
     this.slide += groove.slide;
     // 覚えた踊りを踊る（曲に乗っているあいだだけ来る）
     const dance = m.groove?.dance
-      ? poseDance(pose, this.rig, m.groove, { half: this.hipHalf, front: this.hipFront, shoulder: this.shoulderX, arm: this.armLength })
+      ? poseDance(pose, this.rig, m.groove, { half: this.hipHalf, front: this.hipFront, shoulder: this.shoulderX, arm: this.armLength, shape: this.bodyShape })
       : null;
     this.drop += dance?.drop ?? 0;
     this.rise += dance?.rise ?? 0;
