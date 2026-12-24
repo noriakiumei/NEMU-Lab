@@ -9,13 +9,14 @@
 <!-- 自動：ここから（dev.mjs record が書き直す。手で直さない） -->
 - ブランチ：`chore/hear-own-voice`
 - 基準：`e17a579`（origin/main との分かれ目）
-- 変わった場所：app/src-tauri（3）、app/tests（1）、docs/decisions（1）
+- 変わった場所：app/src-tauri（3）、app/tests（1）、docs/decisions（1）、docs/records（1）
 - 変えた共通の境目：音声の入出力
 - 領域の仕様：docs/voice.md
 - 試験（`dev.mjs test` が残したもの。動かしていないものは通ったことにしない）：
-  - 選ばれたが動かしていない：軽いチェック、フロントエンド、アプリ全体（Windows・インストーラー）
-- 状態：作業中（最終保存 2026-12-24 10:53 JST）
-<!-- nemu-tests: [] -->
+  - フロントエンド：通った（`b5cabb8`、2026-12-24 11:05 JST）
+  - 選ばれたが動かしていない：軽いチェック、アプリ全体（Windows・インストーラー）
+- 状態：作業中（最終保存 2026-12-24 11:13 JST）
+<!-- nemu-tests: [{"job":"frontend","name":"フロントエンド","sha":"b5cabb8ce5da079df7183e1d3910c7f724a07f50","result":"passed","dirty":false}] -->
 <!-- 自動：ここまで -->
 
 ## 目的
