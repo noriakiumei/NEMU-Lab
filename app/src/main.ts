@@ -1,3 +1,5 @@
+import { SMOOTHNESS, SMOOTHNESS_KEY, smoothness } from "./smoothness";
+import { PARTS } from "./actor/groove-parts";
 import "./fonts";
 import { BODY_SMOKE_SECONDS, Effects, drawBodySmoke } from "./effects";
 import { invoke } from "@tauri-apps/api/core";
@@ -9,7 +11,7 @@ import { readAntialias } from "./graphics";
 import { DYNAMIC_IDLE_KEY, IDLE_FREQUENCY_KEY, readDynamicIdle, readIdleFrequency } from "./idle";
 import { StateMark } from "./agent-state";
 import { TaskChip } from "./task-chip";
-import { Bubble, Notice, Typed } from "./bubble";
+import { bubbleMs, Bubble, Notice, Typed } from "./bubble";
 import type { CharacterBody, CharacterDef, PatLines } from "./character";
 import {
   CHARACTERS,
@@ -26,12 +28,17 @@ import { watchDesktopStatus } from "./desktop-status";
 import { interruptForCommand } from "./command-interruptions";
 import { CueView } from "./cue-view";
 import { shuffleTopics } from "./cue-topics";
+import { allDances } from "./dance/dance";
+import { builtInDances } from "./dance/built-in";
+import { practiceDances } from "./dance/practice";
 import type { BodyCommand, Emotion, SampleMotion } from "./messages";
+import { asFeeling } from "./characters/feelings";
 import { setupMotionDemo } from "./motion-demo";
 import { Panel } from "./panel";
 import { PocketView } from "./pocket-view";
 import type { Ledge } from "./actor/sit";
 import { newcomer } from "./actor/links";
+import { type BodySpan, type Box, clearWay, StepAside, WorkPlace } from "./keep-clear";
 import { deskWindows, setDesk, type DeskWindow } from "./desk";
 import { GroundView } from "./ground-view";
 import { Shadow } from "./shadow";
@@ -39,7 +46,9 @@ import { PX_PER_METER, SIZE, SIZE_DEFAULT, Stage } from "./stage";
 import { configureVoice, VOICE_KEYS } from "./voice";
 import { lipSpeakerFits, type LipReport } from "./lip-sync";
 import { placeVoiceLabel, setupVoiceLabel } from "./voice-label";
+import { GoingHome } from "./going-home";
 import { readStrollLevel, STROLL_KEY, StrollDirector } from "./stroll";
+import { READ_AFTER, UserWork } from "./user-work";
 
 declare global {
   interface Window {
@@ -87,15 +96,50 @@ let strollLevel = readStrollLevel(localStorage.getItem(STROLL_KEY));
 window.addEventListener("storage", (event) => {
   if (event.key === STROLL_KEY) strollLevel = readStrollLevel(event.newValue);
 });
+// 使う人がほかのアプリで文字を打っているか。打っているあいだは描く回数を減らし、ウィンドウの中も読まない（user-work.ts）
+const work = new UserWork();
+if (backend.name === "tauri") void listen<boolean>("typing", (event) => {
+  work.setTyping(event.payload, performance.now());
+  workPlace.typed(performance.now()); // 打ち始めと打ち終わり
+});
+// 使う人が作業している場所。自分から歩くときは避け、打っているところに立っていたらよける（keep-clear.ts）
+const workPlace = new WorkPlace();
+const stepAside = new StepAside();
+if (backend.name === "tauri") void listen<Box>("caret", (event) => workPlace.setCaret(event.payload));
+function bodySpan(): BodySpan {
+  const { left, right } = nemu.room();
+  return { half: 0.3 * PX_PER_METER, top: nemu.headY, bottom: nemu.feetY, lo: left, hi: right };
+}
+function workZones() {
+  const now = performance.now();
+  if (work.typing) workPlace.typed(now);
+  return workPlace.zones(now, bodySpan(), SIZE);
+}
+nemu.clearWay = (x) => {
+  const body = bodySpan();
+  return clearWay(nemu.x, Math.min(Math.max(x, body.lo), body.hi), body.half, workZones());
+};
+function keepClear(dt: number) {
+  if (work.typing) nemu.userActive();
+  const working = work.typing || workPlace.clickedNear(performance.now(), nemu.x, bodySpan(), SIZE);
+  const may = working && !inRoom && !clickThrough.hit && !bubble.shown && script === null && nemu.onFloor && nemu.canStepAside;
+  const to = stepAside.tick(dt, may, nemu.x, bodySpan(), workZones);
+  if (to === null) return;
+  stroll.cancel("作業の場所からよける");
+  nemu.walkTo(to, undefined, "free");
+}
+const mayRead = () => !work.typedWithin(READ_AFTER, performance.now());
 const stroll = new StrollDirector(
   nemu,
-  () => backend.findFrames(),
+  // 眺めている途中で打ち始めたら、何も見つからなかったことにする（眺めるのをやめて離れる）
+  async () => (mayRead() ? backend.findFrames() : []),
   () => stage.width,
   () => SIZE,
-  () => strollLevel,
+  () => (mayRead() ? strollLevel : "off"),
   Math.random,
   {
-    neighbors: () => backend.neighbors(),
+    // 使う人がとなりの画面で作業しているとき（カーソルか、いちばん前のウィンドウがこの画面にない）は、そこへ行かない
+    neighbors: async () => (workPlace.elsewhere(performance.now(), stage.width) ? [false, false] : backend.neighbors()),
     async over(dir) {
       const resized = nextResize();
       if (!(await backend.walkOver(dir))) return false;
@@ -133,8 +177,18 @@ let quitting = false;
 // 動いているあいだは 1 秒に 75 回まで、ほとんど動いていないあいだ（Actor.calm）は 30 回まで（#461）。
 // 家にいるあいだ（体のウィンドウは隠れている）は描かず、動かすものがなければ体も進めない
 /** 1 秒に描く回数の上限。動いているとき・ほとんど動いていないとき */
-const BUSY_FPS = 75;
-const CALM_FPS = 30;
+// 上限は、設定の「動きのなめらかさ」で変えられる（smoothness.ts。選んでいなければ 75 回・30 回）
+let { busy: busyFps, calm: calmFps } = SMOOTHNESS[smoothness()];
+window.addEventListener("storage", (event) => {
+  if (event.key === SMOOTHNESS_KEY) ({ busy: busyFps, calm: calmFps } = SMOOTHNESS[smoothness(event.newValue)]);
+});
+// GPU で声を作っているあいだの回数（#80）。内蔵 GPU を声と分け合うので、75 回描いていると声が出るまでが約 2 倍になる。
+// まだ声が出ていないあいだ（口は動いていない）は 10 回、話しながら次の文を作っているあいだは 20 回まで
+const VOICE_WAIT_FPS = 10;
+const VOICE_SPEAK_FPS = 20;
+/** 知らせが来ないまま（ワーカーが落ちたなど）減らし続けない */
+const VOICE_MAKING_MAX = 8000;
+let voiceMakingUntil = 0;
 /** フレームの間隔のゆらぎをこれだけ見こんで、早めに来たフレームも描く（ミリ秒） */
 const FRAME_SLACK = 4;
 /** 動きが止まってから、ほとんど動いていないときの回数に落とすまで（ミリ秒）。髪や服のゆれが収まるのを待つ */
@@ -251,6 +305,38 @@ window.addEventListener("resize", () => void syncStage());
 await syncStage();
 // モニターを外して、ウィンドウが残った画面へ移された（#33）。NEMU. は毎フレーム舞台の中に収まるので、床を合わせ直すだけ
 void backend.onStageMoved(() => void syncStage());
+
+// ---- 頼まれた作業が終わったら、ふだんいる別の画面へ戻る（設定の「ふだんいる画面」。Rust の screens.rs） ----
+const goingHome = new GoingHome();
+void backend.onGoHome((go) => (go ? goingHome.ask() : goingHome.cancel()));
+async function goHome() {
+  // 消えてから「戻れない」と分かると、同じ場所で消えて出るだけになるので、先に確かめる
+  if (!(await backend.mayGoHome())) return;
+  stroll.cancel("ふだんの画面へ戻る");
+  const puffed = puffAway();
+  const mine = gone;
+  try {
+    await puffed;
+    const resized = nextResize();
+    if (await backend.goHome()) {
+      await resized;
+      await syncStage();
+      nemu.placeAt(stage.width / 2);
+    }
+  } catch (error) {
+    // 消えている途中でまた出されたのは、失敗ではない
+    if (!(error instanceof DOMException && error.name === "AbortError")) console.error(error);
+  }
+  // 途中で失敗しても、見えないままにしない。家に戻った・ほかのキャラに替わるところなら、そちらに任せる
+  if (inRoom || quitting || gone !== mine) return;
+  mine?.cancel();
+  fx.play("puff");
+}
+function stepGoingHome(dt: number) {
+  const free = !quitting && !inRoom && !entering() && script === null && !bubble.shown && !clickThrough.hit && !nemu.spinning;
+  // 部屋に戻ったら、次に出てくるときに Rust がふだんの画面へ出す
+  if (goingHome.tick(dt, free, nemu.holding || inRoom)) void goHome().catch(console.error);
+}
 
 /** ウィンドウの大きさが変わるのを待つ（別のモニターへ移したあと）。変わらなくても ms ミリ秒で進む */
 function nextResize(ms = 600): Promise<void> {
@@ -398,6 +484,9 @@ function onLipReport(report: LipReport) {
 }
 if (backend.name === "tauri") {
   void listen<LipReport>("voice-lip", (event) => onLipReport(event.payload));
+  void listen<boolean>("voice-making", (event) => {
+    voiceMakingUntil = event.payload ? performance.now() + VOICE_MAKING_MAX : 0;
+  });
 } else if (import.meta.env.DEV) {
   // ブラウザ（npm run dev）で口の動きを確かめる：window.nemuLip({ lip: { speaker: "nemu", fps: 50, frames: [...] } })
   Object.assign(window, { nemuLip: onLipReport, nemuActor: nemu });
@@ -410,6 +499,9 @@ const NEXT_LINE_GAP_MS = 300;
 let speech = 0;
 
 /** セリフを 1 つずつ吹き出しに出す。全部言い終えたら onEnd(false)、途中でほかのセリフに替わったら onEnd(true) */
+/** 曲を聞いている途中で話しかけられたときの、聞き返すひとこと */
+const ASK_BACK_LINE = "……ん、何？";
+
 function speak(lines: string[], emotion: Emotion | undefined, onEnd: (interrupted: boolean) => void) {
   const turn = ++speech;
   const next = (i: number) => {
@@ -563,6 +655,11 @@ function handle(command: BodyCommand) {
     case "sample":
       playSample(command.motion);
       break;
+    case "tryDance": {
+      const dance = dances.find((d) => d.id === command.dance);
+      if (dance) nemu.sampleDance(dance);
+      break;
+    }
     case "release":
       nemu.release(command.id);
       break;
@@ -576,6 +673,10 @@ function handle(command: BodyCommand) {
     case "gait":
       nemu.sampleGait(command.kind);
       break;
+    case "spokenTo":
+      // 曲を聞いている途中で話しかけられたら、ヘッドホンを外しながら聞き返す。返事が来たら、その吹き出しに替わる
+      if (nemu.askBack()) speak([ASK_BACK_LINE], undefined, () => {});
+      break;
     case "strollNow":
       stroll.startNow();
       break;
@@ -585,7 +686,8 @@ function handle(command: BodyCommand) {
       break;
     case "chatReply":
       if (nemu.panelAmount > 0.02) panel.step(command.text);
-      speak([command.text], "happy", done);
+      speak([command.text], undefined, done);
+      nemu.sayReply(command.said, asFeeling(command.mood), bubbleMs(command.text) / 1000);
       break;
     case "sayLines":
       speak(command.lines, command.emotion, done);
@@ -699,6 +801,9 @@ function handle(command: BodyCommand) {
       if (nemu.spinning) nemu.endSpin();
       nemu.setFollow(null);
       bubble.clear();
+      // 話している途中で消えると、吹き出しの終わりの処理（表情を戻す）が走らないので、ここで戻す
+      nemu.setEmotion("neutral");
+      nemu.talking = false;
       fx.clear();
       void puffAway()
         .then(() => backend.send({ type: "left" }))
@@ -1194,6 +1299,8 @@ let script: { t: number; time: number; step: (k: number) => void; end: () => voi
 let fakeCursor: { x: number; y: number } | null = null;
 /** 曲に合わせて揺れる見本の曲の番号。本物の曲（1 から増える）と重ならないよう、マイナスにする */
 let sampleSong = 0;
+/** はじめから入っている踊りと、覚えた踊り */
+let dances = allDances([], builtInDances);
 
 function runScript(time: number, step: (k: number) => void, end: () => void) {
   stopScript();
@@ -1305,6 +1412,42 @@ function playSample(motion: SampleMotion) {
       );
       break;
     }
+    case "grooveTwist":
+      nemu.sampleGroove("twist", 150);
+      break;
+    case "grooveSwing":
+      nemu.sampleGroove("swing", 108);
+      break;
+    case "grooveMarch":
+      nemu.sampleGroove("march", 120);
+      break;
+    case "grooveClap":
+      nemu.sampleGroove("clap", 120);
+      break;
+    case "grooveJump":
+      nemu.sampleGroove("jump", 128);
+      break;
+    case "groovePoint":
+      nemu.sampleGroove("point", 126);
+      break;
+    case "grooveWave":
+      nemu.sampleGroove("wave", 120);
+      break;
+    case "grooveRock":
+      nemu.sampleGroove("rock", 116);
+      break;
+    case "grooveParts":
+      nemu.sampleGroove("parts", 144, ((PARTS.length + 1) * 8 * 60) / 144);
+      break;
+    case "dance":
+      nemu.sampleDance(dances[0]!);
+      break;
+    case "danceHype":
+      nemu.sampleDancePart(dances[0]!, "hype");
+      break;
+    case "danceSome":
+      nemu.sampleDancePart(dances[0]!, "some");
+      break;
     case "groove":
     case "grooveSlow": {
       // 曲が流れているふり。groove は 118 BPM：静かに始まる → サビで盛り上がる → 静かになる → また盛り上がる → 止まる。
@@ -1313,6 +1456,7 @@ function playSample(motion: SampleMotion) {
       const time = slow ? 40 : 48;
       const bpm = slow ? 74 : 118;
       const song = --sampleSong;
+      nemu.endGrooveSample();
       runScript(
         time,
         (k) => {
@@ -1412,6 +1556,8 @@ let deskQuiet = Infinity;
 /** ウィンドウのふち（画面の地図から）と、地面認識モードのときのウィンドウの中の地面 */
 let edgeLedges: Ledge[] = [];
 let groundLedges: Ledge[] = [];
+/** 前に知らせが来たときの、ウィンドウの場所と大きさ（まだなら null） */
+let deskShape: string | null = null;
 function useLedges() {
   nemu.setLedges(groundMode ? [...edgeLedges, ...groundLedges] : edgeLedges);
 }
@@ -1419,7 +1565,12 @@ void backend.onDesk((map) => {
   deskQuiet = 0;
   // 新しく開いたウィンドウ・ページに気づく（最初の知らせは、もともと開いていたもの）
   const opened = deskKey === "" ? null : newcomer(deskWindows(), map.windows);
+  // ウィンドウを動かした・開いた・閉じた。題名だけが変わる（動画・時計など）のは、使っている印にしない
+  const shape = map.windows.map((w) => [w.id, w.left, w.top, w.right, w.bottom].join()).sort().join(";");
+  if (deskShape !== null && shape !== deskShape) nemu.userActive();
+  deskShape = shape;
   setDesk(map.windows);
+  workPlace.setWindows(map.windows);
   if (opened) nemu.noticeWindow(opened);
   edgeLedges = map.ledges;
   const key = JSON.stringify(map.windows);
@@ -1511,7 +1662,9 @@ window.addEventListener("storage", (event) => {
 function pollGrounds(dt: number) {
   if (!groundMode) return;
   groundWait -= dt;
-  if (groundWait <= 0 && !groundAsking) {
+  // 打っているあいだにウィンドウが動いたら、中は読まずに、ふちと、いっしょに動かした前の地面で足場を決める（宙に残さない）
+  if (groundWait <= 0 && !groundAsking && !mayRead()) nemu.groundReady = true;
+  if (groundWait <= 0 && !groundAsking && mayRead()) {
     groundWait = GROUND_EVERY.idle;
     groundAsking = true;
     const asked = deskChanges;
@@ -1547,10 +1700,12 @@ function resting(now: number): boolean {
  * カーソルが近くにあるあいだは、Actor.calm が false になるので減らさない（クリックの受け取りを遅らせない）
  */
 function frameRate(): number {
-  if (inRoom && !quitting) return CALM_FPS; // 見えていないので、少なくてよい
+  if (inRoom && !quitting) return calmFps; // 見えていないので、少なくてよい
   const moving = !nemu.calm || bubble.shown || quitting || script !== null || fx.active || entering();
   if (moving) keepBusy();
-  return performance.now() < busyUntil ? BUSY_FPS : CALM_FPS;
+  const usual = performance.now() < busyUntil ? busyFps : calmFps;
+  if (performance.now() >= voiceMakingUntil || quitting) return usual;
+  return Math.min(usual, nemu.lipSync.active ? VOICE_SPEAK_FPS : VOICE_WAIT_FPS);
 }
 
 let last = performance.now();
@@ -1560,7 +1715,9 @@ function frame(now: number) {
     last = now;
     return;
   }
-  if (now - last < 1000 / frameRate() - FRAME_SLACK) return;
+  // 台本・話しているあいだは、見せる動きなので減らさない（AI に任せて自分は打つことが多いので、作業中は減らす）
+  const showing = script !== null || bubble.shown || quitting || entering();
+  if (now - last < 1000 / (showing ? frameRate() : work.fps(frameRate(), calmFps)) - FRAME_SLACK) return;
   const dt = Math.min((now - last) / 1000, 0.1);
   last = now;
   stepScript(dt);
@@ -1571,7 +1728,9 @@ function frame(now: number) {
     opening.currentTime = Number(opening.currentTime) + dt * 1000;
   }
   const cuePose = cue.pose(now);
+  if (!quitting && !entering()) keepClear(dt);
   if (!quitting) stroll.tick(dt);
+  stepGoingHome(dt);
   nemu.update(dt, cuePose);
   if (nemu.typedThisFrame) {
     for (const side of ["left", "right"] as const) {
@@ -1623,14 +1782,24 @@ await backend.onCursor((x, y, inside, button) => {
   // 家にいるあいだは、カーソルを体に渡さない（隠れた体が、カーソルを見たりよけたりしないように）
   if (!fakeCursor) nemu.setCursor(inside && !inRoom ? { x, y } : null);
   if (!quitting && backend.name === "tauri") cue.desktopPointer(x, y, inside, button);
+  // 別の画面でマウスを使っているときも、PC を使っている（待機の場面。actor/scene.ts）
+  if (!fakeCursor) nemu.userActive();
+  if (!inRoom) workPlace.pointer(x, y, inside, button, clickThrough.hit || nemu.holding, performance.now());
   watchOutsideDrag(x, y, button);
   // つかんだままウィンドウの外へ出たら、WebView に pointermove が届かなくても位置を覚えておく（別のモニターへ運ぶため）
   if (pointerDrag && button) lastDragPoint = { x, y };
 });
 // 使う人が曲を聞いていたら、それに合わせて揺れる（#204）
 await backend.onMusic((music) => nemu.setMusic(music));
+// 覚えた踊り（設定の「ネムの踊り」）。はじめから入っている踊りと合わせて渡す
+nemu.setDances(dances);
+await backend.onDances((saved) => {
+  dances = allDances(saved, builtInDances);
+  nemu.setDances(dances);
+});
+await practiceDances();
 playOpening();
 requestAnimationFrame(frame);
 await backend.send({ type: "ready" });
 // npm run dev のときだけ、コマ撮りの道具（ブラウザで動きを撮って比べる）から NEMU. を動かせるように、描いた回数・三角形の数（stage.renderer.info）を読めるようにする
-if (import.meta.env.DEV) Object.assign(window, { __actor: nemu, __stage: stage });
+if (import.meta.env.DEV) Object.assign(window, { __actor: nemu, __stage: stage, __work: work, __workPlace: workPlace });

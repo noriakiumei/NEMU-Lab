@@ -196,6 +196,9 @@ label.row:has(input:disabled) { cursor: default; }
 .slider:active::-webkit-slider-thumb { scale: 0.5 1; }
 .slider:focus-visible { outline-offset: 0; border-radius: var(--radius-sm); }
 .slider:disabled { opacity: 0.45; cursor: default; }
+/* つまみを縦に並べるとき（設定の「ネムの性格」）の 1 つ分 */
+.dial { display: grid; gap: var(--space-xs); }
+.dial + .dial { margin-top: var(--space-md); }
 
 /* ---- 2〜4 個から 1 つ選ぶ：横に並べたボタン（中は radio） ---- */
 .segmented {

@@ -35,7 +35,7 @@ def main():
     root = args.irodori or args.home
     environment = dict(
         os.environ, NEMU_VOICE_ENGINE=args.engine, NEMU_SPEECH_EXE=str(args.home / "bin/speech.exe"),
-        NEMU_SPEECH_MODEL=str(next((args.home / "models").glob("*PDD-4step*Q8_0.gguf"), "")),
+        NEMU_SPEECH_MODEL=str(next((found for step in (2, 4) for found in (args.home / "models").glob(f"*PDD-{step}step*Q8_0.gguf")), "")),
         NEMU_SPEECH_CACHE=str(args.cache or args.home / "cache"), NEMU_VOICE_TIMING="1", SPEECH_NO_UPDATE_CHECK="1",
         HF_HOME=str(root / "hf-cache"), HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", OPENBLAS_NUM_THREADS="1",
     )

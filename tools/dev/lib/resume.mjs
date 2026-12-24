@@ -2,15 +2,15 @@
 // Claude Code と Codex のフック（hook.mjs）と、フックがないときの CLI（dev.mjs record・brief）が同じものを使う。
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { git } from "./sh.mjs";
-import { areasOf } from "./config.mjs";
+import { Stop, git, readOnly } from "./sh.mjs";
+import { areasOf, config } from "./config.mjs";
 import { docsFor } from "./report.mjs";
 import { contractName, contractsOf } from "./contracts.mjs";
-import { atomicWrite, changedSince, createExclusive, draftDir, facts, interrupted, lastTests, readDraft, treeId, updateDraft, writeDraft } from "./drafts.mjs";
+import { aiName, atomicWrite, changedSince, createExclusive, draftDir, facts, interrupted, lastTests, lock, patchDraft, readDraft, scrub, treeId, updateDraft } from "./drafts.mjs";
 import { SECTIONS, applyAuto, findRecords, jstText, latest, needsRecord, sections, template } from "./records.mjs";
 
 const NL = "\n";
-const RESULT = { passed: "通った", failed: "落ちた", partial: "一部だけ動かした（残りは動かしていない）", skipped: "動かしていない" };
+const RESULT = { passed: "通った", failed: "落ちた", unknown: "動かすあいだに中身が変わった（通ったことにしない）", partial: "一部だけ動かした（残りは動かしていない）", skipped: "動かしていない" };
 const ago = (iso, now) => { const h = Math.floor((now - Date.parse(iso)) / 36e5); return !iso ? "不明" : h < 1 ? "1 時間以内" : h < 48 ? `${h} 時間前` : `${Math.floor(h / 24)} 日前`; };
 const few = (l, n = 3) => `${l.slice(0, n).join("、")}${l.length > n ? ` ほか ${l.length - n} 件` : ""}`;
 const short = (s) => (s ? s.slice(0, 7) : "不明");
@@ -60,21 +60,26 @@ export async function autoBlock(f, draft, { tree, now = new Date(), deep = true 
 }
 
 /** 事実を下書きに保存する（フックの区切り・CLI の record --save）。main では何もしない */
-export function saveFacts({ cwd = process.cwd(), now = new Date(), issue, ...change } = {}) {
+export function saveFacts({ cwd = process.cwd(), now = new Date(), issue, wait, ...change } = {}) {
   const f = facts({ cwd, issue });
   if (!f.key) return { f, draft: null };
-  const dir = draftDir(f.top), { draft: prev, problem } = readDraft(dir, f.key);
-  const draft = updateDraft(prev, f, { now, ...change });
-  writeDraft(dir, draft);
-  return { f, draft, prev, problem };
+  return { f, ...patchDraft(draftDir(f.top), f.key, (prev) => updateDraft(prev, f, { now, ...change }), { wait }) };
 }
 
 /**
  * この作業の記録を見つけて「自動」の欄を新しくする。なければ（create なら）作る。
  * ほかの人のファイルは上書きしない：同じ名前があれば -2・-3 を付ける
+ * 同じ作業の中では 1 つずつ動く（同時に「ない」と見て、2 つ作らないように）。ほかの作業は待たない
  */
-export async function syncRecord({ cwd = process.cwd(), slug = "", title, ai, session, issue, create = true, now = new Date(), deep = true } = {}) {
-  const { f, draft } = saveFacts({ cwd, now, ai, session, issue });
+export async function syncRecord({ cwd = process.cwd(), wait, ...o } = {}) {
+  if (readOnly()) throw new Stop("読むだけの指定なので、記録を書かない");
+  const { top, key } = facts({ cwd, issue: o.issue });
+  if (!key) return syncAlone({ cwd, ...o });
+  const release = lock(draftDir(top), `${key}.record`, { wait: wait ?? 120e3 });
+  try { return await syncAlone({ cwd, wait, ...o }); } finally { release(); }
+}
+async function syncAlone({ cwd, wait, slug = "", title, ai, session, issue, create = true, now = new Date(), deep = true }) {
+  const { f, draft } = saveFacts({ cwd, now, ai, session, issue, wait });
   if (!f.key) return { path: null, why: "main（作業のブランチではない）では、作業キーが決まらない。start で作業のブランチを作る" };
   const { mine, earlier } = findRecords({ top: f.top, key: f.key, issue: f.issue, files: f.changed });
   const tree = treeId(f.top);
@@ -86,7 +91,7 @@ export async function syncRecord({ cwd = process.cwd(), slug = "", title, ai, se
   } else if (create) {
     const base = slug || f.branch.split("/").slice(1).join("-").toLowerCase().replace(/[^a-z0-9-]/g, "").replace(/^\d+-?/, "") || (f.issue ? "" : "work");
     for (let i = 1; i <= 20 && !created; i++) {
-      const t = template({ slug: i === 1 ? base : `${base || "work"}-${i}`, title, issue: f.issue, key: f.key, ai, now, areas: areasOf(f.changed).map((a) => a.name) });
+      const t = template({ slug: i === 1 ? base : `${base || "work"}-${i}`, title: title && scrub(title, 200), issue: f.issue, key: f.key, ai: ai ? aiName(ai) : "", now, areas: areasOf(f.changed).map((a) => a.name) });
       const full = join(f.top, t.path);
       mkdirSync(join(full, ".."), { recursive: true });
       const text = applyAuto(t.text, block);
@@ -94,7 +99,7 @@ export async function syncRecord({ cwd = process.cwd(), slug = "", title, ai, se
     }
     if (!created) throw new Error("記録の名前がすべて使われていた。--title と別の名前で作る");
   }
-  if (path) writeDraft(draftDir(f.top), { ...draft, record: path });
+  if (path) patchDraft(draftDir(f.top), f.key, (d) => ({ ...(d ?? draft), record: path }), { wait });
   return { path, created, earlier, key: f.key };
 }
 
@@ -118,7 +123,7 @@ export function fit(text, limit = 4096) {
  */
 export function brief({ cwd = process.cwd(), session, ai, issues = "", now = new Date(), limit = 4096, save = true } = {}) {
   const f = facts({ cwd });
-  const out = ["NEMU-Lab の今の状態（AGENTS.md の「始めるとき」）。書き込んでよいリモートは origin だけ。"];
+  const out = [`${config.repo.split("/")[1]} の今の状態（AGENTS.md の「始めるとき」）。書き込んでよいリモートは origin だけ。`];
   let other = latest(f.top, 3);
   if (f.key) {
     const dir = draftDir(f.top), { draft: prev, problem } = readDraft(dir, f.key);
@@ -145,8 +150,9 @@ export function brief({ cwd = process.cwd(), session, ai, issues = "", now = new
     }
     lines.push(`- 基準：\`${short(f.base)}\`${f.behind ? `。手元の origin/main は ${f.behind} コミット先（取り込むか確かめる）` : ""}`);
     lines.push(`- 今の差分：${f.changed.length} ファイル${f.dirty.length ? `（コミットしていない ${f.dirty.length}）` : ""}${f.changed.length ? `：${places(f.changed).slice(0, 5).join("、")}` : ""}`);
+    // 手元に書けなくても、要約は出す（フックの時間の上限より、ずっと短く待つ）
+    if (save && !readOnly()) try { patchDraft(dir, f.key, (d) => updateDraft(d, f, { now, ai, session }), { wait: 3e3 }); } catch (e) { lines.push(`- 注意：下書きを保存できなかった（${e.code ?? "理由は不明"}）`); }
     out.push(lines.join(NL));
-    if (save) writeDraft(dir, updateDraft(prev, f, { now, ai, session }));
     other = other.filter((r) => r.path !== rec);
     if (other.length) out.push(`## ほかの作業の新しい記録（参考。この作業の再開地点ではない）${NL}${other.map((r) => `- ${r.title}（${r.path}）`).join(NL)}`);
   } else if (other.length) {

@@ -66,6 +66,8 @@ export interface Rig {
   headphones?: import("./headphones").HeadphoneRig;
   /** 体つきに合わせた腕の形（決めたキャラだけ。arm-fit.ts） */
   armFit?: import("./arm-fit").ArmFit;
+  /** 口のまわりの頂点（gesture/surface.ts）。口をおさえる手の行き先に使う */
+  mouth?: readonly import("./gesture/surface").MouthPart[];
 }
 
 /** 骨の角度（ラジアン。x・y・z の順に回す）。入っていない骨は T ポーズのまま */

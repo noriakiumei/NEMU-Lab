@@ -15,6 +15,7 @@ on:
     branches: [main]
     paths:
       - docs/glossary.md
+      - docs/glossary.common.md
       - tools/glossary-check/**
       - .github/workflows/glossary-issue.yml
   workflow_dispatch:

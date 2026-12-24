@@ -10,6 +10,8 @@
 # - できたインストーラーは、実行のページの Artifacts に 7 日置く（GitHub へのログインが要る。zip で落ちてくる）
 # - 自動のリリース・外への通知はしない（docs/personal-development.md）。試し方は docs/setup.md の「PR のビルドを試す」
 # インストーラーの形（NSIS だけ）は app/src-tauri/tauri.conf.json の bundle。決めた理由は docs/decisions/006。
+# ジョブの name は、GitHub のルール「main を守る」の必須の検査の名前と同じにする（動かすものを選ぶ・フロントエンド・同期サーバー・Windows のインストーラー）。
+# 変える・足すときは、本人にルールの名前も合わせてもらい、tools/dev/local.mjs の CHECK_NAMES も直す。合わないと、PR が結果を永久に待つ。
 # PR のコードをそのままビルドするので、シークレットと書き込みの権限を足さないこと（pull_request_target にも変えない）。
 
 name: アプリのビルド

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { config } from "./config.mjs";
 import { SCHEMA, build, sameRepo } from "./model.mjs";
-import { Stop, ghRaw, stateDir } from "./sh.mjs";
+import { Stop, ghRaw, readOnly, stateDir } from "./sh.mjs";
 import { parseClaim } from "./claims.mjs";
 
 const DAY = 864e5, CACHE_VERSION = 2, CACHE_MAX_AGE = 7 * DAY, LOOKUP_CHUNK = 40, LOOKUP_ROUNDS = 6;
@@ -64,7 +64,8 @@ const NESTED = {
   labels: { key: "labels", first: 50, fields: "name", pick: (n) => n.name },
   assignees: { key: "assignees", first: 20, fields: "login", pick: (n) => n.login },
   blockedBy: { key: "blockedBy", first: 100, fields: "number state stateReason(enableDuplicate: true) repository { nameWithOwner }", pick: (b) => ({ number: b.number, repo: b.repository?.nameWithOwner ?? null, state: b.state, stateReason: b.stateReason ?? null }) },
-  closedByPullRequestsReferences: { key: "prs", first: 20, args: "includeClosedPrs: true", fields: "number title state isDraft url repository { nameWithOwner }", pick: (p) => ({ number: p.number, title: p.title, state: p.state, isDraft: p.isDraft, url: p.url, repo: p.repository?.nameWithOwner }) },
+  closedByPullRequestsReferences: { key: "prs", first: 20, args: "includeClosedPrs: true", fields: "number title state isDraft url repository { nameWithOwner }", keep: (p) => p, // 別のリポジトリの PR は、同じ番号でも混ぜない
+    pick: (p) => (sameRepo(p.repository?.nameWithOwner, config.repo) ? { number: p.number, title: p.title, state: p.state, isDraft: p.isDraft, url: p.url } : null) },
 };
 const conn = (k, after = "") => `${k}(first: ${NESTED[k].first}${NESTED[k].args ? `, ${NESTED[k].args}` : ""}${after}) { totalCount pageInfo { hasNextPage endCursor } nodes { ${NESTED[k].fields} } }`;
 export const ISSUE = `id number title state stateReason(enableDuplicate: true) body createdAt updatedAt closedAt
@@ -79,33 +80,41 @@ function slim(i) {
   };
   for (const [k, spec] of Object.entries(NESTED)) {
     const c = i[k];
-    if (!c) { row[spec.key] = []; row.partial.push(spec.key); continue; }
-    row[spec.key] = (c.nodes ?? []).filter(Boolean).map(spec.pick);
-    if (c.pageInfo?.hasNextPage) row.more[k] = c.pageInfo.endCursor;
+    row[spec.key] = [];
+    const p = c ? addPage(row, spec, c) : { count: 0, total: null, after: null };
+    // 続きがある・足りないものは、completeNested が続きを読むか、partial にする
+    if (p.after || p.count !== p.total) row.more[k] = p;
   }
-  // 別のリポジトリの PR は、同じ番号でも混ぜない
-  row.prs = row.prs.filter((p) => sameRepo(p.repo, config.repo)).map(({ repo, ...p }) => p);
   return row;
 }
 
-/** 上限で切れた入れ子の続きを読む */
+/** 入れ子の 1 ページを足す。返すのは { count: 読めた件数, total: GitHub の言う件数, after: 続きの場所 }。続きがあるのに場所がなければ、件数が合わないままになる */
+function addPage(row, spec, c, count = 0) {
+  const nodes = (c.nodes ?? []).filter(Boolean);
+  row[spec.key].push(...nodes.map(spec.pick).filter(spec.keep ?? (() => true)));
+  const more = c.pageInfo?.hasNextPage;
+  return { count: count + nodes.length, total: more === undefined || (more && !c.pageInfo.endCursor) ? null : c.totalCount ?? null, after: more ? c.pageInfo.endCursor || null : null };
+}
+
+/** 上限で切れた入れ子の続きを読む。続きの場所がない・読めた件数が GitHub の言う件数と合わないなら partial にする */
 function completeNested(client, rows, gaps) {
   for (const row of rows) {
-    for (const [k, cursor] of Object.entries(row.more ?? {})) {
+    for (const [k, first] of Object.entries(row.more ?? {})) {
       const spec = NESTED[k];
       try {
-        for (let after = cursor, guard = 0; after; guard++) {
+        let p = first;
+        for (let guard = 0; p.after; guard++) {
           if (!row.id || guard > 1000) throw new FetchError("partial", "続きが読めない");
-          const { data } = ask(client, `query(${VARS},$id:ID!,$after:String){node(id:$id){... on Issue{${conn(k, ", after: $after")}}}}`, { id: row.id, after });
+          const { data } = ask(client, `query($id:ID!,$after:String){node(id:$id){... on Issue{${conn(k, ", after: $after")}}}}`, { id: row.id, after: p.after }); // 使わない変数を宣言すると、GitHub が断る
           const c = data.node?.[k];
           if (!c) throw new FetchError("partial", `${k} の続きがない`);
-          row[spec.key].push(...(c.nodes ?? []).filter(Boolean).map(spec.pick));
-          after = c.pageInfo?.hasNextPage ? c.pageInfo.endCursor : null;
+          p = addPage(row, spec, c, p.count);
         }
+        if (p.count !== p.total) throw new FetchError("partial", `${k} の件数が合わない`);
       } catch (e) {
         if (e.kind === "auth") throw e;
         row.partial.push(spec.key);
-        gaps.push({ what: `#${row.number} の ${spec.key}`, kind: e.kind ?? "unknown", n: row.number });
+        gaps.push({ what: `#${row.number} の ${spec.key}`, kind: e.kind ?? "unknown", n: row.number, field: spec.key });
       }
     }
     delete row.more;
@@ -147,31 +156,33 @@ const CACHED = ["number", "title", "state", "stateReason", "labels", "parent", "
 const cacheRow = (r) => Object.fromEntries(CACHED.map((k) => [k, r[k]]));
 const validRow = (r) => r && Number.isInteger(r.number) && typeof r.state === "string" && Array.isArray(r.blockedBy) && Array.isArray(r.labels);
 
+/** 控えを消す。手元に書けないだけなら、読む仕事は止めない */
+export const dropCache = (file) => { if (!readOnly()) try { rmSync(file, { force: true }); } catch {} };
+
 export function readCache(file, now = Date.now()) {
   if (!existsSync(file)) return { saved: null };
   try {
-    if (now - statSync(file).mtimeMs > CACHE_MAX_AGE) { rmSync(file, { force: true }); return { saved: null, note: "old" }; }
+    if (now - statSync(file).mtimeMs > CACHE_MAX_AGE) { dropCache(file); return { saved: null, note: "old" }; }
     const saved = JSON.parse(readFileSync(file, "utf8"));
     // 前の版（本文入り）は読まずに消す
-    if (saved?.version !== CACHE_VERSION) { rmSync(file, { force: true }); return { saved: null, note: "version" }; }
+    if (saved?.version !== CACHE_VERSION) { dropCache(file); return { saved: null, note: "version" }; }
     if (!sameRepo(saved.repo, config.repo) || !Number.isFinite(saved.at) || !Number.isFinite(saved.full) || typeof saved.rows !== "object" || !Object.values(saved.rows).every(validRow)) throw new Error("形が違う");
     return { saved };
   } catch {
-    rmSync(file, { force: true });
+    dropCache(file);
     return { saved: null, note: "corrupt" };
   }
 }
-export const dropCache = (file) => rmSync(file, { force: true });
 
 function writeCache(file, data) {
   mkdirSync(join(file, ".."), { recursive: true });
   // ほかの worktree と同時に書いても壊れないように、別名で書いてから置き換える
-  writeFileSync(`${file}.${process.pid}`, JSON.stringify(data));
-  renameSync(`${file}.${process.pid}`, file);
+  const tmp = `${file}.${process.pid}`;
+  try { writeFileSync(tmp, JSON.stringify(data)); renameSync(tmp, file); } catch (e) { try { rmSync(tmp, { force: true }); } catch {} throw e; }
 }
 
 /** 開いている Issue は毎回ぜんぶ読む。閉じた Issue は増え続けるので、控えとの差だけを読む（1 日に 1 回は読み直す） */
-function readIssues(client, { fresh, file, now, gaps }) {
+function readIssues(client, { fresh, file, now, gaps, notices, write }) {
   const { saved: kept, note } = fresh ? { saved: null } : readCache(file, now);
   if (note === "corrupt") gaps.push({ what: "閉じた Issue の手元の控え（読み直した）", kind: "corrupt" });
   const saved = kept && now - kept.full <= DAY ? kept : null;
@@ -186,8 +197,11 @@ function readIssues(client, { fresh, file, now, gaps }) {
     gaps.push({ what: "閉じた Issue の一覧（依存先は 1 件ずつ確かめる）", kind: e.kind ?? "unknown" });
   }
   completeNested(client, [...open, ...Object.values(closed).filter((r) => r.more)], gaps);
+  // 依存を取り切れなかった閉じた Issue を控えに残したら、次は全部を読み直す（1 日のあいだ、足りないまま使わない）。判定に要らない欄だけなら、読み直さない
+  const short = Object.values(closed).some((r) => r.partial?.includes("blockedBy"));
   for (const i of open) delete closed[i.number];
-  if (closedOk) writeCache(file, { version: CACHE_VERSION, repo: config.repo, at: now, full: saved?.full ?? now, rows: Object.fromEntries(Object.values(closed).map((r) => [r.number, cacheRow(r)])) });
+  // 控えを書けないのは手元の失敗で、GitHub から読めなかったのではない。読んだ結果はそのまま使う
+  if (closedOk && !readOnly()) try { write(file, { version: CACHE_VERSION, repo: config.repo, at: now, full: short ? 0 : saved?.full ?? now, rows: Object.fromEntries(Object.values(closed).map((r) => [r.number, cacheRow(r)])) }); } catch (e) { notices.push(`手元の控え（.git/nemu-dev/）に書けなかった（${e.code ?? "理由は不明"}）。GitHub からは読めている。次も同じだけ読み直すので、遅くなるだけ`); }
   // 閉じた一覧が読めなかったら、控えの行は信じない（依存先として出てきたら 1 件ずつ読み直す）
   const trusted = new Set([...open.map((r) => r.number), ...(closedOk ? Object.keys(closed).map(Number) : [])]);
   return { rows: [...open, ...(closedOk ? Object.values(closed) : [])], trusted, cacheAt: saved?.at ?? now };
@@ -273,13 +287,14 @@ export function readMigrated() {
 /**
  * GitHub から読み、判定まで済ませる。
  * client：{ query, rest }（既定は gh）。cacheDir：閉じた Issue の控えの置き場所（既定は .git/nemu-dev）
+ * notices：手元の失敗（控えを書けない）など、判定に関わらない知らせ。
  * 開いている Issue が読めなければ投げる（何も言えない）。ほかは quality.gaps に書いて続ける。
  */
-export function load({ fresh = false, client = ghClient, cacheDir, now = Date.now(), migrated } = {}) {
-  const gaps = [], file = join(cacheDir ?? stateDir(), "closed.json");
+export function load({ fresh = false, client = ghClient, cacheDir, now = Date.now(), migrated, write = writeCache } = {}) {
+  const gaps = [], notices = [], file = join(cacheDir ?? stateDir(), "closed.json");
   let read;
   try {
-    read = readIssues(client, { fresh, file, now, gaps });
+    read = readIssues(client, { fresh, file, now, gaps, notices, write });
   } catch (e) {
     // ログインや権限が切れたら、控えも読まずに消す
     if (e.kind === "auth" || e.kind === "permission") dropCache(file);
@@ -305,5 +320,5 @@ export function load({ fresh = false, client = ghClient, cacheDir, now = Date.no
   const quality = { status: gaps.some((g) => g.blocksAll) ? "unknown" : gaps.length ? "partial" : "complete", gaps };
   const at = new Date(now).toISOString();
   const basis = { schema: SCHEMA, fetchedAt: at, closedCacheAt: new Date(read.cacheAt).toISOString(), newestUpdate: rows.reduce((m, r) => (r.updatedAt > m ? r.updatedAt : m), "") || null };
-  return { ...build({ issues: rows, claims: live, others, quality, migrated: migrated ?? readMigrated() }, config, now), prs, heads: [...heads.keys()], claims: live, ended: Object.values(claims).filter((c) => c.state === "done"), claimHold, at, basis, repo: config.repo };
+  return { ...build({ issues: rows, claims: live, others, quality, migrated: migrated ?? readMigrated() }, config, now), prs, heads: [...heads.keys()], claims: live, ended: Object.values(claims).filter((c) => c.state === "done"), claimHold, at, basis, notices, repo: config.repo };
 }

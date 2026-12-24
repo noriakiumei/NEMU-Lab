@@ -1,18 +1,9 @@
 // 共通の境目（ほかの作業と一緒に変えると壊れやすい約束）と、作業どうしの重なりを見つける。
 // overlap と start が使う。止めはしない（重なったら先に入れるほうを決める。docs/development/WORKFLOW.md の「並行で進める」）。
+// 約束の一覧は、リポジトリごとに違うので local.mjs に置く。
+import { CONTRACTS } from "../local.mjs";
 
-/** 約束ごとに、それを決めているファイル。違うファイルでも、同じ約束を 2 つの作業が変えていれば調整が要る */
-export const CONTRACTS = [
-  { key: "sqlite-schema", name: "SQLite のスキーマ", paths: [/^app\/src-tauri\/experience\/src\/schema[^/]*\.sql$/, /^app\/src-tauri\/experience\/src\/db\.rs$/, /^server\/migrations\//] },
-  { key: "tauri-ipc", name: "Tauri の IPC", paths: [/^app\/src-tauri\/src\/lib\.rs$/, /^app\/src\/backend(-tauri|-mock)?\.ts$/, /^app\/src-tauri\/capabilities\//] },
-  { key: "messages", name: "メッセージの形", paths: [/^app\/src\/messages\.ts$/, /^app\/src-tauri\/src\/messages\.rs$/] },
-  { key: "sync", name: "同期のプロトコル", paths: [/^app\/src-tauri\/src\/sync\//, /^server\/src\//, /^app\/src-tauri\/experience\/src\/mock_sync\.rs$/] },
-  { key: "ai-session", name: "AI のセッションの約束", paths: [/^app\/src-tauri\/experience\/src\/(session|codex_protocol|provider)\.rs$/, /^app\/src-tauri\/src\/ai\//, /^app\/src-tauri\/src\/chat\//] },
-  { key: "voice-io", name: "音声の入出力", paths: [/^app\/src\/(voice|lip-sync)\.ts$/, /^app\/src-tauri\/src\/(voice\.rs|hear)/, /^app\/src-tauri\/voice\//] },
-  { key: "dev-data", name: "開発 CLI のデータの形", paths: [/^tools\/dev\/lib\/(model|github|records)\.mjs$/, /^tools\/dev\/areas\.json$/] },
-  { key: "claims", name: "着手の予約の形", paths: [/^tools\/dev\/lib\/claims\.mjs$/] },
-  { key: "ci", name: "CI の合否の条件", paths: [/^\.github\/workflows\//, /^tools\/dev\/ci-plan\.mjs$/, /^docs\/development\/QUALITY\.md$/] },
-];
+export { CONTRACTS };
 
 /** ファイル（またはフォルダ・前方一致のパス）が触る約束 */
 export function contractsOf(files) {
@@ -48,5 +39,33 @@ export function conflicts(mine, others) {
     const contracts = contractsOf(theirs).filter((k) => myContracts.has(k));
     if (files.length || planned.length || contracts.length) out.push({ name: o.name, files, planned, contracts });
   }
+  return out;
+}
+
+/**
+ * overlap で比べる相手。差分を見られないもの（origin にも手元にもないブランチ・fork の PR・まだ push していない別の PC の作業）は files: null にし、比べたことにしない。
+ * worktrees：[{ path, branch }]（自分と main を除いたもの）、local(path)・remote(branch)：変わったファイルか null（remote は、origin にないときも null）
+ */
+export function overlapTargets({ branch, prs, claims, worktrees, local, remote }) {
+  const others = new Map(worktrees.map((w) => [w.branch ?? w.path, { name: w.branch ?? w.path, files: local(w.path) }]));
+  for (const b of new Set([...prs.map((p) => p.headRefName), ...claims.map((c) => c.branch)])) if (b && b !== branch && !others.has(b)) others.set(b, { name: b, files: remote(b) });
+  // まだ差分のない作業も、予約の変更予定の場所で比べる
+  for (const c of claims) if (c.branch && c.branch !== branch) others.set(c.branch, { ...others.get(c.branch), name: `${c.branch}（#${c.issue}、${c.ai}）`, scope: c.scope ?? [] });
+  return [...others.values()];
+}
+
+/**
+ * overlap が出す文。files が null のもの（差分を取れなかった）は「比べられなかった」と名前を出し、「重なりはない」とは言わない。
+ * mine：{ files, scope }、others：[{ name, files, scope }]
+ */
+export function overlapLines(mine, others) {
+  if (mine.files && !mine.files.length && !mine.scope?.length) return ["このブランチに、main からの変更はない"];
+  const few = (l) => `${l.slice(0, 10).join("、")}${l.length > 10 ? ` ほか ${l.length - 10} 件` : ""}`;
+  const hits = conflicts(mine, others), unread = others.filter((o) => o.files === null).map((o) => o.name);
+  const out = hits.map((h) => `${h.name} と重なる：${[h.files.length ? `同じファイル ${few(h.files)}` : "", h.planned.length ? `変更予定 ${few(h.planned)}` : "", h.contracts.length ? `共通の境目 ${h.contracts.map(contractName).join("・")}` : ""].filter(Boolean).join("。")}`);
+  if (!mine.files) out.push("このブランチの変更を取れなかった（比べる元の origin/main を読めない）。比べたのは、変更予定の場所だけ");
+  if (unread.length) out.push(`比べられなかった：${few(unread)}（差分を取れない。まだ push されていない、fork の PR、main と分かれた場所が見つからない、など）`);
+  if (hits.length) out.push("先に入れるほうを決める。共通の境目は、その変更だけの PR を先に入れる（docs/development/WORKFLOW.md の「並行で進める」）");
+  else out.push(mine.files && !unread.length ? `重なりはない（${others.length} 本と比べた）` : "見つかった重なりはないが、比べられなかったものがあるので、重なりがないとは言えない");
   return out;
 }

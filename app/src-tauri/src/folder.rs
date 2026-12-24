@@ -25,6 +25,12 @@ pub fn init(app: &AppHandle) {
     let _ = ROOT.set(docs.join("NEMU"));
 }
 
+/// 確認用の起動か（デバッグビルドで、NEMU_DEV_ROOT で置き場所を替えている）。
+/// このときは、PC に 1 つしかない保存先（Windows の資格情報）を読み書きしない：ふだんのアプリのキーを、確認用のアプリが使わないようにする（NEMU-Lab #81）
+pub fn isolated() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("NEMU_DEV_ROOT").is_some_and(|v| !v.is_empty())
+}
+
 /// eval（#359）：ケースごとの一時フォルダを NEMU. 専用フォルダにする（使う人の記憶・作業フォルダを使わない）
 #[cfg(test)]
 pub fn set_root_for_eval(path: PathBuf) {

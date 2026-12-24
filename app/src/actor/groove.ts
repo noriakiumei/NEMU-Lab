@@ -1,16 +1,24 @@
 import type { Groove } from "../character";
-import type { Music } from "../backend";
+import type { Music, SongFeel } from "../backend";
+import { type Dance, type DancePart, danceRate } from "../dance/dance";
+import { type GroovePart, PARTS } from "./groove-parts";
 import { clamp } from "../stage";
 
 // 曲に合わせて体を揺らす（`groove`。#204）の時間割。曲を聞いているか・テンポ・拍の位置は Rust（src-tauri/src/music/）が送ってくる。
 // ここで決めるのは「いつ乗るか・どう乗るか・どれだけ乗るか」だけ。見せ方（骨の角度）はキャラの体に任せる。
 //
 // - 曲が鳴り始めたら、必ず乗る：一瞬「お？」と気づいてから、まず頭でうなずき、ひざ、左右の揺れの順に加わる
-// - そのあとは、乗ったり休んだりをくり返す。乗り方（うなずくだけ・左右に揺れる・全身で・体を横にゆったり揺らす）も毎回変える。
+// - そのあとは、曲が終わるまで乗り続ける（途中で止まらない）。乗り方（うなずくだけ・左右に揺れる・全身で・体を横にゆったり揺らす・
+//   腰をひねる・両腕を振る・足踏み・手拍子・ジャンプ・両手の人差し指・片腕か片手を振る・体全体で前後と上下に）は、8 拍の区切りで、止まらずに次の乗り方へ移る。
 //   ゆっくりの曲（BPM 低め）では、体を横にゆったり揺らす乗り方が多くなる
-//   サビのように盛り上がると乗りやすく、静かになると休みやすい
+// - 曲が静かになったときだけ、しばらく控えめにうなずくだけにする（止まりはしない）。盛り上がったら、また大きく乗る
 // - 乗り始めは拍の少し前から（タメ）、やめるときは揺れが少しずつ小さくなって収まる（フォロースルー）
 // - 拍に合わせられないとき（テンポが分からない・拍がはっきりしない）は、うなずきとひざを控えめにして、体を横にゆったり揺らす
+// - 覚えた踊り（dance/dance.ts）は、その曲で踊ると決めてあるときだけ踊る（フルなら鳴り始めから曲の終わりまで。サビだけ・一部だけにもできる）。
+//   決めていない曲では踊らず、曲に乗るだけにする（本人の指定、2026-12-24）。
+//   踊りは拍ちょうどから始め、立っている形からなめらかに移る。話しているあいだは、踊り（切り出した乗り方も）と手拍子・ジャンプ・人差し指・片腕を振るのをやめて、軽くうなずくだけにする
+// - 曲やその場面の雰囲気（使う人が貼ったコメントから読んだもの。決定 053）が分かっていれば、合う乗り方を選びやすくし、大きさも少し変える。
+//   場面が変わったら、次の 8 拍の区切りで乗り方を選び直す
 // 時間の単位は、書いていなければ秒。拍は、体を揺らすテンポでの拍の数
 
 /**
@@ -37,47 +45,102 @@ const AHEAD = 0.04;
 const NOTICE: [number, number] = [0.5, 0.8];
 /** 鳴り始めに必ず乗る長さ（拍） */
 const INTRO_BEATS: [number, number] = [16, 28];
-/** 乗る長さ（拍）と、休む長さ */
-const GROOVE_BEATS: [number, number] = [12, 40];
-const REST: [number, number] = [3.5, 14];
+/** 1 つの乗り方を続ける長さ（拍。8 拍の区切りにそろえる）と、曲が静かなときに控えめにうなずくだけにする長さ */
+const GROOVE_BEATS: [number, number] = [16, 48];
+const BAR = 8;
+/** ジャンプは疲れて見えるので、長くは続けない（拍） */
+const JUMP_BEATS = 16;
+const QUIET: [number, number] = [4, 10];
 /** 盛り上がっている・静かとみなす大きさ（ここ十数秒の平均の何倍か） */
 const HYPE = 1.15;
 const CALM = 0.8;
-/** 盛り上がったときに休みをやめる・静かなときに乗るのをやめる、1 秒あたりの見込み */
+/** 「サビだけ」で踊り始める大きさと、踊り続ける大きさ。サビが続くと平均のほうが追いつくので、続けるほうは低くする（サビが終わると 1 より下がる） */
+const CHORUS = 1.1;
+const CHORUS_KEEP = 0.95;
+/** 盛り上がったときに大きく乗り直す・静かなときに控えめにする、1 秒あたりの見込み */
 const HYPE_CHANCE = 0.35;
 const CALM_CHANCE = 0.12;
-/** 休みのうち、かすかにうなずき続ける割合 */
-const FAINT_CHANCE = 0.4;
 /** 乗り始め・やめるときに、大きさが変わる速さ（1 拍あたり）。ほかの動きが始まったときは、すぐやめる */
 const EASE_IN = 0.9;
 const EASE_OUT = 0.55;
 const EASE_AWAY = 6;
+/** 決めてある踊りがある曲の、鳴り始めの長さ（拍） */
+const DANCE_INTRO = 4;
+/** 「一部だけ」の曲で、次の乗り方に踊りを選ぶ割合 */
+const DANCE_CHANCE = 0.4;
+/** 踊りに入る・抜ける速さ（1 拍あたり） */
+const DANCE_IN = 0.6;
+const DANCE_OUT = 0.8;
+/** 拍が分からなくなっても、この秒数までは踊り続ける */
+const DANCE_HOLD = 5;
 
-type Phase = "off" | "notice" | "intro" | "groove" | "rest";
+type Phase = "off" | "notice" | "intro" | "groove" | "quiet";
 
-/** 乗り方。うなずき・ひざ・左右の揺れ・横にゆったり揺れる度合い（0〜1）と、目を細めるか */
+/**
+ * 乗り方。うなずき・ひざ・左右の揺れ・横にゆったり揺れる・腰をひねる・両腕を振る・足踏みの度合い（0〜1）と、目を細めるか。
+ * 手拍子（clap）から体全体で（rock）までは、手で作った。腰をひねる・両腕を振る・足踏みは、人の動きの記録から周期と振れ幅を取った（characters/groove-pose.ts）
+ */
 interface Style {
   nod: number;
   bounce: number;
   sway: number;
   drift: number;
+  twist: number;
+  swing: number;
+  march: number;
+  clap: number;
+  jump: number;
+  point: number;
+  wave: number;
+  rock: number;
   bliss: boolean;
+  dance: Dance | null;
+  /** 踊りの振り付けから切り出した乗り方（groove-parts.ts） */
+  part: GroovePart | null;
 }
+const style = (parts: Partial<Style>): Style => ({ nod: 0, bounce: 0, sway: 0, drift: 0, twist: 0, swing: 0, march: 0, clap: 0, jump: 0, point: 0, wave: 0, rock: 0, bliss: false, dance: null, part: null, ...parts });
 
+/** 踊りから切り出した乗り方に足す、うなずき */
+const PART_NOD = 0.35;
+/** 踊りから切り出した乗り方を、元のテンポの何倍まで速くしてよいか */
+const PART_HURRY = 1.15;
 /** 乗り方の候補と、選ばれやすさ（ふつうの曲・ゆっくりの曲） */
 const STYLES: [Style, number, number][] = [
-  [{ nod: 1, bounce: 0.25, sway: 0.15, drift: 0, bliss: false }, 3, 1], // うなずくだけ
-  [{ nod: 0.55, bounce: 0.35, sway: 1, drift: 0, bliss: false }, 3, 0.5], // 左右に揺れる
-  [{ nod: 0.85, bounce: 1, sway: 0.6, drift: 0, bliss: false }, 2, 0], // 全身で
-  [{ nod: 0.7, bounce: 0.5, sway: 0.9, drift: 0, bliss: true }, 2, 0.5], // 目を細めて、拍で揺れる
-  [{ nod: 0.35, bounce: 0.1, sway: 0, drift: 1, bliss: false }, 1, 4], // 体を横にゆったり揺らす
-  [{ nod: 0.25, bounce: 0, sway: 0, drift: 1, bliss: true }, 1, 3], // 目を細めて、横にゆったり
+  [style({ nod: 1, bounce: 0.25, sway: 0.15 }), 3, 1], // うなずくだけ
+  [style({ nod: 0.55, bounce: 0.35, sway: 1 }), 3, 0.5], // 左右に揺れる
+  [style({ nod: 0.85, bounce: 1, sway: 0.6 }), 2, 0], // 全身で
+  [style({ nod: 0.7, bounce: 0.5, sway: 0.9, bliss: true }), 2, 0.5], // 目を細めて、拍で揺れる
+  [style({ nod: 0.35, bounce: 0.1, drift: 1 }), 1, 4], // 体を横にゆったり揺らす
+  [style({ nod: 0.25, drift: 1, bliss: true }), 1, 3], // 目を細めて、横にゆったり
+  [style({ nod: 0.4, bounce: 0.45, twist: 1 }), 2, 0], // 腰をひねる
+  [style({ nod: 0.5, bounce: 0.4, swing: 1 }), 2, 1], // 腰を左右に出して、両腕を振る
+  [style({ nod: 0.6, bounce: 0.3, march: 1 }), 2, 0.5], // その場で足踏み
+  [style({ nod: 0.5, bounce: 0.35, sway: 0.35, clap: 1 }), 2, 1], // 手拍子
+  [style({ nod: 0.25, jump: 1 }), 1, 0], // 拍ごとにジャンプ
+  [style({ nod: 0.2, point: 1 }), 1, 0], // 両手の人差し指を立てて、縮んでは横へ開く
+  [style({ nod: 0.5, bounce: 0.4, sway: 0.3, wave: 1 }), 2, 0.5], // 片腕か片手だけ、上下に振る
+  [style({ nod: 0.4, rock: 1 }), 2, 0], // 体全体で、前後と上下に
+  ...PARTS.map((part): [Style, number, number] => [style({ nod: PART_NOD, part }), part.usual, part.slow]), // 踊りの振り付けの一部
 ];
-const INTRO: Style = { nod: 0.9, bounce: 0.75, sway: 0.7, drift: 0, bliss: false };
+/** 雰囲気に合う乗り方か */
+const SUITS: Record<SongFeel, (s: Style) => boolean> = {
+  bouncy: (s) => s.part?.feels.includes("bouncy") || s.sway >= 0.9 || s.twist + s.swing + s.march + s.clap + s.jump + s.point + s.wave > 0,
+  gentle: (s) => s.part?.feels.includes("gentle") || s.drift > 0,
+  intense: (s) => s.part?.feels.includes("intense") || s.nod >= 0.85 || s.march + s.jump + s.rock > 0,
+};
+/** 雰囲気が分かっているとき、合う乗り方だけから選ぶ割合と、そのときのいちばん小さい選ばれやすさ */
+const SUIT_CHANCE = 0.85;
+const SUIT_LEAST = 1;
+/** 雰囲気ごとの、乗る大きさ（何倍か）。踊りには使わない */
+const FEEL_SIZE: Record<SongFeel, number> = { bouncy: 1, gentle: 0.8, intense: 1.1 };
+const INTRO = style({ nod: 0.9, bounce: 0.75, sway: 0.7 });
 /** ゆっくりの曲の鳴り始めと、テンポがまだ分からないとき */
-const INTRO_SLOW: Style = { nod: 0.4, bounce: 0.15, sway: 0, drift: 1, bliss: false };
-const FAINT: Style = { nod: 0.25, bounce: 0, sway: 0, drift: 0, bliss: false };
-const STILL: Style = { nod: 0, bounce: 0, sway: 0, drift: 0, bliss: false };
+const INTRO_SLOW = style({ nod: 0.4, bounce: 0.15, drift: 1 });
+/** 曲が静かなとき：控えめにうなずく */
+const FAINT = style({ nod: 0.3, bounce: 0.1 });
+const STILL = style({});
+/** 話しているあいだ、踊りや手を大きく使う乗り方の代わりにする乗り方 */
+const LISTENING = style({ nod: 0.4, bounce: 0.15 });
 
 const between = ([a, b]: [number, number]) => a + Math.random() * (b - a);
 const smooth = (x: number) => {
@@ -87,7 +150,14 @@ const smooth = (x: number) => {
 /** 差を、-period/2〜period/2 にする */
 const wrap = (d: number, period: number) => d - period * Math.round(d / period);
 
+/** 見本で、それだけを見せられる乗り方の名前 */
+export type GrooveKind = "twist" | "swing" | "march" | "clap" | "jump" | "point" | "wave" | "rock";
+
 export class GrooveClock {
+  /** 見本（「動きを見る」・検証画面）：鳴り始めを短くして、この乗り方だけをする。parts は、踊りから切り出した乗り方を順に全部 */
+  only: GrooveKind | Dance | GroovePart | "parts" | null = null;
+  /** サビだけ・一部だけで踊る見本のとき、その踊り（曲に決めてある踊りの代わり） */
+  trial: Dance | null = null;
   /** 曲が鳴り始めた（待機の動きをやめるのに使う） */
   onSongStart?: () => void;
 
@@ -110,17 +180,97 @@ export class GrooveClock {
   private bounce = 0;
   private sway = 0;
   private drift = 0;
+  private twist = 0;
+  private swing = 0;
+  private march = 0;
+  private clap = 0;
+  private jump = 0;
+  private point = 0;
+  private wave = 0;
+  private rock = 0;
+  /** 片腕か片手を振るときの、どちらの腕か・腕ごと振るか。振っていないあいだに決める */
+  private waveArm: 1 | -1 = 1;
+  private waveBig = true;
   private bliss = 0;
   private noticeT = -1;
+  /** いまの場面の雰囲気と、それに合わせた大きさ */
+  private feel: SongFeel | null = null;
+  private feelSize = 1;
+  /** 覚えた踊り */
+  private dances: readonly Dance[] = [];
+  /** いま体に出している踊り（part は、踊りから切り出した乗り方か）と、その度合い・始めた拍・1 拍に進める踊りの拍 */
+  private dancing: { dance: Dance; from: number; rate: number; part: boolean } | null = null;
+  private danceK = 0;
+  /** 最後に拍が分かっていた時刻 */
+  private lockedAt = -Infinity;
 
   /** 曲が流れていて、乗るつもりでいる（ほかの動きが終わるのを待っているときも） */
   get wants(): boolean {
     return this.phase === "notice" || this.phase === "intro" || this.phase === "groove";
   }
 
+  /** 控えめにうなずいているだけで、待機の動きに場所をゆずれる（曲が静かなとき） */
+  get yields(): boolean {
+    return this.phase === "quiet";
+  }
+
+  /** 覚えた踊りを入れかえる。いま踊っているものがなくなったら、別の乗り方へ移る */
+  setDances(dances: readonly Dance[]) {
+    // 同じ踊りは、前のものを使い続ける（名前や曲を変えただけで、踊りが途中で切りかわらないように）
+    this.dances = dances.map((next) => {
+      const before = this.dances.find((d) => d.id === next.id);
+      return before ? Object.assign(before, { name: next.name, songs: next.songs }) : next;
+    });
+    const now = this.style.dance;
+    if (now && now !== this.only && !this.dances.includes(now)) this.left = 0;
+  }
+
+  /** 踊っているか（移る途中も）。踊りから切り出した乗り方は、「曲にノル」なので入れない */
+  get inDance(): boolean {
+    return this.danceShown && !this.dancing?.part;
+  }
+
+  private get danceShown(): boolean {
+    return this.danceK > 0.02;
+  }
+
+  /** 曲のどこで踊る踊り方か（フル・サビだけ・一部だけ。試すときの踊りはフル）。踊っていなければ null */
+  get dancePart(): DancePart | null {
+    const now = this.dancing?.dance;
+    if (!this.inDance || !now) return null;
+    return now === this.full || now === this.only ? "full" : (this.music?.part ?? null);
+  }
+
+  /** この曲で踊ると決めてある踊り */
+  private get assigned(): Dance | null {
+    if (this.trial) return this.trial;
+    const id = this.music?.dance;
+    return (id && this.dances.find((d) => d.id === id)) || null;
+  }
+
+  /** この曲を、始まりから終わりまで踊ると決めてある踊り */
+  private get full(): Dance | null {
+    return this.music?.part ? null : this.assigned;
+  }
+
+  /** いまの拍の数（体を揺らすテンポで。整数のところで拍ちょうど） */
+  get beatNow(): number {
+    return this.beat;
+  }
+
   /** いま体が揺れているか */
   get moving(): boolean {
-    return Math.max(this.nod, this.bounce, this.sway, this.drift) > 0.02 || this.noticeT >= 0;
+    return Math.max(this.nod, this.bounce, this.sway, this.drift, this.twist, this.swing, this.march, this.clap, this.jump, this.point, this.wave, this.rock, this.danceK) > 0.02 || this.noticeT >= 0;
+  }
+
+  /** 手を決めた場所へ動かす乗り方をしているか（移る途中も） */
+  get usesHands(): boolean {
+    return Math.max(this.clap, this.jump, this.point, this.wave, this.rock) > 0.02 || (this.danceShown && !!this.dancing?.part);
+  }
+
+  /** 拍ごとに跳んでいるか（移る途中も） */
+  get hopping(): boolean {
+    return this.jump > 0.05;
   }
 
   /** ゆっくりの曲か。テンポが分からないあいだは、体を揺らすテンポで見る */
@@ -141,6 +291,12 @@ export class GrooveClock {
       this.startSong();
     }
     if (!music.playing) this.stopSong();
+    const feel = music.feel ?? null;
+    if (feel !== this.feel) {
+      this.feel = feel;
+      // 場面が変わった。合わない乗り方をしていたら、次の区切りで選び直す（踊っているときは続ける）
+      if (feel && this.phase === "groove" && !this.style.dance && !SUITS[feel](this.style)) this.left = Math.min(this.left, BAR - (((this.beat % BAR) + BAR) % BAR));
+    }
     this.music = music;
     this.heardAt = this.time;
   }
@@ -157,14 +313,18 @@ export class GrooveClock {
     this.music = null;
   }
 
-  /** 1 コマ進める。allowed は、いま揺れてよいか（ほかの動きをしているあいだは揺れない）。揺れていなければ null */
-  update(dt: number, allowed: boolean): Groove | null {
+  /**
+   * 1 コマ進める。allowed は、いま揺れてよいか（ほかの動きをしているあいだは揺れない）。free は、踊ってよいか（話しているあいだは踊らない）。
+   * 揺れていなければ null
+   */
+  update(dt: number, allowed: boolean, free = true): Groove | null {
     this.time += dt;
     const m = this.music;
     if (m && this.time - this.heardAt > STALE) this.stopSong();
     const locked = !!m && m.bpm > 0 && m.confidence >= LOCK;
     // テンポ：体を揺らすのに合う速さにそろえる（倍・半分）
     let scale = 1;
+    if (locked) this.lockedAt = this.time;
     if (locked) {
       scale = m.bpm > TEMPO_MAX ? 0.5 : m.bpm < TEMPO_MIN ? 2 : 1;
       this.tempo += (m.bpm * scale - this.tempo) * Math.min(1, dt * TEMPO_FOLLOW);
@@ -184,7 +344,7 @@ export class GrooveClock {
     switch (this.phase) {
       case "notice":
         this.left -= dt;
-        if (this.left <= 0) this.begin("intro", INTRO, between(INTRO_BEATS));
+        if (this.left <= 0) this.begin("intro", INTRO, this.only ? 4 : this.full ? DANCE_INTRO : between(INTRO_BEATS));
         break;
       case "intro":
       case "groove":
@@ -192,13 +352,21 @@ export class GrooveClock {
           this.into += beats;
           this.left -= beats;
         }
-        if (this.phase === "groove" && this.energy < CALM && Math.random() < dt * CALM_CHANCE) this.left = 0;
-        if (this.left <= 0) this.rest();
+        // 踊ると決めてある曲だと、あとから分かった（曲名は遅れて届く）・設定で選ばれた
+        if (this.full && this.style.dance !== this.full && !this.only) this.left = Math.min(this.left, DANCE_INTRO);
+        // 「サビだけ」の曲は、盛り上がってきたら、いまの乗り方を切り上げて踊る
+        if (this.phase === "groove" && this.music?.part === "hype" && this.assigned && !this.style.dance && !this.only && this.energy > CHORUS && this.into >= BAR) this.left = 0;
+        // 踊っている途中で、この曲から外された・別の踊りに替えられたら、早めに切り上げる
+        if (this.style.dance && !this.only && this.style.dance !== this.assigned) this.left = Math.min(this.left, DANCE_INTRO);
+        // 曲が静かになったら、しばらく控えめにうなずくだけにする
+        if (this.phase === "groove" && !this.style.dance && this.energy < CALM && Math.random() < dt * CALM_CHANCE) this.quiet();
+        // 止まらずに、次の乗り方へ移る
+        else if (this.left <= 0) this.next(false);
         break;
-      case "rest":
+      case "quiet":
         this.left -= dt;
         if (this.energy > HYPE && Math.random() < dt * HYPE_CHANCE) this.left = 0;
-        if (this.left <= 0) this.begin("groove", pick(this.slow), between(GROOVE_BEATS));
+        if (this.left <= 0) this.next(false);
         break;
       case "off":
         break;
@@ -209,20 +377,31 @@ export class GrooveClock {
     // 鳴り始めの乗り方は、テンポが分かってから決める（分かるまでは、横にゆったり揺れる）
     if (this.phase === "intro") this.style = locked && !this.slow ? INTRO : INTRO_SLOW;
     const on = this.phase !== "off" && this.phase !== "notice" && !this.waitBeat && allowed;
-    const s = on ? this.style : STILL;
+    const chosen = on ? this.style : STILL;
+    const s = !free && (chosen.dance || chosen.part || chosen.clap + chosen.jump + chosen.point + chosen.wave > 0) ? LISTENING : chosen;
     // 拍に合わせられないときは、うなずきとひざを控えめに
     const sure = locked ? 1 : 0.4;
-    const loud = clamp(0.75 + 0.25 * this.energy, 0.7, 1.1);
+    this.feelSize += ((this.feel ? FEEL_SIZE[this.feel] : 1) - this.feelSize) * Math.min(1, dt);
+    const loud = clamp((0.75 + 0.25 * this.energy) * this.feelSize, 0.6, 1.1);
     // 鳴り始めは、頭から入り、ひざ・左右の揺れがあとから加わる
     const layer = this.phase === "intro" ? this.into : Infinity;
     // 拍に合わせられないときは、拍で揺れる代わりに、横にゆったり揺れる
     const sway = locked ? s.sway : 0;
-    const drift = locked ? s.drift : Math.max(s.drift, s.sway);
+    const drift = locked ? s.drift : Math.max(s.drift, s.sway, s.twist, s.swing, s.march, s.clap, s.jump, s.point, s.wave, s.rock, (s.dance || s.part) && !this.danceShown ? 1 : 0);
+    const whole = locked ? loud * smooth((layer - 3) / 3) : 0;
     const want = {
       nod: s.nod * loud * (locked ? 1 : 0.6),
       bounce: s.bounce * loud * sure * smooth((layer - 1.5) / 2),
       sway: sway * loud * smooth((layer - 3) / 3),
       drift: drift * loud * smooth((layer - 1) / 3),
+      twist: s.twist * whole,
+      swing: s.swing * whole,
+      march: s.march * whole,
+      clap: s.clap * whole,
+      jump: s.jump * whole,
+      point: s.point * whole,
+      wave: s.wave * whole,
+      rock: s.rock * whole,
     };
     const perBeat = (this.tempo / 60) * dt;
     const ease = (now: number, target: number, speed = 1) =>
@@ -232,6 +411,18 @@ export class GrooveClock {
     this.nod = ease(this.nod, want.nod);
     this.bounce = ease(this.bounce, want.bounce);
     this.sway = ease(this.sway, want.sway);
+    this.twist = ease(this.twist, want.twist);
+    this.swing = ease(this.swing, want.swing);
+    this.march = ease(this.march, want.march);
+    this.clap = ease(this.clap, want.clap);
+    this.jump = ease(this.jump, want.jump);
+    this.point = ease(this.point, want.point);
+    if (want.wave > 0 && this.wave < 0.02) {
+      this.waveArm = Math.random() < 0.5 ? 1 : -1;
+      this.waveBig = Math.random() < 0.6;
+    }
+    this.wave = ease(this.wave, want.wave);
+    this.rock = ease(this.rock, want.rock);
     // 横にゆったり揺れるのは、入りも収まりもゆっくり
     this.drift = ease(this.drift, want.drift, 0.6);
     this.bliss += ((on && s.bliss ? 1 : 0) - this.bliss) * Math.min(1, dt * 1.5);
@@ -239,6 +430,7 @@ export class GrooveClock {
       this.noticeT += dt;
       if (this.noticeT > 1.4 || !allowed) this.noticeT = -1;
     }
+    this.updateDance(s.dance ?? s.part?.dance ?? null, s.part !== null, perBeat, dt, allowed);
     const notice = this.noticeT >= 0 ? Math.sin(Math.PI * smooth(this.noticeT / 1.4)) : 0;
     if (!this.moving && this.bliss < 0.01) return null;
     return {
@@ -247,36 +439,101 @@ export class GrooveClock {
       bounce: this.bounce,
       sway: this.sway,
       drift: this.drift,
+      twist: this.twist,
+      swing: this.swing,
+      march: this.march,
+      clap: this.clap,
+      jump: this.jump,
+      point: this.point,
+      wave: this.wave,
+      rock: this.rock,
+      waveArm: this.waveArm,
+      waveBig: this.waveBig,
+      dance: this.dancing && this.danceShown ? { stay: this.dancing.part, dance: this.dancing.dance, k: smooth(this.danceK), at: (this.beat - this.dancing.from) * this.dancing.rate } : null,
       notice,
       bliss: this.bliss,
       legs: 1,
     };
   }
 
-  private begin(phase: "intro" | "groove", style: Style, beats: number) {
+  /** 踊りの度合いを進める。別の踊りへは、いまの踊りから抜けてから移る。拍が分からないあいだは始めない */
+  private updateDance(want: Dance | null, part: boolean, perBeat: number, dt: number, allowed: boolean) {
+    const sure = this.time - this.lockedAt < DANCE_HOLD;
+    if (want && sure && this.dancing?.dance !== want && !this.danceShown) {
+      // 拍ちょうどが、踊りのはじめの拍になるように始める
+      let rate = danceRate(want, this.tempo);
+      // 「曲にノル」はどのテンポの曲でも出るので、元の振り付けより急がせない（半分の速さで乗る）
+      if (part && this.tempo * rate > want.bpm * PART_HURRY) rate /= 2;
+      this.dancing = { dance: want, from: Math.round(this.beat), rate, part };
+    }
+    const on = want !== null && sure && this.dancing?.dance === want;
+    const step = on ? perBeat * DANCE_IN : allowed ? perBeat * DANCE_OUT : dt * EASE_AWAY * 0.6;
+    this.danceK = clamp(this.danceK + (on ? step : -step), 0, 1);
+    if (this.danceK <= 0 && !on) this.dancing = null;
+  }
+
+  /** wait は、拍の始まりを待ってから乗り始めるか（鳴り始め）。乗り方を変えるだけのときは、待たずに少しずつ移る */
+  private begin(phase: "intro" | "groove", style: Style, beats: number, wait = true) {
     this.phase = phase;
     this.style = style;
     this.left = beats;
     this.into = 0;
-    this.waitBeat = true;
+    this.waitBeat = wait;
   }
 
-  private rest() {
-    this.phase = "rest";
-    this.left = between(REST);
-    this.style = Math.random() < FAINT_CHANCE ? FAINT : STILL;
+  /** 次の乗り方へ。いまと違う乗り方を選び、8 拍の区切りで変わるように長さを決める */
+  private next(wait: boolean) {
+    const usual = BAR * Math.max(2, Math.round(between(GROOVE_BEATS) / BAR));
+    // 区切りまでの残りを足して、次に変わるのも区切りのところにする
+    const toBar = BAR - (((this.beat % BAR) + BAR) % BAR);
+    const rest = toBar < BAR / 2 ? toBar : toBar - BAR;
+    // 見本：踊りから切り出した乗り方を 8 拍ずつ順に、または 1 つだけ
+    const part = this.only === "parts" ? PARTS[(PARTS.indexOf(this.style.part!) + 1) % PARTS.length]! : this.only && typeof this.only === "object" && "feels" in this.only ? this.only : null;
+    if (part) {
+      this.begin("groove", style({ nod: PART_NOD, part }), BAR + rest, wait);
+      return;
+    }
+    const dance = this.only && typeof this.only === "object" ? (this.only as Dance) : this.pickDance();
+    if (dance) {
+      // フルの踊り・見本は続けて踊る。ほかは、1 回りして（短い踊りはくり返して）から次の乗り方へ
+      const turns = Math.max(1, Math.round(GROOVE_BEATS[1] / 2 / dance.beats));
+      this.begin("groove", style({ dance }), (dance.beats * turns) / danceRate(dance, this.tempo) + rest, wait);
+      return;
+    }
+    const only = this.only as GrooveKind | null;
+    const next = (only && STYLES.find((e) => e[0][only] === 1)?.[0]) || pick(this.slow, this.style, this.feel);
+    this.begin("groove", next, (next.jump > 0 ? Math.min(usual, JUMP_BEATS) : usual) + rest, wait);
+  }
+
+  /** 次に踊る踊り。踊るのは、この曲に決めてあるときだけ（覚えていない曲では踊らない）。サビだけなら盛り上がっているあいだ、一部だけならところどころ。踊らないなら null */
+  private pickDance(): Dance | null {
+    if (this.only) return null;
+    if (this.music?.part === "hype") return this.energy > (this.style.dance ? CHORUS_KEEP : CHORUS) ? this.assigned : null;
+    if (this.music?.part === "some") return !this.style.dance && (this.trial || Math.random() < DANCE_CHANCE) ? this.assigned : null;
+    return this.full;
+  }
+
+  private quiet() {
+    this.phase = "quiet";
+    this.left = between(QUIET);
+    this.style = FAINT;
     this.waitBeat = false;
   }
 }
 
-/** 次の乗り方を選ぶ。ゆっくりの曲では、横にゆったり揺れる乗り方が選ばれやすい */
-function pick(slow: boolean): Style {
-  const weight = (entry: (typeof STYLES)[number]) => (slow ? entry[2] : entry[1]);
+/** 次の乗り方を選ぶ。ゆっくりの曲では、横にゆったり揺れる乗り方が選ばれやすい。雰囲気が分かっていれば、合うものが選ばれやすい。いまの乗り方（not）は選ばない */
+function pick(slow: boolean, not: Style, feel: SongFeel | null): Style {
+  const suits = feel && Math.random() < SUIT_CHANCE ? SUITS[feel] : null;
+  const weight = (entry: (typeof STYLES)[number]) => {
+    if (entry[0] === not || (suits && !suits(entry[0]))) return 0;
+    const usual = slow ? entry[2] : entry[1];
+    return suits ? Math.max(usual, SUIT_LEAST) : usual;
+  };
   const total = STYLES.reduce((sum, e) => sum + weight(e), 0);
   let r = Math.random() * total;
   for (const e of STYLES) {
     r -= weight(e);
-    if (r <= 0) return e[0];
+    if (r <= 0 && weight(e) > 0) return e[0];
   }
   return STYLES[0][0];
 }
