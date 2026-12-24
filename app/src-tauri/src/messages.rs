@@ -339,6 +339,12 @@ pub enum SampleMotion {
     GrooveTwist,
     GrooveSwing,
     GrooveMarch,
+    /// 手拍子・ジャンプ・両手の人差し指・片腕か片手を振る・体全体で
+    GrooveClap,
+    GrooveJump,
+    GroovePoint,
+    GrooveWave,
+    GrooveRock,
     /// はじめから入っている踊りを 1 回り踊る
     Dance,
     /// 起動したときの、下から出てくる動き

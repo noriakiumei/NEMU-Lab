@@ -12,7 +12,7 @@ import { gestureAt } from "./gesture/play";
 import { HeadSurface } from "./gesture/surface";
 import { posePat } from "./pat-pose";
 import { poseDance } from "./dance-pose";
-import { poseGroove } from "./groove-pose";
+import { grooveAmount, poseGroove } from "./groove-pose";
 import { fitArms } from "./arm-fit";
 import { poseSit, SEAT_PAD, seatDepthOf, SIT_YAW, sitSwingBody, swingBody } from "./sit-pose";
 import { poseMocapSwing } from "./swing-mocap";
@@ -768,9 +768,11 @@ export class HumanoidBody implements CharacterBody {
     this.drop += pat.drop;
     this.rise += pat.rise;
     // 曲に合わせて揺れる（ほかの動きをしていないときだけ来る）
-    const groove = poseGroove(pose, this.rig, m);
+    const hipsBefore = pose.hips?.y ?? 0;
+    const groove = poseGroove(pose, this.rig, m, { half: this.hipHalf, front: this.hipFront });
     this.drop += groove.drop;
     this.rise += groove.rise;
+    this.slide += groove.slide;
     // 覚えた踊りを踊る（曲に乗っているあいだだけ来る）
     const dance = m.groove?.dance
       ? poseDance(pose, this.rig, m.groove, { half: this.hipHalf, front: this.hipFront, shoulder: this.shoulderX, arm: this.armLength })
@@ -778,6 +780,8 @@ export class HumanoidBody implements CharacterBody {
     this.drop += dance?.drop ?? 0;
     this.rise += dance?.rise ?? 0;
     this.slide += dance?.slide ?? 0;
+    // 曲に合わせて腰を回した分は、もう足を残してある（下の idle.plant で、もう一度戻さない）
+    const grooveYaw = (pose.hips?.y ?? 0) - hipsBefore;
     // ヘッドホン：着ける・外すときは目を下げて、頭を少し迎えに行かせる。片耳を押さえるときは、その手へ少し傾ける
     const hp = m.headphones;
     if (hp) {
@@ -897,7 +901,7 @@ export class HumanoidBody implements CharacterBody {
       });
     }
     if (idle.plant > 0) {
-      this.drop += plantFeet(pose, this.rig, this.hipHalf, this.hipFront, planted, (pose.hips?.y ?? 0) * idle.plant);
+      this.drop += plantFeet(pose, this.rig, this.hipHalf, this.hipFront, planted, ((pose.hips?.y ?? 0) - grooveYaw) * idle.plant);
     }
     this.shift += idle.shift / Math.cos(planted) + pat.shift + groove.shift + (dance?.shift ?? 0);
     // ふちに腰かける：脚は腰かけた形に置きかえ、脚で決まる体の上下・横のずれを消す（上半身の動きは残す）
@@ -963,7 +967,9 @@ export class HumanoidBody implements CharacterBody {
         (1 - (this.kindGait?.weight ?? 0)) *
         (1 - this.facingScreen) *
         (1 - idleWeight(m, true)) *
-        (1 - (m.think?.k ?? 0));
+        (1 - (m.think?.k ?? 0)) *
+        // 体ごと回るので、曲に乗っているあいだは止める（足が床の上で回って見える）
+        (1 - grooveAmount(m.groove));
     }
     // 体が細いキャラは、下ろしている腕を体へ寄せる（動きを全部足し終わってから）
     if (this.rig.armFit) fitArms(pose, this.rig.armFit);

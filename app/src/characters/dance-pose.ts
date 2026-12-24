@@ -1,8 +1,8 @@
 import * as THREE from "three";
 import type { Groove } from "../character";
-import { danceAt, type DancePose } from "../dance/dance";
+import { type Dance, danceAt, type DancePose } from "../dance/dance";
 import type { GrooveResult } from "./groove-pose";
-import { addRotation, type BoneName, moveFoot, plantFeet, type Pose, type Rig, soleOf } from "./motion";
+import { addRotation, type BoneName, FINGER_CHAINS, moveFoot, plantFeet, type Pose, type Rig, soleOf } from "./motion";
 
 // 覚えた踊り（dance/dance.ts）を、ネムの体に当てはめる。骨の決まりは motion.ts。
 //
@@ -41,7 +41,7 @@ const to = new THREE.Quaternion();
 const rest = new THREE.Vector3();
 
 /** 骨の角度を、いまの形から q へ k だけ近づける */
-function turnBone(pose: Pose, bone: BoneName, q: THREE.Quaternion, k: number) {
+export function turnBone(pose: Pose, bone: BoneName, q: THREE.Quaternion, k: number) {
   const r = pose[bone] ?? (pose[bone] = new THREE.Vector3());
   from.setFromEuler(euler.set(r.x, r.y, r.z, "XYZ")).slerp(q, k);
   euler.setFromQuaternion(from, "XYZ");
@@ -97,6 +97,17 @@ function poseArms(pose: Pose, d: DancePose, k: number, body: DanceBody) {
     turnBone(pose, `${name}UpperArm`, to, k);
     turnBone(pose, `${name}LowerArm`, to.setFromUnitVectors(rest, local), k);
     turnBone(pose, `${name}Hand`, to.identity(), k);
+  }
+}
+
+/** 手の形。親指は手のひらへ寄せ、ほかの指は付け根・中・先の関節で曲げる（ラジアン） */
+const CURL = { point: [0, 1.35, 1.45, 1.5], grip: [0.8, 0.85, 0.9, 0.95] } as const;
+function poseFingers(pose: Pose, hands: Dance["hands"], k: number) {
+  if (!hands) return;
+  for (const [name, side] of [["left", 1], ["right", -1]] as const) {
+    const [thumb, ...fingers] = FINGER_CHAINS;
+    addRotation(pose, `${name}${thumb[1]}`, 0, -side * 0.5 * k, 0);
+    fingers.forEach((chain, i) => chain.forEach((joint) => addRotation(pose, `${name}${joint}`, 0, 0, -side * CURL[hands][i]! * k)));
   }
 }
 
@@ -159,6 +170,9 @@ export function poseDance(pose: Pose, rig: Rig, groove: Groove, body: DanceBody)
     -(yaw + twist) * FACE_FRONT * k,
     (-soft(d.headRoll * AMP.head, MAX.head) + roll * 0.3) * k,
   );
-  if (legs) poseArms(pose, d, k, body);
+  if (legs) {
+    poseArms(pose, d, k, body);
+    poseFingers(pose, now.dance.hands, k);
+  }
   return out;
 }

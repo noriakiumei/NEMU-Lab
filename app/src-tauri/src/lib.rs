@@ -167,6 +167,11 @@ pub fn run() {
             dances::dance_remove,
             dances::dance_songs,
             dances::dance_try,
+            dances::practice::dance_learning,
+            dances::practice::dance_learning_set,
+            dances::practice::dance_practice_open,
+            dances::practice::dance_practice_read,
+            dances::practice::dance_practice_done,
             music::song_feels,
             music::song_look_up,
             music::song_feel_add,
@@ -226,6 +231,8 @@ pub fn run() {
             routine::start(app.handle().clone());
             // ビルドの片づけをオンにしていれば、古いビルドを消す
             care::start(app.handle().clone());
+            // 使っていないあいだに、自分から踊りを覚える（はじめは「しない」）
+            dances::practice::start(app.handle().clone());
             // クラウドにつないでいれば同期を始める。箱庭を進める PC かどうかを、箱庭より前に決める
             sync::init(app.handle());
             life::start(app.handle().clone());
