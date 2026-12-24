@@ -401,7 +401,7 @@ def pcm_wave(pcm, rate=48000):
 
 class Stream:
     """A clip whose sound is still arriving (#78): it starts to play at its first piece, 0.3 s sooner for a sentence
-    of 3 s than waiting for the whole. Only where the pieces come faster than they play (speech.cpp on a GPU)."""
+    of 3 s than waiting for the whole. Only once the rest will arrive in time (SpeechCppProcess.render)."""
 
     def __init__(self, rate=48000):
         self.rate = rate
@@ -1177,8 +1177,8 @@ class Reader:
         """Called at a line's first sound: the line joins the clips to play now, as a Stream that is still arriving.
 
         Behind a line that still sounds too: it then starts the moment that one ends, not when all of it is made
-        (a line made in 1.4 s behind a 1 s line left 0.4 s of silence in the middle of a sentence). speech.cpp makes
-        sound faster than it plays where this is used (SpeechCppProcess.streams), so the rest arrives in time.
+        (a line made in 1.4 s behind a 1 s line left 0.4 s of silence in the middle of a sentence). SpeechCppProcess
+        calls this only once the rest will arrive in time (enough_to_start).
         """
         with self.changed:
             if job.turn != self.turn:
@@ -1250,7 +1250,11 @@ class Reader:
             output = None
             stream, fed = (wave, 1) if isinstance(wave, Stream) else (None, 0)
             if stream:
-                wave = pcm_wave(stream.since(0)[0][0], stream.rate)  # its first piece; the rest is fed as it comes
+                parts, closed = stream.since(0)
+                while not parts and not closed:  # it joined the clips a moment before its first piece is in it
+                    time.sleep(0.001)
+                    parts, closed = stream.since(0)
+                wave = pcm_wave(parts[0] if parts else b"", stream.rate)  # its first piece; the rest is fed as it comes
             # The mouth shapes take 0.1 s (0.3 s the first time): they are made beside the start of the sound, not
             # before it (#78). A clip that waited behind another already has them (made while that one sounded).
             lips = []
@@ -1336,12 +1340,23 @@ class Reader:
 
     def lips_into(self, lips, job, wave, stream):
         """The mouth shapes of a clip, appended to `lips` when they are made. A Stream gets shapes from its first
-        piece at once (from the sound alone), and the shapes of the whole clip when it has ended."""
+        piece at once (from the sound alone), new ones whenever more of it is there (on a CPU the rest takes seconds:
+        the mouth would stand still, #69), and the shapes of the whole clip when it has ended."""
         if not stream:
             lips.append(self.lip_for(job.key, wave))
             return
+        shaped = 1  # pieces the last shapes cover
         try:
             lips.append(lip_sync().track(wave, "nelka" if job.key[1] == NELKA else "nemu", ""))
+            while True:
+                parts, closed = stream.since(0)
+                if closed or job.turn != self.turn:
+                    break
+                if len(parts) > shaped:  # 0.01 s for each second of sound
+                    shaped = len(parts)
+                    lips.append(lip_sync().track(pcm_wave(b"".join(parts), stream.rate),
+                                                 "nelka" if job.key[1] == NELKA else "nemu", ""))
+                time.sleep(0.01)
         except Exception as error:
             print(f"lip sync error: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
         while not stream.since(0)[1]:
@@ -1537,6 +1552,27 @@ def log_stream():
         return subprocess.DEVNULL
 
 
+SECONDS_A_CHARACTER = 0.2  # how long a line sounds, about (0.18 to 0.2 in the lines measured for #69 and #75)
+START_MARGIN = 1.5  # the pieces may come this much slower than they did so far
+START_PIECES = 3  # fewer tell little about how fast they come
+
+
+def enough_to_start(held, came, expected):
+    """Whether a line can start now and not run dry (#69). `held` s of its sound are here, all of it will be about
+    `expected` s long, and `came` is (when it came, seconds of sound) for every piece as the model made it. While what
+    is left is made, the line plays on: it needs in hand what the playing takes more than the making brings, and one
+    piece more, since the sound comes a piece at a time."""
+    if len(came) < START_PIECES or came[-1][0] <= came[0][0]:
+        return False
+    since = came[-1][0] - came[0][0]
+    # sound made in a second: as a whole, or by the last piece when that was slower (two may have come together before)
+    speed = sum(sound for _, sound in came[1:]) / since
+    speed = min(speed, came[-1][1] / max(came[-1][0] - came[-2][0], 0.001)) / START_MARGIN
+    left = max(expected - held, held / 4)  # a line longer than expected goes on for a while yet
+    spare = held - max(sound for _, sound in came)
+    return spare >= 0 and (speed >= 1 or spare >= left / speed * (1 - speed))
+
+
 class SpeechCppProcess:
     """`speech worker`, speech.cpp's own process: the model loads once and stays for the next lines (#12).
 
@@ -1578,9 +1614,9 @@ class SpeechCppProcess:
             raise RuntimeError(f"speech.cpp protocol {ready.get('protocol')} (expected {SPEECH_PROTOCOL})")
         self.version = ready.get("version")
         self.device = "gpu" if str((ready.get("model") or {}).get("device", "cpu")).lower() != "cpu" else "cpu"
-        # On a GPU the pieces of a line come faster than they play, so a line may start at its first piece. On the
-        # CPU of a Core i5-1335U they come slower than they play: the line would stutter, so it waits for the whole.
-        self.streams = self.device == "gpu" and os.environ.get("NEMU_SPEECH_STREAM") != "0"
+        # On a GPU the pieces of a line come faster than they play, so a line starts at its first piece. On a CPU they
+        # may come slower than they play: there it starts once the rest will arrive in time (enough_to_start, #69).
+        self.streams = os.environ.get("NEMU_SPEECH_STREAM") != "0"
         timing("speech_ready", version=self.version)
 
     def read(self):
@@ -1590,6 +1626,7 @@ class SpeechCppProcess:
             except ValueError:
                 # docs/worker.md: a line that is not JSON is a defect of the worker
                 message = {"type": "fatal", "error": {"code": "protocol"}}
+            message["at"] = time.monotonic()
             with self.arrived:
                 self.lines.append(message)
                 self.arrived.notify_all()
@@ -1656,6 +1693,9 @@ class SpeechCppProcess:
         tail = delivery.Tail(48000, "piece" if piece_of_sentence else "sentence")
         pcm = []
         first = None
+        held = 0.0  # seconds of sound that came before the line may start
+        came = []  # (when, seconds of sound) of each piece, before Tail holds its silence back
+        expected = len(text) * SECONDS_A_CHARACTER * length * delivery.LENGTH
         try:
             while True:
                 message = self.answer(self.patience(len(text), first is not None))
@@ -1663,13 +1703,20 @@ class SpeechCppProcess:
                     continue  # an answer to a line cancelled before
                 kind = message.get("type")
                 if kind == "chunk":
-                    piece = tail.feed(base64.b64decode(message["pcm"]))
+                    sound = base64.b64decode(message["pcm"])
+                    came.append((message["at"], len(sound) / 2 / 48000))
+                    piece = tail.feed(sound)
                     if first is None and piece:
                         first = time.monotonic() - started
-                        stream = early() if early else None
                     pcm.append(piece)
                     if stream and piece:
                         stream.feed(piece)
+                    elif early and piece:
+                        held += len(piece) / 2 / 48000
+                        if self.device == "gpu" or enough_to_start(held, came, expected):
+                            stream, early = early(), None  # asked once: None means that nobody wants it any more
+                            if stream:
+                                stream.feed(b"".join(pcm))
                 elif kind == "end":
                     piece = tail.finish()
                     pcm.append(piece)
