@@ -10,6 +10,8 @@ $cores = [Environment]::ProcessorCount
 $prev = @{}
 $rows = [System.Collections.ArrayList]::new()
 [void]$rows.Add("t,name,count,private_mb,working_mb,cpu_pct_of_one_core")
+if ($Out) { $rows | Set-Content -Encoding utf8 $Out }
+$written = $rows.Count
 $start = Get-Date
 $prevAt = $start
 while (((Get-Date) - $start).TotalSeconds -lt $Seconds) {
@@ -63,6 +65,8 @@ while (((Get-Date) - $start).TotalSeconds -lt $Seconds) {
     [void]$rows.Add(("{0},{1},{2},{3:F0},{4:F0},{5:F1}" -f $t, $name, $g[0], $g[1], $g[2], $g[3]))
   }
   [void]$rows.Add(("{0},TOTAL,{1},{2:F0},{3:F0},{4:F1}" -f $t, $total[0], $total[1], $total[2], $total[3]))
+  # 途中で止められても残るよう、1 回ごとに書き足す
+  if ($Out) { $rows.GetRange($written, $rows.Count - $written) | Add-Content -Encoding utf8 $Out; $written = $rows.Count }
 }
-if ($Out) { $rows | Set-Content -Encoding utf8 $Out } else { $rows }
+if (-not $Out) { $rows }
 "cores=$cores"
