@@ -85,3 +85,50 @@ test("拍に合わせて進む：歩の区切りが、進み始めから 0.5・1
     v = now;
   }
 });
+
+/** 乗り方ごとの、出ていた長さの割合 */
+function share(feel, seconds = 1800, bpm = 120) {
+  const c = new GrooveClock();
+  const sum = { drift: 0, human: 0, nod: 0 };
+  let sent = -1;
+  for (let t = 0; t < seconds; t += DT) {
+    if (t - sent >= 0.1) {
+      sent = t;
+      c.setMusic({ playing: true, song: 1, bpm, phase: (t * bpm) / 60, confidence: 0.6, energy: 1, feel });
+    }
+    const g = c.update(DT, true);
+    if (!g || t < 20) continue;
+    sum.drift += g.drift > 0.4 ? 1 : 0;
+    sum.human += g.twist + g.swing + g.march > 0.4 ? 1 : 0;
+    sum.nod = Math.max(sum.nod, g.nod);
+  }
+  const all = (seconds - 20) / DT;
+  return { drift: sum.drift / all, human: sum.human / all, nod: sum.nod };
+}
+
+test("雰囲気が分かっている曲では、合う乗り方が多くなる", () => {
+  const usual = share(null, 7200);
+  const gentle = share("gentle", 7200);
+  const bouncy = share("bouncy", 7200);
+  assert.ok(gentle.drift > usual.drift * 1.5, `ゆったり ${gentle.drift.toFixed(2)}・ふだん ${usual.drift.toFixed(2)}`);
+  assert.ok(bouncy.human > usual.human * 1.2, `はねる ${bouncy.human.toFixed(2)}・ふだん ${usual.human.toFixed(2)}`);
+  assert.ok(share("intense").nod <= 1.11, "激しくても、体の動ける大きさを越えない");
+});
+
+test("場面の雰囲気が変わったら、8 拍の区切りまでに乗り方を選び直す", () => {
+  let changed = 0;
+  for (let n = 0; n < 40; n++) {
+    const c = new GrooveClock();
+    let drifting = false;
+    for (let t = 0, sent = -1; t < 60; t += DT) {
+      if (t - sent >= 0.1) {
+        sent = t;
+        c.setMusic({ playing: true, song: 1, bpm: 120, phase: t * 2, confidence: 0.6, energy: 1, feel: t < 40 ? "intense" : "gentle" });
+      }
+      const g = c.update(DT, true);
+      if (t > 40 && t < 48) drifting ||= g.drift > 0.4;
+    }
+    changed += drifting ? 1 : 0;
+  }
+  assert.ok(changed > 20, `40 回のうち ${changed} 回`);
+});
