@@ -8,7 +8,7 @@ import { rank, type JointName, type Skeleton, type Vec } from "./learn";
 // 跳んだ高さは、画面の中で両足が床の高さから上がったぶんから読む（leaps）。
 //
 // 腕と脚の向きは、画面の中の見え方に合わせて直す（matchScreen）。「体の大きさでの場所」は、上げた脚・前へ出した腕を控えめに読むことがあり、
-// 画面の中の場所（2D）のほうが正確なので、画面での向きはそのまま使い、奥行きは、骨が短く見えるぶんから決める。
+// 画面の中の場所（2D）のほうが正確なので、画面での向きはそのまま使い、脚の奥行きは、骨が短く見えるぶんから決める。
 
 /** 1 秒に見るコマ数と、覚えるのに使ういちばん長い時間（秒） */
 const FPS = 24;
@@ -60,16 +60,16 @@ const LIMBS: [JointName, JointName, number][] = [
   ["leftShoulder", "leftElbow", 6], ["leftElbow", "leftWrist", 7], ["rightShoulder", "rightElbow", 4], ["rightElbow", "rightWrist", 5],
 ];
 /**
- * 骨がまっすぐ画面に映っているときの長さ：その骨の長さを並べた、この順位の長さ（脚・腕）。
- * 脚は、立っていればたいていまっすぐ映る。腕は、前へ出していることが多いので、長く映ったほうを取る
+ * 脚の骨がまっすぐ画面に映っているときの長さ：その骨の長さを並べた、この順位の長さ。立っていれば、脚はたいていまっすぐ映る。
+ * 腕は、上げると肩ごと動いて長く映り、まっすぐの長さが決まらないので、奥行きは「体の大きさでの場所」のままにする
  */
-const FLAT = [0.75, 0.9];
+const FLAT = 0.75;
 /** 短く見える度合い（1 −（見えた長さ ÷ まっすぐの長さ）²）が、ここから奥行きを見え方で決めはじめ、ここで決めきる。読み取りの揺れは、これより小さい */
 const SHORT = [0.12, 0.3];
 
 /**
  * 腕と脚の向きを、画面の中の見え方に合わせる。seen は、同じコマの画面の中の場所（onScreen）。
- * 画面での向きは見えたとおりにし、奥行きは、骨が短く見えるぶんから決める（手前か奥かは、体の大きさでの場所から取る）。
+ * 画面での向きは見えたとおりにし、脚の奥行きは、骨が短く見えるぶんから決める（手前か奥かは、体の大きさでの場所から取る）。
  * 胴（腰・肩・頭）は変えない
  */
 export function matchScreen(frames: readonly Frame[], seen: readonly Frame[], fps: number): Frame[] {
@@ -79,7 +79,7 @@ export function matchScreen(frames: readonly Frame[], seen: readonly Frame[], fp
   const span = Math.round(fps);
   const size = legs.map((_, i) => rank(legs.slice(Math.max(0, i - span), i + span + 1), 0.8));
   if (!(Math.min(...size) > 0)) return [...frames];
-  const own = LIMBS.map(([a, b], k) => rank(seen.map((s, i) => long(s, a, b) / size[i]!), FLAT[k < 4 ? 0 : 1]!));
+  const own = LIMBS.map(([a, b]) => rank(seen.map((s, i) => long(s, a, b) / size[i]!), FLAT));
   const flat = own.map((v, k) => Math.max(v, own[LIMBS[k]![2]]!));
   // 手前か奥か：前後 2 コマの平均で決める（真横に近いときに、1 コマごとに入れかわらないように）
   const depth = LIMBS.map(([a, b]) => frames.map((f) => f[b][2] - f[a][2]));
@@ -92,7 +92,7 @@ export function matchScreen(frames: readonly Frame[], seen: readonly Frame[], fp
       const length = long(f, a, b);
       if (!(shown > 1e-6) || !(length > 0)) return;
       const short = 1 - (shown / (flat[k]! * size[i]!)) ** 2;
-      const u = Math.min(1, Math.max(0, (short - SHORT[0]!) / (SHORT[1]! - SHORT[0]!)));
+      const u = k < 4 ? Math.min(1, Math.max(0, (short - SHORT[0]!) / (SHORT[1]! - SHORT[0]!))) : 0;
       const near = depth[k]!.slice(Math.max(0, i - 2), i + 3).reduce((sum, v) => sum + v, 0);
       const world = (f[b][2] - f[a][2]) / length;
       const z = Math.min(0.98, Math.max(-0.98, world + ((near < 0 ? -1 : 1) * Math.sqrt(Math.max(0, short)) - world) * u * u * (3 - 2 * u)));

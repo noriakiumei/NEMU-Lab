@@ -97,6 +97,21 @@ export function fitArm(upper: THREE.Vector3, fore: THREE.Vector3, side: 1 | -1, 
 
 const S = new THREE.Vector3();
 const P = new THREE.Vector3();
+/** 両手の手首を、これより近づけない（腕の太さの何倍か） */
+const HANDS_APART = 2.2;
+
+/** 体の真ん中からの横の場所（腕の長さ = 1）を、モデルの体つきに移す：真ん中は真ん中へ、肩は肩へ。両手を合わせる所が、肩幅と腕の長さの比が違っても合う */
+function acrossBody(x: number, body: DanceBody, shape: BodyShape, from: number): number {
+  const long = shape.upper + shape.fore;
+  const to = body.shoulder / long;
+  return (Math.abs(x) < from ? x * (to / from) : Math.sign(x) * (to + Math.abs(x) - from)) * long;
+}
+
+/** 踊った人の手首の場所を、モデルの体つきに移した場所（両肩の真ん中から。メートル）。体の外へ出す前 */
+function wristOnBody(out: THREE.Vector3, upper: THREE.Vector3, fore: THREE.Vector3, side: 1 | -1, body: DanceBody, shape: BodyShape, from: number): THREE.Vector3 {
+  const long = shape.upper + shape.fore;
+  return out.set(acrossBody(side * from + (upper.x + fore.x) / 2, body, shape, from), ((upper.y + fore.y) / 2) * long, ((upper.z + fore.z) / 2) * long);
+}
 const E = new THREE.Vector3();
 const hint = new THREE.Vector3();
 const probe = new THREE.Vector3();
@@ -119,16 +134,19 @@ function bend(a: number, b: number, side: 1 | -1) {
  * 上腕と前腕の向き（胸から見て）を、モデルの体つきに合わせて直す。from は、踊った人の「体の真ん中から肩まで」（腕の長さ = 1）。
  * 手の場所を移してから、手・ひじ・前腕の真ん中が体と頭の外に出るように、腕の形を解き直す
  */
-export function fitArmToBody(upper: THREE.Vector3, fore: THREE.Vector3, side: 1 | -1, body: DanceBody, shape: BodyShape, from = SHOULDER) {
+export function fitArmToBody(upper: THREE.Vector3, fore: THREE.Vector3, side: 1 | -1, body: DanceBody, shape: BodyShape, from = SHOULDER, other?: THREE.Vector3) {
   upper.normalize();
   fore.normalize();
   const long = shape.upper + shape.fore;
-  const to = body.shoulder / long;
-  // 体の真ん中からの横の場所を移す：真ん中は真ん中へ、肩は肩へ。両手を合わせる所が、肩幅と腕の長さの比が違っても合う
-  const across = (x: number) => (Math.abs(x) < from ? x * (to / from) : Math.sign(x) * (to + Math.abs(x) - from)) * long;
   S.set(side * body.shoulder, 0, 0);
-  hint.set(across(side * from + upper.x / 2), (upper.y / 2) * long, (upper.z / 2) * long);
-  P.set(across(side * from + (upper.x + fore.x) / 2), ((upper.y + fore.y) / 2) * long, ((upper.z + fore.z) / 2) * long);
+  hint.set(acrossBody(side * from + upper.x / 2, body, shape, from), (upper.y / 2) * long, (upper.z / 2) * long);
+  wristOnBody(P, upper, fore, side, body, shape, from);
+  // 両手が同じ所に来るとき（手を合わせる・重ねる）は、手 1 つぶん左右に分けて、手と手が重ならないようにする
+  if (other) {
+    const near = P.distanceTo(other);
+    const gap = shape.arm * HANDS_APART;
+    if (near < gap) P.x += side * (gap - near) * 0.5;
+  }
   const reach = () => {
     const far = P.distanceTo(S);
     const want = THREE.MathUtils.clamp(far, long * 0.25, long * 0.985);
@@ -159,6 +177,7 @@ export function fitArmToBody(upper: THREE.Vector3, fore: THREE.Vector3, side: 1 
 
 const upper = new THREE.Vector3();
 const fore = new THREE.Vector3();
+const other = new THREE.Vector3();
 
 /**
  * 踊りから切り出した乗り方（stay）の、腕の形。元の振り付けは形と形のあいだで 1 回ずつ止まるので、前後の形をまぜて止まらずに通り抜け、
@@ -193,13 +212,18 @@ const HAND_LAG = 0.12;
 const SIDE_OFF = 0.04;
 
 /** wrist は、手首の向きに使う少し前の形（なければ、手はまっすぐ） */
-function poseArms(pose: Pose, d: DancePose, k: number, body: DanceBody, wrist?: DancePose, shoulder?: number) {
-  for (const [name, side] of [["left", 1], ["right", -1]] as const) {
+function poseArms(pose: Pose, d: DancePose, k: number, body: DanceBody, wrist?: DancePose, shoulder = SHOULDER) {
+  const read = (name: "left" | "right") => {
     upper.set(d[`${name}ArmX`], d[`${name}ArmY`], d[`${name}ArmZ`]);
     fore.set(d[`${name}ForeX`], d[`${name}ForeY`], d[`${name}ForeZ`]);
     // 覚えたファイルが壊れていても、向きのない腕にしない
-    if (upper.lengthSq() < 0.01 || fore.lengthSq() < 0.01) continue;
-    if (body.shape) fitArmToBody(upper, fore, side, body, body.shape, shoulder);
+    return upper.lengthSq() >= 0.01 && fore.lengthSq() >= 0.01;
+  };
+  for (const [name, side] of [["left", 1], ["right", -1]] as const) {
+    // 反対の手の場所（手と手が重ならないようにするのに使う）
+    const far = body.shape && read(name === "left" ? "right" : "left") ? wristOnBody(other, upper.normalize(), fore.normalize(), -side as 1 | -1, body, body.shape, shoulder) : undefined;
+    if (!read(name)) continue;
+    if (body.shape) fitArmToBody(upper, fore, side, body, body.shape, shoulder, far);
     else fitArm(upper, fore, side, body);
     rest.set(side, 0, 0);
     to.setFromUnitVectors(rest, upper);
@@ -328,7 +352,8 @@ function poseLegsByBones(pose: Pose, rig: Rig, d: DancePose, k: number, body: Da
   addRotation(pose, "hips", 0, soft(d.yaw * AMP.turn, TURN) * k, tilt);
   addRotation(pose, "spine", 0, 0, -tilt / 2);
   addRotation(pose, "chest", 0, 0, -tilt / 2);
-  return { drop: Math.max(0, stand - low) * k, rise: rise * leg, shift: x * leg, slide: z * leg };
+  // 腰が傾いて、立っている側の腰が下がるぶんは、腰を上げる（足が床に沈まない）
+  return { drop: Math.max(0, stand - low) * k, rise: rise * leg + Math.max(0, low - stand) * k, shift: x * leg, slide: z * leg };
 }
 
 /** 脚の向きも覚えた踊りか */

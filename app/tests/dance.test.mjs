@@ -12,13 +12,14 @@ const vite = await createServer({
   appType: "custom",
 });
 after(() => vite.close());
-const { allDances, CHANNELS, danceAt, danceRate, parseDance, PER_BEAT, readStarts, writeStarts } = await vite.ssrLoadModule("/src/dance/dance.ts");
+const { allDances, CHANNELS, danceAt, danceRate, LEG_CHANNELS, parseDance, PER_BEAT, readStarts, writeStarts } = await vite.ssrLoadModule("/src/dance/dance.ts");
 const { beatOfMotion, beatOfSound, learnDance, toChannels } = await vite.ssrLoadModule("/src/dance/learn.ts");
 const { readBvh } = await vite.ssrLoadModule("/src/dance/bvh.ts");
 const { readVmd } = await vite.ssrLoadModule("/src/dance/vmd.ts");
 const stock = (await vite.ssrLoadModule("/src/dance/stock-dances.json")).default;
-const { dropSpikes, feetOnScreen, fillGaps, fromLandmarks, leaps, standOnFloor } = await vite.ssrLoadModule("/src/dance/video.ts");
-const { fitArm } = await vite.ssrLoadModule("/src/characters/dance-pose.ts");
+const { dropSpikes, feetOnScreen, fillGaps, fromLandmarks, leaps, matchScreen, standOnFloor } = await vite.ssrLoadModule("/src/dance/video.ts");
+const { fitArm, fitArmToBody } = await vite.ssrLoadModule("/src/characters/dance-pose.ts");
+const { pushOut } = await vite.ssrLoadModule("/src/characters/body-shape.ts");
 const { GrooveClock } = await vite.ssrLoadModule("/src/actor/groove.ts");
 const { Actor } = await vite.ssrLoadModule("/src/actor.ts");
 const { createPlaceholderBody } = await vite.ssrLoadModule("/src/characters/placeholder.ts");
@@ -282,6 +283,186 @@ test("腕：手がコートの中に入らず、向きが急に飛ばない", ()
       last = fore.clone();
     }
   }
+});
+
+/** 肩より胴と服が広く、頭が大きく、腕が短い体（NEMU. に近い大きさ。メートル） */
+const SHAPE = { top: 0.1, step: 0.03, slices: Array.from({ length: 22 }, (_, i) => ({ x: i < 3 ? 0.07 : 0.15 + i * 0.002, front: 0.11, back: 0.1 })), head: { y: 0.3, z: 0.01, r: 0.136 }, upper: 0.155, fore: 0.156, arm: 0.04 };
+const WIDE = { half: 0.05, front: 0, shoulder: 0.089, arm: 0.36, shape: SHAPE };
+/** 直したあとの腕の、ひじ・前腕の真ん中・手首の場所（両肩の真ん中から） */
+function armPoints(upper, fore, side) {
+  const elbow = new Vector3(side * WIDE.shoulder, 0, 0).addScaledVector(upper, SHAPE.upper);
+  const wrist = elbow.clone().addScaledVector(fore, SHAPE.fore);
+  return { elbow, middle: elbow.clone().lerp(wrist, 0.5), wrist };
+}
+
+test("腕：体の太さを測ってあるモデルでは、手・前腕・ひじが体と頭の外に出て、向きが急に飛ばない", () => {
+  // 踊った人の腕の向き（胸から見て）：胸の前を横切る・顔に手をやる・腰に手をやる・ばんざい
+  const paths = [
+    (a) => [[0.1, -1, 0.2 * Math.sin(a)], [Math.cos(a), -0.3, Math.sin(a)]],
+    (a) => [[0.2, -0.9, 0.4], [-0.6 * Math.sin(a), 0.9, 0.3 * Math.cos(a)]],
+    (a) => [[0.7, -0.6, -0.2 * Math.sin(a)], [-0.9, -0.2 - 0.5 * Math.sin(a), 0.1]],
+    (a) => [[0.3 * Math.cos(a), 1, 0.1], [-0.3, 1, 0.2 * Math.sin(a)]],
+  ];
+  for (const side of [1, -1]) {
+    for (const path of paths) {
+      let last = null;
+      for (let i = 0; i <= 300; i++) {
+        const [u, f] = path((i / 300) * Math.PI);
+        const upper = new Vector3(side * u[0], u[1], u[2]);
+        const fore = new Vector3(side * f[0], f[1], f[2]);
+        fitArmToBody(upper, fore, side, WIDE, SHAPE);
+        assert.ok(Math.abs(upper.length() - 1) < 1e-6 && Math.abs(fore.length() - 1) < 1e-6);
+        const at = armPoints(upper, fore, side);
+        for (const [name, point] of Object.entries(at)) {
+          // ひじは、肩のすぐ下では胴の幅の中にしか置けないので、少し入るのは許す
+          const deep = pushOut(SHAPE, point.clone(), 0, side);
+          assert.ok(deep < (name === "elbow" ? 0.4 : 0.02), `${name} が体の中 ${deep.toFixed(2)}（${i}）`);
+        }
+        if (last) assert.ok(last.distanceTo(at.wrist) < 0.04, `手が 1 コマで ${last.distanceTo(at.wrist).toFixed(3)} m 飛んだ（${i}）`);
+        last = at.wrist;
+      }
+    }
+  }
+});
+
+test("腕：両手を同じ所へ持っていく振りでは、手と手を重ねない。体の真ん中で合わせた手は、真ん中に来る", () => {
+  // 踊った人は、肩幅が広い（体の真ん中から肩までが、腕の長さの 0.36）。両手を胸の前の真ん中で合わせる
+  const dirs = (side) => [new Vector3(side * 0.1, -0.6, 0.75), new Vector3(-side * 0.82, 0.3, 0.45)];
+  const wrists = [1, -1].map((side) => {
+    const [upper, fore] = dirs(side);
+    fitArmToBody(upper, fore, side, WIDE, SHAPE, 0.36);
+    const alone = armPoints(upper, fore, side).wrist;
+    // 反対の手も、同じ所（左右を入れかえた場所）に来る
+    const [upper2, fore2] = dirs(side);
+    fitArmToBody(upper2, fore2, side, WIDE, SHAPE, 0.36, new Vector3(-alone.x, alone.y, alone.z));
+    return { alone, apart: armPoints(upper2, fore2, side).wrist };
+  });
+  // 1 本ずつなら、どちらの手も真ん中の近く（肩幅と腕の長さの比が違っても）
+  for (const w of wrists) assert.ok(Math.abs(w.alone.x) < 0.04, `真ん中から ${w.alone.x.toFixed(3)} m`);
+  const gap = wrists[0].apart.distanceTo(wrists[1].apart);
+  assert.ok(gap > SHAPE.arm * 1.5 && gap < SHAPE.arm * 4, `手と手のあいだ ${gap.toFixed(3)} m`);
+  assert.ok(wrists[0].apart.x > 0 && wrists[1].apart.x < 0, "左手は左、右手は右");
+});
+
+test("体の太さ：中にある点だけを、いちばん近い外へ出す。頭の中も出す", () => {
+  const out = new Vector3(0.3, -0.2, 0);
+  assert.equal(pushOut(SHAPE, out, 0.04, 1), 0);
+  assert.deepEqual(out.toArray(), [0.3, -0.2, 0]);
+  const chest = new Vector3(0.05, -0.2, 0.05);
+  assert.ok(pushOut(SHAPE, chest, 0.04, 1) > 0.3);
+  assert.equal(pushOut(SHAPE, chest.clone(), 0, 1), 0, "出したあとは、外");
+  assert.ok(chest.z > 0.1 && chest.x > 0.05, "胸の前の左寄りの点は、前の左へ出る");
+  const face = new Vector3(-0.02, 0.3, 0.05);
+  assert.ok(pushOut(SHAPE, face, 0.04, -1) > 0.3);
+  assert.ok(face.distanceTo(new Vector3(0, SHAPE.head.y, SHAPE.head.z)) > SHAPE.head.r);
+  // 体の真ん中をまたいでも、出る先が飛ばない
+  let last = null;
+  for (let i = 0; i <= 100; i++) {
+    const p = new Vector3(-0.1 + i * 0.002, -0.2, 0.02);
+    pushOut(SHAPE, p, 0.04, 1);
+    if (last) assert.ok(last.distanceTo(p) < 0.03, `${i}：${last.distanceTo(p).toFixed(3)} m 飛んだ`);
+    last = p;
+  }
+});
+
+/** 4 拍に 1 回、左脚を横へけり上げる人。arms は、腕も振るか */
+function kicker({ bpm = 120, seconds = 20, fps = 60, high = 0.8 } = {}) {
+  const frames = Array.from({ length: seconds * fps }, (_, i) => {
+    const beat = ((i / fps) * bpm) / 60;
+    const up = Math.max(0, Math.sin((Math.PI * beat) / 2)) ** 2 * high;
+    const swing = 0.5 * Math.cos(Math.PI * beat);
+    const arm = (side) => ({ shoulder: [side * 0.18, 1.4, 0], elbow: [side * 0.28, 1.4 - 0.28 * Math.cos(swing), 0.28 * Math.sin(swing)], wrist: [side * 0.32, 1.4 - 0.53 * Math.cos(swing), 0.53 * Math.sin(swing)] });
+    const [l, r] = [arm(1), arm(-1)];
+    // けり上げる側の腰が上がる
+    const tilt = up * 0.2;
+    const hip = [0.09 * Math.cos(tilt), 0.95 + 0.09 * Math.sin(tilt), 0];
+    const dir = [Math.sin(up), -Math.cos(up), 0];
+    const knee = hip.map((v, k) => v + dir[k] * 0.45);
+    return {
+      head: [0, 1.65, 0],
+      leftShoulder: l.shoulder, leftElbow: l.elbow, leftWrist: l.wrist, rightShoulder: r.shoulder, rightElbow: r.elbow, rightWrist: r.wrist,
+      leftHip: hip, leftKnee: knee, leftAnkle: knee.map((v, k) => v + dir[k] * 0.44),
+      rightHip: [-0.09 * Math.cos(tilt), 0.95 - 0.09 * Math.sin(tilt), 0], rightKnee: [-0.09, 0.5, 0.02], rightAnkle: [-0.09, 0.06, 0],
+    };
+  });
+  return { fps, frames };
+}
+
+test("脚：もも・すねの向きも覚え、横へけり上げた足が、元の踊りと同じくらい上がる。立っている足は床につく", () => {
+  const learned = learnDance(kicker(), { bpm: 120, first: 0, sure: 1 });
+  assert.equal(learned.frames[0].length, CHANNELS.length + LEG_CHANNELS.length);
+  const dance = made(learned);
+  const actor = stand();
+  actor.setDances([dance]);
+  const rig = actor.body.rig.bones;
+  const at = (bone) => bone.getWorldPosition(new Vector3());
+  actor.root.updateWorldMatrix(true, true);
+  const floor = at(rig.leftFoot).y;
+  const leg = at(rig.leftUpperLeg).y - floor;
+  let [lift, wide, low, jump, last] = [0, 0, Infinity, 0, null];
+  for (let t = 0; t < 8 + (dance.beats * 60) / dance.bpm; t += DT) {
+    play(actor, t, dance.bpm, dance.id);
+    actor.update(DT);
+    actor.root.updateWorldMatrix(true, true);
+    const now = [at(rig.leftFoot), at(rig.rightFoot)];
+    if (actor.grooveClock.inDance && t > 4) {
+      lift = Math.max(lift, now[0].y - now[1].y);
+      wide = Math.max(wide, Math.abs(now[0].x - now[1].x));
+      low = Math.min(low, Math.min(now[0].y, now[1].y) - floor);
+      if (last) jump = Math.max(jump, now[0].distanceTo(last[0]), now[1].distanceTo(last[1]));
+    }
+    last = now;
+  }
+  // 元の踊り：足首が、脚の長さの 0.3 上がり、横へ 0.7 出る（0.8 ラジアン。腰も傾く）
+  assert.ok(lift > leg * 0.25, `足の上がり ${(lift / leg).toFixed(2)}`);
+  assert.ok(wide > leg * 0.6, `横への開き ${(wide / leg).toFixed(2)}`);
+  assert.ok(low > -0.015 && low < 0.02, `低いほうの足が、床から ${low.toFixed(3)} m`);
+  assert.ok(jump < 0.12, `1 コマで ${jump.toFixed(3)} m 飛んだ`);
+  actor.dispose?.();
+});
+
+test("脚の向きのない踊り（1 コマ 27 個）も、ある踊り（40 個）も読む。半端な数は読まない", () => {
+  const row = (n) => Array.from({ length: n }, () => 0);
+  const dance = (n) => parseDance({ version: 1, id: "t", name: "試し", songs: [], source: "test", bpm: 120, beats: 8, frames: Array.from({ length: 64 }, () => row(n)) });
+  assert.ok(dance(CHANNELS.length));
+  assert.equal(danceAt(dance(CHANNELS.length), 1).leftThighY, undefined);
+  assert.equal(danceAt(dance(CHANNELS.length + LEG_CHANNELS.length), 1).leftThighY, 0);
+  assert.equal(dance(CHANNELS.length + 12), null);
+  assert.equal(dance(CHANNELS.length - 1), null);
+});
+
+test("動画のコマ：上げた脚を控えめに読んでいても、画面での見え方に合わせて直す。まっすぐ立つ脚は、読み取りが揺れても変えない", () => {
+  const fps = 24;
+  // 画面には、左脚を横へ 45 度・手前へも出した形が映っている。「体の大きさでの場所」は、25 度としか読めていない
+  const pose = (side, forward, t) => {
+    const dir = [Math.sin(side) * Math.cos(forward), -Math.cos(side) * Math.cos(forward), Math.sin(forward)];
+    const wobble = 1 + 0.03 * Math.sin(t * 7);
+    const hip = [0.1, 0.9, 0];
+    const knee = hip.map((v, k) => v + dir[k] * 0.4 * wobble);
+    return {
+      head: [0, 1.6, 0], leftShoulder: [0.18, 1.4, 0], leftElbow: [0.2, 1.15, 0], leftWrist: [0.2, 0.9, 0], rightShoulder: [-0.18, 1.4, 0], rightElbow: [-0.2, 1.15, 0], rightWrist: [-0.2, 0.9, 0],
+      leftHip: hip, leftKnee: knee, leftAnkle: knee.map((v, k) => v + dir[k] * 0.4 / wobble),
+      rightHip: [-0.1, 0.9, 0], rightKnee: [-0.1, 0.5 * wobble + 0.9 * (1 - wobble), 0], rightAnkle: [-0.1, 0.1, 0],
+    };
+  };
+  const up = (i) => (i >= 60 && i < 90 ? 1 : 0);
+  const real = Array.from({ length: 150 }, (_, i) => pose(up(i) * 0.785, up(i) * 0.5, i));
+  const read = Array.from({ length: 150 }, (_, i) => pose(up(i) * 0.44, up(i) * 0.1, i));
+  const seen = real.map((f) => Object.fromEntries(Object.entries(f).map(([j, p]) => [j, [p[0] * 500, p[1] * 500, 0]])));
+  const out = matchScreen(read, seen, fps);
+  const dir = (f, a, b) => { const d = f[b].map((v, k) => v - f[a][k]); const l = Math.hypot(...d); return d.map((v) => v / l); };
+  const want = dir(real[75], "leftHip", "leftKnee");
+  const before = dir(read[75], "leftHip", "leftKnee");
+  const got = dir(out[75], "leftHip", "leftKnee");
+  assert.ok(Math.abs(before[1] - want[1]) > 0.2, "直す前は、上がり方が足りない");
+  assert.ok(Math.abs(got[1] - want[1]) < 0.08 && Math.abs(got[0] - want[0]) < 0.08 && got[2] > 0.2, `直したあと ${got.map((v) => v.toFixed(2))}（本当は ${want.map((v) => v.toFixed(2))}）`);
+  // 立っているあいだ（ひざの読み取りが 3% 揺れる）は、脚をまっすぐのまま
+  for (const i of [10, 30, 120]) for (const [a, b] of [["leftHip", "leftKnee"], ["rightHip", "rightKnee"], ["rightKnee", "rightAnkle"]]) assert.ok(Math.abs(dir(out[i], a, b)[2]) < 0.05, `${i} ${a}`);
+  // 胴・頭は変えない。骨の長さも変えない
+  assert.deepEqual(out[75].head, read[75].head);
+  assert.deepEqual(out[75].leftHip, read[75].leftHip);
+  const long = (f) => Math.hypot(...f.leftKnee.map((v, k) => v - f.leftHip[k]));
+  assert.ok(Math.abs(long(out[75]) - long(read[75])) < 1e-9);
 });
 
 function stand() {
