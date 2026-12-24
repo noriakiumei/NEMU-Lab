@@ -69,6 +69,8 @@ pub struct MusicPayload {
     pub confidence: f64,
     /// いまの大きさが、ここ十数秒の平均の何倍か（サビで 1 を超える）
     pub energy: f64,
+    /// この曲で踊ると決めてある踊り（`dances.rs`）。曲名の代わりに、踊りの id だけを送る
+    pub dance: Option<String>,
 }
 
 /// SMTC から読んだこと
@@ -251,6 +253,7 @@ impl Listener {
             phase,
             confidence,
             energy: if self.playing { self.tracker.energy() } else { 0.0 },
+            dance: None,
         })
     }
 
@@ -343,6 +346,26 @@ pub fn forget(words: &[String]) {
         }
         shelf.sent = Default::default();
     });
+}
+
+/// いま流れている曲と、聞いた曲（曲名, アーティスト名。新しい順）。設定の「ネムの踊り」で、踊る曲を選ぶのに使う
+pub fn songs() -> Vec<(String, String)> {
+    with_shelf(|shelf| {
+        let now = shelf.now.as_ref().map(|(title, artist, _)| (heard::clip(title), heard::clip(artist)));
+        let mut songs: Vec<(String, String)> = now.into_iter().collect();
+        for song in shelf.heard.iter().flat_map(Heard::recent) {
+            let song = (song.title.clone(), song.artist.clone());
+            if !songs.contains(&song) {
+                songs.push(song);
+            }
+        }
+        songs
+    })
+}
+
+/// 記録に残すときと同じ形にそろえた曲名（比べるため）
+pub fn plain(name: &str) -> String {
+    heard::clip(name)
 }
 
 /// 聞いた曲の記録を全部消す（設定画面の「チャットの記録を消す」）
@@ -466,7 +489,8 @@ pub fn watch(window: tauri::WebviewWindow) {
                     noted = now;
                 }
             }
-            if let Some(payload) = payload {
+            if let Some(mut payload) = payload {
+                payload.dance = noted.as_ref().filter(|_| payload.playing).and_then(|(title, artist)| crate::dances::for_song(title, artist));
                 if window.emit_to(window.label(), "music", payload).is_err() {
                     break; // ウィンドウが閉じられた
                 }

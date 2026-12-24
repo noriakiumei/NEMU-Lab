@@ -102,8 +102,11 @@ export type BodyCommand =
    * groove：曲が流れているふりをして、曲に合わせて揺れる（鳴り始め → 乗ったり休んだり → 曲が止まる。#204）。
    * grooveSlow：groove のゆっくりの曲（74 BPM）。体を横にゆったり揺らす乗り方が多くなる
    * grooveTwist・grooveSwing・grooveMarch：人の動きから取った乗り方だけを見せる（腰をひねる・両腕を振る・足踏み）
+   * dance：はじめから入っている踊りを 1 回り踊る
    */
   | { type: "sample"; motion: SampleMotion }
+  /** 覚えた踊り（id）を、元のテンポの曲が流れているふりをして 1 回り踊る（設定の「踊ってみる」） */
+  | { type: "tryDance"; dance: string }
   /** pressAt で押したまま待っている体を、着地させる（バックエンドがクリックを送り終えたとき） */
   | { type: "release"; id: number }
   /** 押す相手が消えた・止められたので、pressAt の id をやめる。立つ形へ戻して done を返す */
@@ -182,7 +185,7 @@ export type Reaction = "success" | "failure" | "waiting" | "search";
 export type PressStyle = "stretch" | "leap";
 
 /** 見本（sample）で見せる動き */
-export type SampleMotion = "hop" | "grab" | "headBump" | "spin" | "enter" | "exit" | "pat" | "groove" | "grooveSlow" | "grooveTwist" | "grooveSwing" | "grooveMarch";
+export type SampleMotion = "hop" | "grab" | "headBump" | "spin" | "enter" | "exit" | "pat" | "groove" | "grooveSlow" | "grooveTwist" | "grooveSwing" | "grooveMarch" | "dance";
 
 /** NEMU. の状態（#163）。idle：何もしていない、thinking：考え中、working：作業中、waiting：使う人の確認待ち、done：できた、trouble：困った */
 export type AgentState = "idle" | "thinking" | "working" | "waiting" | "done" | "trouble";

@@ -554,6 +554,7 @@ pub fn play_motion(app: &AppHandle, id: &str) -> bool {
         "groove-twist" => sample(app, SampleMotion::GrooveTwist),
         "groove-swing" => sample(app, SampleMotion::GrooveSwing),
         "groove-march" => sample(app, SampleMotion::GrooveMarch),
+        "groove-dance" => sample(app, SampleMotion::Dance),
         "motion-sit" => send_to_body(app, BodyCommand::Sit { on: Some(true) }),
         "motion-stand-up" => send_to_body(app, BodyCommand::Sit { on: Some(false) }),
         "motion-enter" => sample(app, SampleMotion::Enter),
