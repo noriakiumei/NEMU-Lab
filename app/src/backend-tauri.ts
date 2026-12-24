@@ -40,6 +40,10 @@ export function connect(): Backend {
     async onMusic(handler) {
       await listen<Music>("music", ({ payload }) => handler(payload));
     },
+    async onDances(handler) {
+      await listen<unknown[]>("dances", ({ payload }) => handler(payload));
+      handler(await invoke<unknown[]>("dances_list").catch(() => []));
+    },
     setClickThrough: (through) => win.setIgnoreCursorEvents(through),
     findFrames: () => invoke<FrameRect[]>("find_frames"),
     // バックエンドがまだ知らない（古い版）ときは、ウィンドウの中の地面なし

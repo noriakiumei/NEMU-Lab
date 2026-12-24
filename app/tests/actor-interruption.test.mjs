@@ -150,6 +150,8 @@ for (const side of [-1, 1]) {
   test(`standing press uses the index finger on screen side ${side} and waits for the click`, () => {
     const body = createPlaceholderBody();
     const actor = makeActor(body);
+    // 待機のきょろきょろ（体ごと左右を見る）が最後の 2 秒に始まると、押した側へ向いたままかを確かめられないので、始めない
+    actor.idleClock.pick = () => null;
     const x = actor.x + side * 96;
     const y = actor.groundY - 1.0 * PX_PER_METER;
     const notifications = [];

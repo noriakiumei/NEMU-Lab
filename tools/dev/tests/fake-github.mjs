@@ -38,6 +38,10 @@ export function fakeGitHub({ issues = [], prs = {}, claims = {}, heads = [], ope
     };
   };
   const answer = (query, v) => {
+    // 本物と同じく、宣言して使わない変数があれば断る
+    const head = /^query\(([^)]*)\)/.exec(query)?.[1] ?? "", rest = query.slice(query.indexOf("{"));
+    const unused = [...head.matchAll(/\$(\w+):/g)].map((m) => m[1]).filter((k) => !new RegExp(`\\$${k}\\b`).test(rest));
+    if (unused.length) return { errors: unused.map((k) => ({ message: `Variable $${k} is declared by anonymous query but not used`, extensions: { code: "variableNotUsed" } })), refused: true };
     if (/issues\(first:100/.test(query)) {
       const want = /states:OPEN/.test(query) ? "OPEN" : "CLOSED";
       const list = issues.filter((i) => (i.state ?? "OPEN") === want).sort((a, b) => a.number - b.number);
@@ -76,6 +80,7 @@ export function fakeGitHub({ issues = [], prs = {}, claims = {}, heads = [], ope
       if (f?.errors) return { data: f.data ?? null, errors: f.errors };
       const data = answer(query, variables ?? {});
       const errors = data.errors;
+      if (data.refused) return { errors }; // data は返らない
       delete data.errors;
       return errors?.length ? { data, errors } : { data };
     },

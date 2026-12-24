@@ -21,6 +21,8 @@ const smooth = (x: number) => {
 export class HeadphoneClock {
   /** 耳に着けているか（着けている途中は、まだ false） */
   worn = false;
+  /** 曲に乗って、手を使っている（手拍子など）。そのあいだは、自分から着けたり、片耳を押さえたりしない */
+  handsFull = false;
   private action: "on" | "off" | null = null;
   private t = 0;
   private k = 0;
@@ -30,6 +32,8 @@ export class HeadphoneClock {
   private pressK = 0;
   private pressFor = 0;
   private pressSide: 1 | -1 = 1;
+  /** ふだんの発生で押さえている（頼まれて押さえているのではない） */
+  private pressAuto = false;
   /** 着け終えたら片耳を押さえる */
   private pressNext = 0;
   private queueOff = false;
@@ -76,6 +80,7 @@ export class HeadphoneClock {
   /** 片耳を押さえる（seconds 秒）。着けていなければ、着けてから */
   press(seconds: number, side: 1 | -1 = this.random() < 0.5 ? 1 : -1) {
     this.pressSide = side;
+    this.pressAuto = false;
     if (this.worn && !this.action) this.pressFor = seconds;
     else {
       this.pressNext = seconds;
@@ -83,8 +88,8 @@ export class HeadphoneClock {
     }
   }
 
-  /** 音楽が流れているあいだの、ふだんの発生（grooving は、いま乗っているか。wants は曲が流れているか） */
-  private live(dt: number, grooving: boolean, wants: boolean) {
+  /** 音楽が流れているあいだの、ふだんの発生（grooving は、いま乗っているか。wants は曲が流れているか。踊っているあいだは手を使うので、始めない） */
+  private live(dt: number, grooving: boolean, wants: boolean, dancing: boolean) {
     if (wants || grooving) {
       this.quiet = 0;
       this.song += dt;
@@ -93,7 +98,7 @@ export class HeadphoneClock {
       if (this.auto && this.worn && !this.action && (this.quiet += dt) > 4) this.put(false);
       return;
     }
-    if (!grooving || this.action) return;
+    if (!grooving || this.action || dancing || this.handsFull) return;
     if (!this.worn && this.song > this.wish) {
       // 着けない曲もある。次の曲か、1 分後にまた考える
       this.wish = this.song + 60;
@@ -104,14 +109,19 @@ export class HeadphoneClock {
     } else if (this.worn && (this.nextPress -= dt) < 0) {
       this.nextPress = 14 + this.random() * 20;
       this.press(5 + this.random() * 4);
+      this.pressAuto = true;
     }
     if (!wants) this.wish = 6;
   }
   private auto = false;
+  private danced = false;
 
   /** 1 コマ進める。allowed は、手が空いているか（つかまれた・ほかの動きが始まったら false） */
-  update(dt: number, allowed: boolean, grooving: boolean, wants: boolean): Headphones | null {
-    if (allowed) this.live(dt, grooving, wants);
+  update(dt: number, allowed: boolean, grooving: boolean, wants: boolean, dancing = false): Headphones | null {
+    if (allowed) this.live(dt, grooving, wants, dancing);
+    // 片耳を押さえているときに踊り始めたら、手を離して踊る
+    if (dancing && !this.danced) this.pressFor = 0;
+    this.danced = dancing;
     if (!allowed) {
       if (this.action) {
         // 途中でやめる：近いほうへ収める
@@ -122,6 +132,7 @@ export class HeadphoneClock {
       }
       this.pressFor = 0;
     }
+    if (this.handsFull && this.pressAuto) this.pressFor = 0;
     if (this.action) {
       const on = this.action === "on";
       const T = on ? ON : OFF;

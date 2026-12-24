@@ -13,6 +13,8 @@ import {
   tiptoe,
 } from "./motion";
 import { CLASP_OUT } from "../idle";
+import { coughAt, gestureAt, lookAt, yawnAt } from "./gesture/play";
+import type { GestureTake } from "./gesture/script";
 
 // 人型の待機の動き（何も指示がないあいだ）。どの動きをいつするかはアプリ（idle.ts）が決め、ここは骨の角度だけを決める。
 // 骨の決まりは motion.ts（右腕は T ポーズで -x、z をプラスに回すと下がる。x をマイナスに回すと前へ振れる。
@@ -683,6 +685,19 @@ export function poseIdle(pose: Pose, rig: Rig, m: Motion, armDown: number, hip: 
     swingOut(pose, side, w, amount);
     hang[side] = Math.min(hang[side], 1 - Math.min(1, Math.max(0, w)));
   };
+  /** 台本で動かす手（腕は、骨に当てたあとで humanoid.ts の reachScript が動かす）。w は手の進み、curl は指の曲げ */
+  const scriptHand = (side: "right" | "left", w: number, curl: number) => {
+    hang[side] = Math.min(hang[side], 1 - w);
+    relaxFingers(side, curl * w);
+  };
+  /** 台本の、頭と上体のかたむき */
+  const scriptBody = (take: GestureTake) => {
+    const g = gestureAt(take, i.t);
+    const free = 1 - (m.look ? (m.look.weight ?? 1) : 0);
+    addRotation(pose, "spine", 0, 0, -take.lean * s * g.body * i.w);
+    addRotation(pose, "head", take.nod * g.head * i.w, take.turn * s * g.head * free * i.w, -take.tilt * s * g.head * i.w);
+    stand(take.weight < 0 ? -s : s, Math.abs(take.weight) * g.body * i.w);
+  };
   /** 腕を下ろした形から、腕を真下に向ける z の量 */
   const plumb = Math.PI / 2 - armDown;
   /** 腕の形を、真下に下ろした形からの角度（上の REACH などの並び）で作る */
@@ -761,7 +776,8 @@ export function poseIdle(pose: Pose, rig: Rig, m: Motion, armDown: number, hip: 
       // 片側を見る → 反対側を見る → 正面に戻る。頭だけでなく、腰・背骨・胸をひねって上半身ごと向け、
       // 見る側へ少し体重を乗せる。最初に見る側では、片手をおでこにかざして遠くを見る。
       // アプリがカーソルを見せているあいだ（m.look）は、その度合い（weight）だけ首を向けない（体は向けたまま）
-      const turn = keys(k, [
+      const seen = i.take ? lookAt(i.take, i.t) : null;
+      const turn = seen ? seen.turn * s * i.w : keys(k, [
         [0.05, 0],
         [0.18, 1],
         [0.38, 1],
@@ -770,7 +786,7 @@ export function poseIdle(pose: Pose, rig: Rig, m: Motion, armDown: number, hip: 
         [0.92, 0],
       ]) * s * a;
       // 首は、体が反対側へ向き直るときに少しだけ遅れてついていく（前に見ていた側に少し残る）
-      const headTurn = keys(k, [
+      const headTurn = seen ? seen.head * s * i.w : keys(k, [
         [0.05, 0],
         [0.18, 1],
         [0.48, 1],
@@ -780,7 +796,7 @@ export function poseIdle(pose: Pose, rig: Rig, m: Motion, armDown: number, hip: 
       ]) * s * a;
       // 近くのカーソルを見ているあいだ（m.look.weight）は、そのぶん首を任せる
       const free = 1 - (m.look ? (m.look.weight ?? 1) : 0);
-      if (free > 0) addRotation(pose, "head", -0.08 * Math.abs(headTurn) * free, 0.4 * headTurn * free, 0);
+      if (free > 0) addRotation(pose, "head", (seen ? seen.nod * i.w : -0.08 * Math.abs(headTurn)) * free, 0.4 * headTurn * free, 0);
       addRotation(pose, "hips", 0, 0.12 * turn, 0);
       addRotation(pose, "spine", 0, 0.22 * turn, -0.05 * turn);
       addRotation(pose, "chest", 0, 0.15 * turn, 0);
@@ -799,7 +815,7 @@ export function poseIdle(pose: Pose, rig: Rig, m: Motion, armDown: number, hip: 
       // 見る側の足に体重を乗せる（プラスの turn で、体の左を見る）
       stand(Math.sign(turn), Math.abs(turn));
       // 最初に見る側：その側の手をおでこにかざす
-      const shade = keys(k, [
+      const shade = i.take ? gestureAt(i.take, i.t).hand * i.w : keys(k, [
         [0.1, 0],
         [0.2, 1],
         [0.36, 1],
@@ -808,8 +824,11 @@ export function poseIdle(pose: Pose, rig: Rig, m: Motion, armDown: number, hip: 
       swing(L, 1 - shade);
       swing(R, 1);
       // 見る側の腕を使う（反対の腕だと、カメラから見て大きなそでが顔を隠す）。手のひらを、目の上のおでこの少し前で止める
-      armTo(L, SHADE_ARM, shade);
-      around(L, shade);
+      if (i.take) scriptHand(L, shade, 0.12);
+      else {
+        armTo(L, SHADE_ARM, shade);
+        around(L, shade);
+      }
       break;
     }
     case "shift": {
@@ -834,27 +853,33 @@ export function poseIdle(pose: Pose, rig: Rig, m: Motion, armDown: number, hip: 
       // 人のあくび（参考：Wikipedia「Yawn」、Frontiers in Evolutionary Neuroscience 2011）：
       // ゆっくり息を吸いながら口が開いていく → いちばん開いたところで少し止まり、肩・胸・首がのびて目を閉じる → 速く息を吐いて力が抜ける。
       // 手で口をおさえるときは、ひじを下に向けて体の近くに置いたまま、前腕だけを立てて手を口へ持っていく
-      const inhale = keys(k, [
+      const yawn = i.take ? yawnAt(i.take, i.t) : null;
+      const inhale = yawn ? yawn.inhale * i.w : keys(k, [
         [0, 0],
         [0.45, 1],
         [0.66, 1],
         [0.8, 0],
       ]) * a;
-      const hand = keys(k, [
+      const hand = i.take ? gestureAt(i.take, i.t).hand * i.w : keys(k, [
         [0.12, 0],
         [0.32, 1],
         [0.72, 1],
         [0.9, 0],
       ]) * a;
-      const tremble = Math.sin(i.t * 14) * 0.015 * keys(k, [
+      const tremble = yawn ? yawn.tremble * i.w : Math.sin(i.t * 14) * 0.015 * keys(k, [
         [0.45, 0],
         [0.5, 1],
         [0.62, 1],
         [0.66, 0],
       ]) * a;
       // 口をおさえる手：ひじを肩より下に置いたまま前腕を立て、手首を曲げて、指を口の前にななめにかぶせる
-      armTo(R, YAWN_ARM, hand);
-      around(R, hand);
+      if (i.take) {
+        scriptHand(R, hand, 0.15 + 0.3 * i.take.extra.fist!);
+        scriptBody(i.take);
+      } else {
+        armTo(R, YAWN_ARM, hand);
+        around(R, hand);
+      }
       // 息を吸うと、肩が上がり、胸が張って、頭が少し後ろへ倒れる
       addRotation(pose, "rightShoulder", 0, 0, -0.12 * inhale);
       addRotation(pose, "leftShoulder", 0, 0, 0.12 * inhale);
@@ -927,6 +952,18 @@ export function poseIdle(pose: Pose, rig: Rig, m: Motion, armDown: number, hip: 
       break;
     }
     case "scratch": {
+      if (i.take) {
+        // 台本で動かすとき：腕は、骨に当てたあとで IK が動かす（humanoid.ts の reachScript）。ここは体と指だけ
+        const g = gestureAt(i.take, i.t);
+        const { tilt, nod, turn, lean, weight } = i.take;
+        hang[R] = Math.min(hang[R], 1 - g.hand);
+        addRotation(pose, `${R}Shoulder`, 0, 0, -0.12 * s * g.hand * i.w);
+        addRotation(pose, "spine", 0, 0, -lean * s * g.body * i.w);
+        addRotation(pose, "head", nod * g.head * i.w, turn * s * g.head * headFree * i.w, -tilt * s * g.head * i.w);
+        relaxFingers(R, (0.55 + 0.2 * g.finger) * g.hand * i.w);
+        stand(weight < 0 ? -s : s, Math.abs(weight) * g.body * i.w);
+        break;
+      }
       // 片手を頭へ持っていき、ぽりぽりかく
       const g = keys(k, [
         [0, 0],
@@ -1211,16 +1248,22 @@ export function poseIdle(pose: Pose, rig: Rig, m: Motion, armDown: number, hip: 
     case "cough": {
       // 咳（I11）：先に手で口元を覆う → 胸と上体が短く縮む（2 回出る回は、2 回目を弱く、少しあけて）→
       // ひと息ついて呼吸を整える → 手を下ろす。顔は手から離さない
-      const hand = keys(k, [[0.02, 0], [0.2, 1], [0.76, 1], [0.94, 0]]) * a;
-      armTo(R, YAWN_ARM, hand);
-      around(R, hand);
-      const hit = coughHit(i) * a;
+      const cough = i.take ? coughAt(i.take, i.t) : null;
+      const hand = i.take ? gestureAt(i.take, i.t).hand * i.w : keys(k, [[0.02, 0], [0.2, 1], [0.76, 1], [0.94, 0]]) * a;
+      if (i.take) {
+        scriptHand(R, hand, 0.4);
+        scriptBody(i.take);
+      } else {
+        armTo(R, YAWN_ARM, hand);
+        around(R, hand);
+      }
+      const hit = cough ? cough.hit * i.w : coughHit(i) * a;
       addRotation(pose, "chest", 0.14 * hit, 0, 0);
       addRotation(pose, "spine", 0.07 * hit, 0, 0);
       addRotation(pose, "head", 0.04 * hand + 0.08 * hit, 0, 0);
       shrug(0.07 * hit);
       out.drop += bendLegs(pose, rig, 0.03 * hit, true);
-      const calm = keys(k, [[0.52, 0], [0.62, 1], [0.74, 0]]) * a;
+      const calm = cough ? cough.calm * i.w : keys(k, [[0.52, 0], [0.62, 1], [0.74, 0]]) * a;
       addRotation(pose, "chest", -0.05 * calm, 0, 0);
       shrug(0.04 * calm);
       holdBreath(hand);
@@ -1340,6 +1383,11 @@ export function idleFace(m: Motion): { expression: string | null; closed: number
   const k = i.t / i.time;
   switch (i.act) {
     case "yawn":
+      if (i.take) {
+        const y = yawnAt(i.take, i.t);
+        if (y.done) return k < 0.95 ? { expression: "sleepy", closed: 0 } : none;
+        return y.inhale > 0.4 ? { expression: "yawn", closed: 0 } : none;
+      }
       if (k > 0.2 && k < 0.74) return { expression: "yawn", closed: 0 };
       if (k >= 0.74 && k < 0.95) return { expression: "sleepy", closed: 0 };
       return none;
@@ -1390,7 +1438,7 @@ export function idleFace(m: Motion): { expression: string | null; closed: number
       // 頂点から吐き始めまで、目を軽く閉じる
       return k > 0.3 && k < 0.62 ? { expression: null, closed: 0.8 } : none;
     case "cough":
-      return coughHit(i) > 0.35 ? { expression: "squeeze", closed: 1 } : none;
+      return (i.take ? coughAt(i.take, i.t).hit : coughHit(i)) > 0.35 ? { expression: "squeeze", closed: 1 } : none;
     case "fingerPlay":
       // 手もとを見る（目を少し伏せる）
       return k > 0.16 && k < 0.86 ? { expression: null, closed: 0.3 } : none;

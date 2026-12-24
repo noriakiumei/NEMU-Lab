@@ -144,6 +144,8 @@ pub enum BodyCommand {
     PressLowSample { how: LowSample },
     /// 見本：ふだんは決まった場面でしか出ない動きを、今すぐ見せる（設定の画面とタスクトレイの「動きを見る」から）
     Sample { motion: SampleMotion },
+    /// 覚えた踊り（id）を、元のテンポの曲が流れているふりをして 1 回り踊る（設定の「踊ってみる」）
+    TryDance { dance: String },
     /// `PressAt` で押したまま待っている体を、着地させる（クリックを送り終えたとき）
     Release { id: u32 },
     /// 押す相手が消えた・止められたので、`PressAt` の id をやめる（依頼文 A1）。体は伸ばしかけた手を、いまの出具合のまま引いて `Done` を返す。
@@ -337,6 +339,16 @@ pub enum SampleMotion {
     GrooveTwist,
     GrooveSwing,
     GrooveMarch,
+    /// 手拍子・ジャンプ・両手の人差し指・片腕か片手を振る・体全体で
+    GrooveClap,
+    GrooveJump,
+    GroovePoint,
+    GrooveWave,
+    GrooveRock,
+    /// 踊りの振り付けから切り出した乗り方を、順に全部
+    GrooveParts,
+    /// はじめから入っている踊りを 1 回り踊る
+    Dance,
     /// 起動したときの、下から出てくる動き
     Enter,
     /// 終了のセリフを出して消え、また出てくる（アプリは終わらない）

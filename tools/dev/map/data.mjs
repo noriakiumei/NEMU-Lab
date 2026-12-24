@@ -28,6 +28,7 @@ export const UNBLOCK = {
   "parent-unavailable": "親の Issue を読めるようにする（読み直す）",
   "parent-other-repo": "親の前提を人が確かめる",
   "parent-cycle": "親子の輪を切る",
+  "parent-partial": "読み直す（親の Issue の、上限で切れた欄を取り切る）",
   "record-partial": "読み直す（上限で切れた欄を取り切る）",
   "fetch-incomplete": "読み直す（GitHub からの取得を直す）",
   "no-done-when": "本文に完了条件（- [ ] の行）を書く",

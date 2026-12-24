@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import {
+  VRMExpressionMorphTargetBind,
   VRM,
   VRMExpression,
   type VRMExpressionManager,
@@ -19,6 +20,7 @@ import { clamp } from "../stage";
 import { FaceClock } from "./face";
 import { Coat } from "./coat";
 import { HumanoidBody, type HumanoidModel } from "./humanoid";
+import { mouthPart } from "./gesture/surface";
 import { headphones } from "./headphones";
 import { seatDepthOf } from "./sit-pose";
 import type { ArmFit } from "./arm-fit";
@@ -223,10 +225,23 @@ export async function loadVrmCharacter(source: string | File, random = Math.rand
   const vrm = (gltf.userData as { vrm?: VRM }).vrm;
   if (!vrm) throw new Error("VRM ではないファイルです");
   await shrinkTextures(vrm);
+  // vrmModel が口の表情を分ける前に、口を開ける表情が動かすものを控えておく
+  const open = [...(vrm.expressionManager?.getExpression("aa")?.binds ?? [])];
   const model = vrmModel(vrm, random);
   // 体は、作るときに腕を下ろした幅を測る。その前に入れておく
   model.rig.armFit = armFit;
-  return { vrm, body: new HumanoidBody(model, random) };
+  const lipMaterials = new Set(open.flatMap((bind) => (bind instanceof VRMExpressionTextureTransformBind ? [bind.material] : [])));
+  model.rig.mouth = open.flatMap((bind) =>
+    bind instanceof VRMExpressionMorphTargetBind ? bind.primitives.map((mesh) => mouthPart(mesh, bind.index)).filter((p) => !!p) : [],
+  );
+  if (lipMaterials.size > 0) vrm.scene.traverse((node) => {
+    const mesh = node as THREE.Mesh;
+    if (mesh.isMesh && [mesh.material].flat().some((m) => lipMaterials.has(m))) model.rig.mouth = [...(model.rig.mouth ?? []), mouthPart(mesh)!];
+  });
+  const body = new HumanoidBody(model, random);
+  // 頭の形は 0.1 秒ほどかかるので、読み込みのうちに測っておく（最初のしぐさで止まらないように）
+  body.surface();
+  return { vrm, body };
 }
 
 /**

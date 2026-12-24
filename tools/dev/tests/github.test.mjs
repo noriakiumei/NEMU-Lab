@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { config } from "../lib/config.mjs";
 import { errorKind, load } from "../lib/github.mjs";
+import { brief } from "../lib/report.mjs";
 import { failWith, fakeGitHub } from "./fake-github.mjs";
 
 const REPO = config.repo, NOW = Date.parse("2026-12-20T00:00:00Z");
@@ -46,6 +47,48 @@ test("入れ子の上限（依存 100・ラベル 50）を超えても、続き�
   assert.deepEqual(d.at(99).waitingFor, [229]);
   assert.equal(d.at(99).labels.length, 62);
   assert.ok(fake.calls.some((q) => /node\(id:\$id\)/.test(q)));
+});
+
+test("使わない変数を宣言した問い合わせは、模擬でも断る（本物の GitHub と同じ。NEMU-Lab#57）", () => {
+  const r = fakeGitHub({ issues: [{ number: 1 }] }).query("query($owner:String!,$id:ID!){node(id:$id){id}}", { owner: "x", id: "I_1" });
+  assert.match(r.errors[0].message, /\$owner is declared/);
+  assert.equal(r.data, undefined);
+});
+
+test("入れ子が足りない（続きの場所がない・件数が合わない・欠けた行がある）なら partial にして止める（NEMU-Lab#57）", () => {
+  const breaks = {
+    "続きの場所がない": (c) => { c.pageInfo = { hasNextPage: true, endCursor: null }; },
+    "件数が合わない": (c) => { c.totalCount += 1; },
+    "欠けた行がある": (c) => { c.nodes[0] = null; },
+    "欄がない": (c, node) => { node.blockedBy = null; },
+  };
+  for (const [name, spoil] of Object.entries(breaks)) {
+    const fake = fakeGitHub({ issues: [{ number: 1, ...done }, { number: 2, blockedBy: on(1) }, { number: 3 }] }), inner = fake.query;
+    fake.query = (q, v) => {
+      const r = inner(q, v);
+      for (const n of r.data?.repository?.issues?.nodes ?? []) if (n.number === 2) spoil(n.blockedBy, n);
+      return r;
+    };
+    const d = read(fake);
+    assert.ok(d.at(2).partial.includes("blockedBy"), name);
+    assert.equal(d.at(2).canStart, false, name);
+    assert.equal(d.at(3).canStart, true, "関係のない作業は続けられる");
+  }
+});
+
+test("続きを読んだあとも、件数が合わなければ partial にする（NEMU-Lab#57）", () => {
+  const many = Array.from({ length: 120 }, (_, k) => k + 100);
+  const fake = fakeGitHub({ issues: [...many.map((number) => ({ number, ...done })), { number: 99, blockedBy: on(...many) }] }), inner = fake.query;
+  fake.query = (q, v) => { const r = inner(q, v); if (r.data?.node) r.data.node.blockedBy.nodes.pop(); return r; };
+  assert.deepEqual(read(fake).at(99).partial, ["blockedBy"]);
+});
+
+test("取り切れなかった閉じた Issue を控えに残しても、次は全部を読み直す（NEMU-Lab#57）", () => {
+  const cacheDir = dir(), issues = [{ number: 1, ...done }, { number: 2, ...done, blockedBy: on(1) }, { number: 3, blockedBy: on(2) }];
+  const fake = fakeGitHub({ issues }), inner = fake.query;
+  fake.query = (q, v) => { const r = inner(q, v); for (const n of r.data?.repository?.issues?.nodes ?? []) if (n.number === 2) n.blockedBy.totalCount = 9; return r; };
+  assert.ok(read(fake, { cacheDir }).at(3).reasonCodes.includes("dependency-unknown"));
+  assert.equal(read(fakeGitHub({ issues }), { cacheDir }).at(3).canStart, true);
 });
 
 test("入れ子の続きが読めなければ、その Issue を partial にして止める", () => {
@@ -154,6 +197,32 @@ test("控え：本文・担当者を残さない。壊れたら・古すぎた�
   rmSync(cacheDir, { recursive: true, force: true });
 });
 
+test("手元の控えを書けなくても、GitHub の結果は出し、手元の失敗として別に知らせる（NEMU-Lab#63）", () => {
+  for (const code of ["EPERM", "ENOSPC"]) {
+    const d = load({ client: fakeGitHub({ issues: [{ number: 1 }, { number: 2, ...done }] }), cacheDir: dir(), now: NOW, migrated: {}, write: () => { throw Object.assign(new Error(code), { code }); } });
+    assert.equal(d.quality.status, "complete");
+    assert.equal(d.issues.length, 2);
+    assert.match(d.notices[0], new RegExp(`手元の控え.*${code}.*GitHub からは読めている`));
+    assert.match(brief(d), /注意：手元の控え/);
+  }
+  // 本物の書き込みの失敗（置き場所がファイル）でも同じ
+  const file = join(dir(), "x");
+  writeFileSync(file, "");
+  assert.equal(load({ client: fakeGitHub({ issues: [{ number: 1 }] }), cacheDir: file, now: NOW, migrated: {} }).notices.length, 1);
+});
+
+test("読むだけの指定では、控えを書かず・消さない（NEMU-Lab#63）", () => {
+  const cacheDir = dir(), file = join(cacheDir, "closed.json");
+  process.env.NEMU_READONLY = "1";
+  try {
+    assert.equal(read(fakeGitHub({ issues: [{ number: 1 }] }), { cacheDir }).notices.length, 0);
+    assert.ok(!existsSync(file));
+    writeFileSync(file, "{壊れている");
+    read(fakeGitHub({ issues: [{ number: 1 }] }), { cacheDir });
+    assert.equal(readFileSync(file, "utf8"), "{壊れている");
+  } finally { delete process.env.NEMU_READONLY; }
+});
+
 test("控えが古いまま開き直された Issue は、開いている一覧の新しいほうを使う", () => {
   const cacheDir = dir();
   read(fakeGitHub({ issues: [{ number: 1, ...done }, { number: 2, blockedBy: on(1) }] }), { cacheDir });
@@ -175,4 +244,13 @@ test("予約・ブランチの一覧を読み、作業中を出す", () => {
   assert.equal(d.at(1).canStart, false);
   assert.equal(d.claims[1].lastCommit, "2026-12-01T00:00:00Z");
   assert.equal(d.at(2).canStart, true);
+});
+
+test("判定に要らない欄（ラベルなど）だけが足りない親・依存先では、子と待つ Issue を止めない（NEMU-Lab#57）", () => {
+  for (const [field, stop] of [["labels", false], ["closedByPullRequestsReferences", false], ["blockedBy", true]]) {
+    const fake = fakeGitHub({ issues: [{ number: 1, ...done }, { number: 2 }, { number: 3, parent: { number: 2, repo: config.repo } }, { number: 4, blockedBy: on(1) }] }), inner = fake.query;
+    fake.query = (q, v) => { const r = inner(q, v); for (const n of r.data?.repository?.issues?.nodes ?? []) if (n.number <= 2) n[field].totalCount += 1; return r; };
+    const d = read(fake), at = (n) => d.issues.find((i) => i.n === n);
+    assert.deepEqual([at(3).canStart, at(4).canStart], [!stop, !stop], field);
+  }
 });
