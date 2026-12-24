@@ -20,6 +20,7 @@ for (const [command, expected] of [
   [{ type: "jump" }, usual],
   [{ type: "setShadow", on: false }, []],
   [{ type: "motionLabel", on: true }, []],
+  [{ type: "spokenTo" }, []],
   [{ type: "idle" }, ["stopScript", stroll]],
   [{ type: "react", kind: "success" }, ["stopScript", stroll]],
   [{ type: "task", doing: null }, ["stopScript", stroll]],
