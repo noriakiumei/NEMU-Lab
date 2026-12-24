@@ -40,6 +40,7 @@ import { configureVoice, VOICE_KEYS } from "./voice";
 import { lipSpeakerFits, type LipReport } from "./lip-sync";
 import { placeVoiceLabel, setupVoiceLabel } from "./voice-label";
 import { readStrollLevel, STROLL_KEY, StrollDirector } from "./stroll";
+import { READ_AFTER, UserWork } from "./user-work";
 
 declare global {
   interface Window {
@@ -87,12 +88,17 @@ let strollLevel = readStrollLevel(localStorage.getItem(STROLL_KEY));
 window.addEventListener("storage", (event) => {
   if (event.key === STROLL_KEY) strollLevel = readStrollLevel(event.newValue);
 });
+// 使う人がほかのアプリで文字を打っているか。打っているあいだは描く回数を減らし、ウィンドウの中も読まない（user-work.ts）
+const work = new UserWork();
+if (backend.name === "tauri") void listen<boolean>("typing", (event) => work.setTyping(event.payload, performance.now()));
+const mayRead = () => !work.typedWithin(READ_AFTER, performance.now());
 const stroll = new StrollDirector(
   nemu,
-  () => backend.findFrames(),
+  // 眺めている途中で打ち始めたら、何も見つからなかったことにする（眺めるのをやめて離れる）
+  async () => (mayRead() ? backend.findFrames() : []),
   () => stage.width,
   () => SIZE,
-  () => strollLevel,
+  () => (mayRead() ? strollLevel : "off"),
   Math.random,
   {
     neighbors: () => backend.neighbors(),
@@ -1521,7 +1527,9 @@ window.addEventListener("storage", (event) => {
 function pollGrounds(dt: number) {
   if (!groundMode) return;
   groundWait -= dt;
-  if (groundWait <= 0 && !groundAsking) {
+  // 打っているあいだにウィンドウが動いたら、中は読まずに、ふちと、いっしょに動かした前の地面で足場を決める（宙に残さない）
+  if (groundWait <= 0 && !groundAsking && !mayRead()) nemu.groundReady = true;
+  if (groundWait <= 0 && !groundAsking && mayRead()) {
     groundWait = GROUND_EVERY.idle;
     groundAsking = true;
     const asked = deskChanges;
@@ -1572,7 +1580,9 @@ function frame(now: number) {
     last = now;
     return;
   }
-  if (now - last < 1000 / frameRate() - FRAME_SLACK) return;
+  // 台本・話しているあいだは、見せる動きなので減らさない（AI に任せて自分は打つことが多いので、作業中は減らす）
+  const showing = script !== null || bubble.shown || quitting || entering();
+  if (now - last < 1000 / (showing ? frameRate() : work.fps(frameRate(), CALM_FPS)) - FRAME_SLACK) return;
   const dt = Math.min((now - last) / 1000, 0.1);
   last = now;
   stepScript(dt);

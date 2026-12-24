@@ -1,0 +1,133 @@
+//! 使う人が、ほかのアプリで文字を打っているかを見る（フロントエンドに `typing` で知らせる）。
+//!
+//! キーボードのフックは使わない（フックは、キーを 1 つ打つたびに Windows が返事を待つので、打つのを遅らせうる）。
+//! どのキーかも見ない。Windows が覚えている「最後に入力があった時刻」（GetLastInputInfo）が進んだのに、
+//! マウスの位置もボタンも変わっていなければ、キーボードの入力とみなす（ホイールも入る。どちらも作業中なので分けない）。
+//! 見るのは、マウスの位置を見るついで（`cursor.rs`。約 16 ミリ秒ごと）。
+
+use std::time::{Duration, Instant};
+
+/// 続けて打っているとみなす、入力と入力の間
+const GAP: Duration = Duration::from_millis(1000);
+/// 最後の入力からこれだけたったら、打ち終えたとみなす
+const HOLD: Duration = Duration::from_millis(1500);
+
+#[derive(Default)]
+pub struct Typing {
+    /// 前に見た、最後の入力の時刻（Windows の起動からのミリ秒）と、マウスの位置・ボタン
+    seen: Option<(u32, (i64, i64, bool))>,
+    /// 前に見たとき、マウスが変わっていた。その入力の時刻は次に見たときに進むことがあるので、1 回は数えない
+    moved: bool,
+    last_key: Option<Instant>,
+    typing: bool,
+}
+
+impl Typing {
+    /// input は、マウス（pointer）より先に読んだ「最後に入力があった時刻」。own は、NEMU. のウィンドウ（チャットなど）で打っているか。
+    /// 打っているかが変わったら、その値を返す
+    pub fn sample(&mut self, input: u32, pointer: (i64, i64, bool), own: bool, now: Instant) -> Option<bool> {
+        let same = self.seen.is_none_or(|(_, at)| at == pointer);
+        let entered = self.seen.is_some_and(|(before, _)| before != input);
+        let key = entered && same && !self.moved;
+        self.moved = !same || (self.moved && !entered);
+        self.seen = Some((input, pointer));
+        let since = self.last_key.map(|at| now.saturating_duration_since(at));
+        let mut typing = self.typing && !own && since.is_some_and(|s| s < HOLD);
+        if key {
+            // 1 回だけの入力（ショートカットなど）では始めない
+            typing = typing || (!own && since.is_some_and(|s| s < GAP));
+            self.last_key = Some(now);
+        }
+        (typing != std::mem::replace(&mut self.typing, typing)).then_some(typing)
+    }
+}
+
+/// Windows が覚えている、最後に入力があった時刻。読めなければ None
+#[cfg(windows)]
+pub fn last_input() -> Option<u32> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut info = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    // SAFETY: 大きさを入れた構造体を渡して、値を受け取るだけ
+    unsafe { GetLastInputInfo(&mut info) }.as_bool().then_some(info.dwTime)
+}
+
+#[cfg(not(windows))]
+pub fn last_input() -> Option<u32> {
+    None
+}
+
+/// 前にあるウィンドウが NEMU. のもの（チャット・設定）か
+#[cfg(windows)]
+pub fn own_window_in_front() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let mut pid = 0;
+    // SAFETY: いま前にあるウィンドウの持ち主の番号を読むだけ
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
+    pid == std::process::id()
+}
+
+#[cfg(not(windows))]
+pub fn own_window_in_front() -> bool {
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HERE: (i64, i64, bool) = (10, 10, false);
+
+    #[test]
+    fn keys_in_a_row_are_typing_until_they_stop() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut typing = Typing::default();
+        assert_eq!(typing.sample(1, HERE, false, at(0)), None);
+        // 1 回だけでは始めない
+        assert_eq!(typing.sample(2, HERE, false, at(16)), None);
+        assert_eq!(typing.sample(3, HERE, false, at(200)), Some(true));
+        assert_eq!(typing.sample(3, HERE, false, at(1600)), None);
+        assert_eq!(typing.sample(3, HERE, false, at(1700)), Some(false));
+        // 間のあいた 1 回ずつは、続けて打っていない
+        assert_eq!(typing.sample(4, HERE, false, at(5000)), None);
+        assert_eq!(typing.sample(5, HERE, false, at(9000)), None);
+    }
+
+    #[test]
+    fn moving_or_clicking_the_mouse_is_not_typing() {
+        let start = Instant::now();
+        let mut typing = Typing::default();
+        for i in 0..20u32 {
+            let pointer = (i64::from(i), 10, i % 2 == 0);
+            assert_eq!(typing.sample(i, pointer, false, start + Duration::from_millis(u64::from(i) * 16)), None);
+        }
+    }
+
+    /// 入力の時刻を読んだあとにマウスが動くと、位置だけ先に変わり、時刻は次に見たときに進む
+    #[test]
+    fn a_move_seen_before_its_time_is_not_typing() {
+        let start = Instant::now();
+        let mut typing = Typing::default();
+        typing.sample(0, HERE, false, start);
+        for i in 1..10u32 {
+            let at = start + Duration::from_millis(u64::from(i) * 100);
+            let pointer = (10 + i64::from(i), 10, false);
+            assert_eq!(typing.sample(i - 1, pointer, false, at), None);
+            assert_eq!(typing.sample(i, pointer, false, at + Duration::from_millis(16)), None);
+        }
+        // マウスを止めてから打てば、打っているとみなす
+        assert_eq!(typing.sample(10, (19, 10, false), false, start + Duration::from_millis(1200)), None);
+        assert_eq!(typing.sample(11, (19, 10, false), false, start + Duration::from_millis(1300)), Some(true));
+    }
+
+    #[test]
+    fn typing_in_nemus_own_window_does_not_count() {
+        let start = Instant::now();
+        let mut typing = Typing::default();
+        for i in 0..20u32 {
+            assert_eq!(typing.sample(i, HERE, true, start + Duration::from_millis(u64::from(i) * 100)), None);
+        }
+        assert_eq!(typing.sample(21, HERE, false, start + Duration::from_millis(2100)), Some(true));
+        assert_eq!(typing.sample(22, HERE, true, start + Duration::from_millis(2200)), Some(false));
+    }
+}

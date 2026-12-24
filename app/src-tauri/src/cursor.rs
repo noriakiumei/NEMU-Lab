@@ -63,8 +63,11 @@ pub fn watch(window: WebviewWindow) {
         let mut frame = None;
         let mut last: Option<(i64, i64, bool)> = None;
         let mut tick: u32 = 0;
+        let mut typing = crate::typing::Typing::default();
         loop {
             std::thread::sleep(INTERVAL);
+            // マウスの位置より先に読む（あとに読むと、そのあいだに動いたマウスを、キーボードの入力と取り違える）
+            let input = crate::typing::last_input();
             // ウィンドウに何かを聞くたびにメインのスレッドを起こすので、毎回聞くのはマウスの位置だけにする。
             // ウィンドウの場所はめったに変わらないので、ときどき聞き直す
             if tick.is_multiple_of(FRAME_EVERY) || REFRESH.swap(false, Ordering::Relaxed) {
@@ -79,6 +82,9 @@ pub fn watch(window: WebviewWindow) {
             let ly = cursor.y - f.y;
             let button = primary_button_down();
             let key = (lx.round() as i64, ly.round() as i64, button);
+            if let Some(on) = input.and_then(|at| typing.sample(at, key, crate::typing::own_window_in_front(), std::time::Instant::now())) {
+                let _ = window.emit_to(window.label(), "typing", on);
+            }
             if last == Some(key) {
                 continue;
             }
