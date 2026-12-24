@@ -231,22 +231,79 @@ struct StageEvent {
     seconds: Option<f32>,
 }
 
-/// NEMU. が声を出している（出しそうな）段階か。待ち受け（#624）が自分の声を聞き取らないように使う
-fn speaking_stage(name: &str) -> bool {
-    name == "読み上げ中" || name.starts_with("声を作っている") || name == "声のモデルを読み込み中"
+/// 声が鳴っているか・作っているか。いまのワーカーの知らせ（{"sounding": …} と {"voicing": …}。true か false）だけで決める。
+/// 段階（STAGE）は表示のためのもので、鳴っている途中でも「返事を考え中」などに書きかわり、作るのをやめたときに戻らないこともあるので、
+/// ここには使わない
+struct Sounding {
+    /// いまのワーカーの番号。前のワーカーが遅れて送った知らせと終わりは使わない
+    worker: u64,
+    on: bool,
+    ended: Option<std::time::Instant>,
+    /// 声を作っている・鳴らすのを待っている・鳴っている
+    voicing: bool,
 }
 
-/// 最後に声を出す段階だった時刻（いま出していれば None を返す quiet_for のため）
-static LAST_SPOKE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+static SOUNDING: Mutex<Sounding> = Mutex::new(Sounding { worker: 0, on: false, ended: None, voicing: false });
 
-/// NEMU. が黙ってからの時間。いま声を出す段階なら None。一度も話していなければとても長い時間
-pub fn quiet_for() -> Option<std::time::Duration> {
-    let current = STAGE.lock().unwrap_or_else(|e| e.into_inner());
-    if current.as_ref().is_some_and(|(stage, _)| speaking_stage(stage)) {
-        return None;
+impl Sounding {
+    /// 新しいワーカーになった。その番号を返す
+    fn next_worker(&mut self, now: std::time::Instant) -> u64 {
+        self.stop(now);
+        self.worker += 1;
+        self.worker
     }
-    let last = *LAST_SPOKE.lock().unwrap_or_else(|e| e.into_inner());
-    Some(last.map_or(std::time::Duration::MAX, |at| at.elapsed()))
+
+    /// ワーカーの知らせ 1 行。声の知らせなら true（番号が古ければ、読むだけで使わない）
+    fn report(&mut self, worker: u64, value: &serde_json::Value, now: std::time::Instant) -> bool {
+        let read = |key| value.get(key).and_then(serde_json::Value::as_bool);
+        let (sounding, voicing) = (read("sounding"), read("voicing"));
+        if worker == self.worker {
+            if let Some(on) = sounding {
+                self.set(on, now);
+            }
+            self.voicing = voicing.unwrap_or(self.voicing);
+        }
+        sounding.or(voicing).is_some()
+    }
+
+    /// ワーカーが終わった（途中で落ちたときも、待ち受けが聞こえないままにならないように）
+    fn worker_ended(&mut self, worker: u64, now: std::time::Instant) {
+        if worker == self.worker {
+            self.stop(now);
+        }
+    }
+
+    fn stop(&mut self, now: std::time::Instant) {
+        self.set(false, now);
+        self.voicing = false;
+    }
+
+    fn set(&mut self, on: bool, now: std::time::Instant) {
+        if self.on && !on {
+            self.ended = Some(now);
+        }
+        self.on = on;
+    }
+
+    /// 鳴っているか、now のときに、鳴り終えてから tail がたっていない（now のあとに鳴り終えたときも）
+    fn within(&self, tail: std::time::Duration, now: std::time::Instant) -> bool {
+        self.on || self.ended.is_some_and(|at| now.saturating_duration_since(at) < tail)
+    }
+}
+
+fn sounding() -> std::sync::MutexGuard<'static, Sounding> {
+    SOUNDING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// from からいままでに声が鳴ったか（鳴り終えてから tail まで入れる）。待ち受け（#624）は、from から録った音を捨てる
+pub fn sounded_since(from: std::time::Instant, tail: std::time::Duration) -> bool {
+    sounding().within(tail, from)
+}
+
+/// NEMU. が声を出しているか、出そうとしているか
+pub fn speaking() -> bool {
+    let now = sounding();
+    now.on || now.voicing
 }
 
 pub fn stage(app: &AppHandle, name: &str) {
@@ -254,9 +311,6 @@ pub fn stage(app: &AppHandle, name: &str) {
     let mut current = STAGE.lock().unwrap_or_else(|e| e.into_inner());
     if current.as_ref().is_some_and(|(stage, _)| stage == name) {
         return;
-    }
-    if current.as_ref().is_some_and(|(stage, _)| speaking_stage(stage)) {
-        *LAST_SPOKE.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
     }
     let previous = current.take();
     *current = Some((name.to_string(), std::time::Instant::now()));
@@ -340,6 +394,7 @@ fn start_worker(app: &AppHandle, runtime: &Runtime, engine: Engine) -> std::io::
     // ワーカーは段階（{"stage": …}）を 1 行ずつ書く。ほかの行はログへ
     if let Some(out) = child.stdout.take() {
         let app = app.clone();
+        let worker = sounding().next_worker(std::time::Instant::now());
         std::thread::spawn(move || {
             use std::io::BufRead;
             let mut log = log;
@@ -349,6 +404,9 @@ fn start_worker(app: &AppHandle, runtime: &Runtime, engine: Engine) -> std::io::
                 if let Some(lip) = value.as_ref().filter(|v| is_lip_report(v)) {
                     use tauri::Emitter;
                     let _ = app.emit_to("main", "voice-lip", lip);
+                    continue;
+                }
+                if value.as_ref().is_some_and(|v| sounding().report(worker, v, std::time::Instant::now())) {
                     continue;
                 }
                 if let Some(report) = value.as_ref().and_then(cloud_report) {
@@ -375,6 +433,7 @@ fn start_worker(app: &AppHandle, runtime: &Runtime, engine: Engine) -> std::io::
                     }
                 }
             }
+            sounding().worker_ended(worker, std::time::Instant::now());
         });
     }
     Ok(child)
@@ -791,6 +850,51 @@ pub fn sleepiness_at(hour: u32, activation: f64) -> f32 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn own_voice_covers_the_clip_and_its_tail() {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let tail = Duration::from_millis(800);
+        let mut voice = Sounding { worker: 0, on: false, ended: None, voicing: false };
+        // 一度も話していない：起動してすぐでも聞く
+        assert!(!voice.within(tail, start));
+        voice.set(true, at(0));
+        assert!(voice.within(tail, at(60_000)));
+        voice.set(false, at(60_000));
+        assert!(voice.within(tail, at(60_799)));
+        assert!(!voice.within(tail, at(60_800)));
+        assert!(!voice.within(Duration::ZERO, at(60_000)));
+        // 鳴っていないときの「終わり」では、聞かない時間を延ばさない
+        voice.set(false, at(70_000));
+        assert!(!voice.within(tail, at(70_000)));
+    }
+
+    #[test]
+    fn only_the_worker_in_use_says_when_the_voice_is_made_and_sounds() {
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        let mut voice = Sounding { worker: 0, on: false, ended: None, voicing: false };
+        let first = voice.next_worker(now);
+        assert!(voice.report(first, &json!({"voicing": true}), now));
+        assert!(voice.voicing && !voice.on);
+        assert!(voice.report(first, &json!({"sounding": true}), now));
+        assert!(voice.on);
+        assert!(!voice.report(first, &json!({"stage": "読み上げ中"}), now));
+        // 作っている・鳴っている途中でワーカーが落ちても、もとに戻る
+        voice.worker_ended(first, now);
+        assert!(!voice.on && !voice.voicing);
+        // 次のワーカーが鳴らしているあいだに、前のワーカーの知らせと終わりが来ても、変わらない
+        let second = voice.next_worker(now);
+        voice.report(second, &json!({"sounding": true}), now);
+        assert!(voice.report(first, &json!({"sounding": false}), now));
+        voice.worker_ended(first, now);
+        assert!(voice.on);
+        // 録りはじめたあとに鳴り終えた声も、その音に混ざっている
+        voice.report(second, &json!({"sounding": false}), now + Duration::from_secs(5));
+        assert!(voice.within(Duration::ZERO + Duration::from_millis(1), now));
+    }
 
     #[test]
     fn the_mood_and_the_hour_become_a_feeling_and_a_sleepiness_for_the_voice() {

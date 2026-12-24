@@ -135,6 +135,7 @@ pub fn copilot_replace_set(app: &AppHandle, on: bool) -> Result<(), String> {
     write_flag(app, "copilot", on)?;
     REPLACE.store(on, Ordering::SeqCst);
     sync_and_remember(app, on);
+    sync_hook(app);
     Ok(())
 }
 
@@ -176,13 +177,21 @@ pub fn hear_copilot_set(app: AppHandle, on: bool) -> Result<HearSettings, String
     Ok(hear_settings())
 }
 
-/// Copilot キーのフックを始める。置き換えがオフのあいだは何も止めず、押されたことだけ覚える
-fn start_copilot(app: &AppHandle) {
-    let replace = read_flag(app, "copilot");
-    REPLACE.store(replace, Ordering::SeqCst);
-    // 入れ直し（アンインストーラーが戻す）や、途中で落ちたあとでも、Windows の設定を選んだとおりにそろえる
-    sync_and_remember(app, replace);
-    SEEN.store(read_flag(app, "copilot-seen"), Ordering::SeqCst);
+/// キーボードのフックが要るか：Copilot キーを置き換えているか、この PC に Copilot キーがあるかをまだ知らないとき。
+/// フックがあると、どのアプリで打つキーも、1 つずつ NEMU. を通ってから届く。要らないときは外しておく
+fn hook_needed(replace: bool, seen: bool) -> bool {
+    replace || !seen
+}
+
+/// フックを、いまの設定に合わせて付ける・外す（何回呼んでも同じ）。
+/// 設定を読んでから付け外しが終わるまでを 1 つずつにする（「初めて押した」と、オンへの切りかえが重なっても、外したままにしない）
+fn sync_hook(app: &AppHandle) {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    if !hook_needed(REPLACE.load(Ordering::SeqCst), SEEN.load(Ordering::SeqCst)) {
+        copilot::stop();
+        return;
+    }
     let app = app.clone();
     let result = copilot::start(move |event| match event {
         copilot::Event::Seen => {
@@ -190,6 +199,7 @@ fn start_copilot(app: &AppHandle) {
                 let _ = write_flag(&app, "copilot-seen", true);
                 use tauri::Emitter;
                 let _ = app.emit("consent", crate::consent::consent_get(app.clone()));
+                sync_hook(&app);
             }
         }
         copilot::Event::Down => on_key(&app, ShortcutState::Pressed),
@@ -198,6 +208,16 @@ fn start_copilot(app: &AppHandle) {
     if let Err(e) = result {
         eprintln!("Copilot キーのフックを始められなかった: {e}");
     }
+}
+
+/// 起動したとき：Copilot キーの設定を読み、要ればフックを付ける。置き換えがオフのあいだは何も止めず、押されたことだけ覚える
+fn start_copilot(app: &AppHandle) {
+    let replace = read_flag(app, "copilot");
+    REPLACE.store(replace, Ordering::SeqCst);
+    // 入れ直し（アンインストーラーが戻す）や、途中で落ちたあとでも、Windows の設定を選んだとおりにそろえる
+    sync_and_remember(app, replace);
+    SEEN.store(read_flag(app, "copilot-seen"), Ordering::SeqCst);
+    sync_hook(app);
 }
 
 /// キーを替える。前のキーは放す。登録できなければ NEMU. がそう言う
@@ -211,7 +231,7 @@ fn use_key(app: &AppHandle, key: Key) {
         Some(Key::Copilot) | None => {}
     }
     let result = match &key {
-        // Copilot キーのフックは、置き換えのオン・オフにかかわらず起動したときから動いている（`start_copilot`）
+        // Copilot キーのフックは、置き換えの設定に合わせて付け外しする（`sync_hook`）
         Key::Copilot => Ok(()),
         Key::Shortcut(_, shortcut) => app.global_shortcut().register(*shortcut).map_err(|e| e.to_string()),
     };
@@ -257,8 +277,8 @@ pub fn hear_key_set(app: AppHandle, key: String) -> Result<HearSettings, String>
 /// 待ち受け（キーを押さずに聞く）がオンか
 static ALWAYS: AtomicBool = AtomicBool::new(false);
 
-/// NEMU. が黙ってから、これより早く始まった声は、NEMU. の声の残りとして捨てる（秒）
-const ECHO_TAIL: f32 = 0.8;
+/// NEMU. の声が鳴り終えてからも、このあいだのマイクの音は、NEMU. の声の残り（部屋の響き・スピーカーの遅れ）として捨てる
+const ECHO_TAIL: std::time::Duration = std::time::Duration::from_millis(800);
 
 fn always_file(app: &AppHandle) -> Option<std::path::PathBuf> {
     use tauri::Manager;
@@ -313,7 +333,7 @@ fn start_listening(app: &AppHandle) {
             let app = app.clone();
             move |talking: bool| {
                 // NEMU. が話しているあいだは、段階の表示を読み上げのほうに任せる
-                if ALWAYS.load(Ordering::SeqCst) && crate::voice::quiet_for().is_some() {
+                if ALWAYS.load(Ordering::SeqCst) && !crate::voice::speaking() {
                     crate::voice::stage(&app, if talking { "聞いている" } else { "待ち受け中" });
                 }
             }
@@ -321,9 +341,9 @@ fn start_listening(app: &AppHandle) {
         let on_segment = {
             let app = app.clone();
             move |audio: engine::Audio| {
-                // NEMU. が話している・話し終えた直後に始まった声は、NEMU. 自身の声なので送らない
-                let quiet = crate::voice::quiet_for().map_or(0.0, |d| d.as_secs_f32());
-                if !ALWAYS.load(Ordering::SeqCst) || quiet < audio.seconds() + ECHO_TAIL {
+                // NEMU. 自身の声は、区切りを見つける前に捨ててある（engine::listen の own_voice）。
+                // ここでは、返事の声を作っているあいだに届いた声を送らない（言い足しで返事を止めない）
+                if !ALWAYS.load(Ordering::SeqCst) || crate::voice::speaking() {
                     return;
                 }
                 crate::voice::send(&app, crate::voice::VoiceRequest::Stop);
@@ -331,7 +351,7 @@ fn start_listening(app: &AppHandle) {
                 heard_audio(&app, audio, false);
             }
         };
-        if let Err(e) = engine::listen(&app, on_voice, on_segment) {
+        if let Err(e) = engine::listen(&app, |from| crate::voice::sounded_since(from, ECHO_TAIL), on_voice, on_segment) {
             eprintln!("待ち受けを始められなかった: {e}");
             say(&app, "マイクが見つからなかった…", Emotion::Sad);
             listening_failed(&app);
@@ -353,6 +373,35 @@ fn listening_failed(app: &AppHandle) {
 /// 「準備をしているよ」のまま固まり、ダウンロードのロックも放さない
 #[cfg_attr(not(windows), allow(dead_code))]
 const CURL_LIMITS: [&str; 6] = ["--connect-timeout", "20", "--speed-limit", "1024", "--speed-time", "60"];
+
+/// 待ち受けで、いま取り出したマイクの音をどうするか
+#[derive(Debug, PartialEq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+enum Heard {
+    Use,
+    /// 捨てる
+    Drop,
+    /// 捨てて、聞いている途中だった声も忘れる（NEMU. の声が混ざる）
+    Forget,
+}
+
+/// 待ち受けの耳。NEMU. 自身の声が入っている音は、使う人の声の区切りを見つける前に捨てる
+#[derive(Default)]
+#[cfg_attr(not(windows), allow(dead_code))]
+struct Ears {
+    muted: bool,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl Ears {
+    fn hear(&mut self, own_voice: bool) -> Heard {
+        match (std::mem::replace(&mut self.muted, own_voice), own_voice) {
+            (_, false) => Heard::Use,
+            (false, true) => Heard::Forget,
+            (true, true) => Heard::Drop,
+        }
+    }
+}
 
 /// これより短い押し方は、話しかけずにチャットの入力欄を開く（秒）
 const SHORTEST: f32 = 0.3;
@@ -619,8 +668,10 @@ mod engine {
     }
 
     /// 止めるまで、マイクを開いたままにして、話した区切りごとに on_segment を呼ぶ（このスレッドで動く）。
+    /// own_voice（渡した時刻からいままでに NEMU. の声が鳴ったか）が true のあいだの音は、区切りを見つけるところに渡さずに捨てる。
+    /// 区切りができてから長さと時刻で見分ける形では、話し終わりを待つ 2 秒のあいだに「黙ってからの時間」が過ぎ、短い声がすり抜けた。
     /// on_voice は、声が始まった（true）・終わった（false）とき
-    pub fn listen(app: &AppHandle, on_voice: impl Fn(bool), on_segment: impl Fn(Audio)) -> Result<(), String> {
+    pub fn listen(app: &AppHandle, own_voice: impl Fn(std::time::Instant) -> bool, on_voice: impl Fn(bool), on_segment: impl Fn(Audio)) -> Result<(), String> {
         use sherpa_onnx::{LinearResampler, SileroVadModelConfig, VadModelConfig, VoiceActivityDetector};
         prepare_runtime(app)?;
         let stop = Arc::new(AtomicBool::new(false));
@@ -650,9 +701,25 @@ mod engine {
         on_voice(false);
         let mut pending: Vec<f32> = Vec::new();
         let mut talking = false;
+        let mut ears = super::Ears::default();
+        // 前にマイクの音を取り出した時刻。文字にしているあいだ（on_segment）は取り出せないので、間があくことがある
+        let mut taken = std::time::Instant::now();
         while !stop.load(Ordering::SeqCst) && !crate::tray::is_quitting() {
             std::thread::sleep(Duration::from_millis(30));
             let fresh = std::mem::take(&mut *buffer.lock().unwrap_or_else(|e| e.into_inner()));
+            let own = own_voice(std::mem::replace(&mut taken, std::time::Instant::now()));
+            match ears.hear(own) {
+                super::Heard::Use => {}
+                super::Heard::Drop => continue,
+                super::Heard::Forget => {
+                    pending.clear();
+                    vad.reset();
+                    if std::mem::take(&mut talking) {
+                        on_voice(false);
+                    }
+                    continue;
+                }
+            }
             match &resampler {
                 Some(resampler) => pending.extend(resampler.resample(&fresh, false)),
                 None => pending.extend(fresh),
@@ -905,7 +972,7 @@ mod engine {
         false
     }
     pub fn stop_listening() {}
-    pub fn listen(_: &AppHandle, _on_voice: impl Fn(bool), _on_segment: impl Fn(Audio)) -> Result<(), String> {
+    pub fn listen(_: &AppHandle, _own_voice: impl Fn(std::time::Instant) -> bool, _on_voice: impl Fn(bool), _on_segment: impl Fn(Audio)) -> Result<(), String> {
         Err("声で話しかけるのは Windows だけ".into())
     }
     pub fn download(_: &AppHandle) -> Result<(), String> {
@@ -935,6 +1002,15 @@ mod key_tests {
         assert!(value("--speed-time").is_some_and(|s| (10..=300).contains(&s)));
     }
 
+    /// 置き換えがオフで、Copilot キーがあると分かっている PC では、打つキーを NEMU. に通さない
+    #[test]
+    fn the_keyboard_hook_is_only_there_when_needed() {
+        assert!(hook_needed(true, true));
+        assert!(hook_needed(true, false));
+        assert!(hook_needed(false, false));
+        assert!(!hook_needed(false, true));
+    }
+
     #[test]
     fn registered_key_matches_the_shown_key() {
         assert_eq!(Key::parse(FALLBACK), Some(Key::Shortcut(FALLBACK.into(), Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyM))));
@@ -961,8 +1037,10 @@ mod copilot {
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_F23, VK_LSHIFT, VK_LWIN,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, GetMessageW, SetWindowsHookExW, UnhookWindowsHookEx, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_UP, MSG, WH_KEYBOARD_LL,
+        CallNextHookEx, GetMessageW, PeekMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, KBDLLHOOKSTRUCT, LLKHF_EXTENDED,
+        LLKHF_UP, MSG, PM_NOREMOVE, WH_KEYBOARD_LL, WM_QUIT,
     };
+    use windows::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
 
     /// 送り直したキーの印（フックがもう一度止めないように）
     const MARK: usize = 0x4E45_4D55; // "NEMU"
@@ -1000,7 +1078,22 @@ mod copilot {
 
     static STATE: Mutex<Option<State>> = Mutex::new(None);
 
+    /// 動いているフックのスレッド（番号と、終わるのを待つためのもの）。なければ外れている
+    static RUNNING: Mutex<Option<(u32, std::thread::JoinHandle<()>)>> = Mutex::new(None);
+
+    /// フックを外す。外れるまで待つ（すぐ付け直しても、前のスレッドの後片づけと重ならないように）
+    pub fn stop() {
+        let Some((id, thread)) = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+        let _ = unsafe { PostThreadMessageW(id, WM_QUIT, WPARAM(0), LPARAM(0)) };
+        let _ = thread.join();
+    }
+
+    /// フックを付ける。もう付いていれば何もしない
     pub fn start(handler: impl Fn(Event) + Send + 'static) -> Result<(), String> {
+        let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        if running.is_some() {
+            return Ok(());
+        }
         let (events, received) = std::sync::mpsc::channel::<Event>();
         std::thread::spawn(move || {
             for event in received {
@@ -1008,7 +1101,12 @@ mod copilot {
             }
         });
         let (sender, receiver) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        let thread = std::thread::spawn(move || {
+            // 打つキーは、このスレッドが返事をするまで届かない。PC が忙しくても待たせないように、優先度を上げる（することは、ごくわずか）
+            let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
+            let mut message = MSG::default();
+            // メッセージの待ち行列を先に作る（作る前に届いた「外す」の合図は、なくなってしまう）
+            let _ = unsafe { PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE) };
             *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(State { stage: Stage::Idle, held: Vec::new(), since: Instant::now(), events });
             let hook = match unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0) } {
                 Ok(hook) => hook,
@@ -1018,13 +1116,22 @@ mod copilot {
                     return;
                 }
             };
-            let _ = sender.send(Ok(()));
+            let _ = sender.send(Ok(unsafe { GetCurrentThreadId() }));
             // フックは、このスレッドがメッセージを待っているあいだに呼ばれる
-            let mut message = MSG::default();
             while unsafe { GetMessageW(&mut message, None, 0, 0) }.as_bool() {}
+            // 止めていたキーがあれば、送り直してから外す（外したあとだと、本物の「離す」に追いこされて、押しっぱなしになる）
+            let state = STATE.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(state) = state {
+                if state.stage == Stage::Down {
+                    let _ = state.events.send(Event::Up); // 話している途中で外すときは、離したことにする
+                }
+                replay(&state.held);
+            }
             let _ = unsafe { UnhookWindowsHookEx(hook) };
         });
-        receiver.recv().map_err(|e| e.to_string())?
+        let id = receiver.recv().map_err(|e| e.to_string())??;
+        *running = Some((id, thread));
+        Ok(())
     }
 
     /// 止めていたキーを、そのまま送り直す
@@ -1073,8 +1180,10 @@ mod copilot {
             if vk == VK_F23 && !up && !super::SEEN.load(std::sync::atomic::Ordering::SeqCst) {
                 let _ = state.events.send(Event::Seen);
             }
-            // 止めている途中でオフにされたら、止めていたキーを送り直す
-            state.stage = Stage::Idle;
+            // 止めている途中でオフにされたら、止めていたキーを送り直す。話している途中なら、離したことにする
+            if std::mem::replace(&mut state.stage, Stage::Idle) == Stage::Down {
+                let _ = state.events.send(Event::Up);
+            }
             let held = std::mem::take(&mut state.held);
             drop(slot);
             replay(&held);
@@ -1140,5 +1249,19 @@ mod copilot {
     }
     pub fn start(_handler: impl Fn(Event) + Send + 'static) -> Result<(), String> {
         Err("Copilot キーは Windows だけ".into())
+    }
+    pub fn stop() {}
+}
+
+#[cfg(test)]
+mod ears_tests {
+    use super::*;
+
+    #[test]
+    fn own_voice_is_dropped_and_listening_comes_back() {
+        let mut ears = Ears::default();
+        let heard: Vec<Heard> = [false, true, true, false, true].map(|own| ears.hear(own)).into();
+        // 鳴りはじめたら、途中まで聞いた声も忘れる。鳴り終えたら、また聞く
+        assert_eq!(heard, [Heard::Use, Heard::Forget, Heard::Drop, Heard::Use, Heard::Forget]);
     }
 }

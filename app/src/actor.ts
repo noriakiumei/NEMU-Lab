@@ -242,8 +242,11 @@ export class Actor extends FollowActor {
     };
   }
 
+  /** 自分から x へ歩いてよいか：使う人が作業している場所へは行かない・横切らない（main.ts が入れる。keep-clear.ts） */
+  clearWay: (x: number) => boolean = () => true;
+
   /** いまの高さのまま歩いて行ける範囲（CSS ピクセル）。宙に立っているときは、歩かない */
-  private room(): { left: number; right: number } {
+  room(): { left: number; right: number } {
     if (this.groundY >= this.stage.floorY - 1) return { left: this.clampX(-Infinity), right: this.clampX(Infinity) };
     const margin = SIT_MARGIN * PX_PER_METER;
     const foot = this.foot?.open?.find(([a, b]) => this.x >= a && this.x <= b) ?? (this.foot && [this.foot.left, this.foot.right]);
@@ -256,6 +259,7 @@ export class Actor extends FollowActor {
   private stroll(x: number, lead: number, onArrive: (interrupted: boolean) => void): boolean {
     const to = this.clampX(x);
     if (this.busy || this.dodge || this.sitClock.active || Math.abs(to - this.x) < STROLL_MIN * PX_PER_METER) return false;
+    if (!this.clearWay(to)) return false;
     this.startWalk(to, onArrive, "free", undefined, { lead });
     return true;
   }
@@ -936,7 +940,10 @@ export class Actor extends FollowActor {
     this.beatSeconds = beat;
     this.beatWalkIn = 20 + this.random() * 25;
     const dir = this.x > this.stage.width / 2 ? -1 : 1;
-    this.walkTo(this.x + dir * (0.7 + this.random() * 0.6) * PX_PER_METER, undefined, "free", "beat");
+    const step = dir * (0.7 + this.random() * 0.6) * PX_PER_METER;
+    // 使う人が作業している側へは進まない。どちらへも進めなければ、その場で乗る
+    const to = [this.x + step, this.x - step].map((x) => this.clampX(x)).find((x) => Math.abs(x - this.x) >= Math.abs(step) / 2 && this.clearWay(x));
+    if (to !== undefined) this.walkTo(to, undefined, "free", "beat");
   }
 
   /** 体をこの場所へ移す（となりの画面へ歩いて移ったとき） */
@@ -957,6 +964,7 @@ export class Actor extends FollowActor {
     const step = 0.16 * PX_PER_METER;
     let dir = watch!.x > this.x ? -1 : 1;
     if (Math.abs(this.clampX(this.x + dir * step) - this.x) < step * 0.9) dir = -dir;
+    if (!this.clearWay(this.x + dir * step)) return;
     this.walkTo(this.x + dir * step, undefined, "free");
   }
 
@@ -980,6 +988,11 @@ export class Actor extends FollowActor {
   /** 散歩（stroll.ts）を始めてよいか：何もしていない・座っていない・つかまれていない・作業中でない・マウスとあそんでいない */
   get canStroll(): boolean {
     return this.dynamicIdle && !this.busy && !this.links.attending && !this.sitClock.active && this.held <= 0.01 && this.state === "idle" && !this.follow && !this.patted;
+  }
+
+  /** 床に立っているか（ウィンドウの上や宙ではない） */
+  get onFloor(): boolean {
+    return this.groundY >= this.stage.floorY - 1;
   }
 
   /** 何も指示がないまま待っている時間（秒） */
