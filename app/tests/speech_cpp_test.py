@@ -1,8 +1,10 @@
 """speech.cpp as the local voice (#12), against a stand-in worker: no model, no sound. Run with Python 3.12 or later."""
 import importlib.util
 import io
+import math
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -113,22 +115,41 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(b"".join(stream.since(0)[0]), data[44:])
         self.assertEqual(stream.whole, data)
 
+    def start_of(self, times, expected, sound=0.5, held=None):
+        """The number of pieces after which a line starts, when they come at `times` (None: only as a whole)."""
+        for count in range(1, len(times)):
+            if voice.enough_to_start((held or sound) * count, [(at, sound) for at in times[:count]], expected):
+                return count
+        return None
+
     def test_when_a_line_may_start(self):
-        enough = voice.enough_to_start
-        self.assertFalse(enough(0.5, 0, 0, 9))  # the first piece alone
-        self.assertTrue(enough(1.0, 0.5, 0.3, 9))  # made well faster than it plays
-        self.assertFalse(enough(1.0, 0.5, 0.5, 9))  # as fast as it plays: no room for a slower moment
-        self.assertTrue(enough(3.5, 3.0, 3.0, 9))  # the same speed, and the rest comes while this plays
-        self.assertFalse(enough(4.0, 3.5, 7.0, 9))  # half as fast
-        self.assertFalse(enough(9.0, 8.5, 34.0, 9))  # far too slow, and longer than expected: the whole of it first
-        # whatever says yes never runs dry, at the speed seen so far
-        for speed in (0.4, 0.7, 1.0, 1.5):
-            for total in (2.0, 5.0, 9.0):
-                held, since = 0.5, 0.0
-                while held < total and not enough(held, held - 0.5, since, total):
-                    held, since = held + 0.5, since + 0.5 / speed
-                left = max(total - held, 0)
-                self.assertGreaterEqual(held + left + 1e-9, left / speed if speed < 1 else 0)
+        self.assertEqual(self.start_of([3.4 + 0.2 * i for i in range(18)], 9), 3)  # made well faster than it plays
+        self.assertIsNone(self.start_of([3.4 + 2 * i for i in range(18)], 9))  # far too slow: the whole of it first
+        # two pieces that came together say nothing about the speed
+        self.assertGreater(self.start_of([3.4, 3.42] + [3.42 + 0.6 * i for i in range(1, 17)], 9), 3)
+        # nor does a silence that was held back: what counts is the sound as it was made
+        slow = [3.4 + 0.6 * i for i in range(18)]
+        self.assertGreaterEqual(self.start_of(slow, 9, held=0.4), self.start_of(slow, 9))
+
+    def test_a_line_that_started_never_runs_dry(self):
+        """Every piece is there when it is its turn, also when they come 1.5 times slower from then on."""
+        for wait in (0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1.2):
+            for total in (6, 10, 18, 24):  # pieces of 0.5 s
+                for slower in (1, voice.START_MARGIN):
+                    with self.subTest(wait=wait, total=total, slower=slower):
+                        count = self.start_of([wait * i for i in range(total)], total / 2)
+                        if count is None:
+                            continue
+                        begun = wait * (count - 1)
+                        for index in range(count, total):
+                            comes = begun + (index - count + 1) * wait * slower
+                            self.assertLessEqual(comes, begun + index * 0.5 + 1e-9)
+
+    def test_a_line_of_nine_seconds_starts_in_about_half_the_time(self):
+        """#69: its first piece came after 3.4 s and all of it after 8 to 11 s."""
+        for whole in (8, 9.5, 11):
+            times = [3.4 + (whole - 3.4) / 17 * i for i in range(18)]
+            self.assertLessEqual(times[self.start_of(times, 9) - 1] / whole, 0.52)
 
     def test_a_stopped_line_closes_its_stream_without_a_whole_clip(self):
         engine, _ = self.start(fake={"step": 0.3})
@@ -366,7 +387,7 @@ class ReaderTests(unittest.TestCase):
 
         def streaming(root):
             engine = load(root)
-            engine.streams = True
+            engine.device = "gpu"
             return engine
 
         reader.load_engine = streaming
@@ -392,7 +413,7 @@ class ReaderTests(unittest.TestCase):
 
         def streaming(root):
             engine = load(root)
-            engine.streams = True
+            engine.device = "gpu"
             return engine
 
         reader.load_engine = streaming
@@ -400,6 +421,20 @@ class ReaderTests(unittest.TestCase):
         self.assertTrue(wait_until(lambda: reader.clips and reader.clips[0][1].since(0)[1] and reader.rendering is None))
         time.sleep(0.2)
         self.assertEqual((len(reader.clips), len(reader.jobs), len(self.started)), (1, 0, 1))
+
+    def test_the_mouth_gets_new_shapes_while_the_rest_is_made(self):
+        """#69: on a CPU the rest takes seconds; with the shapes of the first piece alone the mouth stood still."""
+        reader = self.reader()
+        stream, lips = voice.Stream(), []
+        piece = struct.pack("<9600h", *(int(8000 * math.sin(i / 20)) for i in range(9600)))  # 0.2 s
+        stream.feed(piece)
+        job = voice.Job(reader.turn, (LINE, "neutral"), time.monotonic())
+        Thread(target=reader.lips_into, args=(lips, job, voice.pcm_wave(piece, 48000), stream), daemon=True).start()
+        self.assertTrue(wait_until(lambda: len(lips) == 1))
+        stream.feed(piece)
+        self.assertTrue(wait_until(lambda: len(lips) == 2))
+        self.assertGreater(len(lips[1]["frames"]), len(lips[0]["frames"]))
+        stream.close()
 
     def test_a_stop_while_the_worker_is_loaded_again_leaves_nothing_of_the_old_answer(self):
         reader = self.reader("crash", "ok")
