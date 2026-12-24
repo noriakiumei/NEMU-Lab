@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { Conflict, claimsWith, loadToken, owns, parseClaim, saveToken, dropOwnToken } from "../lib/claims.mjs";
+import { Conflict, claimsWith, continues, currentSession, dropToken, keepOrStop, loadToken, owns, parseClaim, saveToken, dropOwnToken } from "../lib/claims.mjs";
 import { config } from "../lib/config.mjs";
 import { load } from "../lib/github.mjs";
 import { fakeGitHub } from "./fake-github.mjs";
@@ -193,7 +193,7 @@ test("別の端末（控えのない PC）では自分の予約にならない�
   assert.equal(owns(a.read(35), loadToken(dirA, 35)).ok, true);
   assert.equal(owns(b.read(35), loadToken(dirB, 35)).ok, false);
   // 控えに入るのは番号・世代・所有者の乱数・SHA・ブランチだけ
-  assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(dirA, "nemu-claims", "issue-35.json"), "utf8"))).sort(), ["branch", "generation", "issue", "ownerId", "sha"]);
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(dirA, "nemu-claims", "issue-35.json"), "utf8"))).sort(), ["branch", "generation", "issue", "ownerId", "replaced", "sessions", "sha"]);
 });
 
 test("休止のあと：中断した本人は終えられる。続ける（resume）と世代が進む", () => {
@@ -318,4 +318,98 @@ test("一覧から読むと、終わった予約は「ない」として判定�
 test("parseClaim：番号がなければ null（呼ぶ側の番号があれば、読めない予約）", () => {
   assert.equal(parseClaim("x"), null);
   assert.equal(parseClaim("x", 3).unreadable, true);
+});
+
+test("同じ clone の持ち主：続きの別のセッションは通り、引き取られた前のセッションの遅れた pause・finish は止まる（NEMU-Lab#59）", () => {
+  const { pc } = setup(), a = pc("a"), dir = mkdtempSync(join(tmpdir(), "nemu-claim-"));
+  saveToken(dir, a.take({ ...base, ai: "claude" }), "s1");
+  const can = (session) => owns(a.read(35), loadToken(dir, 35), session).ok;
+  // 控えは予約のブランチの worktree に 1 つ。別の worktree・同じ worktree の別のセッション・ID の分からない道具も通る
+  assert.deepEqual(["s1", "s2", null].map(can), [true, true, true]);
+  // 同じ worktree で s2 が引き取る
+  saveToken(dir, a.takeover(a.read(35), { ai: "codex", reason: "止まっていると確かめた" }), "s2");
+  assert.deepEqual(["s1", "s2", "s3"].map(can), [false, true, true]);
+  assert.match(owns(a.read(35), loadToken(dir, 35), "s1").why, /別のセッションに引き取られている/);
+  // s2 が中断を書いても、s1 は止まったまま
+  saveToken(dir, a.update(a.read(35), { state: "paused", next: "続き" }), "s2");
+  assert.deepEqual(["s1", "s2"].map(can), [false, true]);
+  // s1 が正しく取り直せば、入れ替わる
+  saveToken(dir, a.takeover(a.read(35), { ai: "claude" }), "s1");
+  assert.deepEqual(["s1", "s2"].map(can), [true, false]);
+  assert.equal(currentSession({}), null);
+  assert.ok(!currentSession({ CLAUDE_CODE_SESSION_ID: "abc-123" }).includes("abc"), "ID そのものは残さない");
+});
+
+test("同じ clone から同時に続けると、片方だけが通り、負けた側は控えを変えない（NEMU-Lab#59）", async () => {
+  const { pc } = setup(), a = pc("a"), dir = mkdtempSync(join(tmpdir(), "nemu-claim-"));
+  a.update(a.take({ ...base, ai: "claude" }), { state: "paused", next: "続き" });
+  const seen = a.read(35); // 2 者とも、同じ中断を読んでいる
+  const go = (c, session) => c.renew(seen, { ai: session, look: async () => ({ n: 35, reasonCodes: [], claim: a.read(35) }), keep: (x) => saveToken(dir, x, session), drop: (x) => dropOwnToken(dir, x) });
+  const r = await Promise.allSettled([go(pc("b"), "s1"), go(pc("c"), "s2")]);
+  assert.deepEqual(r.map((x) => x.status).sort(), ["fulfilled", "rejected"]);
+  const won = r[0].status === "fulfilled" ? "s1" : "s2";
+  assert.deepEqual(loadToken(dir, 35).sessions, [won]);
+  assert.equal(owns(a.read(35), loadToken(dir, 35), won).ok, true);
+});
+
+test("控えを保存できなかったら、予約を戻し、取り直し方を言う（NEMU-Lab#59）", async () => {
+  const { pc } = setup(), a = pc("a"), full = () => { throw new Error("ENOSPC: no space left on device"); };
+  a.take({ ...base, ai: "claude" });
+  const look = async () => ({ n: 35, reasonCodes: [], claim: a.read(35) });
+  await assert.rejects(a.renew(a.read(35), { mine: true, ai: "claude", look, keep: full }), (e) => /ENOSPC/.test(e.message) && /resume 35 --take --reason/.test(e.message) && !/戻せなかった/.test(e.message));
+  assert.equal(a.read(35).state, "active");
+  a.update(a.read(35), { state: "paused", next: "続き" });
+  await assert.rejects(a.renew(a.read(35), { ai: "codex", look, keep: full }), /ENOSPC[\s\S]*「中断」（claude）に戻した[\s\S]*resume 35/);
+  assert.equal(a.read(35).state, "paused");
+});
+
+test("中の番号・ブランチが ref と合わない予約は、読めない予約として扱う（NEMU-Lab#59）", () => {
+  const good = { schemaVersion: 2, issue: 35, generation: 1, ownerId: "o", ai: "claude", branch: "fix/35-x", state: "active" };
+  assert.ok(!parseClaim(JSON.stringify(good), 35).unreadable);
+  for (const bad of [{ issue: 36 }, { issue: "35" }, { branch: "fix/36" }, { branch: "main" }, { branch: null }, { branch: "fix/351" }]) {
+    const c = parseClaim(JSON.stringify({ ...good, ...bad, state: "done" }), 35);
+    assert.deepEqual([c.issue, c.state, c.unreadable], [35, "active", true], JSON.stringify(bad));
+  }
+});
+
+test("作業中の予約でも、同じ worktree の別のセッションの resume --take は引き取りになり、前のセッションは全員止まる（NEMU-Lab#59）", async () => {
+  const { pc } = setup(), a = pc("a"), dir = mkdtempSync(join(tmpdir(), "nemu-claim-"));
+  const look = async () => ({ n: 35, reasonCodes: [], claim: a.read(35) });
+  /** dev.mjs の resume と同じ順 */
+  const resume = (session, take) => { const c = a.read(35); return a.renew(c, { mine: continues(c, loadToken(dir, 35), { take, session }), ai: session, reason: "試験", look, keep: (x) => saveToken(dir, x, session), drop: (x) => dropOwnToken(dir, x) }); };
+  const can = (session) => owns(a.read(35), loadToken(dir, 35), session).ok;
+  saveToken(dir, a.take({ ...base, ai: "claude" }), "s1");
+  assert.equal((await resume("s1", true)).generation, 1, "自分の予約に --take と書いても、世代は進まない");
+  assert.equal((await resume("s2", false)).generation, 1, "--take のない続きは、同じ予約のまま");
+  assert.deepEqual(["s1", "s2"].map(can), [true, true]);
+  assert.equal((await resume("s3", true)).generation, 2);
+  assert.deepEqual(["s1", "s2", "s3"].map(can), [false, false, true]);
+  // 終えて取り直したあとも、前のセッションは止まったまま
+  a.end(a.read(35));
+  dropToken(dir, 35);
+  assert.equal(loadToken(dir, 35), null);
+  saveToken(dir, a.take({ ...base, ai: "codex" }), "s4");
+  assert.deepEqual(["s1", "s3", "s4"].map(can), [false, false, true]);
+});
+
+test("引き取りを元に戻しても、前のセッションの印は残る（NEMU-Lab#59）", async () => {
+  const { pc } = setup(), a = pc("a"), dir = mkdtempSync(join(tmpdir(), "nemu-claim-"));
+  saveToken(dir, a.take({ ...base, ai: "claude" }), "s1");
+  saveToken(dir, a.update(a.read(35), { state: "paused", next: "続き" }), "s1");
+  let k = 0;
+  const go = (look) => a.renew(a.read(35), { ai: "codex", look, keep: (x) => saveToken(dir, x, "s2"), drop: (x) => dropOwnToken(dir, x) });
+  const ok = async () => ({ n: 35, reasonCodes: [], claim: a.read(35) });
+  await assert.rejects(go(async () => { if (k++) throw new Error("読めない"); return ok(); }), /戻した/);
+  assert.equal(loadToken(dir, 35), null);
+  await go(ok);
+  assert.deepEqual(["s1", "s2"].map((s) => owns(a.read(35), loadToken(dir, 35), s).ok), [false, true]);
+});
+
+test("控えを保存できない start は予約を終え、pause は中断のまま知らせる（NEMU-Lab#59）", async () => {
+  const { pc } = setup(), a = pc("a"), full = () => { throw new Error("ENOSPC: no space left on device"); };
+  await assert.rejects(a.begin({ ...base, ai: "claude" }, async (mine) => keepOrStop(full, mine)), /ENOSPC[\s\S]*start 35 をやり直す[\s\S]*「終了」にした/);
+  assert.equal(a.read(35).state, "done");
+  const { lost } = a.pause(a.take({ ...base, ai: "claude" }), { next: "続き" }, full);
+  assert.match(lost, /ENOSPC/);
+  assert.deepEqual([a.read(35).state, a.read(35).next], ["paused", "続き"]);
 });

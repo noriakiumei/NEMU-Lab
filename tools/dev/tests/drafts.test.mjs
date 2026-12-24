@@ -1,14 +1,14 @@
 // 記録の下書き・正式な記録の作成・再開の要約の試験（INF-004、#36）。一時的なリポジトリ（origin も手元の裸のリポジトリ）だけを使う。
 // ネットワーク・GitHub・本物のフックは使わない（フックと同じ関数を直接呼ぶ。CLI は node で動かす）。
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { atomicWrite, createExclusive, draftDir, facts, readDraft, scrub, treeId, updateDraft, writeDraft } from "../lib/drafts.mjs";
+import { atomicWrite, createExclusive, draftDir, facts, lock, readDraft, scrub, treeId, updateDraft, writeDraft } from "../lib/drafts.mjs";
 import { check, collect, sections, warnings } from "../lib/records.mjs";
 import { autoBlock, brief, fit, saveFacts, syncRecord } from "../lib/resume.mjs";
 import { git } from "../lib/sh.mjs";
@@ -211,6 +211,22 @@ test("試験のあとにコードが変わったら、記録の自動の欄が�
   assert.doesNotMatch(block, /：通った/);
 });
 
+test("記録の要る場所から外へ移しても、記録が要る。移した先だけを見ない（NEMU-Lab#62）", () => {
+  const r = repo(), w = r.wt[0], text = "export const a = 1;\n".repeat(20);
+  r.commit(r.main, "app/src/m.ts", text);
+  git(["push", "--quiet", "origin", "main"], { cwd: r.main });
+  git(["fetch", "--quiet", "origin"], { cwd: w });
+  git(["reset", "--quiet", "--hard", "origin/main"], { cwd: w });
+  mkdirSync(join(w, "docs"), { recursive: true });
+  git(["mv", "app/src/m.ts", "docs/m.md"], { cwd: w });
+  git(["commit", "--quiet", "-m", "移す"], { cwd: w });
+  const found = collect({ cwd: w });
+  assert.deepEqual(found.files.sort(), ["app/src/m.ts", "docs/m.md"]);
+  assert.match(check(found)[0], /m\.ts/);
+  // 決まりに合わない名前の記録を直すときは、前の名前では落とさない
+  assert.deepEqual(check({ files: ["docs/records/memo.md"], gone: ["docs/records/memo.md"], added: {} }), []);
+});
+
 test("Git から読む：コミットの免除はそのコミットだけ、記録の試験の SHA のあとの変更を知らせる", async () => {
   const r = repo(), w = r.wt[0];
   r.commit(w, "app/src/a.ts", "x\n", "誤字\n\n開発記録：不要（誤字だけ）");
@@ -233,6 +249,94 @@ test("Git から読む：コミットの免除はそのコミットだけ、記�
   r.commit(w, "app/src/c.ts", "z\n", "試験のあとの変更");
   found = collect({ cwd: w, base: "origin/main" });
   assert.match(warnings(found)[0], /そのあとに変わった（app\/src\/c\.ts）/);
+});
+
+test("同じ作業の記録を同時に作っても 1 つだけ。下書きの更新も消えない（NEMU-Lab#61）", async () => {
+  const r = repo(), w = r.wt[0];
+  r.put(w, "app/src/a.ts", "x\n");
+  const cli = (...a) => new Promise((done) => {
+    const p = spawn(process.execPath, [DEV, ...a], { cwd: w, env: { ...process.env, NEMU_AI: "codex" } });
+    let text = "";
+    for (const s of [p.stdout, p.stderr]) s.on("data", (d) => (text += d));
+    p.on("close", (code) => done({ code, text }));
+  });
+  // 手で打つ record を 3 つと、フックの stop と同じ関数（別のセッション）、下書きだけの保存を同時に
+  const all = await Promise.all([cli("record", "same"), cli("record", "same"), cli("record", "other"), cli("record", "--save", "--next", "続き"),
+    syncRecord({ cwd: w, session: "S", ai: "claude", deep: false })]);
+  for (const x of all.slice(0, 4)) assert.equal(x.code, 0, x.text);
+  const made = readdirSync(join(w, "docs/records/2026"));
+  assert.equal(made.length, 1, made.join("、"));
+  const { draft } = readDraft(draftDir(w), "issue-1");
+  assert.equal(draft.next, "続き");
+  assert.deepEqual(draft.sessions.map((s) => s.ai).sort(), ["claude", "codex"]);
+  assert.equal(draft.record, `docs/records/2026/${made[0]}`);
+  assert.deepEqual(readdirSync(draftDir(w)).filter((f) => /lock|tmp/.test(f)), [], "ロックも一時ファイルも残らない");
+});
+
+test("途中で落ちた処理のロックは、次が片づける。動いている処理のロックは待ち、奪わない（NEMU-Lab#61）", async () => {
+  const r = repo(), w = r.wt[0], dir = draftDir(w);
+  r.put(w, "app/src/a.ts", "x\n");
+  const dead = spawnSync(process.execPath, ["-e", ""]).pid, host = `${process.platform}:${hostname()}`;
+  fs.mkdirSync(dir, { recursive: true });
+  for (const name of ["issue-1.record", "issue-1.draft"]) writeFileSync(join(dir, `${name}.lock`), JSON.stringify({ pid: dead, host, token: "x" }));
+  assert.ok((await syncRecord({ cwd: w, slug: "x", now: at, deep: false })).created);
+  assert.deepEqual(readdirSync(dir).filter((f) => f.includes("lock")), []);
+  const release = lock(dir, "issue-1.record");
+  await assert.rejects(syncRecord({ cwd: w, now: at, deep: false, wait: 100 }), /ほかの処理が書いている/);
+  lock(dir, "issue-2.record", { wait: 100 })(); // 別の作業は待たない
+  release();
+  assert.equal((await syncRecord({ cwd: w, now: at, deep: false, wait: 5000 })).created, false);
+});
+
+test("手元に書けないときは、待たずに止まる。放せなかった自分のロックは、次に片づける（NEMU-Lab#61・#63）", () => {
+  const fail = (code) => () => { throw Object.assign(new Error(code), { code }); };
+  for (const code of ["EPERM", "EACCES", "EROFS"]) {
+    const t = Date.now();
+    assert.throws(() => lock(mkdtempSync(join(tmpdir(), "nemu-lk-")), "a", { io: { ...fs, writeFileSync: fail(code) } }), (e) => e.code === code && /手元（.git の中）に書けない/.test(e.message));
+    assert.ok(Date.now() - t < 20e3, "60 秒の上限まで待たない");
+  }
+  const dir = mkdtempSync(join(tmpdir(), "nemu-lk-"));
+  lock(dir, "a", { io: { ...fs, rmSync: fail("EBUSY") } })(); // 放すのに失敗した
+  assert.ok(fs.existsSync(join(dir, "a.lock")));
+  lock(dir, "a", { wait: 5e3 })();
+  assert.ok(!fs.existsSync(join(dir, "a.lock")));
+  // 別の PC（コンテナなど）が書いたロックは、番号では決めない
+  writeFileSync(join(dir, "a.lock"), JSON.stringify({ pid: spawnSync(process.execPath, ["-e", ""]).pid, host: "ほか", token: "x" }));
+  assert.throws(() => lock(dir, "a", { wait: 200 }), (e) => e.code === "ELOCKED");
+});
+
+test("始まりの要約は、下書きを保存できなくても出る（NEMU-Lab#63）", () => {
+  const r = repo(), w = r.wt[0];
+  writeFileSync(draftDir(w), "フォルダを作れない");
+  assert.match(brief({ cwd: w, now: at }), /この作業（issue-1[\s\S]*下書きを保存できなかった/);
+});
+
+test("読むだけの指定では、.git の中も作業場所も変えない（始まり・区切りのフック、CLI。NEMU-Lab#63）", () => {
+  const r = repo(), w = r.wt[0], env = { ...process.env, NEMU_READONLY: "1" };
+  r.put(w, "app/src/a.ts", "x\n");
+  const snap = (d) => readdirSync(d, { recursive: true }).map(String).sort().map((f) => { const s = statSync(join(d, f)); return `${f} ${s.isDirectory() ? "" : `${s.size} ${s.mtimeMs}`}`; });
+  const before = [snap(r.main), snap(w)];
+  // フックは、このリポジトリの作業場所でだけ動くので、中身の関数を一時的なリポジトリの中で動かす
+  const hooks = new URL("../lib/hooks.mjs", import.meta.url).href, code = `import("${hooks}").then(async (h) => { const i = { cwd: process.cwd(), session_id: "ro" }; const b = (await import("${new URL("../lib/resume.mjs", import.meta.url).href}")).brief({ session: "ro" }); await h.stop(i, process.cwd()); console.log(b.slice(0, 20)); })`;
+  const hook = spawnSync(process.execPath, ["-e", code], { cwd: w, encoding: "utf8", env });
+  assert.equal(hook.status, 0, hook.stderr);
+  const run = (...a) => spawnSync(process.execPath, [DEV, ...a], { cwd: w, encoding: "utf8", env: { ...process.env, NEMU_AI: "codex" } });
+  assert.equal(run("brief", "--read-only").status, 0);
+  const refused = run("record", "x", "--read-only");
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /読むだけの指定/);
+  assert.deepEqual([snap(r.main), snap(w)], before);
+});
+
+test("--ai は、道具の種類の名前だけを受ける（NEMU-Lab#64）", () => {
+  const r = repo(), w = r.wt[0];
+  const run = (...a) => spawnSync(process.execPath, [DEV, ...a], { cwd: w, encoding: "utf8", env: { ...process.env, NEMU_AI: "" } });
+  for (const bad of ["someone@example.com", "Claude Code", "a".repeat(21), "名前"]) {
+    const x = run("start", "1", "--ai", bad);
+    assert.equal(x.status, 1, bad);
+    assert.match(x.stderr, /道具の種類の名前だけ/);
+  }
+  assert.equal(run("brief", "--ai", "codex").status, 0);
 });
 
 test("始めるときの要約は 4 KB に収める", () => {
