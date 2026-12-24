@@ -1,0 +1,17 @@
+[package]
+name = "nemu-experience"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+serde = { version = "1", features=["derive"] }
+serde_json = "1"
+ring = "0.17.14"
+base64 = "0.21"
+unicode-normalization = "0.1.26"
+
+[features]
+mock-sync = []
+# 旧開発版の単発接続の模擬試験用。アプリ本体では有効にしない
+codex-mock = []
