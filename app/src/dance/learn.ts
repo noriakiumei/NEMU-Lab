@@ -34,6 +34,8 @@ export interface Learned {
   /** 踊った人の、体の真ん中から肩までの長さ（肩から手首まで = 1） */
   shoulder?: number;
   frames: number[][];
+  /** 踊りのはじめの拍が、元の記録の何秒目か（動画の音と照らし合わせるのに使う。踊りのファイルには入れない） */
+  from: number;
 }
 
 /** 覚える値の並び：体・足・腕と、脚の向き、両手の間とかかと */
@@ -396,5 +398,5 @@ export function learnDance(skeleton: Skeleton, beat: Beat = beatOfMotion(skeleto
   const across = median(frames.map((f) => size(sub(f.leftShoulder, f.rightShoulder)) / 2));
   const arm = median(frames.map((f) => (size(sub(f.leftElbow, f.leftShoulder)) + size(sub(f.leftWrist, f.leftElbow)) + size(sub(f.rightElbow, f.rightShoulder)) + size(sub(f.rightWrist, f.rightElbow))) / 2));
   const shoulder = arm > 0 ? Math.round(Math.min(0.7, Math.max(0.15, across / arm)) * 1000) / 1000 : undefined;
-  return { bpm: Math.round(beat.bpm * 10) / 10, beats: length, ...(shoulder ? { shoulder } : {}), frames: out };
+  return { bpm: Math.round(beat.bpm * 10) / 10, beats: length, ...(shoulder ? { shoulder } : {}), frames: out, from: beat.first + start * period };
 }

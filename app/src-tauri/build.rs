@@ -106,6 +106,7 @@ fn main() {
             "dance_save",
             "dance_remove",
             "dance_songs",
+            "dance_sound",
             "dance_try",
             "dance_find",
             "dance_find_name",

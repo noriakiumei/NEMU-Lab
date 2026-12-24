@@ -19,6 +19,12 @@ const MAX_BYTES: u64 = 1024 * 1024;
 const MAX_DANCES: usize = 200;
 /// サビの始まりの何秒前から、そのサビで数えるか（`actor/groove.ts` の CHORUS_LEAD と合わせる）
 const CHORUS_LEAD: f64 = 1.0;
+/// 音で見つけたサビの始まりが、もう書いてある始まりからこの秒数より近ければ、同じサビとみなして書き足さない
+const CHORUS_SAME: f64 = 5.0;
+/// 1 つの曲に書くサビの始まりの数の上限
+const MAX_CHORUSES: usize = 8;
+/// 動画の音の長さの上限（サンプル数。16 kHz で 62 秒）
+const MAX_SOUND: usize = 16_000 * 62;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Song {
@@ -31,7 +37,7 @@ pub struct Song {
     /// 踊るところ（`hype` サビだけ・`some` 一部だけ）。なければフル。意味は `dance/dance.ts` の `DancePart`
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part: Option<String>,
-    /// サビの始まり（曲の何秒目か。使う人が書く）。空なら、音の大きさでサビを見分ける
+    /// サビの始まり（曲の何秒目か。使う人が書く。踊りにサビの音の特徴があれば、聞き分けて見つけたものも足す）。空なら、音の大きさでサビを見分ける
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub at: Vec<f64>,
 }
@@ -105,6 +111,40 @@ fn pick(dances: &[Dance], title: &str, artist: &str) -> Option<(String, Song)> {
 /// この曲で踊ると決めてある踊りの id と、踊るところが入った曲
 pub fn for_song(title: &str, artist: &str) -> Option<(String, Song)> {
     with(|dances| pick(dances, title, artist))
+}
+
+/// 踊りと一緒に置いてある、サビの音の特徴（決定 058）。なければ・読めなければ None
+pub fn sound_for(id: &str) -> Option<crate::music::print::Sound> {
+    let sound = with(|dances| dances.iter().find(|d| d.id == id).and_then(|d| d.rest.get("sound").cloned()))?;
+    serde_json::from_value::<crate::music::print::Sound>(sound).ok().filter(crate::music::print::Sound::valid)
+}
+
+/// 曲にサビの始まり（`at` 秒目）を書き足す。近くにもう書いてあれば、足さない
+fn add_chorus(dance: &mut Dance, title: &str, artist: &str, at: f64) -> bool {
+    let Some(song) = dance.songs.iter_mut().find(|s| s.title == title && s.artist == artist) else { return false };
+    if !(at.is_finite() && at >= 0.0) || song.at.len() >= MAX_CHORUSES || song.at.iter().any(|a| (a - at).abs() < CHORUS_SAME) {
+        return false;
+    }
+    song.at.push((at * 10.0).round() / 10.0);
+    song.at.sort_by(f64::total_cmp);
+    true
+}
+
+/// 音で聞き分けて見つけたサビの始まりを、その踊りのその曲に書き足す。足したら、その踊りの番号を返す
+fn keep_chorus(dances: &mut [Dance], found: &crate::music::print::Found) -> Option<usize> {
+    let index = dances.iter().position(|d| d.id == found.id)?;
+    add_chorus(&mut dances[index], &crate::music::plain(&found.title), &crate::music::plain(&found.artist), found.at).then_some(index)
+}
+
+/// サビの始まりを、音で聞き分けて見つけた。次からは、サビの頭から踊れるように、その曲に書き足して残す
+pub fn heard_chorus(app: &AppHandle, found: &crate::music::print::Found) {
+    with(|dances| {
+        let Some(index) = keep_chorus(dances, found) else { return };
+        if let Err(e) = write(&folder(), &dances[index]) {
+            eprintln!("サビの始まりを残せなかった: {e}");
+        }
+        tell(app, dances);
+    });
 }
 
 /// `dance` を入れる（同じ id なら置きかえる）。1 つの曲で踊るのは 1 つだけなので、ほかの踊りからは同じ曲を外す。変わった踊りの id を返す
@@ -247,6 +287,15 @@ pub fn dance_songs() -> Vec<Song> {
     crate::music::songs().into_iter().map(|(title, artist)| Song { title, artist, own: false, part: None, at: vec![] }).collect()
 }
 
+/// 動画の音（16 kHz、−1〜1）から、サビの音の特徴を作る。start は、音のはじめから、踊りのはじめの拍までの秒数。短すぎる・長すぎる音は None
+#[tauri::command(async)]
+pub fn dance_sound(samples: Vec<f32>, start: f64) -> Option<crate::music::print::Sound> {
+    if samples.len() > MAX_SOUND || !start.is_finite() {
+        return None;
+    }
+    Some(crate::music::print::Sound::of(&samples, start)).filter(crate::music::print::Sound::valid)
+}
+
 /// 踊ってみる（曲が流れているふりをして、1 回り踊る）
 #[tauri::command]
 pub fn dance_try(app: AppHandle, id: String) {
@@ -308,6 +357,49 @@ mod tests {
         // 記録では括弧を外すので、流れている曲の題名も同じ形にして比べる
         let all = vec![dance("a", &[(crate::music::plain("夜の歌（Live）").as_str(), "")])];
         assert_eq!(pick(&all, "夜の歌（Live）", "").map(|p| p.0).as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn a_heard_chorus_is_added_once_to_the_song_it_was_heard_in() {
+        let mut d = dance("a", &[("あの曲", "歌う人"), ("別の曲", "")]);
+        assert!(add_chorus(&mut d, "あの曲", "歌う人", 63.24));
+        assert!(add_chorus(&mut d, "あの曲", "歌う人", 20.0));
+        assert_eq!(d.songs[0].at, vec![20.0, 63.2]);
+        // 同じサビ（5 秒以内）・知らない曲・おかしな値は、足さない
+        assert!(!add_chorus(&mut d, "あの曲", "歌う人", 61.0));
+        assert!(!add_chorus(&mut d, "知らない曲", "", 10.0));
+        assert!(!add_chorus(&mut d, "あの曲", "歌う人", -3.0));
+        assert!(!add_chorus(&mut d, "あの曲", "歌う人", f64::NAN));
+        assert!(d.songs[1].at.is_empty());
+        for k in 0..20 {
+            add_chorus(&mut d, "別の曲", "", 30.0 * f64::from(k));
+        }
+        assert_eq!(d.songs[1].at.len(), MAX_CHORUSES);
+    }
+
+    #[test]
+    fn a_heard_chorus_finds_its_dance_and_song_by_the_plain_names() {
+        let found = |id: &str, title: &str, at: f64| crate::music::print::Found { id: id.into(), title: title.into(), artist: "歌う人".into(), at };
+        let (title, artist) = (crate::music::plain("あの曲 (Official MV)"), crate::music::plain("歌う人"));
+        let mut dances = vec![dance("a", &[("別の曲", "")]), dance("b", &[(title.as_str(), artist.as_str())])];
+        assert_eq!(keep_chorus(&mut dances, &found("b", "あの曲 (Official MV)", 42.0)), Some(1));
+        assert_eq!(dances[1].songs[0].at, vec![42.0]);
+        // 同じサビをもう一度・知らない踊り・その踊りで踊らない曲
+        assert_eq!(keep_chorus(&mut dances, &found("b", "あの曲 (Official MV)", 43.0)), None);
+        assert_eq!(keep_chorus(&mut dances, &found("c", "あの曲 (Official MV)", 90.0)), None);
+        assert_eq!(keep_chorus(&mut dances, &found("a", "あの曲 (Official MV)", 90.0)), None);
+        assert!(dances[0].songs[0].at.is_empty());
+    }
+
+    #[test]
+    fn a_sound_is_made_only_from_a_sound_of_a_usable_length() {
+        let tone = |seconds: f64| (0..(16_000.0 * seconds) as usize).map(|n| (n as f32 * 0.2).sin() * 0.5).collect::<Vec<f32>>();
+        let sound = dance_sound(tone(5.0), 0.5).expect("5 秒の音");
+        assert_eq!(sound.frames.len(), 100);
+        assert!((sound.start - 0.5).abs() < 1e-9);
+        assert_eq!(dance_sound(tone(1.0), 0.0), None, "短すぎる");
+        assert_eq!(dance_sound(vec![0.0; MAX_SOUND + 1], 0.0), None, "長すぎる");
+        assert_eq!(dance_sound(tone(5.0), f64::NAN), None);
     }
 
     #[test]

@@ -10,6 +10,9 @@
 //! 曲を聞いているあいだは、出ている音の波形も読んで、音の鳴り始めを帯ごとに見る（`onset.rs`。決定 050）。音量だけだと、
 //! 音を大きく詰めた曲でテンポを間違えやすい。波形は、鳴り始めの強さを出したら捨てる。残さず、どこにも送らない。
 //!
+//! 踊りにサビの音の特徴が置いてある曲では、波形から同じ特徴を出して、サビのどこかを聞き分ける（`print.rs`。決定 058）。
+//! これも、比べたら捨てる。持っているのは、直近 3 秒ぶんの特徴だけ。
+//!
 //! 曲名・アーティスト名は、曲が替わったかを見るのと、聞いた曲を覚えておく（`heard.rs`）のに使う。フロントエンドには送らない。
 //! 使う人が設定で入れたときだけ、テンポを調べるために曲名を外へ送る（`search.rs`。決定 053）。
 //! Windows 以外では何もしない。
@@ -18,6 +21,7 @@ mod about;
 mod beat;
 mod heard;
 mod onset;
+pub(crate) mod print;
 pub(crate) mod search;
 #[cfg(windows)]
 mod windows;
@@ -79,6 +83,8 @@ pub struct MusicPayload {
     pub part: Option<String>,
     /// サビの始まりから何秒たったか（始まる前は負）。サビの始まりを書いていない曲・何秒目か分からないアプリでは None
     pub chorus: Option<f64>,
+    /// `chorus` を、流れている音を聞き分けて決めたか（`print.rs`。拍までちょうど合っている）
+    pub chorus_heard: bool,
     /// 使う人が貼ったコメントから読んだ、いまの場面の雰囲気（`about.rs`）
     pub feel: Option<Feel>,
 }
@@ -278,6 +284,7 @@ impl Listener {
             dance: None,
             part: None,
             chorus: None,
+            chorus_heard: false,
             feel: None,
         })
     }
@@ -553,6 +560,17 @@ fn look_up(title: String, artist: String, length: Option<f64>) -> bool {
     on
 }
 
+/// サビがまだなのを伝える値（秒）。合うのを待っているあいだ、体が音の大きさでサビを見分けて踊り出さないように送る
+#[cfg(any(windows, test))]
+const CHORUS_NOT_YET: f64 = -3600.0;
+
+/// 体に送る「サビの始まりから何秒」と、それを音で聞き分けたか。
+/// 聞き分けた時刻 → 書いてあるサビの始まりから数えた時刻 → 合うのを待っているなら「まだ」、の順に選ぶ
+#[cfg(any(windows, test))]
+fn chorus_now(heard: Option<f64>, written: Option<f64>, waiting: bool) -> (Option<f64>, bool) {
+    (heard.or(written).or(waiting.then_some(CHORUS_NOT_YET)), heard.is_some())
+}
+
 /// 記録に残すときと同じ形にそろえた曲名（比べるため）
 pub fn plain(name: &str) -> String {
     heard::clip(name)
@@ -601,7 +619,7 @@ fn note(finished: Vec<Listen>, now: Option<(&str, &str)>, shown: bool, bpm: f64)
 pub fn watch(window: tauri::WebviewWindow) {
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
-    use tauri::Emitter;
+    use tauri::{Emitter, Manager};
 
     let media = Arc::new(Mutex::new(Media::default()));
     // SMTC は答えが遅いことがあるので、別のスレッドで 1 秒ごとに読む（音の大きさを測る間隔を乱さないため）
@@ -627,6 +645,8 @@ pub fn watch(window: tauri::WebviewWindow) {
         // 最後に波形が届いた時刻。音は出ているのに届かなければ、出力先が替わったとみなして開き直す
         let mut wave_at = 0.0;
         let mut found: Vec<Attack> = Vec::new();
+        // サビを音で聞き分ける係（決定 058）
+        let mut chorus = print::Chorus::default();
         let mut noted: Option<(String, String)> = None;
         // テンポを調べたか確かめた、曲の鳴り始めの番号と曲名。同じ曲が続いているあいだは、調べ直さない
         let mut asked: Option<(u32, String, String)> = None;
@@ -655,17 +675,23 @@ pub fn watch(window: tauri::WebviewWindow) {
             let peak = meter.peak();
             if let Some((loopback, onsets)) = wave.as_mut() {
                 found.clear();
-                let alive = loopback.read(|sample| found.extend(onsets.push(sample)));
+                let rate = loopback.rate();
+                let alive = loopback.read(|sample| {
+                    found.extend(onsets.push(sample));
+                    chorus.sample(rate, sample);
+                });
                 // 何も鳴っていないあいだは、波形も届かない
                 if !found.is_empty() || peak <= AUDIBLE {
                     wave_at = t;
                 }
                 if alive && t - wave_at < WAVE_LOST {
                     listener.attacks(t, &found);
+                    chorus.heard(t, listener.media.position_now());
                 } else {
                     // 出力先が替わった・外れた
                     wave = None;
                     listener.no_wave();
+                    chorus.lost();
                 }
             }
             let payload = listener.step(t, peak);
@@ -690,12 +716,28 @@ pub fn watch(window: tauri::WebviewWindow) {
                 }
             }
             if let Some(mut payload) = payload {
+                // 聞き分けて分かったサビの始まり。踊り終わってから・曲が替わってから、その曲に書き足す（次からは、サビの頭から踊れる）
+                let mut kept: Vec<print::Found> = Vec::new();
+                let mut danced = false;
                 if let Some((title, artist)) = noted.as_ref().filter(|_| payload.playing) {
                     if let Some((id, song)) = crate::dances::for_song(title, artist) {
-                        payload.chorus = song.since_chorus(listener.media.position_now());
+                        danced = true;
+                        // サビだけ踊る曲で、踊りにサビの音の特徴があれば、聞き分ける
+                        let hype = song.part.as_deref() == Some("hype");
+                        kept.extend(chorus.tune(payload.song, hype.then_some(id.as_str()), title, artist, crate::dances::sound_for));
+                        kept.extend(chorus.take_found(t));
+                        (payload.chorus, payload.chorus_heard) = chorus_now(chorus.now(t), song.since_chorus(listener.media.position_now()), chorus.waiting(t));
                         (payload.dance, payload.part) = (Some(id), song.part);
                     }
                     payload.feel = with_about(|about| about.get(&plain(title), &plain(artist)).and_then(|s| s.feel(listener.media.position)));
+                }
+                if !danced {
+                    kept.extend(chorus.tune(payload.song, None, "", "", |_| None));
+                }
+                // ファイルに書いて体に知らせるあいだ、測るのを止めないように、別のスレッドで
+                if !kept.is_empty() {
+                    let app = window.app_handle().clone();
+                    std::thread::spawn(move || kept.iter().for_each(|found| crate::dances::heard_chorus(&app, found)));
                 }
                 if window.emit_to(window.label(), "music", payload).is_err() {
                     break; // ウィンドウが閉じられた
@@ -711,6 +753,15 @@ pub fn watch(_window: tauri::WebviewWindow) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_chorus_time_prefers_what_was_heard_then_what_is_written() {
+        assert_eq!(chorus_now(Some(2.5), Some(9.0), false), (Some(2.5), true));
+        assert_eq!(chorus_now(None, Some(9.0), true), (Some(9.0), false));
+        // 合うのを待っているあいだは「まだ」。待っていなければ、分からない（体が、音の大きさで見分ける）
+        assert_eq!(chorus_now(None, None, true), (Some(CHORUS_NOT_YET), false));
+        assert_eq!(chorus_now(None, None, false), (None, false));
+    }
 
     /// 120 BPM のキックと、ずっと鳴っている音
     fn music(t: f64) -> f64 {

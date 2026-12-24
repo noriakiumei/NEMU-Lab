@@ -272,7 +272,9 @@ export class GrooveClock {
   private get chorusAt(): number | null {
     const { music, assigned } = this;
     if (!assigned || this.only || music?.part !== "hype" || typeof music.chorus !== "number" || this.heardTempo <= 0) return null;
-    return ((music.chorus + this.time - this.heardAt) * this.heardTempo * this.chorusRate) / 60;
+    // 音で聞き分けた時刻は、踊りを覚えた動画と同じ録音のものなので、踊りの元のテンポで拍に直す（曲のテンポの測り違いに引きずられない）
+    const perMinute = music.chorusHeard ? assigned.bpm : this.heardTempo * this.chorusRate;
+    return ((music.chorus + this.time - this.heardAt) * perMinute) / 60;
   }
 
   /** サビの始まりが分かっている曲で、いま踊るところか。踊り始めるのは、テンポと拍が落ち着いていて、残りが短すぎないときだけ */
@@ -521,11 +523,16 @@ export class GrooveClock {
       let rate = at === null ? danceRate(want, this.tempo) : this.chorusRate;
       // 「曲にノル」はどのテンポの曲でも出るので、元の振り付けより急がせない（半分の速さで乗る）
       if (part && this.tempo * rate > want.bpm * PART_HURRY) rate /= 2;
-      this.dancing = { dance: want, from: at === null ? Math.round(this.beat) : Math.round(this.beat * Math.max(1, rate) - at / Math.min(1, rate)) / Math.max(1, rate), rate, part };
+      // サビのどこかを音で聞き分けた曲では、拍に丸めず、聞き分けたとおりに合わせる
+      const snap = (v: number) => (this.music?.chorusHeard ? v : Math.round(v));
+      this.dancing = { dance: want, from: at === null ? Math.round(this.beat) : snap(this.beat * Math.max(1, rate) - at / Math.min(1, rate)) / Math.max(1, rate), rate, part };
     }
     const now = this.dancing;
-    const off = at === null || !now ? 0 : (this.beat - now.from) * now.rate - at;
-    const slipped = !!now && Math.abs(off - Math.round(off / now.dance.beats) * now.dance.beats) > CHORUS_SLIP + Math.max(0, at ?? 0) * CHORUS_DRIFT;
+    const apart = at === null || !now ? 0 : (this.beat - now.from) * now.rate - at;
+    const off = now ? apart - Math.round(apart / now.dance.beats) * now.dance.beats : 0;
+    const slipped = !!now && Math.abs(off) > CHORUS_SLIP + Math.max(0, at ?? 0) * CHORUS_DRIFT;
+    // 音で聞き分けているあいだは、聞き分けた所へ少しずつ寄せる（踊っている途中で聞き分けられたとき・曲のテンポを測り違えているとき。大きくずれていれば、下で合わせ直す）
+    if (now && at !== null && !slipped && this.music?.chorusHeard) now.from += (off / now.rate) * Math.min(1, dt * PULL);
     const on = want !== null && sure && now?.dance === want && !slipped;
     const step = on ? perBeat * DANCE_IN : allowed ? perBeat * DANCE_OUT : dt * EASE_AWAY * 0.6;
     this.danceK = clamp(this.danceK + (on ? step : -step), 0, 1);
