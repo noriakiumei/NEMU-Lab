@@ -177,7 +177,10 @@ class SilenceTests(unittest.TestCase):
             Thread(target=reader.render_loop, args=(self.root,), daemon=True).start()
         return reader
 
-    def lines(self, event):
+    def lines(self, event, least=0):
+        """`least`: wait for so many lines first. A thread changes its state a moment before it writes the line."""
+        if least:
+            wait_until(lambda: len(self.lines(event)) >= least)
         return [line for line in self.log.getvalue().splitlines() if line.split()[2:3] == [event]]
 
     # --- the "listen" button ----------------------------------------------------------------------------------
@@ -266,7 +269,8 @@ class SilenceTests(unittest.TestCase):
         time.sleep(0.3)
         self.assertIs(reader.engine, self.engine)  # kept while nothing was chosen
         reader.handle({"type": "rest", "seconds": 0.2})
-        self.assertTrue(wait_until(lambda: reader.engine is None and "reason=idle" in self.lines("engine")[-1]))
+        self.assertTrue(wait_until(lambda: reader.engine is None))
+        self.assertIn("reason=idle", self.lines("engine", least=3)[-1])  # loading, ready, unloaded
         # changing a setting sends "warm" again: that alone does not bring the 2 GB back
         reader.handle({"type": "rest", "seconds": None})
         reader.handle({"type": "warm"})
@@ -377,7 +381,7 @@ class SilenceTests(unittest.TestCase):
         # Nelka's line is no feeling of NEMU.'s, and the model on this PC (which has NEMU.'s voices alone) never makes it:
         # before, a model loading for the answer was given her line, failed on it and was closed
         self.assertEqual(self.styles("やった！", nelka=True), [])
-        self.assertTrue(any("no_voice_for_nelka" in line for line in self.lines("dropped")))
+        self.assertTrue(wait_until(lambda: any("no_voice_for_nelka" in line for line in self.lines("dropped"))))
 
     def test_only_the_first_sentence_of_an_answer_is_cut(self):
         engine = FakeEngine()
@@ -403,7 +407,7 @@ class SilenceTests(unittest.TestCase):
         output = FakeOutput.played[0]
         self.assertAlmostEqual(output.length, 0.1, places=2)  # it started with the first piece alone
         self.assertEqual(output.fed, [PIECE, PIECE])  # and was given the other two, once each
-        self.assertIn("stream=yes", self.lines("play")[0])
+        self.assertIn("stream=yes", self.lines("play", least=1)[0])
         # the whole line is remembered: said again, it plays from memory as one clip
         self.answer(reader, "おかえり。")
         self.assertTrue(wait_until(lambda: len(FakeOutput.played) == 2 and not reader.chat))
@@ -425,7 +429,7 @@ class SilenceTests(unittest.TestCase):
         FakeOutput.played[0].header.flags = 1  # the first ends
         self.assertTrue(wait_until(lambda: len(FakeOutput.played) == 2 and not reader.chat))
         self.assertEqual(reader.played, 0)  # both counted once, then the answer ended
-        self.assertEqual(len(self.lines("played")), 2)
+        self.assertEqual(len(self.lines("played", least=2)), 2)
 
     def test_a_line_that_fails_after_it_started_ends_and_the_answer_goes_on(self):
         engine = StreamingEngine(pieces=3, fail_after=1)
@@ -433,7 +437,7 @@ class SilenceTests(unittest.TestCase):
         self.answer(reader, "おかえり。")
         self.assertTrue(wait_until(lambda: len(FakeOutput.played) == 1 and not reader.chat))
         self.assertEqual(reader.played, 0)  # counted once, then the answer ended and the counts were cleared
-        self.assertTrue(self.lines("failed"))
+        self.assertTrue(self.lines("failed", least=1))
         engine.fail_after = None
         self.answer(reader, "つぎの返事だよ。")
         self.assertTrue(wait_until(lambda: len(FakeOutput.played) == 2 and not reader.chat))
@@ -448,7 +452,7 @@ class SilenceTests(unittest.TestCase):
         reader.handle({"type": "chatStop"})
         gate.append(1)
         self.assertTrue(wait_until(lambda: reader.output is None and not reader.clips))
-        self.assertIn("end=stopped", self.lines("played")[0])
+        self.assertIn("end=stopped", self.lines("played", least=1)[0])
         FakeOutput.hold = False
         engine.wait = None
         self.answer(reader, "つぎの返事だよ。")
@@ -514,7 +518,7 @@ class SilenceTests(unittest.TestCase):
         reader.handle({"type": "chatStart"})
         reader.handle({"type": "chatFinish", "text": "おかえり。"})
         self.assertTrue(wait_until(lambda: not reader.chat))
-        self.assertIn("error_2_(waveOutOpen)", self.lines("play_error")[0])
+        self.assertIn("error_2_(waveOutOpen)", self.lines("play_error", least=1)[0])
 
     def test_a_stop_while_a_clip_sounds_is_logged_as_stopped(self):
         FakeOutput.hold = True
@@ -523,7 +527,7 @@ class SilenceTests(unittest.TestCase):
         self.assertTrue(wait_until(lambda: reader.output is not None))
         reader.handle({"type": "stop"})
         self.assertTrue(wait_until(lambda: self.lines("played")))
-        self.assertIn("end=stopped", self.lines("played")[0])
+        self.assertIn("end=stopped", self.lines("played", least=1)[0])
         self.assertNotIn("heard=", self.lines("played")[0])
         self.assertIn("reason=stop", self.lines("dropped")[0])
         self.assertEqual(len(FakeOutput.played), 1)  # and it is not played again

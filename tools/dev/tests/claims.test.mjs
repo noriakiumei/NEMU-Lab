@@ -9,6 +9,7 @@ import { config } from "../lib/config.mjs";
 import { load } from "../lib/github.mjs";
 import { fakeGitHub } from "./fake-github.mjs";
 import { fakeRefs, network } from "./fake-refs.mjs";
+import "./tmp.mjs";
 
 const base = { issue: 35, branch: "fix/35", base: "abc", scope: ["tools/dev/lib/claims.mjs"] };
 const setup = () => {

@@ -8,6 +8,7 @@ import { config } from "../lib/config.mjs";
 import { errorKind, load } from "../lib/github.mjs";
 import { brief } from "../lib/report.mjs";
 import { failWith, fakeGitHub } from "./fake-github.mjs";
+import "./tmp.mjs";
 
 const REPO = config.repo, NOW = Date.parse("2026-12-20T00:00:00Z");
 const on = (...n) => n.map((number) => ({ number, repo: REPO }));
