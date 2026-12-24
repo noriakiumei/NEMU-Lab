@@ -16,6 +16,8 @@ const HOLD: Duration = Duration::from_millis(1500);
 pub struct Typing {
     /// 前に見た、最後の入力の時刻（Windows の起動からのミリ秒）と、マウスの位置・ボタン
     seen: Option<(u32, (i64, i64, bool))>,
+    /// 前に見たとき、マウスが変わっていた。その入力の時刻は次に見たときに進むことがあるので、1 回は数えない
+    moved: bool,
     last_key: Option<Instant>,
     typing: bool,
 }
@@ -24,7 +26,10 @@ impl Typing {
     /// input は、マウス（pointer）より先に読んだ「最後に入力があった時刻」。own は、NEMU. のウィンドウ（チャットなど）で打っているか。
     /// 打っているかが変わったら、その値を返す
     pub fn sample(&mut self, input: u32, pointer: (i64, i64, bool), own: bool, now: Instant) -> Option<bool> {
-        let key = self.seen.is_some_and(|(before, at)| before != input && at == pointer);
+        let same = self.seen.is_none_or(|(_, at)| at == pointer);
+        let entered = self.seen.is_some_and(|(before, _)| before != input);
+        let key = entered && same && !self.moved;
+        self.moved = !same || (self.moved && !entered);
         self.seen = Some((input, pointer));
         let since = self.last_key.map(|at| now.saturating_duration_since(at));
         let mut typing = self.typing && !own && since.is_some_and(|s| s < HOLD);
@@ -125,6 +130,23 @@ mod tests {
             let pointer = (i64::from(i), 10, i % 2 == 0);
             assert_eq!(typing.sample(i, pointer, false, start + Duration::from_millis(u64::from(i) * 16)), None);
         }
+    }
+
+    /// 入力の時刻を読んだあとにマウスが動くと、位置だけ先に変わり、時刻は次に見たときに進む
+    #[test]
+    fn a_move_seen_before_its_time_is_not_typing() {
+        let start = Instant::now();
+        let mut typing = Typing::default();
+        typing.sample(0, HERE, false, start);
+        for i in 1..10u32 {
+            let at = start + Duration::from_millis(u64::from(i) * 100);
+            let pointer = (10 + i64::from(i), 10, false);
+            assert_eq!(typing.sample(i - 1, pointer, false, at), None);
+            assert_eq!(typing.sample(i, pointer, false, at + Duration::from_millis(16)), None);
+        }
+        // マウスを止めてから打てば、打っているとみなす
+        assert_eq!(typing.sample(10, (19, 10, false), false, start + Duration::from_millis(1200)), None);
+        assert_eq!(typing.sample(11, (19, 10, false), false, start + Duration::from_millis(1300)), Some(true));
     }
 
     #[test]

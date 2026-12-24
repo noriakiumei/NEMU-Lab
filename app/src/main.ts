@@ -1551,6 +1551,8 @@ window.addEventListener("storage", (event) => {
 function pollGrounds(dt: number) {
   if (!groundMode) return;
   groundWait -= dt;
+  // 打っているあいだにウィンドウが動いたら、中は読まずに、ふちと、いっしょに動かした前の地面で足場を決める（宙に残さない）
+  if (groundWait <= 0 && !groundAsking && !mayRead()) nemu.groundReady = true;
   if (groundWait <= 0 && !groundAsking && mayRead()) {
     groundWait = GROUND_EVERY.idle;
     groundAsking = true;
@@ -1602,8 +1604,8 @@ function frame(now: number) {
     last = now;
     return;
   }
-  // AI の作業・台本・話しているあいだは、見せる動きなので減らさない
-  const showing = script !== null || bubble.shown || nemu.agentState === "working" || quitting || entering();
+  // 台本・話しているあいだは、見せる動きなので減らさない（AI に任せて自分は打つことが多いので、作業中は減らす）
+  const showing = script !== null || bubble.shown || quitting || entering();
   if (now - last < 1000 / (showing ? frameRate() : work.fps(frameRate(), CALM_FPS)) - FRAME_SLACK) return;
   const dt = Math.min((now - last) / 1000, 0.1);
   last = now;
