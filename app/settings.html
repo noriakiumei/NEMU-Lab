@@ -350,6 +350,16 @@
                 <button id="dance-folder" class="button is-text" type="button">練習のフォルダを開く</button>
                 <span id="dance-last" class="row-note"></span>
               </div>
+              <details class="more stack">
+                <summary>配布されている踊りを探す</summary>
+                <p class="card-note">聞いた曲を選んで「探す」を押すと、曲名をニコニコ動画の検索へ送り、MMD のモーションなどの配布先と利用条件を並べます。押すまでは何も送りません。ダウンロードはしないので、条件を確かめて自分で手に入れ、練習のフォルダに入れてください。</p>
+                <div class="button-row">
+                  <select id="dance-find-song" class="select" aria-label="踊りを探す曲"></select>
+                  <button id="dance-find-go" class="button is-tonal" type="button" disabled>探す</button>
+                </div>
+                <p id="dance-find-status" class="row-note" role="status"></p>
+                <div id="dance-find-list" class="stack"></div>
+              </details>
               <div id="dances" class="stack"></div>
             </section>
 
