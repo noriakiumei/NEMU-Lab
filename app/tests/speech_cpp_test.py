@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
 import time
 import types
 import unittest
@@ -140,8 +140,20 @@ class EngineTests(unittest.TestCase):
 
     def test_a_worker_that_dies_during_a_line_is_an_error(self):
         engine, _ = self.start(fake={"mode": "crash"})
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(voice.WorkerEnded) as caught:
             engine.render(LINE, "neutral")
+        self.assertTrue(caught.exception.making)
+
+    def test_a_worker_that_ended_while_it_waited_is_told_apart(self):
+        engine, _ = self.start()
+        self.assertFalse(engine.gone())
+        engine.child.kill()
+        engine.child.wait()
+        self.assertTrue(engine.gone())
+        with self.assertRaises(voice.WorkerEnded) as caught:
+            for _ in range(2):  # Windows may take the first write after the end
+                engine.render(LINE, "neutral")
+        self.assertIsNone(engine.current)
 
 
 class ReaderTests(unittest.TestCase):
@@ -230,6 +242,67 @@ class ReaderTests(unittest.TestCase):
         self.assertTrue(wait_until(lambda: reader.clips))
         self.assertEqual(reader.clips[0][0].key[0], "おかえり。")
         self.assertEqual(len(self.started), 2)
+
+    def test_the_worker_is_loaded_again_when_the_chat_starts_not_at_the_first_sentence(self):
+        reader = self.reader()
+        self.say(reader, "さいしょの返事。")
+        self.assertTrue(wait_until(lambda: reader.clips))
+        first = reader.engine
+        first.child.kill()
+        first.child.wait()
+        reader.handle({"type": "chatStart"})  # the AI is still thinking: nothing to read yet
+        self.assertTrue(wait_until(lambda: reader.engine not in (None, first)))
+        self.assertEqual(len(self.started), 2)
+
+    def test_a_sentence_that_already_sounds_is_not_read_again_from_its_start(self):
+        reader = self.reader("late", "ok")
+        load = reader.load_engine
+
+        def streaming(root):
+            engine = load(root)
+            engine.streams = True
+            return engine
+
+        reader.load_engine = streaming
+        self.say(reader, "つぎの返事。")
+        self.assertTrue(wait_until(lambda: reader.clips and reader.clips[0][1].since(0)[1] and reader.rendering is None))
+        time.sleep(0.2)
+        self.assertEqual((len(reader.clips), len(reader.jobs), len(self.started)), (1, 0, 1))
+
+    def test_a_stop_while_the_worker_is_loaded_again_leaves_nothing_of_the_old_answer(self):
+        reader = self.reader("crash", "ok")
+        load, going, go = reader.load_engine, Event(), Event()
+
+        def slow(root):
+            if self.started:
+                going.set()
+                go.wait(10)
+            return load(root)
+
+        reader.load_engine = slow
+        self.say(reader, "古い返事。")
+        self.assertTrue(going.wait(10))
+        reader.handle({"type": "chatStop"})
+        go.set()
+        self.assertTrue(wait_until(lambda: reader.engine is not None and reader.rendering is None))
+        self.assertFalse(reader.clips or reader.jobs)
+        self.say(reader, "新しい返事。")
+        self.assertTrue(wait_until(lambda: reader.clips))
+        self.assertEqual([clip[0].key[0] for clip in reader.clips], ["新しい返事。"])
+
+    def test_a_gpu_that_ends_the_worker_at_every_line_is_left_for_the_cpu(self):
+        reader = self.reader("crash", "crash", "ok")
+        load = reader.load_engine
+
+        def on_the_gpu(root):
+            engine = load(root)
+            engine.device = "gpu" if reader.speech["device"] != "cpu" else "cpu"
+            return engine
+
+        reader.speech["device"], reader.load_engine = "auto", on_the_gpu
+        self.say(reader, LINE)
+        self.assertTrue(wait_until(lambda: reader.clips))
+        self.assertEqual((reader.speech["device"], reader.engine.device, len(self.started)), ("cpu", "cpu", 3))
 
     def test_a_worker_that_cannot_start_is_not_started_again_for_the_same_sentence(self):
         reader = self.reader("fatal")
