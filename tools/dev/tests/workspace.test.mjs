@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, renameSync, writeFileSync, readFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { conflicts, contractsOf, plannedPaths } from "../lib/contracts.mjs";
+import { conflicts, contractsOf, overlapLines, overlapTargets, plannedPaths } from "../lib/contracts.mjs";
 import { git } from "../lib/sh.mjs";
 import { changedWithRenames, cleanupPlan, merged, precious, removeWorktree, unsaved, worktreeOf } from "../lib/workspace.mjs";
 
@@ -153,6 +153,31 @@ test("共通の境目：決めた 9 つの約束を、それぞれのファイ�
     "dev-data": "tools/dev/lib/model.mjs", claims: "tools/dev/lib/claims.mjs", ci: ".github/workflows/check.yml",
   };
   for (const [key, file] of Object.entries(cases)) assert.deepEqual(contractsOf([file]), [key], file);
+});
+
+test("差分を取れないブランチは「比べられなかった」と名前を出し、「重なりはない」と言わない（NEMU-Lab#60）", () => {
+  const r = repo();
+  r.commit(r.wt, "b.txt", "b\n");
+  assert.deepEqual(changedWithRenames({ cwd: r.wt }), ["b.txt"]);
+  // main と共通の祖先がないブランチ・ないブランチ
+  const lost = git(["commit-tree", git(["rev-parse", "HEAD^{tree}"], { cwd: r.wt }), "-m", "x"], { cwd: r.wt });
+  assert.equal(changedWithRenames({ cwd: r.wt, head: lost }), null);
+  assert.equal(changedWithRenames({ cwd: r.wt, head: "nai" }), null);
+  assert.equal(changedWithRenames({ cwd: join(r.wt, "nai") }), null, "手で消した作業場所");
+  // origin にも手元にもないブランチ（fork の PR・別の PC の作業）は、比べたことにしない
+  const targets = overlapTargets({ branch: "fix/1", prs: [{ headRefName: "fork" }, { headRefName: "fix/1" }, { headRefName: "fix/2" }], claims: [{ branch: "fix/9", issue: 9, ai: "codex", scope: ["a.ts"] }, { branch: "fix/3", issue: 3, ai: "claude" }], worktrees: [{ path: "p3", branch: "fix/3" }], local: () => ["c.ts"], remote: (b) => (b === "fix/2" ? ["b.ts"] : null) });
+  assert.deepEqual(targets.map((x) => [x.name, x.files]), [["fix/3（#3、claude）", ["c.ts"]], ["fork", null], ["fix/2", ["b.ts"]], ["fix/9（#9、codex）", null]]);
+  const mine = { files: ["a.ts"], scope: [] }, say = (m, o) => overlapLines(m, o).join("\n");
+  assert.match(say(mine, [{ name: "fix/2", files: ["b.ts"] }]), /重なりはない（1 本と比べた）/);
+  const cut = say(mine, [{ name: "fix/2", files: ["b.ts"] }, { name: "fix/3", files: null }]);
+  assert.match(cut, /比べられなかった：fix\/3/);
+  assert.doesNotMatch(cut, /重なりはない（/);
+  // 予定の場所との重なりは、差分を取れなくても言う
+  assert.match(say(mine, [{ name: "fix/3", files: null, scope: ["a.ts"] }]), /fix\/3 と重なる：変更予定 a\.ts/);
+  const me = say({ files: null, scope: [] }, [{ name: "fix/2", files: ["b.ts"] }]);
+  assert.match(me, /このブランチの変更を取れなかった/);
+  assert.doesNotMatch(me, /変更はない|重なりはない（/);
+  assert.equal(say({ files: [], scope: [] }, []), "このブランチに、main からの変更はない");
 });
 
 test("Issue の本文の「変更予定の場所」から、パスを抜き出す", () => {
