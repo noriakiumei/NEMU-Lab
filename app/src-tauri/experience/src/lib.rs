@@ -19,7 +19,7 @@ mod lifecycle;
 pub use dialogue::Exchange;
 pub use dream::importance;
 mod durable;
-pub use durable::{BackupJob, CheckedBackup};
+pub use durable::{BackupJob, CheckedBackup, SUPERSEDED};
 mod keys;
 pub use keys::{seal_local, unseal_local};
 mod maintenance;
