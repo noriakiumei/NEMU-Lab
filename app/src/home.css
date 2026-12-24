@@ -317,7 +317,21 @@
 .house-tag { position: absolute; top: 0; left: 0; }
 .house-tag.is-nemu { border-color: var(--color-primary); }
 .house-tag.is-nelka { border-color: var(--color-nelka); }
-.house-status { position: absolute; top: var(--space-lg); left: var(--space-lg); max-width: calc(100% - 32px); margin: 0; pointer-events: none; }
+/* 左上の状況（時刻・お出かけ・届くのを待っているもの）。長いときは、家の幅の中で折り返す */
+.house-status {
+  position: absolute;
+  top: var(--space-lg);
+  left: var(--space-lg);
+  flex-wrap: wrap;
+  gap: 0 var(--space-md);
+  max-width: calc(100% - 2 * var(--space-lg));
+  margin: 0;
+  padding-block: 5px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  border-radius: var(--radius-md);
+  pointer-events: none;
+}
 .house-status:empty { display: none; }
 /* ブラウザだけで開いたとき（npm run dev）の、ダミーの状態を変える操作（デバッグ用） */
 .house-debug {
