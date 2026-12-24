@@ -1174,8 +1174,8 @@ class Reader:
         """Called at a line's first sound: the line joins the clips to play now, as a Stream that is still arriving.
 
         Behind a line that still sounds too: it then starts the moment that one ends, not when all of it is made
-        (a line made in 1.4 s behind a 1 s line left 0.4 s of silence in the middle of a sentence). speech.cpp makes
-        sound faster than it plays where this is used (SpeechCppProcess.streams), so the rest arrives in time.
+        (a line made in 1.4 s behind a 1 s line left 0.4 s of silence in the middle of a sentence). SpeechCppProcess
+        calls this only once the rest will arrive in time (enough_to_start).
         """
         with self.changed:
             if job.turn != self.turn:
@@ -1534,6 +1534,21 @@ def log_stream():
         return subprocess.DEVNULL
 
 
+SECONDS_A_CHARACTER = 0.2  # how long a line sounds, about (0.18 to 0.2 in the lines measured for #69 and #75)
+START_MARGIN = 1.5  # the pieces may come this much slower than they did so far
+
+
+def enough_to_start(held, came, seconds, expected):
+    """Whether a line can start now and not run dry (#69). `held` s of its sound are here, `came` of them in the
+    `seconds` since the first piece, and all of it will be about `expected` s long. While what is left is made, the
+    line plays on: it needs in hand what the playing takes more than the making brings."""
+    if came <= 0 or seconds <= 0:
+        return False  # one piece tells nothing about how fast they come
+    speed = came / seconds / START_MARGIN  # seconds of sound made in a second
+    left = max(expected - held, held / 4)  # a line longer than expected goes on for a while yet
+    return speed >= 1 or held >= left / speed * (1 - speed)
+
+
 class SpeechCppProcess:
     """`speech worker`, speech.cpp's own process: the model loads once and stays for the next lines (#12).
 
@@ -1575,9 +1590,9 @@ class SpeechCppProcess:
             raise RuntimeError(f"speech.cpp protocol {ready.get('protocol')} (expected {SPEECH_PROTOCOL})")
         self.version = ready.get("version")
         self.device = "gpu" if str((ready.get("model") or {}).get("device", "cpu")).lower() != "cpu" else "cpu"
-        # On a GPU the pieces of a line come faster than they play, so a line may start at its first piece. On the
-        # CPU of a Core i5-1335U they come slower than they play: the line would stutter, so it waits for the whole.
-        self.streams = self.device == "gpu" and os.environ.get("NEMU_SPEECH_STREAM") != "0"
+        # On a GPU the pieces of a line come faster than they play, so a line starts at its first piece. On a CPU they
+        # may come slower than they play: there it starts once the rest will arrive in time (enough_to_start, #69).
+        self.streams = os.environ.get("NEMU_SPEECH_STREAM") != "0"
         timing("speech_ready", version=self.version)
 
     def read(self):
@@ -1653,6 +1668,8 @@ class SpeechCppProcess:
         tail = delivery.Tail(48000, "piece" if piece_of_sentence else "sentence")
         pcm = []
         first = None
+        held = 0.0  # seconds of sound that came before the line may start
+        expected = len(text) * SECONDS_A_CHARACTER * length * delivery.LENGTH
         try:
             while True:
                 message = self.answer(self.patience(len(text), first is not None))
@@ -1663,10 +1680,17 @@ class SpeechCppProcess:
                     piece = tail.feed(base64.b64decode(message["pcm"]))
                     if first is None and piece:
                         first = time.monotonic() - started
-                        stream = early() if early else None
+                        opening = len(piece) / 2 / 48000  # the sound of the first piece
                     pcm.append(piece)
                     if stream and piece:
                         stream.feed(piece)
+                    elif early and piece:
+                        held += len(piece) / 2 / 48000
+                        since = time.monotonic() - started - first
+                        if self.device == "gpu" or enough_to_start(held, held - opening, since, expected):
+                            stream, early = early(), None  # asked once: None means that nobody wants it any more
+                            if stream:
+                                stream.feed(b"".join(pcm))
                 elif kind == "end":
                     piece = tail.finish()
                     pcm.append(piece)

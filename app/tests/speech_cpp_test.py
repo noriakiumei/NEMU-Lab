@@ -79,7 +79,7 @@ class EngineTests(unittest.TestCase):
     def test_a_line_can_start_at_its_first_piece(self):
         """#78: the caller gets a Stream at the first sound; every piece goes into it, and the whole clip at the end."""
         engine, _ = self.start()
-        self.assertFalse(engine.streams)  # the fake says it runs on the CPU: lines wait for the whole there
+        engine.device = "gpu"
         streams = []
         data = engine.render(LINE, "neutral", early=lambda: streams.append(voice.Stream()) or streams[0])
         parts, closed = streams[0].since(0)
@@ -90,8 +90,49 @@ class EngineTests(unittest.TestCase):
         # a caller that does not want the line early gets it whole, as before
         self.assertEqual(len(engine.render(LINE, "neutral", early=lambda: None)), len(data))
 
+    def test_on_the_cpu_a_line_starts_when_the_rest_will_come_in_time(self):
+        """#69: the pieces are 0.1 s of sound each. Made in 0.02 s they start it early, made in 0.4 s it waits."""
+        for step, early in ((0.02, True), (0.4, False)):
+            with self.subTest(step=step):
+                engine, _ = self.start(fake={"step": step})
+                self.assertEqual(engine.device, "cpu")
+                asked = []
+
+                def start():
+                    asked.append(engine.current)
+                    return voice.Stream()
+
+                data = engine.render(LINE, "neutral", early=start)
+                self.assertEqual(len(asked), 1 if early else 0)
+                self.assertGreater(len(data), 44)
+
+    def test_every_piece_held_back_is_in_the_stream(self):
+        engine, _ = self.start(fake={"step": 0.02})
+        stream = voice.Stream()
+        data = engine.render(LINE, "neutral", early=lambda: stream)
+        self.assertEqual(b"".join(stream.since(0)[0]), data[44:])
+        self.assertEqual(stream.whole, data)
+
+    def test_when_a_line_may_start(self):
+        enough = voice.enough_to_start
+        self.assertFalse(enough(0.5, 0, 0, 9))  # the first piece alone
+        self.assertTrue(enough(1.0, 0.5, 0.3, 9))  # made well faster than it plays
+        self.assertFalse(enough(1.0, 0.5, 0.5, 9))  # as fast as it plays: no room for a slower moment
+        self.assertTrue(enough(3.5, 3.0, 3.0, 9))  # the same speed, and the rest comes while this plays
+        self.assertFalse(enough(4.0, 3.5, 7.0, 9))  # half as fast
+        self.assertFalse(enough(9.0, 8.5, 34.0, 9))  # far too slow, and longer than expected: the whole of it first
+        # whatever says yes never runs dry, at the speed seen so far
+        for speed in (0.4, 0.7, 1.0, 1.5):
+            for total in (2.0, 5.0, 9.0):
+                held, since = 0.5, 0.0
+                while held < total and not enough(held, held - 0.5, since, total):
+                    held, since = held + 0.5, since + 0.5 / speed
+                left = max(total - held, 0)
+                self.assertGreaterEqual(held + left + 1e-9, left / speed if speed < 1 else 0)
+
     def test_a_stopped_line_closes_its_stream_without_a_whole_clip(self):
         engine, _ = self.start(fake={"step": 0.3})
+        engine.device = "gpu"
         streams = []
         Thread(target=lambda: (wait_until(lambda: streams), time.sleep(0.1), engine.cancel()), daemon=True).start()
         with self.assertRaises(voice.Cancelled):
