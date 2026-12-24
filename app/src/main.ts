@@ -394,6 +394,7 @@ function applyCharacter(load: number, body: CharacterBody, character?: Character
   // 出てきたときの向きは、360° のどの向きにもなる（使う人のほうを向いて出てくるとは決めない）
   body.setFacing?.((Math.random() * 2 - 1) * Math.PI);
   nemu.setBody(body);
+  stage.releaseImages(body.object);
   activeCharacter = character;
   lastSample = undefined;
   return true;
