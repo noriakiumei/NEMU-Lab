@@ -28,6 +28,8 @@ struct VoiceState {
     running: Option<Engine>,
     /// 声のパターン（空は、はじめの声）。声そのものの決まりはワーカーにある（voice/patterns.py）
     pattern: String,
+    /// 話さない時間がこれだけ続いたら、この PC の声のモデルを手放す（分。None は手放さない。NEMU-Lab #155）
+    rest_minutes: Option<u32>,
 }
 
 /// はじめの声（パターン1）。この声だけが、録音済みのセリフと ElevenLabs を使う
@@ -90,7 +92,12 @@ pub enum VoiceRequest {
         /// 声のパターン（なければ、はじめの声）
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pattern: Option<String>,
+        /// 話さない時間が何分続いたら、この PC の声のモデルを手放すか（なければ、手放さない）
+        #[serde(default, rename = "restMinutes", skip_serializing_if = "Option::is_none")]
+        rest_minutes: Option<u32>,
     },
+    /// 話さない時間が seconds 秒続いたら、この PC の声のモデルを手放す（None は手放さない）。ワーカーにだけ送る
+    Rest { seconds: Option<u32> },
     /// 声のパターン。バックエンドだけが送る。load は、その声をいま読み込んでおくか
     Pattern { id: String, load: bool },
     /// セリフの音量（0〜1）。ワーカーにだけ送る（次に鳴らす音から効く）
@@ -507,10 +514,12 @@ impl Voice {
     fn request(&self, app: &AppHandle, request: VoiceRequest) -> Result<(), String> {
         let mut state = self.0.lock().map_err(|error| error.to_string())?;
         let request = match request {
-            VoiceRequest::Configure { enabled, volume, engine, local_only, pattern } => {
+            VoiceRequest::Configure { enabled, volume, engine, local_only, pattern, rest_minutes } => {
                 state.enabled = enabled;
                 state.engine = engine;
                 state.local_only = local_only;
+                state.rest_minutes = rest_minutes.filter(|minutes| (1..=REST_MINUTES_MAX).contains(minutes));
+                let rest = rest_request(state.rest_minutes);
                 state.pattern = pattern.filter(|id| pattern_id(id)).unwrap_or_default();
                 let local_only = local_only || local_pattern(&state.pattern);
                 let pattern = VoiceRequest::Pattern { id: state.pattern.clone(), load: enabled };
@@ -524,6 +533,7 @@ impl Voice {
                 // 動いているワーカーには、すぐ音量を渡す（止まっていれば、起動したときに渡す）
                 if let Some(stdin) = state.worker.as_mut().and_then(|child| child.stdin.as_mut()) {
                     write_line(stdin, &VoiceRequest::Volume { volume })?;
+                    write_line(stdin, &rest)?;
                     // 声のパターンを替えたら、その場で渡す（ワーカーは、前の声で作っていたものと鳴らしていたものを捨てる）
                     write_line(stdin, &pattern)?;
                     // 「この PC だけで声を作る」を替えたら、その場でキーを渡し直す（オンなら空）。次の返事まで待つと、
@@ -546,6 +556,7 @@ impl Voice {
         let volume = state.volume.unwrap_or(1.0);
         let (chosen, local_only) = (state.engine, state.local_only || local_pattern(&state.pattern));
         let pattern = VoiceRequest::Pattern { id: state.pattern.clone(), load: false };
+        let rest = rest_request(state.rest_minutes);
         let state = &mut *state;
         let worker = &mut state.worker;
         if let Some(child) = worker.as_mut() {
@@ -565,6 +576,7 @@ impl Voice {
                     write_line(stdin, &pattern)?;
                     write_line(stdin, &VoiceRequest::Cloud { key, voice, nelka })?;
                     write_line(stdin, &VoiceRequest::Volume { volume })?;
+                    write_line(stdin, &rest)?;
                 }
                 *worker = Some(child);
             }
@@ -580,6 +592,14 @@ impl Voice {
         }
         Ok(())
     }
+}
+
+/// 手放すまでの時間の上限（分）。これより長い値は、手放さないあつかいにする
+const REST_MINUTES_MAX: u32 = 24 * 60;
+
+/// ワーカーに渡す「話さない時間が続いたら、声のモデルを手放す」
+fn rest_request(minutes: Option<u32>) -> VoiceRequest {
+    VoiceRequest::Rest { seconds: minutes.map(|minutes| minutes * 60) }
 }
 
 fn write_line(stdin: &mut std::process::ChildStdin, request: &VoiceRequest) -> Result<(), String> {
@@ -1026,6 +1046,16 @@ mod tests {
         assert!(matches!(request, VoiceRequest::Configure { engine: Some(Engine::Irodori), local_only: true, .. }));
         let request: VoiceRequest = serde_json::from_value(json!({"type": "configure", "enabled": true})).unwrap();
         assert!(matches!(request, VoiceRequest::Configure { engine: None, local_only: false, .. }));
+    }
+
+    #[test]
+    fn configure_reads_the_rest_minutes_and_gives_seconds_to_the_worker() {
+        let request: VoiceRequest = serde_json::from_value(json!({"type": "configure", "enabled": true, "restMinutes": 10})).unwrap();
+        assert!(matches!(request, VoiceRequest::Configure { rest_minutes: Some(10), .. }));
+        let request: VoiceRequest = serde_json::from_value(json!({"type": "configure", "enabled": true})).unwrap();
+        assert!(matches!(request, VoiceRequest::Configure { rest_minutes: None, .. }));
+        assert_eq!(serde_json::to_value(rest_request(Some(10))).unwrap(), json!({"type": "rest", "seconds": 600}));
+        assert_eq!(serde_json::to_value(rest_request(None)).unwrap(), json!({"type": "rest", "seconds": null}));
     }
 
     #[test]

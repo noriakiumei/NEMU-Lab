@@ -19,6 +19,7 @@ spec = importlib.util.spec_from_file_location("irodori_voice", HERE.parent / "sr
 voice = importlib.util.module_from_spec(spec)
 sys.modules.setdefault(spec.name, voice)
 spec.loader.exec_module(voice)
+voice.WindowsOutput.warm = classmethod(lambda cls: None)  # chatStart must not open this PC's real sound output
 
 FAKE = HERE / "fake_speech_worker.py"
 LINE = "おかえり。今日は何をしてたの？"

@@ -88,7 +88,7 @@ pub fn watch(window: WebviewWindow) {
                 frame = Frame::of(&window);
             }
             tick = tick.wrapping_add(1);
-            let (Some(f), Ok(cursor)) = (frame, window.cursor_position()) else {
+            let (Some(f), Some(cursor)) = (frame, cursor_position(&window)) else {
                 continue;
             };
             // ここまでは物理ピクセル。拡大率で割って、CSS と同じ論理ピクセルにする
@@ -128,6 +128,30 @@ pub fn watch(window: WebviewWindow) {
             }
         }
     });
+}
+
+/// マウスの位置（画面の物理ピクセル）。
+/// `WebviewWindow::cursor_position` は、聞くたびにメインのスレッドを起こして答えを待つ。1 秒に約 60 回それをすると、
+/// 何もしていなくても CPU を使いつづけるので、OS に直接聞く（NEMU-Lab #160）
+#[cfg(windows)]
+fn cursor_position(_window: &WebviewWindow) -> Option<tauri::PhysicalPosition<f64>> {
+    #[repr(C)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetCursorPos(point: *mut Point) -> i32;
+    }
+    let mut point = Point { x: 0, y: 0 };
+    // SAFETY: point は、この呼び出しのあいだ生きている、書きこめる場所
+    (unsafe { GetCursorPos(&mut point) } != 0).then(|| tauri::PhysicalPosition::new(f64::from(point.x), f64::from(point.y)))
+}
+
+#[cfg(not(windows))]
+fn cursor_position(window: &WebviewWindow) -> Option<tauri::PhysicalPosition<f64>> {
+    window.cursor_position().ok()
 }
 
 /// マウスの主なボタン（ふつうは左。左右を入れ替えている人は右）を、いま押しているか。

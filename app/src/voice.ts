@@ -16,7 +16,11 @@ export const VOICE_LOCAL_ONLY_KEY = "nemu.voice.localOnly";
 /** 声のパターン（VOICE_PATTERNS の id。なければ、パターン1） */
 export const VOICE_PATTERN_KEY = "nemu.voice.pattern";
 /** 声の設定の、localStorage のキー。どれかが変わったら、バックエンドに渡し直す */
-export const VOICE_KEYS: readonly string[] = [VOICE_ON_KEY, VOICE_VOLUME_KEY, VOICE_ENGINE_KEY, VOICE_LOCAL_ONLY_KEY, VOICE_PATTERN_KEY];
+/** 話さない時間が何分続いたら、この PC の声のモデル（約 2 GB）を手放すか。なければ、手放さない（NEMU-Lab #155） */
+export const VOICE_REST_KEY = "nemu.voice.restMinutes";
+/** 選べる長さ（分） */
+export const VOICE_REST_MINUTES = [10, 30, 60] as const;
+export const VOICE_KEYS: readonly string[] = [VOICE_ON_KEY, VOICE_VOLUME_KEY, VOICE_ENGINE_KEY, VOICE_LOCAL_ONLY_KEY, VOICE_PATTERN_KEY, VOICE_REST_KEY];
 /** 選べる声。id・名前は src-tauri/voice/patterns.py と同じ（声そのものの決まりはそちら）。はじめの 1 つが、選んでいないときの声。
  * note は声の特徴、time は応答時間の目安（アプリの中で測った値だけを書く。測っていなければ空にする。docs/voice.md の「声を選ぶ」） */
 export const VOICE_PATTERNS: { id: string; name: string; short: string; note: string; time: string }[] = [
@@ -49,7 +53,7 @@ const STYLES: Record<Emotion, VoiceStyle> = {
 
 export type VoiceEngine = "speechcpp" | "irodori";
 type VoiceRequest =
-  | { type: "configure"; enabled: boolean; volume: number; engine?: VoiceEngine; localOnly: boolean; pattern?: VoicePattern }
+  | { type: "configure"; enabled: boolean; volume: number; engine?: VoiceEngine; localOnly: boolean; pattern?: VoicePattern; restMinutes?: number }
   | { type: "bubble"; text: string; style: VoiceStyle; pattern?: VoicePattern };
 
 // 1 つずつ順に渡す。続けて出した設定が入れ替わって届くと、画面と違う声で話すことがある
@@ -82,6 +86,12 @@ export function voiceLocalOnly(): boolean {
   return localStorage.getItem(VOICE_LOCAL_ONLY_KEY) === "on";
 }
 
+/** 話さない時間が何分続いたら、声のモデルを手放すか。選んでいなければ null（手放さない） */
+export function voiceRestMinutes(text: string | null = localStorage.getItem(VOICE_REST_KEY)): number | null {
+  const minutes = Number(text);
+  return VOICE_REST_MINUTES.find((choice) => choice === minutes) ?? null;
+}
+
 /** 選んである声のパターン。選んでいない・知らない名前（新しい版で選んだもの）なら、パターン1 */
 export function voicePattern(): VoicePattern {
   const saved = localStorage.getItem(VOICE_PATTERN_KEY);
@@ -92,9 +102,11 @@ export function voicePattern(): VoicePattern {
 export function voiceConfig(): Extract<VoiceRequest, { type: "configure" }> {
   const engine = voiceEngine();
   const pattern = voicePattern();
+  const restMinutes = voiceRestMinutes();
   return {
     type: "configure", enabled: voiceOn(), volume: voiceVolume(), ...(engine ? { engine } : {}), localOnly: voiceLocalOnly(),
     ...(pattern === VOICE_PATTERNS[0].id ? {} : { pattern }),
+    ...(restMinutes === null ? {} : { restMinutes }),
   };
 }
 
@@ -171,6 +183,10 @@ async function setupEngineSettings(available: boolean) {
     const chosen = voiceEngine();
     for (const choice of choices) choice.checked = choice.value === (chosen ?? "auto");
     localOnly.checked = voiceLocalOnly();
+    const rest = document.querySelector<HTMLSelectElement>("#voice-rest")!;
+    rest.value = String(voiceRestMinutes() ?? "");
+    // 効くのは speech.cpp で作るときだけ（Irodori は、前から数分で手放す）
+    rest.disabled = !found.speechcpp || (chosen ?? found.auto) !== "speechcpp";
     note.textContent = engineNote(chosen, found);
   };
   show();
@@ -189,8 +205,14 @@ async function setupEngineSettings(available: boolean) {
     localStorage.setItem(VOICE_LOCAL_ONLY_KEY, localOnly.checked ? "on" : "off");
     void configureVoice();
   });
+  const rest = document.querySelector<HTMLSelectElement>("#voice-rest")!;
+  rest.addEventListener("change", () => {
+    if (rest.value === "") localStorage.removeItem(VOICE_REST_KEY);
+    else localStorage.setItem(VOICE_REST_KEY, rest.value);
+    void configureVoice();
+  });
   window.addEventListener("storage", (event) => {
-    if (event.key === VOICE_ENGINE_KEY || event.key === VOICE_LOCAL_ONLY_KEY || event.key === null) show();
+    if (event.key === VOICE_ENGINE_KEY || event.key === VOICE_LOCAL_ONLY_KEY || event.key === VOICE_REST_KEY || event.key === null) show();
   });
 }
 
