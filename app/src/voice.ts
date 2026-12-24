@@ -183,7 +183,10 @@ async function setupEngineSettings(available: boolean) {
     const chosen = voiceEngine();
     for (const choice of choices) choice.checked = choice.value === (chosen ?? "auto");
     localOnly.checked = voiceLocalOnly();
-    document.querySelector<HTMLSelectElement>("#voice-rest")!.value = String(voiceRestMinutes() ?? "");
+    const rest = document.querySelector<HTMLSelectElement>("#voice-rest")!;
+    rest.value = String(voiceRestMinutes() ?? "");
+    // 効くのは speech.cpp で作るときだけ（Irodori は、前から数分で手放す）
+    rest.disabled = !found.speechcpp || (chosen ?? found.auto) !== "speechcpp";
     note.textContent = engineNote(chosen, found);
   };
   show();
@@ -203,7 +206,6 @@ async function setupEngineSettings(available: boolean) {
     void configureVoice();
   });
   const rest = document.querySelector<HTMLSelectElement>("#voice-rest")!;
-  rest.disabled = !available;
   rest.addEventListener("change", () => {
     if (rest.value === "") localStorage.removeItem(VOICE_REST_KEY);
     else localStorage.setItem(VOICE_REST_KEY, rest.value);

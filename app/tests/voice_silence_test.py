@@ -268,11 +268,24 @@ class SilenceTests(unittest.TestCase):
         reader.handle({"type": "rest", "seconds": 0.2})
         self.assertTrue(wait_until(lambda: reader.engine is None))
         self.assertIn("reason=idle", self.lines("engine")[-1])
-        # the next start loads it again
+        # changing a setting sends "warm" again: that alone does not bring the 2 GB back
         reader.handle({"type": "rest", "seconds": None})
         reader.handle({"type": "warm"})
-        self.assertTrue(wait_until(lambda: reader.engine is self.engine))
+        time.sleep(0.3)
+        self.assertIsNone(reader.engine)
+        self.assertEqual(len(loads), 1)
+        # the next line loads it again and is made; a slow loading is not counted against the bubble's 15 s
+        def slow(_root):
+            time.sleep(0.4)
+            loads.append(1)
+            return self.engine
+        reader.load_engine = slow
+        asked = time.monotonic()
+        reader.handle({"type": "bubble", "text": "ひさしぶりに話すよ。", "style": "neutral"})
+        self.assertTrue(wait_until(lambda: reader.clips))
         self.assertEqual(len(loads), 2)
+        self.assertGreater(reader.clips[0][0].expiry, asked + 15 + 0.3)
+        self.assertEqual(self.engine.made, ["ひさしぶりに話すよ。"])
         time.sleep(0.3)
         self.assertIs(reader.engine, self.engine)  # "do not let it go" again
 
