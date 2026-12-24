@@ -7,7 +7,7 @@ from array import array
 import base64
 from contextlib import redirect_stdout
 import ctypes
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import gc
 import io
 import json
@@ -700,6 +700,10 @@ class Reader:
         self.speech = speech  # speech.cpp's program and model (speech_settings()), or None for Irodori
         self.engine = None  # the loaded engine, so that a stop reaches the line it is making
         self.prepare = False  # make speech.cpp's voice file now, before the first answer needs it (#74)
+        # How long a quiet time lets speech.cpp's model go (None: kept while the app runs). The settings change it.
+        self.rest_seconds = SPEECH_IDLE_SECONDS
+        self.rest_changed = False
+        self.rested = False  # the model was let go after a quiet time, and no line has needed it since
         self.numbered = 0  # lines numbered so far, for the log
         self.deltas = 0  # pieces of the answer that arrived, for the log
         self.pattern = patterns.PATTERNS[patterns.DEFAULT]  # the voice NEMU. speaks in (the app says which)
@@ -848,14 +852,22 @@ class Reader:
                     self.pattern = chosen
                     self.told = None
                 if self.speech and (message.get("load") or chosen.id != patterns.DEFAULT):
-                    self.preload = self.prepare = True  # its voice joins the model now, not inside the next answer
+                    self.prepare = True  # its voice joins the model now, not inside the next answer
+                    self.preload = self.preload or not self.rested
             elif kind == "volume":
                 self.volume = min(1.0, max(0.0, float(message["volume"])))
+            elif kind == "rest":
+                # The settings' "let the voice go while quiet" (NEMU-Lab #155): seconds, or nothing to keep it.
+                seconds = message.get("seconds")
+                self.rest_seconds = float(seconds) if seconds else SPEECH_IDLE_SECONDS
+                self.rest_changed = True
             elif kind == "warm":
                 # speech.cpp loads here too (#78): on this PC's own GPU it takes 2-9 s to load, which the first
                 # answer must not wait for. It stays loaded while the app runs (SPEECH_IDLE_SECONDS). Not when
                 # ElevenLabs reads the answers (render_loop): then it loads only after ElevenLabs fails.
-                self.preload = self.preload or GPU or bool(self.speech)
+                # Let go while quiet (#155): changing a setting (the app sends "warm" with each) must not load it
+                # again. The next line does.
+                self.preload = self.preload or ((GPU or bool(self.speech)) and not self.rested)
                 # Its voice file is made here, once: made inside the first answer, that answer stayed silent
                 # for a minute or more (#74).
                 self.prepare = bool(self.speech)
@@ -1014,15 +1026,19 @@ class Reader:
             with self.changed:
                 # While a clip plays, allow one more to be generated and buffered.
                 available = self.changed.wait_for(
-                    lambda: self.preload or self.prepare or (self.jobs and not self.clips),
-                    (SPEECH_IDLE_SECONDS if self.speech else IDLE_SECONDS) if engine else None,  # None: kept
+                    lambda: self.rest_changed or self.preload or self.prepare or (self.jobs and not self.clips),
+                    (self.rest_seconds if self.speech else IDLE_SECONDS) if engine else None,  # None: kept
                 )
+                if self.rest_changed:  # the settings changed how long it is kept: wait again, from now
+                    self.rest_changed = False
+                    continue
                 if not available:
                     engine.close()
                     engine = self.engine = None
                     gc.collect()
                     timing("unloaded")
                     note("engine", state="unloaded", reason="idle")
+                    self.rested = True
                     continue
                 # With ElevenLabs, load Irodori only when it is needed as the fallback.
                 preload, self.preload = self.preload and not self.cloud_ready(), False
@@ -1079,6 +1095,13 @@ class Reader:
                         self.wanted = wanted
                         engine = self.engine = self.load_engine(root)
                         note("engine", state="ready", engine=name, seconds=round(time.monotonic() - loading, 1))
+                        self.rested = False
+                        if job and job.expiry:
+                            # The line waited for the model (let go while quiet, #155), not for its voice: the time
+                            # the loading took is not counted against it, or a bubble's 15 s end before it sounds.
+                            with self.changed:
+                                job = replace(job, expiry=job.expiry + time.monotonic() - loading)
+                                self.rendering = job
                     if wanted.id != patterns.DEFAULT or self.told:
                         self.tell(wanted, "ready")
                     if job and not clip:

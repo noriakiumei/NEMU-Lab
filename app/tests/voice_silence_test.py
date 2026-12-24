@@ -254,6 +254,41 @@ class SilenceTests(unittest.TestCase):
         self.assertEqual(loaded, [[("speech.exe", "m.gguf", "c")]])
         self.assertIsNone(voice.SPEECH_IDLE_SECONDS)
 
+    def test_rest_lets_the_speech_cpp_model_go_after_a_quiet_time_and_loads_it_again(self):
+        """NEMU-Lab #155: the settings choose how long a quiet time lets the model (about 2 GB) go. Not chosen: kept."""
+        self.addCleanup(setattr, voice, "speech_voice_file", voice.speech_voice_file)
+        voice.speech_voice_file = lambda exe, model, recording, cache, name=None: recording
+        reader = self.reader({"exe": "speech.exe", "model": "m.gguf", "device": "cpu", "cache": "c"}, loops=("render",))
+        loads = []
+        reader.load_engine = lambda _root: loads.append(1) or self.engine
+        reader.handle({"type": "warm"})
+        self.assertTrue(wait_until(lambda: reader.engine is self.engine))
+        time.sleep(0.3)
+        self.assertIs(reader.engine, self.engine)  # kept while nothing was chosen
+        reader.handle({"type": "rest", "seconds": 0.2})
+        self.assertTrue(wait_until(lambda: reader.engine is None))
+        self.assertIn("reason=idle", self.lines("engine")[-1])
+        # changing a setting sends "warm" again: that alone does not bring the 2 GB back
+        reader.handle({"type": "rest", "seconds": None})
+        reader.handle({"type": "warm"})
+        time.sleep(0.3)
+        self.assertIsNone(reader.engine)
+        self.assertEqual(len(loads), 1)
+        # the next line loads it again and is made; a slow loading is not counted against the bubble's 15 s
+        def slow(_root):
+            time.sleep(0.4)
+            loads.append(1)
+            return self.engine
+        reader.load_engine = slow
+        asked = time.monotonic()
+        reader.handle({"type": "bubble", "text": "ひさしぶりに話すよ。", "style": "neutral"})
+        self.assertTrue(wait_until(lambda: reader.clips))
+        self.assertEqual(len(loads), 2)
+        self.assertGreater(reader.clips[0][0].expiry, asked + 15 + 0.3)
+        self.assertEqual(self.engine.made, ["ひさしぶりに話すよ。"])
+        time.sleep(0.3)
+        self.assertIs(reader.engine, self.engine)  # "do not let it go" again
+
     def test_warm_prepares_nothing_for_irodori(self):
         reader = self.reader(loops=())
         voice.GPU = False
