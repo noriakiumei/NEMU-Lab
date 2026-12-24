@@ -5,6 +5,7 @@
 numpy がなければ、決まった版を .git の中に取って使う（この PC の Python には入れない）。
 飛ばしたテストがあれば、理由を出して失敗にする。通ったことにしない。
 """
+import importlib
 import importlib.util
 import os
 from pathlib import Path
@@ -28,8 +29,9 @@ def numpy_home():
 
 
 def need_numpy():
+    """テストが使えるようにして、その版を返す"""
     if importlib.util.find_spec("numpy"):
-        return
+        return importlib.import_module("numpy").__version__
     home = numpy_home()
     if not home.is_dir():
         print(f"numpy を取る：{home.name}", flush=True)
@@ -47,6 +49,10 @@ def need_numpy():
         finally:
             shutil.rmtree(part, ignore_errors=True)
     sys.path.insert(0, str(home))
+    try:
+        return importlib.import_module("numpy").__version__
+    except (ImportError, AttributeError) as error:
+        raise OSError(f"取ってある numpy が壊れている。{home} を消して、もう一度動かす（{error}）") from error
 
 
 def verdict(result, allowed=ALLOWED):
@@ -70,7 +76,7 @@ def main():
         stream.reconfigure(encoding="utf-8")
     sys.dont_write_bytecode = True
     try:
-        need_numpy()
+        print(f"numpy {need_numpy()}")
     except (OSError, subprocess.CalledProcessError) as error:
         print(f"numpy を用意できなかった。テストを飛ばして通ったことにはしない：{error}")
         return 1

@@ -41,6 +41,7 @@ test("変更の種類ごとに、選ぶ検査の期待表どおりになる", ()
     ["TypeScript のみ", ["app/src/house.ts"], "light frontend"],
     ["Rust のみ", ["app/src-tauri/src/voice.rs"], "light windows"],
     ["声のワーカー（Python）", ["app/src-tauri/voice/irodori_voice.py"], "light voice windows"],
+    ["画面のテストも読む、声のワーカー", ["app/src-tauri/voice/patterns.py"], "light frontend voice windows"],
     ["声のワーカーのテスト", ["app/tests/speech_cpp_test.py"], "light frontend voice"],
     ["声のテストが使う numpy の版", ["app/tests/requirements.txt"], "light frontend voice"],
     ["声の道具", ["tools/voice/acting.py"], "light voice"],

@@ -139,8 +139,8 @@ test("検査・判定・予約・書き先・決まりを変える PR は、ど�
   const gate = (f) => verdict({ pr: pr([f]), runs }).gate.length === 1;
   const lib = readdirSync(new URL("../lib/", import.meta.url)).map((f) => `tools/dev/lib/${f}`);
   for (const f of [...lib, "tools/dev/lib/new-file.mjs", "tools/dev/new.mjs", "tools/dev/areas.json", "tools/dev/tests/claims.test.mjs", "tools/glossary-check/check.py", "tools/kit/kit.mjs", "tools/kit/kit.lock.json", "tools/discord/channels.json", ".github/workflows/discord.yml", "CLAUDE.md", "AGENTS.md", ".mcp.json",
-    ".agents/skills/lab-work/SKILL.md", ".claude/agents/lab-reviewer.md", ".codex/agents/lab-reviewer.toml", "docs/development/CLAIMS.md", "docs/development/ISSUES.md", "docs/development/RECORDS.md", "docs/development/NEW.md"]) assert.ok(gate(f), f);
-  for (const f of ["app/src/house.ts", "docs/voice.md", "README.md", "docs/development/FOUNDATION.md", "docs/development/WRITING.md", "tools/dev/map/map.css", "tools/voice/record.py", "docs/records/2026/2026-12-19-0000-x.md"]) assert.ok(!gate(f), f);
+    ".agents/skills/lab-work/SKILL.md", ".claude/agents/lab-reviewer.md", ".codex/agents/lab-reviewer.toml", "docs/development/CLAIMS.md", "docs/development/ISSUES.md", "docs/development/RECORDS.md", "docs/development/NEW.md", "app/tests/run_voice.py", "app/tests/requirements.txt"]) assert.ok(gate(f), f);
+  for (const f of ["app/src/house.ts", "app/tests/speech_cpp_test.py", "docs/voice.md", "README.md", "docs/development/FOUNDATION.md", "docs/development/WRITING.md", "tools/dev/map/map.css", "tools/voice/record.py", "docs/records/2026/2026-12-19-0000-x.md"]) assert.ok(!gate(f), f);
 });
 
 test("dev.mjs ci が出すマージのコマンドは、フックに止められない（#52）", () => {

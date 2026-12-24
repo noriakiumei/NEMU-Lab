@@ -32,7 +32,8 @@ export const jobs = {
   frontend: {
     name: "フロントエンド",
     // バックエンドと共有するファイル（messages・ui.json など）も app/src にある。Rust だけの変更では動かさない
-    when: (f) => f === "DESIGN.md" || (f.startsWith("app/") && !f.startsWith("app/src-tauri/") && !f.startsWith("app/evals/")) || f === "app/src-tauri/src/messages.rs",
+    when: (f) => f === "DESIGN.md" || (f.startsWith("app/") && !f.startsWith("app/src-tauri/") && !f.startsWith("app/evals/")) || f === "app/src-tauri/src/messages.rs"
+      || /^app\/src-tauri\/voice\/(delivery|patterns)\.py$/.test(f), // 画面のテスト（face・voice-engine）が、同じ値かを見る
     local: [["app", "npm test"], ["app", "npm run build"]],
   },
   voice: {
@@ -81,6 +82,7 @@ export const GATE_FILES = [
   /^docs\/development\/(?!(README|ROADMAP|WRITING|CURRENT_STATE|FOUNDATION|ISSUE-PLAN)\.md$)/, // 外すのは、案内・書き方・過去の資料
   /^tools\/dev\/(?!map\/|tests\/(map|zukan|perf|demo))/, // 外すのは、見るだけの Issue マップ・図鑑と、測るだけのもの
   /^tools\/(glossary-check|kit|discord)\//,
+  /^app\/tests\/(run_voice\.py|requirements\.txt)$/, // 声のテストの合否の決まりと、外から取るもの（numpy）の期待値
 ];
 
 // jobs の検査と、GitHub Actions のジョブの名前（check run の name）。core は Windows の、voice はフロントエンドのジョブの中で動く
