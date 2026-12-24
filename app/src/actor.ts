@@ -2,6 +2,8 @@ import * as THREE from "three";
 import type { GaitKind, CharacterBody, IdleAct, IdleMotion, Low, Motion, Sit } from "./character";
 import { CueBoard, cueFacing, type CuePose } from "./cue-board";
 import type { AgentState, Emotion, PressStyle, Reaction } from "./messages";
+import { isLateNight } from "./characters/face";
+import { FEELING_EMOTION, readFeelings, type Feeling } from "./characters/feelings";
 import { clamp, PX_PER_METER, SIZE } from "./stage";
 import {
   CROUCH_DOWN,
@@ -136,6 +138,8 @@ const SIT_ONLY_IDLE: ReadonlySet<IdleAct> = new Set<IdleAct>(["swing", "nodOff",
 const WALL_NEAR = 0.36;
 /** 話していないときに、表情を残しておく長さ（秒） */
 const EMOTION_LINGER = 4;
+/** チャットの返事のあと、その気分が顔に残る長さ（秒） */
+const MOOD_LINGER = 40;
 /** 束の端をそろえ始めるとき（たたむ版の時刻）と、その長さ（秒） */
 const ALIGN_AT = 0.8;
 const ALIGN_TIME = 0.6;
@@ -956,6 +960,37 @@ export class Actor extends FollowActor {
   }
 
   private emotionAge = 0;
+  /** 返事を話しているときの、文ごとの気持ちと、いまの文の残り（秒） */
+  private lines: { feeling: Feeling; seconds: number }[] = [];
+  /** 話のあとに残る気分と、残りの長さ（秒） */
+  private mood: Feeling | null = null;
+  private moodLeft = 0;
+
+  /** チャットの返事を話しはじめる。文ごとの気持ちに合わせて顔を変え、話し終わったら、その気分をしばらく残す。mood は人格の気分 */
+  sayReply(text: string, mood: Feeling | null) {
+    this.lines = readFeelings(text, mood ?? "neutral");
+    const last = this.lines.filter((line) => line.feeling !== "neutral").pop()?.feeling;
+    this.mood = mood ?? last ?? null;
+    this.moodLeft = MOOD_LINGER;
+    this.showLine();
+  }
+
+  private showLine() {
+    if (this.lines.length > 0) this.emotion = FEELING_EMOTION[this.lines[0].feeling];
+    this.emotionAge = 0;
+  }
+
+  /** 話している文を進める。最後の文の顔は、話し終わる（setEmotion が呼ばれる）まで続ける */
+  private updateLines(dt: number) {
+    if (this.lines.length > 0) {
+      this.lines[0].seconds -= dt;
+      if (this.lines.length > 1 && this.lines[0].seconds <= 0) {
+        this.lines.shift();
+        this.showLine();
+      }
+    } else if (this.mood && (this.moodLeft -= dt) <= 0) this.mood = null;
+  }
+
   /** 吹き出しもないのに表情だけ残っていたら、ふだんの顔へ戻す（要望49。できたあとに、ずっと笑ったままになっていた） */
   private fadeEmotion(dt: number) {
     if (this.emotion === "neutral" || this.talking) {
@@ -1317,6 +1352,7 @@ export class Actor extends FollowActor {
   setEmotion(emotion: Emotion) {
     this.emotion = emotion;
     this.emotionAge = 0;
+    this.lines = [];
   }
 
   /** 指示が来た。待機の動きをすぐやめ、待ち時間を 0 に戻す */
@@ -1670,6 +1706,7 @@ export class Actor extends FollowActor {
     );
     this.maybeBackOff(dt, watch);
     this.fadeEmotion(dt);
+    this.updateLines(dt);
     this.maybeBeatWalk(dt, groove !== null);
     const headphones = this.headphoneClock.update(dt, (grooveOk || this.walk?.gait === "beat") && !this.talking, groove !== null, this.grooveClock.wants);
     const calmState = this.state === "idle" || this.state === "done";
@@ -1738,6 +1775,9 @@ export class Actor extends FollowActor {
                 ? { ...watch, feetX: this.x, groundY: this.groundY }
                 : null,
       emotion: this.emotion,
+      feeling: this.lines[0]?.feeling ?? null,
+      mood: this.lines.length > 0 ? null : this.mood,
+      lateNight: isLateNight(new Date().getHours()),
       idle,
       pat,
       headBump: null,

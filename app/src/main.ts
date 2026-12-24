@@ -27,6 +27,7 @@ import { interruptForCommand } from "./command-interruptions";
 import { CueView } from "./cue-view";
 import { shuffleTopics } from "./cue-topics";
 import type { BodyCommand, Emotion, SampleMotion } from "./messages";
+import { asFeeling } from "./characters/feelings";
 import { setupMotionDemo } from "./motion-demo";
 import { Panel } from "./panel";
 import { PocketView } from "./pocket-view";
@@ -595,7 +596,8 @@ function handle(command: BodyCommand) {
       break;
     case "chatReply":
       if (nemu.panelAmount > 0.02) panel.step(command.text);
-      speak([command.text], "happy", done);
+      speak([command.text], undefined, done);
+      nemu.sayReply(command.text, asFeeling(command.mood));
       break;
     case "sayLines":
       speak(command.lines, command.emotion, done);

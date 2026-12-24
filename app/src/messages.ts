@@ -114,8 +114,11 @@ export type BodyCommand =
   | { type: "strollNow" }
   /** 吹き出しにセリフを出し、そのあいだ表情を変える */
   | { type: "say"; id?: number; text: string; emotion?: Emotion }
-  /** チャットの返事を吹き出しに出す（読み上げはチャットの側でするので、体は声を出さない） */
-  | { type: "chatReply"; text: string }
+  /**
+   * チャットの返事を吹き出しに出す（読み上げはチャットの側でするので、体は声を出さない）。
+   * 顔は、文ごとのことばの気持ちに合わせる。mood は NEMU. のいまの気分（声の感情の名前。characters/feelings.ts）で、平常なら省く
+   */
+  | { type: "chatReply"; text: string; mood?: string }
   /** 吹き出しにセリフを 1 つずつ続けて出す（「！」にたまった知らせを全部話す、#418）。途中でほかのセリフが来たら、残りは出さない */
   | { type: "sayLines"; lines: string[]; emotion?: Emotion; silent?: boolean }
   /**

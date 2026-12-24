@@ -446,7 +446,10 @@ pub async fn chat_send(
                 .iter()
                 .rev()
                 .find(|(o, r)| *o == here && !r.stopped && !r.text.trim().is_empty())
-                .map(|(_, r)| BodyCommand::ChatReply { text: clip(&r.text, BUBBLE_CHARS) }),
+                .map(|(_, r)| BodyCommand::ChatReply {
+                    text: clip(&r.text, BUBBLE_CHARS),
+                    mood: crate::persona::feeling(room).and_then(|(mood, _)| voice::feeling_of(mood)),
+                }),
             Err((o, _)) if *o == here => Some(BodyCommand::Say {
                 id: None,
                 text: "うーん、うまく考えられなかった…".to_string(),
