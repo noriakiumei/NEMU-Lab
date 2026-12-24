@@ -18,7 +18,7 @@ mod about;
 mod beat;
 mod heard;
 mod onset;
-mod search;
+pub(crate) mod search;
 #[cfg(windows)]
 mod windows;
 

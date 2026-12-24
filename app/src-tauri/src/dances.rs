@@ -4,6 +4,7 @@
 //! - 踊りの中身（動きの値）が正しいかは、画面側の `parseDance` が確かめる。ここでは、id・大きさ・曲だけを見る
 //! - 曲名はフロントエンドの体に送らない。この曲で踊ると決めてある踊りの id だけを、`music` が送る
 
+pub mod find;
 pub mod practice;
 
 use std::path::{Path, PathBuf};
