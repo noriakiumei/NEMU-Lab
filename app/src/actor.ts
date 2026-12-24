@@ -1568,7 +1568,9 @@ export class Actor extends FollowActor {
     const sitName = this.sitClock.motionName;
     if (sitName) names.add(sitName === "standUp" ? "ani_立ち上がる" : "ani_座る");
     if (this.patClock.motion) names.add("ani_撫でられる");
-    if (this.grooveClock.moving) names.add("ani_曲に乗る");
+    // 「踊る」は「曲にノル」とは別のもの（用語辞書）。曲の一部だけで踊るときの名前は、まだない
+    if (this.grooveClock.inFullDance) names.add("ani_曲に合わせてフルで踊る");
+    if (this.grooveClock.moving && !this.grooveClock.inDance) names.add("ani_曲に乗る");
     // 考え中は、体のゆれではなく考えるポーズ（thinkClock）で見せる
     const state = STATE_NAMES[this.state];
     const shown = this.state === "thinking" ? this.thinkClock.amount : this.stateAmount;
