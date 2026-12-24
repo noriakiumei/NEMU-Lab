@@ -4,6 +4,8 @@
 //! - 踊りの中身（動きの値）が正しいかは、画面側の `parseDance` が確かめる。ここでは、id・大きさ・曲だけを見る
 //! - 曲名はフロントエンドの体に送らない。この曲で踊ると決めてある踊りの id だけを、`music` が送る
 
+pub mod practice;
+
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -20,6 +22,18 @@ pub struct Song {
     pub title: String,
     #[serde(default)]
     pub artist: String,
+    /// NEMU. が自分で選んだ（使う人が選んだのではない）。「チャットの記録を消す」で消す
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own: bool,
+    /// 踊るところ（`hype` サビだけ・`some` 一部だけ）。なければフル。意味は `dance/dance.ts` の `DancePart`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<String>,
+}
+
+impl Song {
+    fn same(&self, other: &Song) -> bool {
+        self.title == other.title && self.artist == other.artist
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -70,13 +84,13 @@ fn with<T>(work: impl FnOnce(&mut Vec<Dance>) -> T) -> T {
 }
 
 /// 曲に合う踊りを選ぶ
-fn pick(dances: &[Dance], title: &str, artist: &str) -> Option<String> {
+fn pick(dances: &[Dance], title: &str, artist: &str) -> Option<(String, Option<String>)> {
     let (title, artist) = (crate::music::plain(title), crate::music::plain(artist));
-    dances.iter().find(|d| d.songs.iter().any(|s| s.title == title && s.artist == artist)).map(|d| d.id.clone())
+    dances.iter().find_map(|d| d.songs.iter().find(|s| s.title == title && s.artist == artist).map(|s| (d.id.clone(), s.part.clone())))
 }
 
-/// この曲で踊ると決めてある踊りの id
-pub fn for_song(title: &str, artist: &str) -> Option<String> {
+/// この曲で踊ると決めてある踊りの id と、踊るところ
+pub fn for_song(title: &str, artist: &str) -> Option<(String, Option<String>)> {
     with(|dances| pick(dances, title, artist))
 }
 
@@ -85,7 +99,7 @@ fn put(dances: &mut Vec<Dance>, dance: Dance) -> Vec<String> {
     let mut changed = vec![dance.id.clone()];
     for other in dances.iter_mut().filter(|d| d.id != dance.id) {
         let before = other.songs.len();
-        other.songs.retain(|s| !dance.songs.contains(s));
+        other.songs.retain(|s| !dance.songs.iter().any(|x| x.same(s)));
         if other.songs.len() != before {
             changed.push(other.id.clone());
         }
@@ -106,11 +120,60 @@ fn write(dir: &Path, dance: &Dance) -> Result<(), String> {
     crate::folder::write_atomic(&dir.join(format!("{}.json", dance.id)), text.as_bytes()).map_err(|e| e.to_string())
 }
 
-/// 体（デスクトップの NEMU.）に、いまの踊りを知らせる
+/// 踊りから曲を外し、変わった踊りの id を返す
+fn drop_songs(dances: &mut [Dance], gone: impl Fn(&Song) -> bool) -> Vec<String> {
+    let mut changed = Vec::new();
+    for dance in dances {
+        let before = dance.songs.len();
+        dance.songs.retain(|s| !gone(s));
+        if dance.songs.len() != before {
+            changed.push(dance.id.clone());
+        }
+    }
+    changed
+}
+
+fn drop_and_keep(app: &AppHandle, gone: impl Fn(&Song) -> bool) {
+    with(|dances| {
+        let changed = drop_songs(dances, gone);
+        for dance in dances.iter().filter(|d| changed.contains(&d.id)) {
+            if let Err(e) = write(&folder(), dance) {
+                eprintln!("踊りから曲を外せなかった: {e}");
+            }
+        }
+        if !changed.is_empty() {
+            tell(app, dances);
+        }
+    });
+}
+
+fn named(song: &Song, words: &[String]) -> bool {
+    let (title, artist) = (song.title.to_lowercase(), song.artist.to_lowercase());
+    words.iter().map(|w| w.trim().to_lowercase()).any(|w| !w.is_empty() && (title.contains(&w) || artist.contains(&w)))
+}
+
+/// `before` にあって、いまはどの踊りにもない曲
+fn lost(before: &[Dance], after: &[Dance]) -> Vec<Song> {
+    let has = |song: &Song| after.iter().any(|d| d.songs.iter().any(|s| s.same(song)));
+    before.iter().flat_map(|d| &d.songs).filter(|s| !has(s)).cloned().collect()
+}
+
+/// `words` をふくむ曲を、どの踊りからも外す（チャットで「〜は忘れて」）
+pub fn forget(app: &AppHandle, words: &[String]) {
+    drop_and_keep(app, |s| named(s, words));
+}
+
+/// NEMU. が自分で選んだ曲を、踊りから外す（「チャットの記録を消す」）。使う人が選んだ曲は残す
+pub fn clear(app: &AppHandle) {
+    drop_and_keep(app, |s| s.own);
+}
+
+/// 体（デスクトップの NEMU.）に、いまの踊りを知らせる。設定の画面には、変わったことだけを知らせる（読み直す）
 fn tell(app: &AppHandle, dances: &[Dance]) {
     if let Err(e) = app.emit_to("main", "dances", dances) {
         eprintln!("踊りを体に知らせられなかった: {e}");
     }
+    let _ = app.emit_to("settings", "dances-changed", ());
 }
 
 // ---- 画面から呼ぶコマンド ----
@@ -127,7 +190,7 @@ pub fn dance_save(app: AppHandle, dance: Dance) -> Result<Vec<Dance>, String> {
     if !valid(&dance.id) {
         return Err("踊りの id が正しくない".into());
     }
-    with(|dances| {
+    let (all, lost) = with(|dances| {
         let mut next = dances.clone();
         let changed = put(&mut next, dance);
         if next.len() > MAX_DANCES {
@@ -136,10 +199,13 @@ pub fn dance_save(app: AppHandle, dance: Dance) -> Result<Vec<Dance>, String> {
         for dance in next.iter().filter(|d| changed.contains(&d.id)) {
             write(&folder(), dance)?;
         }
+        let lost = lost(dances, &next);
         *dances = next;
         tell(&app, dances);
-        Ok(dances.clone())
-    })
+        Ok::<_, String>((dances.clone(), lost))
+    })?;
+    practice::declined(&app, &lost);
+    Ok(all)
 }
 
 /// 踊りを忘れる。ファイルも消す。替えたあとの一覧を返す
@@ -148,21 +214,24 @@ pub fn dance_remove(app: AppHandle, id: String) -> Result<Vec<Dance>, String> {
     if !valid(&id) {
         return Err("踊りの id が正しくない".into());
     }
-    with(|dances| {
+    let (all, lost) = with(|dances| {
         match std::fs::remove_file(folder().join(format!("{id}.json"))) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
             _ => {}
         }
+        let before = dances.clone();
         dances.retain(|d| d.id != id);
         tell(&app, dances);
-        Ok(dances.clone())
-    })
+        Ok((dances.clone(), lost(&before, dances)))
+    })?;
+    practice::declined(&app, &lost);
+    Ok(all)
 }
 
 /// 踊る曲の候補：いま流れている曲と、最近聞いた曲
 #[tauri::command(async)]
 pub fn dance_songs() -> Vec<Song> {
-    crate::music::songs().into_iter().map(|(title, artist)| Song { title, artist }).collect()
+    crate::music::songs().into_iter().map(|(title, artist)| Song { title, artist, own: false, part: None }).collect()
 }
 
 /// 踊ってみる（曲が流れているふりをして、1 回り踊る）
@@ -176,7 +245,7 @@ mod tests {
     use super::*;
 
     fn dance(id: &str, songs: &[(&str, &str)]) -> Dance {
-        let songs = songs.iter().map(|(t, a)| Song { title: t.to_string(), artist: a.to_string() }).collect();
+        let songs = songs.iter().map(|(t, a)| Song { title: t.to_string(), artist: a.to_string(), own: false, part: None }).collect();
         let mut rest = Map::new();
         rest.insert("name".into(), Value::from("踊り"));
         Dance { id: id.into(), songs, rest }
@@ -191,12 +260,30 @@ mod tests {
     }
 
     #[test]
+    fn forgetting_drops_songs_but_moving_a_song_does_not_lose_it() {
+        let before = vec![dance("a", &[("Night Song", "Who"), ("朝の歌", "")]), dance("b", &[])];
+        let mut all = before.clone();
+        assert_eq!(drop_songs(&mut all, |s| named(s, &[" ".into(), "night".into()])), ["a"]);
+        assert_eq!(lost(&before, &all).iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["Night Song"]);
+        // ほかの踊りに移した曲は、外したことにしない
+        let mut moved = before.clone();
+        put(&mut moved, dance("b", &[("朝の歌", "")]));
+        assert!(lost(&before, &moved).is_empty());
+        // 「チャットの記録を消す」では、NEMU. が選んだ曲だけを外す
+        let mut own = before.clone();
+        own[0].songs[1].own = true;
+        drop_songs(&mut own, |s| s.own);
+        assert_eq!(own[0].songs.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["Night Song"]);
+    }
+
+    #[test]
     fn a_song_belongs_to_one_dance_only() {
         let mut all = vec![dance("a", &[("夜の歌", "だれか"), ("朝の歌", "")])];
         let changed = put(&mut all, dance("b", &[("夜の歌", "だれか")]));
         assert_eq!(changed, ["b", "a"]);
-        assert_eq!(pick(&all, "夜の歌", "だれか").as_deref(), Some("b"));
-        assert_eq!(pick(&all, "朝の歌", "").as_deref(), Some("a"));
+        all[1].songs[0].part = Some("hype".into());
+        assert_eq!(pick(&all, "夜の歌", "だれか"), Some(("b".into(), Some("hype".into()))));
+        assert_eq!(pick(&all, "朝の歌", ""), Some(("a".into(), None)));
         assert_eq!(pick(&all, "夜の歌", "べつの人"), None);
         assert_eq!(put(&mut all, dance("a", &[])), ["a"], "同じ id は置きかえる");
         assert_eq!(all.len(), 2);
@@ -206,7 +293,7 @@ mod tests {
     fn song_names_are_compared_as_they_are_kept_in_the_record() {
         // 記録では括弧を外すので、流れている曲の題名も同じ形にして比べる
         let all = vec![dance("a", &[(crate::music::plain("夜の歌（Live）").as_str(), "")])];
-        assert_eq!(pick(&all, "夜の歌（Live）", "").as_deref(), Some("a"));
+        assert_eq!(pick(&all, "夜の歌（Live）", "").map(|p| p.0).as_deref(), Some("a"));
     }
 
     #[test]

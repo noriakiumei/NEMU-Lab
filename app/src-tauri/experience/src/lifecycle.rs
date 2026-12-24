@@ -40,6 +40,7 @@ impl Store {
         Ok(())
     }
     /// 利用した日数と鮮度で再評価。2回連続で低いメモだけを休眠させる。
+    /// 使った日が 0〜1 日なら約 2 か月、2 日なら最後に使ってから約 3 か月、3 日以上なら休眠しない。
     pub(super) fn review(&self, r: &str, now: i64) -> Result<()> {
         let rows = self.db.query(
             "SELECT i.rid, i.at, coalesce(u.days,0),coalesce(u.last_day,-1),i.quiet
@@ -52,9 +53,11 @@ impl Store {
             let at = number(&row[1])?;
             let last = number(&row[3])?;
             let next = (at + MONTH).max(now + MONTH);
+            // 使った日数を回数にも数える。3 日以上使ったメモは 0.45 を超えて、休眠しない。
+            let days = number(&row[2])? as u32;
             let m = importance(
-                1,
-                number(&row[2])? as u32,
+                1 + days,
+                days,
                 (last >= 0).then_some(now / DAY - last),
                 0.,
                 0.2,

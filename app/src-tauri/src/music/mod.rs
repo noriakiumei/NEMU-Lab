@@ -75,6 +75,8 @@ pub struct MusicPayload {
     pub energy: f64,
     /// この曲で踊ると決めてある踊り（`dances.rs`）。曲名の代わりに、踊りの id だけを送る
     pub dance: Option<String>,
+    /// その踊りを踊るところ。フルなら None
+    pub part: Option<String>,
     /// 使う人が貼ったコメントから読んだ、いまの場面の雰囲気（`about.rs`）
     pub feel: Option<Feel>,
 }
@@ -263,6 +265,7 @@ impl Listener {
             confidence,
             energy: if self.playing { self.tracker.energy() } else { 0.0 },
             dance: None,
+            part: None,
             feel: None,
         })
     }
@@ -395,6 +398,14 @@ pub fn songs() -> Vec<(String, String)> {
             }
         }
         songs
+    })
+}
+
+/// 聞いた曲と、聞いた回数・テンポ（自分から踊りを覚える曲を選ぶ。`dances/practice.rs`）
+pub fn played() -> Vec<crate::dances::practice::Played> {
+    with_shelf(|shelf| {
+        let songs = shelf.heard.iter().flat_map(|h| &h.songs);
+        songs.map(|s| crate::dances::practice::Played { title: s.title.clone(), artist: s.artist.clone(), plays: s.plays, bpm: s.bpm }).collect()
     })
 }
 
@@ -668,7 +679,8 @@ pub fn watch(window: tauri::WebviewWindow) {
             }
             if let Some(mut payload) = payload {
                 if let Some((title, artist)) = noted.as_ref().filter(|_| payload.playing) {
-                    payload.dance = crate::dances::for_song(title, artist);
+                    let dance = crate::dances::for_song(title, artist);
+                    (payload.dance, payload.part) = dance.map_or((None, None), |(id, part)| (Some(id), part));
                     payload.feel = with_about(|about| about.get(&plain(title), &plain(artist)).and_then(|s| s.feel(listener.media.position)));
                 }
                 if window.emit_to(window.label(), "music", payload).is_err() {

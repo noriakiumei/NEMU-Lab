@@ -102,8 +102,8 @@ impl Heard {
     /// `words` のどれかを曲名かアーティスト名にふくむ曲を忘れる。忘れたものがあれば true
     pub fn forget(&mut self, words: &[String]) -> bool {
         let before = self.songs.len();
-        let words: Vec<&str> = words.iter().map(|w| w.trim()).filter(|w| !w.is_empty()).collect();
-        self.songs.retain(|s| !words.iter().any(|w| s.title.contains(w) || s.artist.contains(w)));
+        let words: Vec<String> = words.iter().map(|w| w.trim().to_lowercase()).filter(|w| !w.is_empty()).collect();
+        self.songs.retain(|s| !words.iter().any(|w| s.title.to_lowercase().contains(w) || s.artist.to_lowercase().contains(w)));
         self.songs.len() != before
     }
 
@@ -165,6 +165,8 @@ mod tests {
         }
         assert_eq!(h.songs.len(), MAX_SONGS);
         assert!(h.songs.iter().all(|s| s.title != "曲0000"), "いちばん古い曲から忘れる");
+        h.add(&listen("Night Song", "", 100.0), "2026-12-30 10:00");
+        assert!(h.forget(&["night".to_string()]), "大文字と小文字は区別しない");
         assert!(h.forget(&["曲0499".to_string()]));
         assert!(!h.forget(&["曲0499".to_string(), " ".to_string()]), "空のことばでは何も忘れない");
     }
