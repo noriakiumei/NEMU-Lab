@@ -31,11 +31,14 @@ export async function learnFile(file: File, bpm: number | undefined, progress: (
   };
   if (/\.bvh$/i.test(file.name)) {
     const { readBvh } = await import("./dance/bvh");
-    return byMotion(readBvh(await file.text()));
+    const skeleton = readBvh(await file.text());
+    signal.throwIfAborted();
+    return byMotion(skeleton);
   }
   const [{ readVideoAlone }, { readSound }] = await Promise.all([import("./dance/video-frame"), import("./dance/video")]);
   const skeleton = await readVideoAlone(file, progress, signal);
   const sound = await readSound(file);
+  signal.throwIfAborted();
   const beat = sound && beatOfSound(sound.samples, sound.rate, bpm);
   return beat && beat.sure >= SOUND_SURE ? { learned: learnDance(skeleton, beat), unsure: false } : byMotion(skeleton);
 }
@@ -49,6 +52,7 @@ export async function setupDanceSettings() {
   const learn = document.querySelector<HTMLButtonElement>("#dance-learn")!;
   const stop = document.querySelector<HTMLButtonElement>("#dance-stop")!;
   const tempo = document.querySelector<HTMLInputElement>("#dance-bpm")!;
+  const from = document.querySelector<HTMLInputElement>("#dance-from")!;
   const status = document.querySelector<HTMLElement>("#dance-status")!;
   let songs: DanceSong[] = [];
   let working: AbortController | null = null;
@@ -167,10 +171,14 @@ export async function setupDanceSettings() {
       const bpm = tempo.value ? Number(tempo.value) : undefined;
       if (bpm !== undefined && !(bpm >= 40 && bpm <= 240)) throw new Error("テンポは 40〜240 で入れてください");
       const { learned, unsure } = await learnFile(picked, bpm, (done) => (status.textContent = `踊りを見ています…（${Math.round(done * 100)}%）`), working.signal);
+      // 計算のあいだに押された「やめる」が届くのを待ってから、残す
+      await new Promise((done) => setTimeout(done));
+      working.signal.throwIfAborted();
       const name = picked.name.replace(/\.[^.]*$/, "").slice(0, 60) || "踊り";
-      const dance: Dance = { version: 1, id: `dance-${Date.now().toString(36)}`, name, any: true, songs: [], source: picked.name.slice(0, 200), ...learned };
+      const dance: Dance = { version: 1, id: `dance-${Date.now().toString(36)}`, name, any: true, songs: [], source: [picked.name.slice(0, 120), from.value.trim().slice(0, 160)].filter(Boolean).join("・"), ...learned };
       show(await save(dance));
       tempo.value = "";
+      from.value = "";
       status.textContent = `「${name}」を覚えました（${Math.round(learned.bpm)} BPM・${learned.beats} 拍）。${unsure ? "テンポがはっきり読めませんでした。拍に合わないときは" : "テンポが違うときは"}、忘れてから、テンポを入れて覚え直してください。`;
     } catch (error) {
       const stopped = working.signal.aborted;

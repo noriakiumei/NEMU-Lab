@@ -302,6 +302,32 @@ for (const raw of first) {
   });
 }
 
+test("本物の曲が流れていても、「踊ってみる」で 1 回り踊り、終わったら曲に戻る", () => {
+  const actor = stand();
+  const dance = parseDance(first[0]);
+  const length = ((dance.beats + 6) * 60) / dance.bpm;
+  let danced = 0;
+  let t = 0;
+  for (; t < 5; t += DT) { play(actor, t, 100); actor.update(DT); }
+  actor.sampleDance(dance);
+  for (const end = t + length; t < end; t += DT) { play(actor, t, 100); actor.update(DT); if (actor.grooveClock.inDance) danced += DT; }
+  assert.ok(danced > length * 0.6, `${danced.toFixed(1)} 秒しか踊らなかった`);
+  for (const end = t + 3; t < end; t += DT) { play(actor, t, 100); actor.update(DT); }
+  assert.ok(Math.abs(actor.grooveClock.bpm - 100) < 1);
+});
+
+test("ヘッドホンを着けていなくても、踊っているときに話しかけられたら、踊りをやめて聞く", () => {
+  const actor = stand();
+  actor.setDances([parseDance(first[0])]);
+  actor.headphoneClock.put(false);
+  let t = 0;
+  for (; t < 10; t += DT) { play(actor, t, 120, first[0].id); actor.update(DT); actor.headphoneClock.worn = false; }
+  assert.ok(actor.grooveClock.inDance);
+  actor.askBack();
+  for (const end = t + 2; t < end; t += DT) { play(actor, t, 120, first[0].id); actor.update(DT); }
+  assert.ok(!actor.grooveClock.inDance);
+});
+
 test("踊っているときにつかまれたら、すぐ踊りをやめて応じる", () => {
   const actor = stand();
   actor.setDances([parseDance(first[0])]);

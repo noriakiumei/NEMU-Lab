@@ -292,7 +292,9 @@ export class Actor extends FollowActor {
 
   /** 使う人が聞いている曲の様子（#204）。Rust から 0.1 秒ごとに届く */
   setMusic(music: Music) {
-    this.grooveClock.setMusic(music);
+    this.liveMusic = music;
+    // 見本を踊っているあいだは、本物の曲と入れかわり続けないよう、最後の様子だけ持っておく
+    if (!this.grooveSample) this.grooveClock.setMusic(music);
   }
 
   /** 覚えた踊り（設定の「ネムの踊り」） */
@@ -938,14 +940,15 @@ export class Actor extends FollowActor {
   }
   /**
    * 曲を聞いている途中で話しかけられた：ヘッドホンを外して、返事をし終えるまで曲に乗るのをやめる。
-   * ヘッドホンを着けても着けかけてもいなければ、何もせず false（聞き返さない）
+   * ヘッドホンを着けても着けかけてもいなければ、false（聞き返さない）。そのときも、覚えた踊りの途中なら、踊りはやめて聞く
    */
   askBack(): boolean {
-    if (!this.headphoneClock.takeOff()) return false;
+    const asks = this.headphoneClock.takeOff();
+    if (!asks && !this.grooveClock.inDance) return false;
     this.idleClock.wake(true);
     this.listening = LISTEN_LIMIT;
     this.listenReplied = false;
-    return true;
+    return asks;
   }
   /** 話しかけられて、曲に乗るのをやめて聞いている残りの秒数（0 なら、ふだんどおり） */
   private listening = 0;
@@ -966,6 +969,8 @@ export class Actor extends FollowActor {
     this.headphones("off");
   }
 
+  /** 本物の曲の、最後に届いた様子 */
+  private liveMusic: Music | null = null;
   private grooveSample: { t: number; time: number; bpm: number } | null = null;
   /** 人の動きから取った乗り方の見本：曲が流れているふりをして、その乗り方だけをする（「動きを見る」・検証画面） */
   sampleGroove(kind: HumanGroove, bpm = 120, time = 14) {
@@ -986,6 +991,7 @@ export class Actor extends FollowActor {
     if (playing) return;
     this.grooveSample = null;
     this.grooveClock.only = null;
+    if (this.liveMusic) this.grooveClock.setMusic(this.liveMusic);
   }
 
   /** ヘッドホンを着けて乗っているあいだ、ときどき拍に合わせて少し進む（指示書 G③） */

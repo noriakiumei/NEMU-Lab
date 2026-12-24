@@ -21,7 +21,7 @@
 | はじめから入れる 2 つの踊り | CMU Graphics Lab Motion Capture Database（mocap.cs.cmu.edu）の 15_05。The database was created with funding from NSF EIA-0196217 | 配布元の説明では、研究・商用のどちらにも使える。もとのデータそのものは売らない。BVH はリポジトリに入れず、取り出した数値（`first-dances.json`）だけを入れる |
 | `@mediapipe/tasks-vision` 1.5.0 | npm（Google） | Apache-2.0 |
 | `pose_landmarker_full.task`（約 9.4 MB、Git LFS） | Google の MediaPipe のモデル（Google の案内のページから張られた配布元：huggingface.co/litert-community/MediaPipe-PoseLandmarker-Full） | Apache-2.0（配布元の表示） |
-| 使う人が選ぶ動画 | 使う人 | 覚えた踊りは使う人の PC の中だけに置く。踊りの振り付けや動画の権利は、使う人が確かめる。作った動画のファイル名は「出どころ」として踊りのファイルに残る |
+| 使う人が選ぶ動画 | 使う人 | 覚えた踊りは使う人の PC の中だけに置く。踊りの振り付けや動画の権利は、使う人が確かめる。動画のファイル名と、使う人が書いた「出どころ・利用条件」（任意）は、踊りのファイルに残る |
 
 ## 理由
 
