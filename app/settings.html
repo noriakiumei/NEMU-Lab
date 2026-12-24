@@ -338,6 +338,26 @@
               <div id="dances" class="stack"></div>
             </section>
 
+            <section class="card" data-ui="song-feel" aria-labelledby="song-feel-title">
+              <h3 id="song-feel-title" class="card-title">曲の雰囲気</h3>
+              <p class="card-note">曲についてのコメントや感想を貼ると、「リズムが好き」「しっとり」「激しい」などのことばから雰囲気を読んで、曲へのノリ方（体の揺らし方）を変えます。「1:12 のリズムが好き」のように時刻があれば、その場面だけ変えます。読むのはこの PC の中だけで、貼った文は残しません。</p>
+              <label class="field"><span class="field-label">曲</span><select id="song-feel-song" class="select"></select></label>
+              <label class="field"><span class="field-label">コメント・感想</span><textarea id="song-feel-text" class="input" rows="4" placeholder="1:12 からのリズム好きなんだよね"></textarea></label>
+              <div class="button-row">
+                <button id="song-feel-add" class="button is-tonal" type="button">雰囲気を読む</button>
+                <button id="song-feel-clear" class="button is-text" type="button">この曲の雰囲気を消す</button>
+              </div>
+              <p id="song-feel-now" class="row-note"></p>
+              <p id="song-feel-status" class="row-note" role="status"></p>
+              <label class="row">
+                <span class="row-text">
+                  <span class="row-title">曲のテンポをネットで調べる</span>
+                  <span class="row-note">入れると、45 秒以上聞いた曲の曲名とアーティスト名を MusicBrainz（musicbrainz.org）へ送り、見つかった曲の番号を AcousticBrainz（acousticbrainz.org）へ送ります。一度調べ終えた曲は、もう送りません（つながらなかったときは、次に流れたときに調べ直します）。切っていれば、送りません。</span>
+                </span>
+                <input id="song-look-up" class="switch" type="checkbox" role="switch" />
+              </label>
+            </section>
+
             <section class="card" data-ui="persona" aria-labelledby="persona-title">
               <h3 id="persona-title" class="card-title">記憶・人格</h3>
               <p class="card-note">あなたがチャットで言った好みと「覚えて」です。気分や関係性も、ここにある経験から決まります。この PC の中だけに置き、ほかの PC とはそろえません。直したり忘れたりすると、次の返事から変わります。</p>
