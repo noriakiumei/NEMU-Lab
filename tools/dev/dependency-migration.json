@@ -1,0 +1,5 @@
+{
+  "repo": "noriakiumei/NEMU-Lab",
+  "note": "本文の Depends on のうち、GitHub の依存（Blocked by）と照合を終えたもの。番号ごとに、照合した本文の参照を書く。ここにあっても依存にはならない。決まりは docs/development/ISSUES.md の「本文の Depends on」。",
+  "reconciled": {}
+}
