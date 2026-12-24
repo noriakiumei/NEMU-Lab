@@ -178,6 +178,9 @@ fn rv07_unseen_japanese() {
         ("猫が好きかもしれない", &[]),
         ("ピーマンだけは苦手", &["ピーマンが苦手"]),
         ("雨の日が好き", &["雨の日が好き"]),
+        ("ところてんが好き", &["ところてんが好き"]),
+        ("本当にまぐろが好き", &["まぐろが好き"]),
+        ("どれが苦手", &[]),
     ];
     let (mut right, mut held, mut wrong) = (vec![], vec![], vec![]);
     for (text, want) in cases {
@@ -205,8 +208,9 @@ fn rv07_unseen_japanese() {
     );
     println!("RV-07 held: {held:?}");
     println!("RV-07 wrong: {wrong:?}");
-    // いまの動き：20 例のうち 7 例を、ちがう対象・ちがう人・ちがう時点のまま保存する。
-    assert_eq!((right.len(), held.len(), wrong.len()), (7, 6, 7));
+    // 質問・別の人・過去の話を、本人のいまの好みとして保存しない（#123）。
+    assert!(wrong.is_empty(), "{wrong:?}");
+    assert_eq!((right.len(), held.len()), (18, 5));
 }
 
 /// RV-08　途中の 1 件を消したあとの人格は、はじめからその 1 件がなかった場合と同じか。

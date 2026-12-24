@@ -46,11 +46,72 @@ fn safe_object(s: &str) -> bool {
             "人は",
             "さん",
             "の話",
+            // たずねることば（「何が好き」は質問で、好みではない）
+            "何",
+            "なに",
+            "どっち",
+            "どちら",
+            "どれ",
+            "どんな",
+            "誰",
+            // 本人ではない人たち
+            "みんな",
+            "皆",
+            "全員",
+            // 過去のある時点まで
+            "まで",
+            "昨日",
+            "去年",
+            "さっき",
+            "この前",
+            "頃",
         ]
         .iter()
         .any(|v| s.contains(v))
         && !s.contains(['が', 'は', 'を', 'も'])
 }
+/// 「弟もピーマンも苦手」の「弟」のように、並べた先頭が人なら、その人の話として保存しない。
+const PEOPLE: [&str; 20] = [
+    "弟",
+    "妹",
+    "姉",
+    "兄",
+    "母",
+    "父",
+    "親",
+    "祖母",
+    "祖父",
+    "夫",
+    "妻",
+    "子供",
+    "子ども",
+    "息子",
+    "娘",
+    "友人",
+    "彼氏",
+    "先生",
+    "上司",
+    "同僚",
+];
+/// 対象の前に付く、強さやつなぎのことば。対象には入れない。
+const ADVERBS: [&str; 16] = [
+    "すごく",
+    "やっぱり",
+    "やっぱ",
+    "とても",
+    "本当に",
+    "ほんとに",
+    "めっちゃ",
+    "かなり",
+    "わりと",
+    "結構",
+    "けっこう",
+    "一番",
+    "いちばん",
+    "特に",
+    "とくに",
+    "ずっと",
+];
 fn parse(text: &str) -> Option<Vec<Clause<'_>>> {
     let mut out: Vec<Clause<'_>> = Vec::new();
     let mut seen = HashSet::new();
@@ -68,6 +129,11 @@ fn parse(text: &str) -> Option<Vec<Clause<'_>>> {
             .strip_prefix("前は")
             .or_else(|| t.strip_prefix("以前は"))
             .or_else(|| t.strip_prefix("今は"))
+            .unwrap_or(t)
+            .trim();
+        let t = ADVERBS
+            .iter()
+            .find_map(|a| t.strip_prefix(a))
             .unwrap_or(t)
             .trim();
         let t = t
@@ -89,7 +155,11 @@ fn parse(text: &str) -> Option<Vec<Clause<'_>>> {
             };
             vec![*object]
         } else if let Some(list) = subject.strip_suffix('も') {
-            list.split('も').collect()
+            let list = list.split('も').collect::<Vec<_>>();
+            if list.iter().any(|x| PEOPLE.contains(&x.trim())) {
+                return None;
+            }
+            list
         } else {
             let object = subject
                 .strip_suffix(['が', 'は'])
