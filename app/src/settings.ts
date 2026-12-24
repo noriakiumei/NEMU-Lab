@@ -21,6 +21,7 @@ import { readStrollLevel, STROLL_KEY } from "./stroll";
 import { setupVoiceSettings } from "./voice";
 import { setupNotifySettings } from "./notify-settings";
 import { setupConsent } from "./consent";
+import { setupPcCare } from "./pc-care";
 
 setupTheme();
 hydrateIcons();
@@ -367,6 +368,7 @@ idleFrequencyReset.addEventListener("click", () => {
 
 void setupVoiceSettings();
 void setupNotifySettings();
+void setupPcCare();
 setupConsent();
 
 // ---- 散歩。NEMU. のウィンドウ（main.ts の StrollDirector）が storage のイベントで合わせる ----

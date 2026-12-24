@@ -97,6 +97,17 @@ fn main() {
             "notify_level",
             "set_notify_level",
             "notify_try",
+            "care_settings",
+            "care_switch",
+            "care_keep_days",
+            "care_processes",
+            "care_close",
+            "care_drives",
+            "care_storage",
+            "care_storage_progress",
+            "care_storage_stop",
+            "care_builds",
+            "care_builds_remove",
         ]),
     ))
     .expect("tauri-build に失敗した");
