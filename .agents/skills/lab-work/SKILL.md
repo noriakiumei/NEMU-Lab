@@ -13,6 +13,6 @@ description: このリポジトリ で実装・不具合の修正・文書の変
 6. **重い作業だけ**：コミットしてから lab-review の手順で、別の AI に見せる。
 7. **記録する**（軽い作業は、コミットのメッセージに「開発記録：不要（理由）」で足りる）：`node tools/dev/dev.mjs record <短い英語>`。事実は道具が入れる。判断・原因・未検証・再開地点を書く。Issue に条件があれば「受け入れ条件：<満たした数>/<全部>」を「確かめたこと」に書く。新しい実装方式を試したら、再開地点に「採用されたら lab-skill」と書く。
 8. **終わったか確かめる**：コミットして `node tools/dev/dev.mjs done`。✗ があれば終わっていない。「機械では分からないこと」は 1 つずつ確かめ、確かめていないものは「未検証」に書く。
-9. **PR を作る**：`.github/pull_request_template.md` の欄を埋めて PR を作る（`-R` に、`tools/dev/areas.json` の `repo` を名指しする）。`done` が「下書きで作る」と言ったら `--draft` を付け、直しが終わるまで下書きのままにする。マージは lab-merge。
+9. **PR を作る**：`.github/pull_request_template.md` の欄を埋めて PR を作る（`-R` に、`tools/dev/areas.json` の `repo` を名指しする）。マージは lab-merge。
 
 途中で止まる・別の AI に渡すときは lab-handoff。範囲の外で見つけたものは Issue にし、ここでは直さない。

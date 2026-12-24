@@ -54,8 +54,6 @@ export function advanced({ at, activity, to, cwd }) {
   return { commits: Number(count) || (list.length ? 1 : 0), files: list }; // 巻き戻しでは件数が 0 でも、中身が違う
 }
 
-const DRAFT = "下書き（Draft）の PR。Windows の検査はまだ動いていない（利用枠を使うので、マージの直前に 1 回だけ動かす）";
-
 /** 1 つの check run の状態を、合否の言葉にする */
 export function stateOf(run) {
   if (!run) return "missing";
@@ -76,7 +74,6 @@ const SAY = { passed: "通った", pending: "まだ動いている・待ち", sk
  * moved(時刻): その時刻のあとに main へ入ったもの { commits: 件数, files }。分からなければ null
  * issues: linkedIssues の結果。読めなければ null
  * localHead: 手元で確かめた SHA（あれば。PR の先頭と違えば止める）
- * 返す ready：下書きで、残りが Windows の検査（と、本人の明示）だけ。下書きを外して、最後の検査を動かしてよい。マージしてよいという意味ではない
  */
 export function verdict({ pr, runs, workflows = null, steps = {}, moved = () => null, issues = [], localHead = null, rules = RULES }) {
   const problems = [], notes = [], rows = [];
@@ -88,7 +85,7 @@ export function verdict({ pr, runs, workflows = null, steps = {}, moved = () => 
   const c = classify(pr.files?.length && !short ? pr.files : null), need = { plan: true, ...c.want };
   if (c.reason) notes.push(`要る検査を全部にした：${c.reason}`);
   if (localHead && localHead !== pr.headSha) problems.push(`手元で確かめた SHA（${localHead.slice(0, 12)}）が、PR の先頭（${pr.headSha.slice(0, 12)}）と違う`);
-  if (pr.isDraft) problems.push(DRAFT);
+  if (pr.isDraft) problems.push("下書き（Draft）の PR。Windows のビルドが動かないので、Ready for review にしてから確かめる");
   if (runs === null || workflows === null) problems.push("CI の結果か、その出所（ワークフローの実行）を読めなかった（読めないものは合格にしない）");
   // GitHub Actions のもので、PR の先頭の SHA の、この PR の pull_request の、決まったワークフローのものだけ。
   // 同じ名前が何回もあれば、いちばん新しいもの（あとで動いたもの）
@@ -131,7 +128,5 @@ export function verdict({ pr, runs, workflows = null, steps = {}, moved = () => 
   }
   const gate = (pr.files ?? []).filter((f) => GATE_FILES.some((r) => r.test(f)));
   if (gate.length) problems.push(`検査そのものを変える PR（検査か、AI の権限を決めるファイル：${gate.slice(0, 5).join("、")}）。CI が通っても、本人がこの PR のマージを明示するまで AI はマージしない`);
-  const windows = rows.find((r) => r.name === rules.names.windows), held = windows?.required && windows.state === "skipped" ? `${windows.name}：` : null;
-  const rest = problems.filter((x) => x !== DRAFT && !x.startsWith("検査そのものを変える PR") && !(held && x.startsWith(held)));
-  return { ok: problems.length === 0, ready: !!pr.isDraft && rest.length === 0, sha: pr.headSha, need, rows, problems, notes, gate };
+  return { ok: problems.length === 0, sha: pr.headSha, need, rows, problems, notes, gate };
 }

@@ -30,11 +30,11 @@ node tools/dev/dev.mjs test
 
 Windows の検査（インストーラー・Rust のテスト）は 1 回 17 分ほどかかり、無料枠の大半を使う。push のたびに動かさず、マージの直前に 1 回だけ動かす。
 
-1. Windows の検査が要る PR は、下書きで作る（`gh pr create --draft`）。要るかは `dev.mjs done` が言う。
+1. Windows の検査が要る PR は、下書きで作る（`gh pr create --draft`）。要るかは `dev.mjs test --list` で見る（「Windows」と付くものがあれば要る）。
 2. 直し・レビュー・`main` の取り込みは、下書きのまま終わらせる。Linux の検査は、いつもどおり push のたびに動く。
-3. `dev.mjs ci <番号>` が「下書きを外して最後の検査を動かす」と言い、いまマージするところなら、`gh pr ready <番号> -R noriakiumei/NEMU-Lab`。本人の返事を待っている PR は、返事が来るまで下書きのまま置く。
-4. Windows が通ったら、もう一度 `dev.mjs ci <番号>` を見てマージする。外した直後は GitHub が前の「飛ばされた」で止めないことがあるので、`dev.mjs ci` を見ずにマージしない。
-5. 落ちたら、push の前に `gh pr ready <番号> --undo -R noriakiumei/NEMU-Lab` で下書きに戻して直す。
+3. いまマージするところで、`dev.mjs ci <番号>` の ✗ が「下書き」「Windows のインストーラー：飛ばされた」（と、検査を変える PR なら「本人の明示」）だけになったら、下書きを外す（`gh pr ready <番号> -R noriakiumei/NEMU-Lab`）。本人の返事を待っている PR は、返事が来るまで下書きのまま置く。
+4. Windows が通ったら、もう一度 `dev.mjs ci <番号>` を見てマージする。外した直後は前の「飛ばされた」が残っていて、GitHub のルールだけでは止まらないことがあるので、`dev.mjs ci` を見ずにマージしない。
+5. 落ちたら、直しを push する前に、同じコマンドに `--undo` を付けて下書きに戻す。
 
 画面・文書だけで Windows が要らない PR は、下書きにしなくてよい。
 

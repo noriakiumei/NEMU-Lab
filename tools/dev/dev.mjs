@@ -350,7 +350,6 @@ ${f.issue ? `Issue #${f.issue} の` : ""}変更のレビュー。差分は ${sho
       const mark = { ok: "✓", no: "✗", ci: "…" };
       for (const r of v.rows) say(`${mark[r.state]} ${r.name}${r.detail ? `：${r.detail}` : ""}`);
       if (v.human.length) say(`\n機械では分からないこと（1 つずつ確かめる）：\n${v.human.map((x) => `- ${x}`).join("\n")}`);
-      if (v.ok && plan(files).windows) say(`\nWindows の検査が要る変更なので、PR は下書きで作る：gh pr create --draft -R ${config.repo}（QUALITY.md の「Windows の検査は、マージの直前に 1 回」）`);
       say(v.ok ? "\n✓ PR を出してよい。マージの前は dev.mjs ci <PR の番号>" : "\n✗ まだ終わっていない。✗ を直す");
     }
     if (!v.ok) process.exitCode = 1;
@@ -456,7 +455,6 @@ ${f.issue ? `Issue #${f.issue} の` : ""}変更のレビュー。差分は ${sho
       for (const r of v.rows) say(`- ${r.name}：${r.say}${r.required ? "" : "（今回は要らない）"}`);
       for (const x of v.notes ?? []) say(`注：${x}`);
       say(v.ok ? `\n✓ マージできる。SHA を固定して入れる：gh pr merge ${n} -R ${config.repo} --merge --match-head-commit ${v.sha}` : `\n✗ まだマージしない：\n${v.problems.map((x) => `- ${x}`).join("\n")}`);
-      if (v.ready) say(`\n… 下書きで見られるものは、すべて通った。もう直すところがなく、マージする直前なら、下書きを外して最後の検査を動かす：gh pr ready ${n} -R ${config.repo}`);
     }
     if (!v.ok) process.exitCode = 1;
   },
