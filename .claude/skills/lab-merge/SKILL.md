@@ -13,3 +13,4 @@ description: このリポジトリ の PR をマージして片づける手順�
 3. Issue があれば `node tools/dev/dev.mjs check <番号>` で、依存先が開き直されていないか見る。
 4. `ci` が出したコマンドを、そのまま打つ（`-R`・`--merge`・`--match-head-commit` を外さない）。
 5. `node tools/dev/dev.mjs finish <番号>`。片づけなかったと出たら、理由を伝える。力ずくで消さない。
+6. 記録に「採用されたら lab-skill」とあれば、lab-skill の手順で Skill に残すかを決める。
