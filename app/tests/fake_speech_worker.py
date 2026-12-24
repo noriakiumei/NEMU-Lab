@@ -1,6 +1,7 @@
 """A stand-in for `speech worker` of speech.cpp (docs/worker.md, protocol 4), for tests without the model.
 
 FAKE_SPEECH_MODE: "ok" (default), "fatal" (cannot start), "hang" (never answers a line), "crash" (exits during a line),
+"late" (exits after the first pieces of a line),
 "old" (another protocol). FAKE_SPEECH_STEP is the seconds between the pieces of a line (default 0.01).
 Each line is 5 chunks of 0.1 s of a 220 Hz tone at 48 kHz. The command line is written to stderr."""
 import base64
@@ -60,6 +61,8 @@ def main():
                 if stop.wait(STEP):
                     break
                 say(type="chunk", id=request["id"], seq=seq, pcm=base64.b64encode(CHUNK).decode("ascii"))
+                if MODE == "late" and seq == 2:
+                    os._exit(3)
             if stop.is_set():
                 say(type="cancelled", id=request["id"])
             else:

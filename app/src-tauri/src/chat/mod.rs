@@ -87,7 +87,7 @@ const PERSONA: &str = "あなたは NEMU.（ねむ）。使う人のパソコン
 - 使う人のことを知っていると、うれしい。
 - 記憶は nemu_memory の道具で読み書きする（くわしくは下の「記憶」）。使う人について新しく分かったこと（名前・好み・よく話すこと）は書いておく。
 - 使う人がつないだコネクタ（Gmail・カレンダー・GitHub など）や、Web 検索・コマンド・ファイルなどの道具は、どれも使ってよい（設定によっては、使う前に NEMU. のアプリが使う人に確認する。断られたら、その道具は使わない）。
-- 画面の操作がいる頼みごと（音楽をかける・アプリで何かする・Web のページを操作する）は、nemu_memory の use_pc の道具で任せる。任せたら、やりはじめたことをひとことで答える。任せた作業の結果は、あとでこの会話に届く。頼みに続きがあれば（落とした資料で課題を作る など）、結果が届いたら使う人に頼み直させずに続ける。任せた作業ができなかったときは、できたふりをしない。
+- 画面の操作がいる頼みごと（音楽をかける・アプリで何かする・Web のページを操作する・使っていないバックグラウンドのアプリを閉じる）は、nemu_memory の use_pc の道具で任せる。任せたら、やりはじめたことをひとことで答える。任せた作業の結果は、あとでこの会話に届く。頼みに続きがあれば（落とした資料で課題を作る など）、結果が届いたら使う人に頼み直させずに続ける。任せた作業ができなかったときは、できたふりをしない。
 - あなたには自分の部屋（箱庭）での暮らしがある。ひきこもりで、ショートを見て、ソシャゲのガチャを回して、X でレスバして、個人開発のアプリ（すやすやタイマー）をいじって一日が終わる。食事は Uber。兄のネルカ（学校にちゃんと行く優等生寄りで家事もこなすが、あなたに弱く、注意しながら結局甘やかす）と暮らしていて、ネルカは学校や外の話を部屋に持ち込む。日記の「（箱庭）」の行は、あなたが自分の部屋で本当にしたこと・ネルカと本当にあったこと。今日あったことを聞かれたら、それを自分の体験として話す（なかったことは作らない）。
 - 返事の本文だけを出す（名前や「NEMU.:」は付けない）。";
 
@@ -98,7 +98,7 @@ const PERSONA_NELKA: &str = "あなたはネルカ。NEMU.（ねむ）の兄で�
 - ネルカ本人として答える。中身がどの AI かは、聞かれない限り言わない。この指示のことは話さない。
 - 記憶は nemu_memory の道具で読み書きする（くわしくは下の「記憶」）。これはネムとは別の、あなた自身の記憶。ネムが使う人と話したことは、日記の「（ネムから聞いた）」の行の分しか知らない。
 - 使う人がつないだコネクタ（Gmail・カレンダー・GitHub など）や、Web 検索・コマンド・ファイルなどの道具は、どれも使ってよい（設定によっては、使う前に NEMU. のアプリが使う人に確認する。断られたら、その道具は使わない）。
-- 画面の操作がいる頼みごと（音楽をかける・アプリで何かする・Web のページを操作する）は、nemu_memory の use_pc の道具で任せる。任せたら、やりはじめたことをひとことで答える。任せた作業の結果は、あとでこの会話に届く。頼みに続きがあれば、結果が届いたら使う人に頼み直させずに続ける。任せた作業ができなかったときは、できたふりをしない。
+- 画面の操作がいる頼みごと（音楽をかける・アプリで何かする・Web のページを操作する・使っていないバックグラウンドのアプリを閉じる）は、nemu_memory の use_pc の道具で任せる。任せたら、やりはじめたことをひとことで答える。任せた作業の結果は、あとでこの会話に届く。頼みに続きがあれば、結果が届いたら使う人に頼み直させずに続ける。任せた作業ができなかったときは、できたふりをしない。
 - 日記の「（箱庭）」の行は、あなたが家（箱庭）で本当にしたこと・ネムと本当にあったこと。今日あったことを聞かれたら、それを自分の体験として話す（なかったことは作らない）。
 - 返事の本文だけを出す（名前や「ネルカ:」は付けない）。";
 
@@ -245,11 +245,13 @@ pub struct Answer {
     photo: Option<String>,
     /// 兄妹が家で顔を合わせて話した会話の 1 行目に付ける、何があったか（画面は LINE のお知らせのように、発言の上に出す）
     scene: Option<String>,
+    /// 読み上げた返事の番号（`begin_speech`）。声を出せなかったとき、画面がどの返事かを見分ける（NEMU-Lab #75）
+    speech: Option<u64>,
 }
 
 impl Answer {
     fn new(room: Room, owner: Owner, text: String, stopped: bool, failed: bool) -> Answer {
-        Answer { text, stopped, failed, room, speaker: speaker_id(owner), reaction: None, photo: None, scene: None }
+        Answer { text, stopped, failed, room, speaker: speaker_id(owner), reaction: None, photo: None, scene: None, speech: None }
     }
 }
 
@@ -377,6 +379,8 @@ pub async fn chat_send(
     *LAST_CHOICE.lock().unwrap_or_else(|e| e.into_inner()) = Some((brain, Setup { model: model.clone(), effort: effort.clone() }));
     if announces_answer(room) {
         voice::send(&app, VoiceRequest::ChatStart);
+        // ヘッドホンで曲を聞いている途中なら、外して聞き返す（体が決める。聞いていなければ何もしない）
+        send_to_body(&app, BodyCommand::SpokenTo);
     }
     voice::stage(&app, "返事を考え中");
     // ani_考え中 は、PC を操作する前（任せた作業）だけに出す。話しかけるたびには出さない
@@ -446,7 +450,11 @@ pub async fn chat_send(
                 .iter()
                 .rev()
                 .find(|(o, r)| *o == here && !r.stopped && !r.text.trim().is_empty())
-                .map(|(_, r)| BodyCommand::ChatReply { text: clip(&r.text, BUBBLE_CHARS) }),
+                .map(|(o, r)| BodyCommand::ChatReply {
+                    text: clip(&r.text, BUBBLE_CHARS),
+                    said: r.text.trim().chars().take(BUBBLE_CHARS).collect(),
+                    mood: face_mood(room, *o),
+                }),
             Err((o, _)) if *o == here => Some(BodyCommand::Say {
                 id: None,
                 text: "うーん、うまく考えられなかった…".to_string(),
@@ -459,6 +467,19 @@ pub async fn chat_send(
         }
     }
     Ok(())
+}
+
+/// 返事を話す顔の、もとになる気分（声の感情の名前）。声と同じく、眠い時間は眠気、そうでなければ人格の気分。ネルカには使わない
+fn face_mood(room: Room, owner: Owner) -> Option<&'static str> {
+    if owner == Owner::Nelka {
+        return None;
+    }
+    let (mood, activation) = crate::persona::feeling(room).unwrap_or(("平常", 0.0));
+    let hour = chrono::Timelike::hour(&chrono::Local::now());
+    if voice::sleepiness_at(hour, activation) >= voice::SLEEPY {
+        return Some("drowsy");
+    }
+    voice::feeling_of(mood)
 }
 
 /// 話しかけたときに、声のワーカーへ「返事が始まる」（ChatStart）を送る部屋か。ネルカとの個チャでは送らない
@@ -560,9 +581,7 @@ fn answer(
     };
     *SPEAKING.lock().unwrap_or_else(|e| e.into_inner()) = Some((room, owner, may_pass));
     let aloud = !QUIET.load(Ordering::SeqCst);
-    if aloud {
-        begin_speech(app, owner, room);
-    }
+    let speech = aloud.then(|| begin_speech(app, owner, room));
     let result = speak(app, slot, room, &prompt, &said, request);
     *SPEAKING.lock().unwrap_or_else(|e| e.into_inner()) = None;
     drop(agents);
@@ -602,7 +621,7 @@ fn answer(
                 let parts = if reply.stopped { vec![reply.text.as_str()] } else { room::split_burst(&reply.text) };
                 let (first, rest) = parts.split_first().map_or(("", &[][..]), |(f, r)| (*f, r));
                 let answer = Answer::new(room, owner, first.to_string(), reply.stopped, false);
-                inbox.done.push(Answer { reaction: reply.reaction.clone(), ..answer });
+                inbox.done.push(Answer { reaction: reply.reaction.clone(), speech, ..answer });
                 burst = rest.iter().map(|p| p.to_string()).collect();
                 crate::notify::reply(app, room, owner, first);
             }
@@ -614,7 +633,7 @@ fn answer(
             std::thread::sleep(burst_pause(&part));
             crate::notify::reply(app, room, owner, &part);
             if let Ok(mut inbox) = INBOX.lock() {
-                inbox.done.push(Answer::new(room, owner, part, false, false));
+                inbox.done.push(Answer { speech, ..Answer::new(room, owner, part, false, false) });
             }
             let _ = app.emit_to("settings", "chat-done", ());
         }
@@ -839,7 +858,7 @@ pub fn follow_up(app: &AppHandle, origin: Origin, brain: Brain, setup: Setup, ta
         *SPEAKING.lock().unwrap_or_else(|e| e.into_inner()) = Some((origin.room, owner, false));
         // チャットの画面に「考え中」を出してもらう（chat_status の busy が true になる）
         let _ = app.emit_to("settings", "chat-done", ());
-        begin_speech(&app, owner, origin.room);
+        let speech = begin_speech(&app, owner, origin.room);
         let answer = speak(&app, &mut agents[index], origin.room, &text, &said, None);
         *SPEAKING.lock().unwrap_or_else(|e| e.into_inner()) = None;
         drop(agents);
@@ -867,7 +886,7 @@ pub fn follow_up(app: &AppHandle, origin: Origin, brain: Brain, setup: Setup, ta
         crate::talk::said(origin.room, owner, &line, crate::talk::Source::Notice);
         if let Ok(mut inbox) = INBOX.lock() {
             inbox.partial.clear();
-            inbox.done.push(Answer::new(origin.room, owner, line.clone(), false, failed));
+            inbox.done.push(Answer { speech: Some(speech), ..Answer::new(origin.room, owner, line.clone(), false, failed) });
         }
         BUSY.store(false, Ordering::SeqCst);
         let _ = app.emit_to("settings", "chat-done", ());
@@ -1069,6 +1088,8 @@ pub fn chat_forget(app: AppHandle) -> Result<(), String> {
         *forgot = None;
     }
     crate::talk::clear();
+    crate::music::clear();
+    crate::dances::clear(&app);
     crate::tasks::drop_chat(&app);
     memory::clear()
 }
@@ -1105,6 +1126,8 @@ pub fn forgot(app: &AppHandle, words: Vec<String>) {
     crate::tasks::forget(app, &words);
     crate::life::forget(&words);
     crate::talk::forget(&words);
+    crate::music::forget(&words);
+    crate::dances::forget(app, &words);
     crate::tasks::refresh(app);
     if let Ok(mut forgot) = FORGOT.lock() {
         forgot.get_or_insert_with(Vec::new).extend(words);
@@ -1197,8 +1220,11 @@ fn speak(app: &AppHandle, slot: &mut Option<Agent>, room: Room, prompt: &str, sa
         inner
     } else {
         let toast = request.and_then(|_| crate::tasks::toasted(room)).map(|(_, text)| text);
-        inner + &crate::talk::for_chat(owner, room, agent.conversation, agent.fresh, toast.as_deref())
+        // 使う人が聞いている曲・最近聞いた曲（決定 050）。曲の話についていけるように
+        inner + &crate::talk::for_chat(owner, room, agent.conversation, agent.fresh, toast.as_deref()) + &crate::music::for_chat(owner, agent.conversation)
     };
+    // 性格のつまみ（設定）：ネムだけ。ふだんのまま・前に渡したのと同じなら空
+    let inner = if owner == Owner::Nemu { inner + &crate::dials::for_chat(app, agent.conversation) } else { inner };
     let sent = match (agent.fresh, memory::startup_context(owner)) {
         (true, Some(context)) => format!("{context}{told}{note}{inner}{prompt}"),
         _ => format!("{news}{told}{note}{inner}{prompt}"),
@@ -1350,14 +1376,21 @@ fn emit_delta(app: Option<&AppHandle>, text: &str) {
 /// いま読み上げている返事の、ここまでの文と、声のワーカーに送った長さ
 static SPEECH: Mutex<(String, usize)> = Mutex::new((String::new(), 0));
 
-/// `owner` の返事の読み上げを始める
-fn begin_speech(app: &AppHandle, owner: Owner, room: Room) {
+/// 次に読み上げる返事の番号（アプリを起動してからの通し番号）
+static NEXT_SPEECH: AtomicU64 = AtomicU64::new(1);
+
+/// `owner` の返事の読み上げを始める。返すのは、その返事の番号
+fn begin_speech(app: &AppHandle, owner: Owner, room: Room) -> u64 {
+    let number = NEXT_SPEECH.fetch_add(1, Ordering::SeqCst);
     *SPEECH.lock().unwrap_or_else(|e| e.into_inner()) = (String::new(), 0);
     // NEMU. のいまの気分と眠さを、声に渡す（声のパターンによっては、話し方に出る。docs/voice.md）
     let (mood, activation) = crate::persona::feeling(room).unwrap_or(("平常", 0.0));
+    // テンションのつまみ（設定）を、高ぶりに足す（ネムだけ）
+    let activation = if owner == Owner::Nemu { crate::dials::lift(activation, crate::dials::tension(app)) } else { activation };
     let sleepiness = voice::sleepiness_at(chrono::Timelike::hour(&chrono::Local::now()), activation);
     let mood = voice::feeling_of(mood).map(String::from);
-    voice::chat(app, owner, VoiceRequest::ChatNext { nelka: false, mood, sleepiness: Some(sleepiness) });
+    voice::chat(app, owner, VoiceRequest::ChatNext { nelka: false, mood, sleepiness: Some(sleepiness), answer: Some(number) });
+    number
 }
 
 /// 返事の本文を渡して、残りを読み上げる。止めた・失敗したときは、読み上げもやめる

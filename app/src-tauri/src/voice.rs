@@ -46,7 +46,7 @@ fn local_pattern(pattern: &str) -> bool {
 /// 選んである声に合わせた合図にする。はじめの声には、気分と眠さを渡さない（これまでと同じ合図。文のことばだけで話し方が決まる）
 fn for_voice(request: VoiceRequest, pattern: &str) -> VoiceRequest {
     match request {
-        VoiceRequest::ChatNext { nelka, .. } if !local_pattern(pattern) => VoiceRequest::ChatNext { nelka, mood: None, sleepiness: None },
+        VoiceRequest::ChatNext { nelka, answer, .. } if !local_pattern(pattern) => VoiceRequest::ChatNext { nelka, mood: None, sleepiness: None, answer },
         other => other,
     }
 }
@@ -116,6 +116,9 @@ pub enum VoiceRequest {
         mood: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sleepiness: Option<f32>,
+        /// 返事の番号。声を出せなかったとき、ワーカーがどの返事かを返すのに使う（NEMU-Lab #75）
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answer: Option<u64>,
     },
     ChatDelta { text: String },
     ChatFinish { text: String },
@@ -426,6 +429,12 @@ fn start_worker(app: &AppHandle, runtime: &Runtime, engine: Engine) -> std::io::
                     let _ = app.emit_to("main", "voice-making", on);
                     continue;
                 }
+                // 返事の声を出せなかった文がある：その返事の下に小さく出す（app/src/chat.ts、NEMU-Lab #75）
+                if let Some(skipped) = value.as_ref().and_then(skipped_report) {
+                    use tauri::Emitter;
+                    let _ = app.emit_to("settings", "voice-skipped", skipped);
+                    continue;
+                }
                 match value.and_then(|v| v.get("stage")?.as_str().map(String::from)) {
                     Some(name) => stage(&app, &name),
                     None => {
@@ -465,6 +474,24 @@ fn pattern_report(value: &serde_json::Value) -> Option<PatternState> {
 #[tauri::command]
 pub fn voice_pattern_state() -> Option<PatternState> {
     PATTERN_STATE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// 声を出せなかった文のある返事（answer は `ChatNext` で渡した番号）
+#[derive(Clone, Debug, PartialEq, Serialize)]
+struct Skipped {
+    answer: u64,
+    reason: &'static str,
+}
+
+/// ワーカーの {"skipped": {"answer": 番号, "reason": "busy" か "failed"}}。ほかの値は受け取らない
+fn skipped_report(value: &serde_json::Value) -> Option<Skipped> {
+    let report = value.get("skipped")?;
+    let reason = match report.get("reason")?.as_str()? {
+        "busy" => "busy",
+        "failed" => "failed",
+        _ => return None,
+    };
+    Some(Skipped { answer: report.get("answer")?.as_u64()?, reason })
 }
 
 fn making_report(value: &serde_json::Value) -> Option<bool> {
@@ -812,8 +839,8 @@ pub fn send(app: &AppHandle, request: VoiceRequest) {
 /// チャットの返事を声のワーカーに送る。ネルカの返事は、ネルカの声があるときだけワーカーが読む
 pub fn chat(app: &AppHandle, owner: Owner, request: VoiceRequest) {
     let request = match request {
-        VoiceRequest::ChatNext { mood, sleepiness, .. } if owner != Owner::Nelka => VoiceRequest::ChatNext { nelka: false, mood, sleepiness },
-        VoiceRequest::ChatNext { .. } => VoiceRequest::ChatNext { nelka: true, mood: None, sleepiness: None },
+        VoiceRequest::ChatNext { mood, sleepiness, answer, .. } if owner != Owner::Nelka => VoiceRequest::ChatNext { nelka: false, mood, sleepiness, answer },
+        VoiceRequest::ChatNext { answer, .. } => VoiceRequest::ChatNext { nelka: true, mood: None, sleepiness: None, answer },
         other => other,
     };
     send(app, request);
@@ -832,6 +859,9 @@ pub fn feeling_of(mood: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
+
+/// 眠さがこれ以上なら、ふつうの文を眠そうに話す（voice/delivery.py の SLEEPY と同じ値）
+pub const SLEEPY: f32 = 0.6;
 
 /// 返事を読むときの眠さ（0〜1）。時刻（夜ふけと昼すぎは眠い）から決め、気持ちが高ぶっていれば下げ、沈んでいれば上げる。
 /// activation は人格（V2）の気分の高ぶり（-1〜1）
@@ -912,15 +942,15 @@ mod tests {
 
     #[test]
     fn a_chat_says_the_mood_only_in_the_words_the_worker_reads() {
-        let plain = serde_json::to_value(VoiceRequest::ChatNext { nelka: false, mood: None, sleepiness: None }).unwrap();
-        assert_eq!(plain, json!({"type": "chatNext", "nelka": false})); // はじめの声には、これまでと同じ合図
-        let felt = || VoiceRequest::ChatNext { nelka: false, mood: Some("joy".into()), sleepiness: Some(0.5) };
+        let plain = serde_json::to_value(VoiceRequest::ChatNext { nelka: false, mood: None, sleepiness: None, answer: Some(2) }).unwrap();
+        assert_eq!(plain, json!({"type": "chatNext", "nelka": false, "answer": 2})); // はじめの声には、気分のない合図
+        let felt = || VoiceRequest::ChatNext { nelka: false, mood: Some("joy".into()), sleepiness: Some(0.5), answer: Some(2) };
         // 選んでいない・はじめの声のときは、気分と眠さを落とす。ほかの声には、そのまま渡す
         for first in ["", FIRST_PATTERN] {
             assert_eq!(serde_json::to_value(for_voice(felt(), first)).unwrap(), plain);
         }
         let felt = serde_json::to_value(for_voice(felt(), "voice2")).unwrap();
-        assert_eq!(felt, json!({"type": "chatNext", "nelka": false, "mood": "joy", "sleepiness": 0.5}));
+        assert_eq!(felt, json!({"type": "chatNext", "nelka": false, "mood": "joy", "sleepiness": 0.5, "answer": 2}));
     }
 
     #[test]
@@ -1039,5 +1069,15 @@ mod tests {
         assert_eq!(making_report(&json!({"making": true})), Some(true));
         assert_eq!(making_report(&json!({"making": false})), Some(false));
         assert_eq!(making_report(&json!({"stage": "読み上げ中"})), None);
+    }
+
+    #[test]
+    fn worker_reports_a_sentence_without_a_voice() {
+        let skipped = |reason| skipped_report(&json!({"skipped": {"answer": 3, "reason": reason}}));
+        assert_eq!(skipped("busy"), Some(Skipped { answer: 3, reason: "busy" }));
+        assert_eq!(skipped("failed"), Some(Skipped { answer: 3, reason: "failed" }));
+        assert_eq!(skipped("other"), None);
+        assert_eq!(skipped_report(&json!({"skipped": {"reason": "busy"}})), None);
+        assert_eq!(skipped_report(&json!({"stage": "読み上げ中"})), None);
     }
 }

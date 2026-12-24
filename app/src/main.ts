@@ -9,7 +9,7 @@ import { readAntialias } from "./graphics";
 import { DYNAMIC_IDLE_KEY, IDLE_FREQUENCY_KEY, readDynamicIdle, readIdleFrequency } from "./idle";
 import { StateMark } from "./agent-state";
 import { TaskChip } from "./task-chip";
-import { Bubble, Notice, Typed } from "./bubble";
+import { bubbleMs, Bubble, Notice, Typed } from "./bubble";
 import type { CharacterBody, CharacterDef, PatLines } from "./character";
 import {
   CHARACTERS,
@@ -26,7 +26,11 @@ import { watchDesktopStatus } from "./desktop-status";
 import { interruptForCommand } from "./command-interruptions";
 import { CueView } from "./cue-view";
 import { shuffleTopics } from "./cue-topics";
+import { allDances } from "./dance/dance";
+import { builtInDances } from "./dance/built-in";
+import { practiceDances } from "./dance/practice";
 import type { BodyCommand, Emotion, SampleMotion } from "./messages";
+import { asFeeling } from "./characters/feelings";
 import { setupMotionDemo } from "./motion-demo";
 import { Panel } from "./panel";
 import { PocketView } from "./pocket-view";
@@ -115,7 +119,7 @@ nemu.clearWay = (x) => {
 };
 function keepClear(dt: number) {
   const working = work.typing || workPlace.clickedNear(performance.now(), nemu.x, bodySpan(), SIZE);
-  const may = working && !inRoom && !clickThrough.hit && !bubble.shown && script === null && nemu.onFloor && nemu.canStroll;
+  const may = working && !inRoom && !clickThrough.hit && !bubble.shown && script === null && nemu.onFloor && nemu.canStepAside;
   const to = stepAside.tick(dt, may, nemu.x, bodySpan(), workZones);
   if (to === null) return;
   stroll.cancel("作業の場所からよける");
@@ -489,6 +493,9 @@ const NEXT_LINE_GAP_MS = 300;
 let speech = 0;
 
 /** セリフを 1 つずつ吹き出しに出す。全部言い終えたら onEnd(false)、途中でほかのセリフに替わったら onEnd(true) */
+/** 曲を聞いている途中で話しかけられたときの、聞き返すひとこと */
+const ASK_BACK_LINE = "……ん、何？";
+
 function speak(lines: string[], emotion: Emotion | undefined, onEnd: (interrupted: boolean) => void) {
   const turn = ++speech;
   const next = (i: number) => {
@@ -642,6 +649,11 @@ function handle(command: BodyCommand) {
     case "sample":
       playSample(command.motion);
       break;
+    case "tryDance": {
+      const dance = dances.find((d) => d.id === command.dance);
+      if (dance) nemu.sampleDance(dance);
+      break;
+    }
     case "release":
       nemu.release(command.id);
       break;
@@ -655,6 +667,10 @@ function handle(command: BodyCommand) {
     case "gait":
       nemu.sampleGait(command.kind);
       break;
+    case "spokenTo":
+      // 曲を聞いている途中で話しかけられたら、ヘッドホンを外しながら聞き返す。返事が来たら、その吹き出しに替わる
+      if (nemu.askBack()) speak([ASK_BACK_LINE], undefined, () => {});
+      break;
     case "strollNow":
       stroll.startNow();
       break;
@@ -664,7 +680,8 @@ function handle(command: BodyCommand) {
       break;
     case "chatReply":
       if (nemu.panelAmount > 0.02) panel.step(command.text);
-      speak([command.text], "happy", done);
+      speak([command.text], undefined, done);
+      nemu.sayReply(command.said, asFeeling(command.mood), bubbleMs(command.text) / 1000);
       break;
     case "sayLines":
       speak(command.lines, command.emotion, done);
@@ -778,6 +795,9 @@ function handle(command: BodyCommand) {
       if (nemu.spinning) nemu.endSpin();
       nemu.setFollow(null);
       bubble.clear();
+      // 話している途中で消えると、吹き出しの終わりの処理（表情を戻す）が走らないので、ここで戻す
+      nemu.setEmotion("neutral");
+      nemu.talking = false;
       fx.clear();
       void puffAway()
         .then(() => backend.send({ type: "left" }))
@@ -1273,6 +1293,8 @@ let script: { t: number; time: number; step: (k: number) => void; end: () => voi
 let fakeCursor: { x: number; y: number } | null = null;
 /** 曲に合わせて揺れる見本の曲の番号。本物の曲（1 から増える）と重ならないよう、マイナスにする */
 let sampleSong = 0;
+/** はじめから入っている踊りと、覚えた踊り */
+let dances = allDances([], builtInDances);
 
 function runScript(time: number, step: (k: number) => void, end: () => void) {
   stopScript();
@@ -1384,6 +1406,33 @@ function playSample(motion: SampleMotion) {
       );
       break;
     }
+    case "grooveTwist":
+      nemu.sampleGroove("twist", 150);
+      break;
+    case "grooveSwing":
+      nemu.sampleGroove("swing", 108);
+      break;
+    case "grooveMarch":
+      nemu.sampleGroove("march", 120);
+      break;
+    case "grooveClap":
+      nemu.sampleGroove("clap", 120);
+      break;
+    case "grooveJump":
+      nemu.sampleGroove("jump", 128);
+      break;
+    case "groovePoint":
+      nemu.sampleGroove("point", 126);
+      break;
+    case "grooveWave":
+      nemu.sampleGroove("wave", 120);
+      break;
+    case "grooveRock":
+      nemu.sampleGroove("rock", 116);
+      break;
+    case "dance":
+      nemu.sampleDance(dances[0]!);
+      break;
     case "groove":
     case "grooveSlow": {
       // 曲が流れているふり。groove は 118 BPM：静かに始まる → サビで盛り上がる → 静かになる → また盛り上がる → 止まる。
@@ -1718,6 +1767,13 @@ await backend.onCursor((x, y, inside, button) => {
 });
 // 使う人が曲を聞いていたら、それに合わせて揺れる（#204）
 await backend.onMusic((music) => nemu.setMusic(music));
+// 覚えた踊り（設定の「ネムの踊り」）。はじめから入っている踊りと合わせて渡す
+nemu.setDances(dances);
+await backend.onDances((saved) => {
+  dances = allDances(saved, builtInDances);
+  nemu.setDances(dances);
+});
+await practiceDances();
 playOpening();
 requestAnimationFrame(frame);
 await backend.send({ type: "ready" });

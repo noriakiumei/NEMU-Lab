@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { allLabels, config } from "../lib/config.mjs";
 
-const top = fileURLToPath(new URL("../../../", import.meta.url)), read = (f) => readFileSync(join(top, f), "utf8");
+const top = fileURLToPath(new URL("../../../", import.meta.url)), read = (f) => readFileSync(join(top, f), "utf8").replace(/\r\n/g, "\n");
 
 test("AGENTS.md は 8 KB まで。CLAUDE.md は読み込むだけ", () => {
   const size = Buffer.byteLength(read("AGENTS.md").replace(/\r\n/g, "\n"));

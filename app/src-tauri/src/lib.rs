@@ -2,6 +2,7 @@ mod ai;
 mod app_icon;
 mod blocked;
 mod brain;
+mod care;
 mod cdp;
 mod chat;
 mod chrome;
@@ -12,6 +13,8 @@ mod cue;
 mod cursor;
 mod demo;
 mod desk;
+mod dances;
+mod dials;
 #[cfg(test)]
 mod eval;
 mod extension;
@@ -45,6 +48,7 @@ mod screens;
 mod settings;
 mod shortcut;
 mod shortcut_icon;
+mod single;
 mod stage;
 mod sync;
 mod tab;
@@ -64,6 +68,8 @@ pub fn run() {
     tauri::Builder::default()
         .manage(cue::Cue::default())
         .manage(voice::Voice::default())
+        // 2 つ目の起動は、ほかの準備を始める前にここで終わる
+        .plugin(single::plugin())
         .plugin(shortcut::plugin())
         // フロントエンドから呼べるコマンド。足すときは build.rs と capabilities/default.json にも足す
         .invoke_handler(tauri::generate_handler![
@@ -154,7 +160,34 @@ pub fn run() {
             consent::consent_set,
             notify::notify_level,
             notify::set_notify_level,
-            notify::notify_try
+            dials::dials_get,
+            dials::dial_set,
+            dances::dances_list,
+            dances::dance_save,
+            dances::dance_remove,
+            dances::dance_songs,
+            dances::dance_try,
+            dances::practice::dance_learning,
+            dances::practice::dance_learning_set,
+            dances::practice::dance_practice_open,
+            dances::practice::dance_practice_read,
+            dances::practice::dance_practice_done,
+            music::song_feels,
+            music::song_look_up,
+            music::song_feel_add,
+            music::song_feel_clear,
+            notify::notify_try,
+            care::care_settings,
+            care::care_switch,
+            care::care_keep_days,
+            care::care_processes,
+            care::care_close,
+            care::care_drives,
+            care::care_storage,
+            care::care_storage_progress,
+            care::care_storage_stop,
+            care::care_builds,
+            care::care_builds_remove
         ])
         .setup(|app| {
             let window = app
@@ -196,6 +229,10 @@ pub fn run() {
             app_icon::setup(app.handle());
             tasks::start(app.handle());
             routine::start(app.handle().clone());
+            // ビルドの片づけをオンにしていれば、古いビルドを消す
+            care::start(app.handle().clone());
+            // 使っていないあいだに、自分から踊りを覚える（はじめは「しない」）
+            dances::practice::start(app.handle().clone());
             // クラウドにつないでいれば同期を始める。箱庭を進める PC かどうかを、箱庭より前に決める
             sync::init(app.handle());
             life::start(app.handle().clone());
@@ -203,10 +240,16 @@ pub fn run() {
             if place::current() == place::Place::Room {
                 place::to_room(app.handle());
             }
+            single::ready();
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("Tauri の起動に失敗した");
+        .build(tauri::generate_context!())
+        .expect("Tauri の起動に失敗した")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                single::exited(app);
+            }
+        });
 }
 
 #[cfg(test)]
