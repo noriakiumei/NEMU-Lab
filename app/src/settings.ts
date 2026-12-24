@@ -20,6 +20,7 @@ import UI_LIST from "./ui.json";
 import { readStrollLevel, STROLL_KEY } from "./stroll";
 import { setupVoiceSettings } from "./voice";
 import { setupNotifySettings } from "./notify-settings";
+import { setupDialSettings } from "./dial-settings";
 import { setupScreenSettings } from "./screen-settings";
 import { setupConsent } from "./consent";
 import { setupPcCare } from "./pc-care";
@@ -370,6 +371,7 @@ idleFrequencyReset.addEventListener("click", () => {
 void setupVoiceSettings();
 void setupNotifySettings();
 void setupPcCare();
+void setupDialSettings();
 void setupScreenSettings();
 setupConsent();
 

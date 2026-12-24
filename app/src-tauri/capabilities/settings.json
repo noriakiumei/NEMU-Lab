@@ -80,6 +80,8 @@
     "allow-set-screen-mode",
     "allow-notify-level",
     "allow-set-notify-level",
+    "allow-dials-get",
+    "allow-dial-set",
     "allow-notify-try",
     "allow-care-settings",
     "allow-care-switch",

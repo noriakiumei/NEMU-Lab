@@ -2,6 +2,7 @@ import type * as THREE from "three";
 import type { CuePose } from "./cue-board";
 import type { Emotion } from "./messages";
 import type { LipShape } from "./lip-sync";
+import type { Feeling } from "./characters/feelings";
 
 // キャラの決まり。アプリ（actor.ts）は「いつ・どこへ・何をしているか」を決め、
 // キャラの体（CharacterBody）は「それをどう見せるか」を決める。
@@ -160,6 +161,12 @@ export interface Motion {
     tuck?: number;
   } | null;
   emotion: Emotion;
+  /** 返事を話しているときの、いまの文の気持ち（emotion より細かい）。返事を話していなければ null か省く */
+  feeling?: Feeling | null;
+  /** 話のあとに残っている気分。残っていなければ null か省く */
+  mood?: Feeling | null;
+  /** 夜ふけ（眠い時間）か */
+  lateNight?: boolean;
   /** 待機の動き（何も指示がないあいだ）。ほかの動きをしているあいだは null（重ねない。#146） */
   idle: IdleMotion | null;
   /** 使う人がマウスで頭を撫でている（`pat`）。撫でられていなければ null */

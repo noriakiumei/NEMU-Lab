@@ -1,3 +1,8 @@
+/** そのセリフの吹き出しを出しておく長さ（ミリ秒） */
+export function bubbleMs(text: string): number {
+  return Math.min(1200 + text.length * 120, 6000);
+}
+
 /** NEMU. の頭の上に出る吹き出し */
 export class Bubble {
   private timer = 0;
@@ -14,8 +19,7 @@ export class Bubble {
     this.el.textContent = text;
     this.el.hidden = false;
     this.onHide = onHide;
-    const ms = Math.min(1200 + text.length * 120, 6000);
-    this.timer = window.setTimeout(() => this.finish(false), ms);
+    this.timer = window.setTimeout(() => this.finish(false), bubbleMs(text));
   }
 
   /** 頭の上に出す。上に収まらず横に clearance の余白を取れるときは、顔を隠さないよう横に出す */

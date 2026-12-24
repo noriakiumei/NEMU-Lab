@@ -13,6 +13,7 @@ mod cue;
 mod cursor;
 mod demo;
 mod desk;
+mod dials;
 #[cfg(test)]
 mod eval;
 mod extension;
@@ -155,6 +156,8 @@ pub fn run() {
             consent::consent_set,
             notify::notify_level,
             notify::set_notify_level,
+            dials::dials_get,
+            dials::dial_set,
             notify::notify_try,
             care::care_settings,
             care::care_switch,
