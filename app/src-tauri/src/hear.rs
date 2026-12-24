@@ -15,6 +15,9 @@ use crate::messages::{send_to_body, show_state, AgentState, BodyCommand, Emotion
 mod runtime;
 /// Copilot キーの Windows の設定を書きかえる・元に戻す（レジストリの読み書きは、インストーラーの同意を読むのにも使う）
 pub(crate) mod copilot_key;
+/// 小さい声を、聞き取りやすい大きさにそろえる
+#[cfg_attr(not(windows), allow(dead_code))]
+mod gain;
 
 /// 押しているあいだ話を聞くキーの既定（#624）。Copilot キーは Win+Shift+F23 として届くので、キーボードのフックで受ける（`copilot`）
 pub const COPILOT: &str = "Copilot";
@@ -702,6 +705,7 @@ mod engine {
         let mut pending: Vec<f32> = Vec::new();
         let mut talking = false;
         let mut ears = super::Ears::default();
+        let mut follow = super::gain::Follow::new();
         // 前にマイクの音を取り出した時刻。文字にしているあいだ（on_segment）は取り出せないので、間があくことがある
         let mut taken = std::time::Instant::now();
         while !stop.load(Ordering::SeqCst) && !crate::tray::is_quitting() {
@@ -714,6 +718,8 @@ mod engine {
                 super::Heard::Forget => {
                     pending.clear();
                     vad.reset();
+                    // NEMU. の声に合わせて下げた倍率を、使う人の声に持ち越さない
+                    follow = super::gain::Follow::new();
                     if std::mem::take(&mut talking) {
                         on_voice(false);
                     }
@@ -725,7 +731,9 @@ mod engine {
                 None => pending.extend(fresh),
             }
             let whole = pending.len() / VAD_WINDOW * VAD_WINDOW;
-            for window in pending[..whole].chunks(VAD_WINDOW) {
+            for window in pending[..whole].chunks_mut(VAD_WINDOW) {
+                // しきい値を下げるより、小さい声を大きくしてから渡すほうが聞き逃さない
+                follow.apply(window);
                 vad.accept_waveform(window);
             }
             pending.drain(..whole);
@@ -867,19 +875,13 @@ mod engine {
         transcribe_with(&recognizer, audio)
     }
 
-    /// いちばん大きい音をこのくらいにそろえる（小さいマイクの声を聞き取りやすくする）
-    const TARGET_PEAK: f32 = 0.8;
-    /// 音を大きくするのは、この倍まで（無音に近い雑音を、声と同じ大きさにしない）
-    const MAX_GAIN: f32 = 10.0;
-
-    /// 文字起こしに渡す音：大きさをそろえ、前に 0.25 秒・後ろに 0.5 秒の無音を足す（言いはじめと言い終わりの音を落とさない）
+    /// 文字起こしに渡す音：小さい声を大きくし、前に 0.25 秒・後ろに 0.5 秒の無音を足す（言いはじめと言い終わりの音を落とさない）
     fn prepared(audio: &Audio) -> Vec<f32> {
-        let peak = audio.samples.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
-        let gain = if peak > 0.0 { (TARGET_PEAK / peak).clamp(1.0, MAX_GAIN) } else { 1.0 };
+        let gain = super::gain::whole(&audio.samples, audio.rate);
         let lead = audio.rate as usize / 4;
         let tail = audio.rate as usize / 2;
         let mut out = vec![0.0; lead];
-        out.extend(audio.samples.iter().map(|s| s * gain));
+        out.extend(audio.samples.iter().map(|s| (s * gain).clamp(-1.0, 1.0)));
         out.resize(out.len() + tail, 0.0);
         out
     }
@@ -900,11 +902,11 @@ mod engine {
 
         #[test]
         fn prepared_raises_a_quiet_voice_and_pads_silence() {
-            let audio = Audio { samples: vec![0.01, -0.02, 0.0], rate: 16_000 };
+            let audio = Audio { samples: vec![0.001, -0.002, 0.0], rate: 16_000 };
             let out = prepared(&audio);
             assert_eq!(out.len(), 4_000 + 3 + 8_000);
-            // 10 倍まで：0.02 は 0.2 に（0.8 までは上げない）
-            assert!((out[4_001] + 0.2).abs() < 1e-6);
+            // 30 倍まで
+            assert!((out[4_001] + 0.06).abs() < 1e-6);
             assert!(out[..4_000].iter().chain(&out[4_003..]).all(|s| *s == 0.0));
         }
 

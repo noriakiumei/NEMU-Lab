@@ -83,6 +83,10 @@ impl Performer {
             return None;
         }
         *inbox = Some(tx);
+        // この先はウィンドウの場所をメインスレッドに聞く。メインスレッドも体の知らせでこのロックを待つ（`deliver`）ので、先に放す
+        drop(inbox);
+        // ふだん別の画面にいる設定なら、メインの画面へ来る（終わったら戻る。`screens.rs`）
+        crate::screens::begin_work(app);
         // 家にいたら、体が要るので出てくる（終わったら戻る）
         crate::place::begin_work(app);
         Some(Self {
@@ -482,8 +486,10 @@ fn withdraw(body: &impl Body, press: u32, reason: String) -> String {
 impl Drop for Performer {
     fn drop(&mut self) {
         self.panel(false);
-        *INBOX.lock().unwrap() = None;
+        // 役を手放す前に終わらせる。あとにすると、すぐ始まった次の作業を「終わった」にしてしまう
         crate::place::end_work(&self.app);
+        crate::screens::end_work(&self.app);
+        *INBOX.lock().unwrap() = None;
     }
 }
 
