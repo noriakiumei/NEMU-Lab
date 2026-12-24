@@ -64,7 +64,8 @@ const NESTED = {
   labels: { key: "labels", first: 50, fields: "name", pick: (n) => n.name },
   assignees: { key: "assignees", first: 20, fields: "login", pick: (n) => n.login },
   blockedBy: { key: "blockedBy", first: 100, fields: "number state stateReason(enableDuplicate: true) repository { nameWithOwner }", pick: (b) => ({ number: b.number, repo: b.repository?.nameWithOwner ?? null, state: b.state, stateReason: b.stateReason ?? null }) },
-  closedByPullRequestsReferences: { key: "prs", first: 20, args: "includeClosedPrs: true", fields: "number title state isDraft url repository { nameWithOwner }", pick: (p) => ({ number: p.number, title: p.title, state: p.state, isDraft: p.isDraft, url: p.url, repo: p.repository?.nameWithOwner }) },
+  closedByPullRequestsReferences: { key: "prs", first: 20, args: "includeClosedPrs: true", fields: "number title state isDraft url repository { nameWithOwner }", keep: (p) => p, // 別のリポジトリの PR は、同じ番号でも混ぜない
+    pick: (p) => (sameRepo(p.repository?.nameWithOwner, config.repo) ? { number: p.number, title: p.title, state: p.state, isDraft: p.isDraft, url: p.url } : null) },
 };
 const conn = (k, after = "") => `${k}(first: ${NESTED[k].first}${NESTED[k].args ? `, ${NESTED[k].args}` : ""}${after}) { totalCount pageInfo { hasNextPage endCursor } nodes { ${NESTED[k].fields} } }`;
 export const ISSUE = `id number title state stateReason(enableDuplicate: true) body createdAt updatedAt closedAt
@@ -79,33 +80,41 @@ function slim(i) {
   };
   for (const [k, spec] of Object.entries(NESTED)) {
     const c = i[k];
-    if (!c) { row[spec.key] = []; row.partial.push(spec.key); continue; }
-    row[spec.key] = (c.nodes ?? []).filter(Boolean).map(spec.pick);
-    if (c.pageInfo?.hasNextPage) row.more[k] = c.pageInfo.endCursor;
+    row[spec.key] = [];
+    const p = c ? addPage(row, spec, c) : { count: 0, total: null, after: null };
+    // 続きがある・足りないものは、completeNested が続きを読むか、partial にする
+    if (p.after || p.count !== p.total) row.more[k] = p;
   }
-  // 別のリポジトリの PR は、同じ番号でも混ぜない
-  row.prs = row.prs.filter((p) => sameRepo(p.repo, config.repo)).map(({ repo, ...p }) => p);
   return row;
 }
 
-/** 上限で切れた入れ子の続きを読む */
+/** 入れ子の 1 ページを足す。返すのは { count: 読めた件数, total: GitHub の言う件数, after: 続きの場所 }。続きがあるのに場所がなければ、件数が合わないままになる */
+function addPage(row, spec, c, count = 0) {
+  const nodes = (c.nodes ?? []).filter(Boolean);
+  row[spec.key].push(...nodes.map(spec.pick).filter(spec.keep ?? (() => true)));
+  const more = c.pageInfo?.hasNextPage;
+  return { count: count + nodes.length, total: more === undefined || (more && !c.pageInfo.endCursor) ? null : c.totalCount ?? null, after: more ? c.pageInfo.endCursor || null : null };
+}
+
+/** 上限で切れた入れ子の続きを読む。続きの場所がない・読めた件数が GitHub の言う件数と合わないなら partial にする */
 function completeNested(client, rows, gaps) {
   for (const row of rows) {
-    for (const [k, cursor] of Object.entries(row.more ?? {})) {
+    for (const [k, first] of Object.entries(row.more ?? {})) {
       const spec = NESTED[k];
       try {
-        for (let after = cursor, guard = 0; after; guard++) {
+        let p = first;
+        for (let guard = 0; p.after; guard++) {
           if (!row.id || guard > 1000) throw new FetchError("partial", "続きが読めない");
-          const { data } = ask(client, `query(${VARS},$id:ID!,$after:String){node(id:$id){... on Issue{${conn(k, ", after: $after")}}}}`, { id: row.id, after });
+          const { data } = ask(client, `query($id:ID!,$after:String){node(id:$id){... on Issue{${conn(k, ", after: $after")}}}}`, { id: row.id, after: p.after }); // 使わない変数を宣言すると、GitHub が断る
           const c = data.node?.[k];
           if (!c) throw new FetchError("partial", `${k} の続きがない`);
-          row[spec.key].push(...(c.nodes ?? []).filter(Boolean).map(spec.pick));
-          after = c.pageInfo?.hasNextPage ? c.pageInfo.endCursor : null;
+          p = addPage(row, spec, c, p.count);
         }
+        if (p.count !== p.total) throw new FetchError("partial", `${k} の件数が合わない`);
       } catch (e) {
         if (e.kind === "auth") throw e;
         row.partial.push(spec.key);
-        gaps.push({ what: `#${row.number} の ${spec.key}`, kind: e.kind ?? "unknown", n: row.number });
+        gaps.push({ what: `#${row.number} の ${spec.key}`, kind: e.kind ?? "unknown", n: row.number, field: spec.key });
       }
     }
     delete row.more;
@@ -186,8 +195,10 @@ function readIssues(client, { fresh, file, now, gaps }) {
     gaps.push({ what: "閉じた Issue の一覧（依存先は 1 件ずつ確かめる）", kind: e.kind ?? "unknown" });
   }
   completeNested(client, [...open, ...Object.values(closed).filter((r) => r.more)], gaps);
+  // 依存を取り切れなかった閉じた Issue を控えに残したら、次は全部を読み直す（1 日のあいだ、足りないまま使わない）。判定に要らない欄だけなら、読み直さない
+  const short = Object.values(closed).some((r) => r.partial?.includes("blockedBy"));
   for (const i of open) delete closed[i.number];
-  if (closedOk) writeCache(file, { version: CACHE_VERSION, repo: config.repo, at: now, full: saved?.full ?? now, rows: Object.fromEntries(Object.values(closed).map((r) => [r.number, cacheRow(r)])) });
+  if (closedOk) writeCache(file, { version: CACHE_VERSION, repo: config.repo, at: now, full: short ? 0 : saved?.full ?? now, rows: Object.fromEntries(Object.values(closed).map((r) => [r.number, cacheRow(r)])) });
   // 閉じた一覧が読めなかったら、控えの行は信じない（依存先として出てきたら 1 件ずつ読み直す）
   const trusted = new Set([...open.map((r) => r.number), ...(closedOk ? Object.keys(closed).map(Number) : [])]);
   return { rows: [...open, ...(closedOk ? Object.values(closed) : [])], trusted, cacheAt: saved?.at ?? now };
