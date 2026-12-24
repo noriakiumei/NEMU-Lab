@@ -77,6 +77,8 @@ pub struct MusicPayload {
     pub dance: Option<String>,
     /// その踊りを踊るところ。フルなら None
     pub part: Option<String>,
+    /// サビの始まりから何秒たったか（始まる前は負）。サビの始まりを書いていない曲・何秒目か分からないアプリでは None
+    pub chorus: Option<f64>,
     /// 使う人が貼ったコメントから読んだ、いまの場面の雰囲気（`about.rs`）
     pub feel: Option<Feel>,
 }
@@ -92,7 +94,16 @@ pub struct Media {
     pub artist: String,
     /// 曲の何秒目か・曲の長さ（秒）。アプリが教えてくれなければ None
     pub position: Option<f64>,
+    /// `position` を読んだ時刻
+    pub read_at: Option<std::time::Instant>,
     pub length: Option<f64>,
+}
+
+impl Media {
+    /// いま曲の何秒目か。読んでからたった分を足す
+    pub fn position_now(&self) -> Option<f64> {
+        Some(self.position? + self.read_at.map_or(0.0, |at| at.elapsed().as_secs_f64()))
+    }
 }
 
 /// いま聞いている曲の、ここまでの様子
@@ -266,6 +277,7 @@ impl Listener {
             energy: if self.playing { self.tracker.energy() } else { 0.0 },
             dance: None,
             part: None,
+            chorus: None,
             feel: None,
         })
     }
@@ -679,8 +691,10 @@ pub fn watch(window: tauri::WebviewWindow) {
             }
             if let Some(mut payload) = payload {
                 if let Some((title, artist)) = noted.as_ref().filter(|_| payload.playing) {
-                    let dance = crate::dances::for_song(title, artist);
-                    (payload.dance, payload.part) = dance.map_or((None, None), |(id, part)| (Some(id), part));
+                    if let Some((id, song)) = crate::dances::for_song(title, artist) {
+                        payload.chorus = song.since_chorus(listener.media.position_now());
+                        (payload.dance, payload.part) = (Some(id), song.part);
+                    }
                     payload.feel = with_about(|about| about.get(&plain(title), &plain(artist)).and_then(|s| s.feel(listener.media.position)));
                 }
                 if window.emit_to(window.label(), "music", payload).is_err() {

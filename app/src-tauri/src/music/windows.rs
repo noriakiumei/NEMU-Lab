@@ -199,7 +199,7 @@ impl Smtc {
             })
             .unwrap_or_default();
         let (position, length) = timeline(&session).unwrap_or_default();
-        Media { playing: true, track: format!("{app}\n{title}\n{artist}"), title, artist, position, length }
+        Media { playing: true, track: format!("{app}\n{title}\n{artist}"), title, artist, position, length, read_at: Some(std::time::Instant::now()) }
     }
 }
 

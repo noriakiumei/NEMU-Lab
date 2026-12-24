@@ -57,6 +57,11 @@ const CALM = 0.8;
 /** 「サビだけ」で踊り始める大きさと、踊り続ける大きさ。サビが続くと平均のほうが追いつくので、続けるほうは低くする（サビが終わると 1 より下がる） */
 const CHORUS = 1.1;
 const CHORUS_KEEP = 0.95;
+/** サビの始まりが分かっている曲で、何秒前から踊りに移り始めるか（src-tauri/src/dances.rs の CHORUS_LEAD と合わせる）と、踊りの終わりの何拍前から抜け始めるか */
+const CHORUS_LEAD = 1;
+const CHORUS_OUT = 1;
+/** 踊りの拍が、曲の何秒目かから出した拍と、これより多くずれたら（拍）、合わせ直す。曲を早送りした・次のサビに入ったとき */
+const CHORUS_SLIP = 1.5;
 /** 盛り上がったときに大きく乗り直す・静かなときに控えめにする、1 秒あたりの見込み */
 const HYPE_CHANCE = 0.35;
 const CALM_CHANCE = 0.12;
@@ -253,6 +258,19 @@ export class GrooveClock {
     return this.music?.part ? null : this.assigned;
   }
 
+  /** サビの始まりが分かっている曲で、踊りの何拍めを踊るところか（始まる前は負）。分からない曲では null */
+  private get chorusAt(): number | null {
+    const { music, assigned } = this;
+    if (!assigned || this.only || music?.part !== "hype" || typeof music.chorus !== "number") return null;
+    return ((music.chorus + this.time - this.heardAt) * this.tempo * danceRate(assigned, this.tempo)) / 60;
+  }
+
+  /** サビの始まりが分かっている曲で、いま踊るところか */
+  private get inChorus(): boolean {
+    const at = this.chorusAt;
+    return at !== null && at >= (-CHORUS_LEAD * this.tempo * danceRate(this.assigned!, this.tempo)) / 60 && at < this.assigned!.beats - CHORUS_OUT;
+  }
+
   /** いまの拍の数（体を揺らすテンポで。整数のところで拍ちょうど） */
   get beatNow(): number {
     return this.beat;
@@ -339,6 +357,11 @@ export class GrooveClock {
     }
     if (m) this.energy += (m.energy - this.energy) * Math.min(1, dt);
     const beats = this.beat - beatBefore;
+    // サビの始まりが分かっている曲では、そこで踊り始め、1 回り踊ったら曲に乗るへ戻る
+    if (this.phase !== "off" && this.phase !== "notice" && this.chorusAt !== null) {
+      if (this.inChorus && this.style.dance !== this.assigned) this.begin("groove", style({ dance: this.assigned }), Infinity, false);
+      else if (!this.inChorus && this.style.dance) this.left = 0;
+    }
     const crossed = (at: number) => Math.floor(beatBefore - at) !== Math.floor(this.beat - at);
 
     switch (this.phase) {
@@ -355,7 +378,7 @@ export class GrooveClock {
         // 踊ると決めてある曲だと、あとから分かった（曲名は遅れて届く）・設定で選ばれた
         if (this.full && this.style.dance !== this.full && !this.only) this.left = Math.min(this.left, DANCE_INTRO);
         // 「サビだけ」の曲は、盛り上がってきたら、いまの乗り方を切り上げて踊る
-        if (this.phase === "groove" && this.music?.part === "hype" && this.assigned && !this.style.dance && !this.only && this.energy > CHORUS && this.into >= BAR) this.left = 0;
+        if (this.phase === "groove" && this.music?.part === "hype" && this.chorusAt === null && this.assigned && !this.style.dance && !this.only && this.energy > CHORUS && this.into >= BAR) this.left = 0;
         // 踊っている途中で、この曲から外された・別の踊りに替えられたら、早めに切り上げる
         if (this.style.dance && !this.only && this.style.dance !== this.assigned) this.left = Math.min(this.left, DANCE_INTRO);
         // 曲が静かになったら、しばらく控えめにうなずくだけにする
@@ -459,14 +482,19 @@ export class GrooveClock {
   /** 踊りの度合いを進める。別の踊りへは、いまの踊りから抜けてから移る。拍が分からないあいだは始めない */
   private updateDance(want: Dance | null, part: boolean, perBeat: number, dt: number, allowed: boolean) {
     const sure = this.time - this.lockedAt < DANCE_HOLD;
+    // サビの始まりが分かっている曲では、サビの頭が踊りのはじめの拍になるようにする
+    const at = part || want !== this.assigned ? null : this.chorusAt;
     if (want && sure && this.dancing?.dance !== want && !this.danceShown) {
       // 拍ちょうどが、踊りのはじめの拍になるように始める
       let rate = danceRate(want, this.tempo);
       // 「曲にノル」はどのテンポの曲でも出るので、元の振り付けより急がせない（半分の速さで乗る）
       if (part && this.tempo * rate > want.bpm * PART_HURRY) rate /= 2;
-      this.dancing = { dance: want, from: Math.round(this.beat), rate, part };
+      this.dancing = { dance: want, from: at === null ? Math.round(this.beat) : Math.round(this.beat * Math.max(1, rate) - at / Math.min(1, rate)) / Math.max(1, rate), rate, part };
     }
-    const on = want !== null && sure && this.dancing?.dance === want;
+    const now = this.dancing;
+    const off = at === null || !now ? 0 : (this.beat - now.from) * now.rate - at;
+    const slipped = !!now && Math.abs(off - Math.round(off / now.dance.beats) * now.dance.beats) > CHORUS_SLIP;
+    const on = want !== null && sure && now?.dance === want && !slipped;
     const step = on ? perBeat * DANCE_IN : allowed ? perBeat * DANCE_OUT : dt * EASE_AWAY * 0.6;
     this.danceK = clamp(this.danceK + (on ? step : -step), 0, 1);
     if (this.danceK <= 0 && !on) this.dancing = null;
@@ -508,6 +536,7 @@ export class GrooveClock {
   /** 次に踊る踊り。踊るのは、この曲に決めてあるときだけ（覚えていない曲では踊らない）。サビだけなら盛り上がっているあいだ、一部だけならところどころ。踊らないなら null */
   private pickDance(): Dance | null {
     if (this.only) return null;
+    if (this.chorusAt !== null) return this.inChorus ? this.assigned : null;
     if (this.music?.part === "hype") return this.energy > (this.style.dance ? CHORUS_KEEP : CHORUS) ? this.assigned : null;
     if (this.music?.part === "some") return !this.style.dance && (this.trial || Math.random() < DANCE_CHANCE) ? this.assigned : null;
     return this.full;

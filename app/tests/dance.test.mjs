@@ -12,7 +12,7 @@ const vite = await createServer({
   appType: "custom",
 });
 after(() => vite.close());
-const { allDances, CHANNELS, danceAt, danceRate, parseDance, PER_BEAT } = await vite.ssrLoadModule("/src/dance/dance.ts");
+const { allDances, CHANNELS, danceAt, danceRate, parseDance, PER_BEAT, readStarts, writeStarts } = await vite.ssrLoadModule("/src/dance/dance.ts");
 const { beatOfMotion, beatOfSound, learnDance } = await vite.ssrLoadModule("/src/dance/learn.ts");
 const { readBvh } = await vite.ssrLoadModule("/src/dance/bvh.ts");
 const { readVmd } = await vite.ssrLoadModule("/src/dance/vmd.ts");
@@ -456,6 +456,67 @@ test("フル・サビだけ・一部だけ：踊るところが変わる", () =>
   // 一部だけ：踊るところと、踊らないところがある
   const some = share(danceFor(400, { dance, part: "some" }), 400);
   assert.ok(some > 0.02 && some < 0.75, `${some.toFixed(2)}`);
+});
+
+test("サビの始まりが分かっている曲：サビの頭が踊りのはじめの拍になり、1 回り踊ったら曲に乗るへ戻る", () => {
+  for (const raw of [first[0], stock[0]]) {
+    const actor = stand();
+    actor.setDances([parseDance({ ...raw, id: "a" })]);
+    const g = actor.grooveClock;
+    const { bpm, beats } = raw;
+    const long = (beats * 60) / bpm;
+    // 2 回目のサビは、1 回目のすぐあとに続く。3 回目は離れている
+    const starts = [30, 30 + long, 30 + long * 2 + 25];
+    // 曲の拍は、サビの頭でちょうどになる
+    const beat = (t) => ((t - 30) * bpm) / 60;
+    const at = (t) => t - (starts.findLast((s) => s <= t + 1) ?? starts[0]);
+    const end = starts[2] + long;
+    let worst = 0;
+    for (let t = 0; t < end + 12; t += DT) {
+      actor.setMusic({ playing: true, song: 7, bpm, phase: ((beat(t) % 1) + 1) % 1, confidence: 0.6, energy: 1, dance: "a", part: "hype", chorus: at(t) });
+      actor.update(DT);
+      const inside = starts.some((s) => t > s + 1.5 && t < s + long - 1.5);
+      const outside = t < starts[0] - 1.2 || (t > starts[1] + long + 2 && t < starts[2] - 1.2) || t > end + 2;
+      if (inside) {
+        assert.ok(g.inDance, `${raw.id}：${t.toFixed(1)} 秒で踊っていない`);
+        const off = (g.beat - g.dancing.from) * g.dancing.rate - ((at(t) * bpm) / 60);
+        worst = Math.max(worst, Math.abs(off - Math.round(off / beats) * beats));
+      }
+      if (outside) assert.ok(!g.inDance, `${raw.id}：${t.toFixed(1)} 秒で踊った`);
+    }
+    assert.ok(worst < 0.75, `${raw.id}：${worst.toFixed(2)} 拍ずれた`);
+  }
+});
+
+test("サビの途中へ早送りしても、その場所の振り付けから踊る", () => {
+  const actor = stand();
+  actor.setDances([parseDance({ ...first[0], id: "a" })]);
+  const { bpm, beats } = first[0];
+  const g = actor.grooveClock;
+  const run = (seconds, from) => {
+    for (let t = 0; t < seconds; t += DT) {
+      actor.setMusic({ playing: true, song: 7, bpm, phase: ((((from + t) * bpm) / 60) % 1 + 1) % 1, confidence: 0.6, energy: 1, dance: "a", part: "hype", chorus: from + t });
+      actor.update(DT);
+    }
+    return ((from + seconds) * bpm) / 60;
+  };
+  run(20, -40);
+  assert.ok(!g.inDance);
+  const want = run(4, 2);
+  assert.ok(g.inDance);
+  const off = (g.beat - g.dancing.from) * g.dancing.rate - want;
+  assert.ok(Math.abs(off - Math.round(off / beats) * beats) < 0.75, `${off.toFixed(2)} 拍ずれた`);
+});
+
+test("サビの始まりは「1:02、2:45」のように書く。読めないものは受け取らない", () => {
+  assert.deepEqual(readStarts("2:45、1:02.5"), [62.5, 165]);
+  assert.deepEqual(readStarts("１：０２, 90"), [62, 90]);
+  assert.deepEqual(readStarts(" "), []);
+  assert.equal(readStarts("サビ"), null);
+  assert.equal(writeStarts([62.5, 165, 5]), "1:02.5、2:45、0:05");
+  assert.deepEqual(readStarts(writeStarts([62.5, 165])), [62.5, 165]);
+  const dance = parseDance({ ...first[0], songs: [{ title: "a", artist: "", part: "hype", at: [90, "x", -1, 60] }, { title: "b", artist: "", at: [] }] });
+  assert.deepEqual(dance.songs, [{ title: "a", artist: "", part: "hype", at: [60, 90] }, { title: "b", artist: "" }]);
 });
 
 test("サビだけ・一部だけの見本は、踊るところと曲に乗るところの両方を見せ、終わるとふつうに戻る", () => {
