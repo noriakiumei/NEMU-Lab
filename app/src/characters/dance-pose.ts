@@ -41,7 +41,7 @@ const to = new THREE.Quaternion();
 const rest = new THREE.Vector3();
 
 /** 骨の角度を、いまの形から q へ k だけ近づける */
-function turnBone(pose: Pose, bone: BoneName, q: THREE.Quaternion, k: number) {
+export function turnBone(pose: Pose, bone: BoneName, q: THREE.Quaternion, k: number) {
   const r = pose[bone] ?? (pose[bone] = new THREE.Vector3());
   from.setFromEuler(euler.set(r.x, r.y, r.z, "XYZ")).slerp(q, k);
   euler.setFromQuaternion(from, "XYZ");

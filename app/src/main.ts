@@ -119,7 +119,7 @@ nemu.clearWay = (x) => {
 };
 function keepClear(dt: number) {
   const working = work.typing || workPlace.clickedNear(performance.now(), nemu.x, bodySpan(), SIZE);
-  const may = working && !inRoom && !clickThrough.hit && !bubble.shown && script === null && nemu.onFloor && nemu.canStroll;
+  const may = working && !inRoom && !clickThrough.hit && !bubble.shown && script === null && nemu.onFloor && nemu.canStepAside;
   const to = stepAside.tick(dt, may, nemu.x, bodySpan(), workZones);
   if (to === null) return;
   stroll.cancel("作業の場所からよける");
@@ -1414,6 +1414,21 @@ function playSample(motion: SampleMotion) {
       break;
     case "grooveMarch":
       nemu.sampleGroove("march", 120);
+      break;
+    case "grooveClap":
+      nemu.sampleGroove("clap", 120);
+      break;
+    case "grooveJump":
+      nemu.sampleGroove("jump", 128);
+      break;
+    case "groovePoint":
+      nemu.sampleGroove("point", 126);
+      break;
+    case "grooveWave":
+      nemu.sampleGroove("wave", 120);
+      break;
+    case "grooveRock":
+      nemu.sampleGroove("rock", 116);
       break;
     case "dance":
       nemu.sampleDance(dances[0]!);
