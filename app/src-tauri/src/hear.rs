@@ -183,8 +183,11 @@ fn hook_needed(replace: bool, seen: bool) -> bool {
     replace || !seen
 }
 
-/// フックを、いまの設定に合わせて付ける・外す（何回呼んでも同じ）
+/// フックを、いまの設定に合わせて付ける・外す（何回呼んでも同じ）。
+/// 設定を読んでから付け外しが終わるまでを 1 つずつにする（「初めて押した」と、オンへの切りかえが重なっても、外したままにしない）
 fn sync_hook(app: &AppHandle) {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     if !hook_needed(REPLACE.load(Ordering::SeqCst), SEEN.load(Ordering::SeqCst)) {
         copilot::stop();
         return;
@@ -1069,10 +1072,15 @@ mod copilot {
             let _ = sender.send(Ok(unsafe { GetCurrentThreadId() }));
             // フックは、このスレッドがメッセージを待っているあいだに呼ばれる
             while unsafe { GetMessageW(&mut message, None, 0, 0) }.as_bool() {}
+            // 止めていたキーがあれば、送り直してから外す（外したあとだと、本物の「離す」に追いこされて、押しっぱなしになる）
+            let state = STATE.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(state) = state {
+                if state.stage == Stage::Down {
+                    let _ = state.events.send(Event::Up); // 話している途中で外すときは、離したことにする
+                }
+                replay(&state.held);
+            }
             let _ = unsafe { UnhookWindowsHookEx(hook) };
-            // 止めていたキーがあれば、送り直してから終わる
-            let held = STATE.lock().unwrap_or_else(|e| e.into_inner()).take().map(|state| state.held).unwrap_or_default();
-            replay(&held);
         });
         let id = receiver.recv().map_err(|e| e.to_string())??;
         *running = Some((id, thread));
@@ -1125,8 +1133,10 @@ mod copilot {
             if vk == VK_F23 && !up && !super::SEEN.load(std::sync::atomic::Ordering::SeqCst) {
                 let _ = state.events.send(Event::Seen);
             }
-            // 止めている途中でオフにされたら、止めていたキーを送り直す
-            state.stage = Stage::Idle;
+            // 止めている途中でオフにされたら、止めていたキーを送り直す。話している途中なら、離したことにする
+            if std::mem::replace(&mut state.stage, Stage::Idle) == Stage::Down {
+                let _ = state.events.send(Event::Up);
+            }
             let held = std::mem::take(&mut state.held);
             drop(slot);
             replay(&held);
