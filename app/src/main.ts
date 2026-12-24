@@ -141,6 +141,13 @@ let quitting = false;
 /** 1 秒に描く回数の上限。動いているとき・ほとんど動いていないとき */
 const BUSY_FPS = 75;
 const CALM_FPS = 30;
+// GPU で声を作っているあいだの回数（#80）。内蔵 GPU を声と分け合うので、75 回描いていると声が出るまでが約 2 倍になる。
+// まだ声が出ていないあいだ（口は動いていない）は 10 回、話しながら次の文を作っているあいだは 20 回まで
+const VOICE_WAIT_FPS = 10;
+const VOICE_SPEAK_FPS = 20;
+/** 知らせが来ないまま（ワーカーが落ちたなど）減らし続けない */
+const VOICE_MAKING_MAX = 8000;
+let voiceMakingUntil = 0;
 /** フレームの間隔のゆらぎをこれだけ見こんで、早めに来たフレームも描く（ミリ秒） */
 const FRAME_SLACK = 4;
 /** 動きが止まってから、ほとんど動いていないときの回数に落とすまで（ミリ秒）。髪や服のゆれが収まるのを待つ */
@@ -404,6 +411,9 @@ function onLipReport(report: LipReport) {
 }
 if (backend.name === "tauri") {
   void listen<LipReport>("voice-lip", (event) => onLipReport(event.payload));
+  void listen<boolean>("voice-making", (event) => {
+    voiceMakingUntil = event.payload ? performance.now() + VOICE_MAKING_MAX : 0;
+  });
 } else if (import.meta.env.DEV) {
   // ブラウザ（npm run dev）で口の動きを確かめる：window.nemuLip({ lip: { speaker: "nemu", fps: 50, frames: [...] } })
   Object.assign(window, { nemuLip: onLipReport, nemuActor: nemu });
@@ -1556,7 +1566,9 @@ function frameRate(): number {
   if (inRoom && !quitting) return CALM_FPS; // 見えていないので、少なくてよい
   const moving = !nemu.calm || bubble.shown || quitting || script !== null || fx.active || entering();
   if (moving) keepBusy();
-  return performance.now() < busyUntil ? BUSY_FPS : CALM_FPS;
+  const usual = performance.now() < busyUntil ? BUSY_FPS : CALM_FPS;
+  if (performance.now() >= voiceMakingUntil || quitting) return usual;
+  return Math.min(usual, nemu.lipSync.active ? VOICE_SPEAK_FPS : VOICE_WAIT_FPS);
 }
 
 let last = performance.now();
