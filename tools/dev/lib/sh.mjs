@@ -7,8 +7,12 @@ import { config } from "./config.mjs";
 
 export class Stop extends Error {}
 
+/** 読むだけの指定（dev.mjs の --read-only か、環境変数 NEMU_READONLY=1）。.git の中の控え・下書き・記録も書かない */
+export const readOnly = () => /^(1|true)$/i.test(process.env.NEMU_READONLY ?? "");
+
 function run(file, args, { input, cwd, quiet = false } = {}) {
-  const r = spawnSync(file, args, { input, cwd, encoding: "utf8", maxBuffer: 1 << 28, windowsHide: true });
+  // 読むだけのときは、git status が index を書き直すのも止める
+  const r = spawnSync(file, args, { input, cwd, encoding: "utf8", maxBuffer: 1 << 28, windowsHide: true, ...(readOnly() ? { env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } } : {}) });
   if (r.error) throw new Stop(`${file} を動かせない：${r.error.message}`);
   if (r.status !== 0) {
     if (quiet) return null;

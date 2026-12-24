@@ -146,6 +146,28 @@ test("ほかの作業の変更を消す操作を止める。自分の作業ブ�
   ok("git stash list");
   ok("git stash apply abc123");
 });
+test("かっこの中の cd は、外には効かない（Bash）。中での main への書き込みは止める（NEMU-Lab#88）", () => {
+  const at = (command, tool = "Bash", ai = "claude") => judge({ tool, ai, command, branch: "fix/1", branchOf: (d) => (/study-plan$/.test(d) ? "main" : "") });
+  const M = "/c/x/study-plan";
+  for (const c of [`(cd ${M} && git status); git push`, `(cd ${M} && ls); git reset --hard HEAD~1`, `x=$(cd ${M} && git rev-parse HEAD); git push`, `echo "$(cd ${M} && git log -1)"; git push`, `(cd ${M}; (cd app; ls)); git push`, `(pushd ${M}; ls); git push`]) assert.equal(at(c), null, c);
+  for (const c of [`(cd ${M} && git push)`, `(cd ${M}; (ls); git reset --hard)`, `echo "$(cd ${M} && git clean -fd)"`, `cd ${M}; (cd /c/x/other; ls); git push`, `cd ${M} && (git push)`, `{ cd ${M}; ls; }; git push`, `cd ${M}; ls; git push`,
+    `(cd ${M}; case a in a) git push;; esac)`, `(cd ${M}; git push`, `(ls); git push origin main`, `bash -c "cd ${M}; git push"`]) assert.ok(at(c), c);
+  // 行き先を $(…) で作る・かっこの終わりを読み違えうる書き方は、分けずに見る
+  for (const c of [`cd $(cd ${M} && pwd) && git push`, `cd \`cd ${M} && pwd\` && git push`, `pushd $(cd ${M}; pwd); git push`, `cd $(dirname $(cd ${M}; pwd)/a) && git push`,
+    `(cd ${M}; cat <<\\EOF\n1) a\nEOF\ngit push)`, `(cd ${M}; cat <<'E.F'\n1) a\nE.F\ngit reset --hard)`, `(cd ${M}; cat <<'END MSG'\n1) a\nEND MSG\ngit push)`, `(cd ${M}; cat <<A <<B\nx\nA\n1) y\nB\ngit push)`,
+    `(cd ${M}; cat <<'EOF'\n1) a\nEOF\ngit push)`, `(cd ${M}; echo \${x%)}; git push)`, `(cd ${M}; echo $'\\')' '\\''; git push)`, `(cd ${M}; case x in x) :;; esa\\\nc; git push)`]) assert.ok(at(c), c);
+  // 前は見落としていた：かっこの中で移っても、外は main のまま
+  for (const c of [`cd ${M} && (cd /c/x/other; ls); git reset --hard`, `pushd ${M}; (popd; ls); git push`]) assert.ok(at(c), c);
+  // Codex の Bash は、中身が PowerShell のことがあるかもしれないので、分けない
+  for (const c of [`(cd ${M}); git push`, `(Set-Location ${M}); git reset --hard`]) for (const ai of ["codex", ""]) assert.ok(at(c, "Bash", ai), `${ai}：${c}`);
+  assert.ok(at(`(Set-Location ${M}); git push`));
+  // PowerShell のかっこの中の移動は、外にも効く。どちらのシェルか分からないときも、止める側
+  for (const tool of ["PowerShell", ""]) assert.ok(at(`(cd ${M}); git push`, tool), tool);
+});
+test("テストの絞り込みの deploy は通し、デプロイは止める（NEMU-Lab#88）", () => {
+  for (const c of ["npm test -- deploy", "npm run test -- deploy", "npm run test:unit -- deploy", "cd server && npm t -- deploy.test.ts", "npm test"]) ok(c);
+  for (const c of ["npm run deploy", "npm run deploy:prod", "npm run-script deploy", "npm run -- deploy", "npm --prefix server run deploy", "npm run --silent deploy", "npm run --prefix test -- deploy", "npm exec wrangler deploy", "npm exec -- wrangler deploy", "npm x -- wrangler deploy", "npm exec run test -- deploy", "npm run wrangler -- deploy", "npm test && npm run deploy", "npm test -- a; npx wrangler deploy", "npm run test:deploy -- deploy", "npm -- run deploy"]) no(c);
+});
 test("認証情報の入るファイルを、読む・写す・コミットするのを止める。ひな形と、探すだけは通す", () => {
   for (const f of [".env", "server/.env.local", ".dev.vars", "C:/x/.codex/auth.json", "C:\\x\\.claude\\.credentials.json", "a/id_rsa", "cert.pem"]) assert.ok(SECRET_FILE.test(f.replace(/\\/g, "/")), f);
   for (const f of [".env.example", "src/env.ts", "auth.json", "docs/environment.md", "key.ts"]) assert.ok(!SECRET_FILE.test(f), f);
@@ -198,6 +220,16 @@ test("元のフォルダ（main）の中だけを見分ける。作業場所・�
     git(["switch", "-q", "-c", "fix/1"], { cwd: main });
     assert.equal(inMain("a.ts", at), false);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+test("gh の本文のファイルに、認証情報や PC ごとの場所があれば、載せる前に止める（NEMU-Lab#64。架空の値）", () => {
+  const top = fileURLToPath(new URL("../../../", import.meta.url)), dir = mkdtempSync(join(tmpdir(), "nemu-body-"));
+  const file = (name, text) => { writeFileSync(join(dir, name), text); return join(dir, name).replace(/\\/g, "/"); };
+  const hook = (command) => spawnSync(process.execPath, ["tools/dev/hook.mjs", "tool"], { cwd: top, encoding: "utf8", input: JSON.stringify({ tool_name: "Bash", tool_input: { command } }) });
+  const key = "gl" + "pat-" + "a".repeat(20), bad = hook(`gh issue comment 1 -R noriakiumei/NEMU-Lab --body-file "${file("bad.md", `鍵は ${key}`)}"`);
+  assert.equal(bad.status, 2, bad.stderr);
+  assert.match(bad.stderr, /認証情報の形/);
+  assert.ok(!bad.stderr.includes(key));
+  assert.equal(hook(`gh issue comment 1 -R noriakiumei/NEMU-Lab --body-file "${file("ok.md", "docs/a.md を見る")}"`).status, 0);
 });
 test("フックが失敗したとき：書き込みは止め、読むだけの操作は通す", () => {
   const top = fileURLToPath(new URL("../../../", import.meta.url));

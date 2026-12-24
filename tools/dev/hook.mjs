@@ -34,7 +34,9 @@ function failuresFile() {
 }
 const brief = (e) => String(e?.message ?? e).split("\n")[0].replace(/(file:\/\/\/)?([A-Za-z]:)?[\\/][^\s'"]*[\\/]/g, "…/").replace(/\S+@\S+/g, "…").slice(0, 200);
 const readList = (file) => { try { return JSON.parse(readFileSync(file, "utf8")); } catch { return []; } };
+const readOnly = /^(1|true)$/i.test(process.env.NEMU_READONLY ?? ""); // 読むだけのセッションでは、.git の中にも書かない
 function noteFailure(hook, e) {
+  if (readOnly) return;
   try {
     const file = failuresFile();
     mkdirSync(dirname(file), { recursive: true });
@@ -45,7 +47,7 @@ function tellFailures() {
   const file = failuresFile(), list = file ? readList(file) : [];
   if (!list.length) return;
   console.log(`注意：前にフックが失敗した（${list.map((f) => `${f.hook}：${f.message}`).join(" / ")}）。止める条件・記録の保存が効いていなかったかもしれない\n`);
-  try { rmSync(file, { force: true }); } catch {}
+  if (!readOnly) try { rmSync(file, { force: true }); } catch {}
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url).toLowerCase() === resolve(process.argv[1]).toLowerCase()) {
