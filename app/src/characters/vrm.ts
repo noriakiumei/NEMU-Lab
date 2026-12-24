@@ -20,6 +20,7 @@ import { FaceClock } from "./face";
 import { Coat } from "./coat";
 import { HumanoidBody, type HumanoidModel } from "./humanoid";
 import { headphones } from "./headphones";
+import { hemCloth } from "./hem";
 import { seatDepthOf } from "./sit-pose";
 import type { ArmFit } from "./arm-fit";
 import { BONES, type BoneName, type Rig } from "./motion";
@@ -339,6 +340,10 @@ function vrmModel(loaded: VRM, random: () => number): HumanoidModel {
       hem.push({ joint, gravity: s.gravityPower, stiffness: s.stiffness, drag: s.dragForce });
     }
   }
+  /** コートのすそ。1 枚の布として動かす。すその骨が体を囲んでいないモデルなら null（VRM のゆれのまま） */
+  const cloth = hemCloth(loaded, hem.map((h) => h.joint), [floor, seatEdge]);
+  if (cloth) hem.length = 0;
+  const shift = new THREE.Vector3();
   const edgeAt = new THREE.Vector3();
   /** ふちの角の丸みの度合い（0〜1） */
   let seatEdgeK = 0;
@@ -464,8 +469,8 @@ function vrmModel(loaded: VRM, random: () => number): HumanoidModel {
       coat?.update(m.dt, m.low ? 1 - m.low.squat : 1);
       // 体が動いた分のうち、ゆれに伝えない分だけ、ゆれの基準も動かす
       const dt = m.dt;
-      swayCenter.position.x += dx - clamp(dx * SWAY, -SWAY_MAX_X * dt, SWAY_MAX_X * dt);
-      swayCenter.position.y += dy - clamp(dy, -SWAY_MAX_Y * dt, SWAY_MAX_Y * dt);
+      shift.set(dx - clamp(dx * SWAY, -SWAY_MAX_X * dt, SWAY_MAX_X * dt), dy - clamp(dy, -SWAY_MAX_Y * dt, SWAY_MAX_Y * dt), 0);
+      swayCenter.position.add(shift);
       swayCenter.updateMatrixWorld();
       // 足場を、体の入れ物から見た高さ（floorY）に、水平に置く（体を回したり傾けたりしても、足場は動かない）
       const scene = loaded.scene;
@@ -512,6 +517,11 @@ function vrmModel(loaded: VRM, random: () => number): HumanoidModel {
       // ゆれの計算は、骨の長さを前のコマの位置から測る。体を動かしたあとで位置をそろえておかないと、速く動いたときに長さがくるう
       loaded.scene.updateWorldMatrix(true, true);
       loaded.update(dt);
+      if (cloth) {
+        // 体のポーズは loaded.update() で決まる。当たり判定を、そのポーズに合わせてから布を動かす
+        loaded.scene.updateWorldMatrix(false, true);
+        cloth.update(dt, shift, { drape: seatEdgeK });
+      }
       rig.headphones?.place(m.headphones?.k ?? 0, !!m.headphones);
     },
     addCollider(parent, offset, tail) {
@@ -528,6 +538,7 @@ function vrmModel(loaded: VRM, random: () => number): HumanoidModel {
     reset() {
       loaded.scene.updateWorldMatrix(true, true);
       loaded.springBoneManager?.reset();
+      cloth?.reset();
     },
     dispose() {
       VRMUtils.deepDispose(loaded.scene);
