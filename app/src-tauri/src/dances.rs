@@ -4,6 +4,8 @@
 //! - 踊りの中身（動きの値）が正しいかは、画面側の `parseDance` が確かめる。ここでは、id・大きさ・曲だけを見る
 //! - 曲名はフロントエンドの体に送らない。この曲で踊ると決めてある踊りの id だけを、`music` が送る
 
+pub mod practice;
+
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -20,6 +22,15 @@ pub struct Song {
     pub title: String,
     #[serde(default)]
     pub artist: String,
+    /// NEMU. が自分で選んだ（使う人が選んだのではない）。「チャットの記録を消す」で消す
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own: bool,
+}
+
+impl Song {
+    fn same(&self, other: &Song) -> bool {
+        self.title == other.title && self.artist == other.artist
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -85,7 +96,7 @@ fn put(dances: &mut Vec<Dance>, dance: Dance) -> Vec<String> {
     let mut changed = vec![dance.id.clone()];
     for other in dances.iter_mut().filter(|d| d.id != dance.id) {
         let before = other.songs.len();
-        other.songs.retain(|s| !dance.songs.contains(s));
+        other.songs.retain(|s| !dance.songs.iter().any(|x| x.same(s)));
         if other.songs.len() != before {
             changed.push(other.id.clone());
         }
@@ -104,6 +115,32 @@ fn write(dir: &Path, dance: &Dance) -> Result<(), String> {
     }
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     crate::folder::write_atomic(&dir.join(format!("{}.json", dance.id)), text.as_bytes()).map_err(|e| e.to_string())
+}
+
+/// 踊りから曲を外す。変わったものだけ書き直す
+fn drop_songs(gone: impl Fn(&Song) -> bool) {
+    with(|dances| {
+        for dance in dances.iter_mut() {
+            let before = dance.songs.len();
+            dance.songs.retain(|s| !gone(s));
+            if dance.songs.len() != before {
+                if let Err(e) = write(&folder(), dance) {
+                    eprintln!("踊りから曲を外せなかった: {e}");
+                }
+            }
+        }
+    });
+}
+
+/// `words` をふくむ曲を、どの踊りからも外す（チャットで「〜は忘れて」）
+pub fn forget(words: &[String]) {
+    let words: Vec<String> = words.iter().map(|w| w.trim().to_lowercase()).filter(|w| !w.is_empty()).collect();
+    drop_songs(|s| words.iter().any(|w| s.title.to_lowercase().contains(w) || s.artist.to_lowercase().contains(w)));
+}
+
+/// NEMU. が自分で選んだ曲を、踊りから外す（「チャットの記録を消す」）。使う人が選んだ曲は残す
+pub fn clear() {
+    drop_songs(|s| s.own);
 }
 
 /// 体（デスクトップの NEMU.）に、いまの踊りを知らせる
@@ -162,7 +199,7 @@ pub fn dance_remove(app: AppHandle, id: String) -> Result<Vec<Dance>, String> {
 /// 踊る曲の候補：いま流れている曲と、最近聞いた曲
 #[tauri::command(async)]
 pub fn dance_songs() -> Vec<Song> {
-    crate::music::songs().into_iter().map(|(title, artist)| Song { title, artist }).collect()
+    crate::music::songs().into_iter().map(|(title, artist)| Song { title, artist, own: false }).collect()
 }
 
 /// 踊ってみる（曲が流れているふりをして、1 回り踊る）
@@ -176,7 +213,7 @@ mod tests {
     use super::*;
 
     fn dance(id: &str, songs: &[(&str, &str)]) -> Dance {
-        let songs = songs.iter().map(|(t, a)| Song { title: t.to_string(), artist: a.to_string() }).collect();
+        let songs = songs.iter().map(|(t, a)| Song { title: t.to_string(), artist: a.to_string(), own: false }).collect();
         let mut rest = Map::new();
         rest.insert("name".into(), Value::from("踊り"));
         Dance { id: id.into(), songs, rest }

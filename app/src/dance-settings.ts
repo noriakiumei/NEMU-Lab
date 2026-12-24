@@ -1,10 +1,10 @@
-// 設定の「ネムの踊り」：動画か動きの記録から踊りを覚えさせ、どの曲で踊るかを選ぶ。
-// 覚えるのは、この画面の中（dance/learn.ts・dance/video-frame.ts）。残すのはバックエンド（src-tauri/src/dances.rs）。
+// 設定の「ネムの踊り」：動画・動きの記録・MMD のモーションから踊りを覚えさせ、どの曲で踊るか、自分からどのくらい覚えるかを選ぶ。
+// 覚えるのは、この画面の中（dance/learn-file.ts）。残すのはバックエンド（src-tauri/src/dances.rs）。
 // ブラウザで開いたとき（npm run dev）は、画面を閉じるまで覚えているだけ。
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { allDances, type Dance, type DanceSong } from "./dance/dance";
 import firstDances from "./dance/first-dances.json";
-import { beatOfMotion, beatOfSound, learnDance, type Learned, type Skeleton } from "./dance/learn";
+import { asDance, learnFile } from "./dance/learn-file";
 
 const FIRST = new Set(firstDances.map((d) => d.id));
 let mock: Dance[] = [];
@@ -18,30 +18,14 @@ async function remove(id: string): Promise<unknown[]> {
   return (mock = mock.filter((d) => d.id !== id));
 }
 
-/** 音から拍が読めたとみなす、はっきりさ */
-const SOUND_SURE = 0.1;
-/** 動きだけから読んだテンポを、そのまま信じてよいはっきりさ。合っていた区間は 0.3 以上、違ったときは 0.1 くらいだった（決定 052） */
-const MOTION_SURE = 0.25;
-
-/** ファイルから踊りを覚える。bpm は、使う人が入れたテンポ（なければ、音か動きから推定する） */
-export async function learnFile(file: File, bpm: number | undefined, progress: (done: number) => void, signal: AbortSignal): Promise<{ learned: Learned; unsure: boolean }> {
-  const byMotion = (skeleton: Skeleton) => {
-    const beat = beatOfMotion(skeleton, bpm);
-    return { learned: learnDance(skeleton, beat), unsure: bpm === undefined && beat.sure < MOTION_SURE };
-  };
-  if (/\.bvh$/i.test(file.name)) {
-    const { readBvh } = await import("./dance/bvh");
-    const skeleton = readBvh(await file.text());
-    signal.throwIfAborted();
-    return byMotion(skeleton);
-  }
-  const [{ readVideoAlone }, { readSound }] = await Promise.all([import("./dance/video-frame"), import("./dance/video")]);
-  const skeleton = await readVideoAlone(file, progress, signal);
-  const sound = await readSound(file);
-  signal.throwIfAborted();
-  const beat = sound && beatOfSound(sound.samples, sound.rate, bpm);
-  return beat && beat.sure >= SOUND_SURE ? { learned: learnDance(skeleton, beat), unsure: false } : byMotion(skeleton);
-}
+/** 「自分から覚える」の度合いの呼び名（src-tauri/src/dances/practice.rs の PLAYS・PER_DAY と同じ並び） */
+const LEVELS = [
+  "自分からは覚えません。",
+  "8 回聞いた曲から。1 日に 1 曲まで。",
+  "5 回聞いた曲から。1 日に 2 曲まで。",
+  "3 回聞いた曲から。1 日に 4 曲まで。",
+  "2 回聞いた曲から。1 日に 8 曲まで。",
+];
 
 const songName = (song: DanceSong) => (song.artist ? `${song.title}（${song.artist}）` : song.title);
 const same = (a: DanceSong, b: DanceSong) => a.title === b.title && a.artist === b.artist;
@@ -123,7 +107,7 @@ export async function setupDanceSettings() {
       const line = document.createElement("span");
       line.className = "dance-song";
       const name = document.createElement("span");
-      name.textContent = songName(song);
+      name.textContent = songName(song) + (song.own ? "・ネムが選んだ" : "");
       line.append(name, button("外す", `「${songName(song)}」では踊らないようにする`, () => keep({ songs: dance.songs.filter((s) => !same(s, song)) })));
       chosen.append(line);
     }
@@ -157,6 +141,35 @@ export async function setupDanceSettings() {
     }
   };
 
+  const level = document.querySelector<HTMLSelectElement>("#dance-level")!;
+  const levelNote = document.querySelector<HTMLElement>("#dance-level-note")!;
+  const last = document.querySelector<HTMLElement>("#dance-last")!;
+  const showLevel = () => (levelNote.textContent = LEVELS[Number(level.value)] ?? "");
+  const loadLevel = async () => {
+    if (isTauri()) {
+      const now = await invoke<{ level: number; last: string }>("dance_learning");
+      level.value = String(now.level);
+      last.textContent = now.last && `さいごに：${now.last}`;
+    }
+    showLevel();
+  };
+  level.addEventListener("change", async () => {
+    showLevel();
+    try {
+      if (isTauri()) await invoke("dance_learning_set", { level: Number(level.value) });
+    } catch (error) {
+      console.error(error);
+      status.textContent = "度合いを変えられませんでした";
+      await loadLevel().catch(console.error);
+    }
+  });
+  document.querySelector("#dance-folder")!.addEventListener("click", () => {
+    if (isTauri()) void invoke("dance_practice_open").catch((error) => {
+      console.error(error);
+      status.textContent = "練習のフォルダを開けませんでした";
+    });
+  });
+
   learn.addEventListener("click", () => file.click());
   stop.addEventListener("click", () => working?.abort());
   file.addEventListener("change", async () => {
@@ -174,12 +187,11 @@ export async function setupDanceSettings() {
       // 計算のあいだに押された「やめる」が届くのを待ってから、残す
       await new Promise((done) => setTimeout(done));
       working.signal.throwIfAborted();
-      const name = picked.name.replace(/\.[^.]*$/, "").slice(0, 60) || "踊り";
-      const dance: Dance = { version: 1, id: `dance-${Date.now().toString(36)}`, name, any: true, songs: [], source: [picked.name.slice(0, 120), from.value.trim().slice(0, 160)].filter(Boolean).join("・"), ...learned };
+      const dance = asDance(picked.name, learned, from.value);
       show(await save(dance));
       tempo.value = "";
       from.value = "";
-      status.textContent = `「${name}」を覚えました（${Math.round(learned.bpm)} BPM・${learned.beats} 拍）。${unsure ? "テンポがはっきり読めませんでした。拍に合わないときは" : "テンポが違うときは"}、忘れてから、テンポを入れて覚え直してください。`;
+      status.textContent = `「${dance.name}」を覚えました（${Math.round(learned.bpm)} BPM・${learned.beats} 拍）。${unsure ? "テンポがはっきり読めませんでした。拍に合わないときは" : "テンポが違うときは"}、忘れてから、テンポを入れて覚え直してください。`;
     } catch (error) {
       const stopped = working.signal.aborted;
       if (!stopped) console.error(error);
@@ -194,5 +206,5 @@ export async function setupDanceSettings() {
   list.addEventListener("pointerenter", () => {
     if (!list.contains(document.activeElement)) void load();
   });
-  await load();
+  await Promise.all([load(), loadLevel().catch(console.error)]);
 }

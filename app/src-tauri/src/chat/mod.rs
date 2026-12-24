@@ -1089,6 +1089,7 @@ pub fn chat_forget(app: AppHandle) -> Result<(), String> {
     }
     crate::talk::clear();
     crate::music::clear();
+    crate::dances::clear();
     crate::tasks::drop_chat(&app);
     memory::clear()
 }
@@ -1126,6 +1127,7 @@ pub fn forgot(app: &AppHandle, words: Vec<String>) {
     crate::life::forget(&words);
     crate::talk::forget(&words);
     crate::music::forget(&words);
+    crate::dances::forget(&words);
     crate::tasks::refresh(app);
     if let Ok(mut forgot) = FORGOT.lock() {
         forgot.get_or_insert_with(Vec::new).extend(words);

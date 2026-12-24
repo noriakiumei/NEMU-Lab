@@ -363,6 +363,14 @@ pub fn songs() -> Vec<(String, String)> {
     })
 }
 
+/// 聞いた曲と、聞いた回数・テンポ（自分から踊りを覚える曲を選ぶ。`dances/practice.rs`）
+pub fn played() -> Vec<crate::dances::practice::Played> {
+    with_shelf(|shelf| {
+        let songs = shelf.heard.iter().flat_map(|h| &h.songs);
+        songs.map(|s| crate::dances::practice::Played { title: s.title.clone(), artist: s.artist.clone(), plays: s.plays, bpm: s.bpm }).collect()
+    })
+}
+
 /// 記録に残すときと同じ形にそろえた曲名（比べるため）
 pub fn plain(name: &str) -> String {
     heard::clip(name)

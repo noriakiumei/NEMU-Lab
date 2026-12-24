@@ -32,6 +32,8 @@ export const MAX_BEATS = 64;
 export interface DanceSong {
   title: string;
   artist: string;
+  /** ネムが自分で選んだ（使う人が選んだのではない） */
+  own?: true;
 }
 
 export interface Dance {
@@ -66,7 +68,7 @@ export function parseDance(raw: unknown): Dance | null {
   for (const frame of frames) {
     if (!Array.isArray(frame) || frame.length !== CHANNELS.length || !frame.every((v) => Number.isFinite(v) && Math.abs(v) <= LIMIT)) return null;
   }
-  const songs = (Array.isArray(d.songs) ? d.songs : []).map((s) => ({ title: text(s?.title, 200), artist: text(s?.artist, 200) })).filter((s) => s.title);
+  const songs = (Array.isArray(d.songs) ? d.songs : []).map((s) => ({ title: text(s?.title, 200), artist: text(s?.artist, 200), ...(s?.own === true ? { own: true as const } : {}) })).filter((s) => s.title);
   return { version: 1, id: d.id, name: text(d.name, 60) || d.id, any: d.any === true, songs, bpm, beats, source: text(d.source, 300), frames };
 }
 

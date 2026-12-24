@@ -122,6 +122,7 @@
 | ani_立ち上がる | 腰かけたネムが、ふちに手をついて立ち上がる動き。 | タコ山田（`noriakiumei`）、2026年12月12日 21:33 JST、[Issue #113 の記録](https://github.com/p2hacks2026/pre-06/issues/113#issuecomment-7651655101)。「7語ともこの案で定義する」 |
 | ani_足ぶらぶら | 腰かけているときだけの待機の動き。下ろした脚を揺らす。 | タコ山田（`noriakiumei`）、2026年12月12日 21:33 JST、[Issue #113 の記録](https://github.com/p2hacks2026/pre-06/issues/113#issuecomment-7651655101)。「7語ともこの案で定義する」 |
 | ani_タブを開く | 新しいタブを開くとき、腰のポーチから光る粒を出して投げ、紙のタブに広げる動き。 | タコ山田（`noriakiumei`）、2026年12月12日 21:33 JST、[Issue #113 の記録](https://github.com/p2hacks2026/pre-06/issues/113#issuecomment-7651655101)。「7語ともこの案で定義する」 |
+| 踊りを覚える | 曲に合う踊りの配布情報（動画・動きの記録・MMD のモーションなどの、配布場所・作者・利用条件）をなるべくすべて調べ、使ってよいものから選んで、NEMU. の体で拍に合わせて踊れる形にして残すこと。NEMU. が自分から行うときは、使う人が PC を使っていないあいだに行う。使う人がファイルを選んで覚えさせることもふくむ。 | タコ山田（`noriakiumei`）、2026年12月24日 13:42 JST、[Claude のプロジェクトのチャット](https://claude.ai/code/project/chan_012jjSdQ9kRKcvNc1tXP1ZP5?thread=cmsg_012jjSdQ9kRKcvNc1tXP1ZP59bhDy8g9t5KXSnuxW6YVLz)。「『踊りを覚える』ときはなるべくすべての配布情報を調べるようにしたほうがいい。『踊りを覚える』は定義しておいて。『踊りを覚える』時間はユーザーが使わないとき、使ってないときがいいかも」。文は AI がこの言葉から書いた。 |
 
 ## 未定義
 
