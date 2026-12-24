@@ -17,6 +17,8 @@ export type Vec = [number, number, number];
 export interface Skeleton {
   fps: number;
   frames: Record<JointName, Vec>[];
+  /** 前（z）が、見ている人のほうだと分かっている（動画）。横を向いて踊るところを、横向きのまま覚える */
+  faced?: boolean;
 }
 
 export interface Learned {
@@ -35,7 +37,7 @@ const unit = (a: Vec): Vec => {
 };
 const cross = (a: Vec, b: Vec): Vec => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
-const rank = (values: number[], at: number) => [...values].sort((a, b) => a - b)[Math.min(values.length - 1, Math.floor(values.length * at))]!;
+export const rank = (values: number[], at: number) => [...values].sort((a, b) => a - b)[Math.min(values.length - 1, Math.floor(values.length * at))]!;
 const median = (values: number[]) => rank(values, 0.5);
 
 /** 前後 half 個の平均（端は、あるところだけで平均する）。2 回かけて、なめらかにする */
@@ -161,16 +163,17 @@ function findBeat(e: number[], fps: number, bpm?: number): Beat {
 }
 
 /** 関節の場所を、体の部分ごとの動きの値に直す。beat は 1 拍の長さ（秒） */
-export function toChannels({ fps, frames }: Skeleton, beat: number): DancePose[] {
+export function toChannels({ fps, frames, faced }: Skeleton, beat: number): DancePose[] {
   const leg = median(frames.map((f) => (size(sub(f.leftHip, f.leftKnee)) + size(sub(f.leftKnee, f.leftAnkle)) + size(sub(f.rightHip, f.rightKnee)) + size(sub(f.rightKnee, f.rightAnkle))) / 2));
   if (!(leg > 0)) throw new Error("脚の動きが読めませんでした");
   const yaws = unroll(frames.map((f) => {
     const left = sub(f.leftHip, f.rightHip);
     return Math.atan2(-left[2], left[0]);
   }));
-  // 立っている場所と方角：前後 2 拍ずつの平均。歩き回る・ぐるりと回るのは、ここで消えて、その場の踊りになる
+  // 立っている場所と方角：前後 2 拍ずつの平均。歩き回る・ぐるりと回るのは、ここで消えて、その場の踊りになる。
+  // 見ている人の方向が分かっているときの方角は、そちら（回った回数の分だけ足す）
   const half = Math.round(beat * 2 * fps);
-  const facing = average(yaws, half);
+  const facing = average(faced ? average(yaws, half).map((a) => Math.round(a / (2 * Math.PI)) * 2 * Math.PI) : yaws, half);
   const feet = frames.map((f) => mid(f.leftAnkle, f.rightAnkle));
   const spotX = average(feet.map((p) => p[0]), half);
   const spotZ = average(feet.map((p) => p[2]), half);
