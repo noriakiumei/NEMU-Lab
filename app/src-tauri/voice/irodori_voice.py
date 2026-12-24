@@ -300,6 +300,12 @@ def making(on):
     print(json.dumps({"making": on}), flush=True)
 
 
+def skipped(answer, busy):
+    """Tell the app that a sentence of NEMU.'s answer (the app's number for it) stays without a voice, or stops in the
+    middle (#75). The chat says so under that answer; `busy` is whether other programs kept every core busy."""
+    print(json.dumps({"skipped": {"answer": answer, "reason": "busy" if busy else "failed"}}), flush=True)
+
+
 def cloud_status(kind=None, reason=""):
     """Tell the app the last ElevenLabs failure (kind is a CloudError kind), or None after it reads again.
     The app shows it on the settings screen. reason is ElevenLabs' error name and status; never the key."""
@@ -430,6 +436,7 @@ class Job:
     name: str = ""  # for the log: "<turn>.<number>"
     # False for a recorded line asked for while an answer is being prepared (#74): it is not part of the answer
     counted: bool = True
+    answer: int | None = None  # the app's number of the answer this is a sentence of (chatNext)
     local: bool = False  # made on this PC whatever is set: the settings' comparison of the voices
 
 
@@ -672,6 +679,7 @@ class Reader:
         self.chat_style = "neutral"  # whose answer is being read: "neutral" (NEMU.) or NELKA
         self.mood = delivery.Context()  # what the app said of NEMU.'s feeling when the answer began (#82)
         self.feelings = []  # the feelings of this answer's sentences so far
+        self.answer = None  # the app's number of this answer, to say which one stayed without a voice (#75)
         self.gpu_stalls = 0  # times speech.cpp stopped answering on the GPU (#80)
         self.retried = None  # the line that was put back after such a stop (once)
         self.submitted = []
@@ -771,7 +779,7 @@ class Reader:
             for index, piece in enumerate(pieces):
                 self.numbered += 1
                 job = Job(self.turn, self.key(piece, said, pattern), time.monotonic(), expiry, f"{self.turn}.{self.numbered}",
-                          index == len(pieces) - 1, local)
+                          index == len(pieces) - 1, self.answer if self.chat else None, local)
                 if data is not None:
                     self.clips.append((job, *data))
                 else:
@@ -868,6 +876,7 @@ class Reader:
                 felt = not self.stands_in
                 self.mood = delivery.Context(str(message.get("mood") or ""), float(message.get("sleepiness") or 0)) if felt else delivery.Context()
                 self.feelings = []
+                self.answer = message.get("answer")
                 self.chat = True
                 # Irodori has no voice for Nelka, so her answers do not load it.
                 self.preload = self.preload or self.chat_style != NELKA
@@ -1035,6 +1044,8 @@ class Reader:
                     if quiet:
                         stage("終わり")  # it was made here ("声の準備中"), and nothing waits or sounds
             started = time.monotonic()
+            cores = cpu_times()
+            unmade = False  # this line failed for good (not stopped, not one to make again)
             if job and not clip and job.turn == self.turn and not job.local:
                 if self.output is None and self.cloud_ready():  # while a clip plays, the next one is made ahead
                     stage("声を作っている（ElevenLabs）")
@@ -1106,6 +1117,7 @@ class Reader:
                     note("failed", id=job.name if job else None, engine=name, error=type(error).__name__,
                          seconds=round(time.monotonic() - started, 1))
                     stuck = isinstance(error, TimeoutError)
+                    unmade = True
                     # The worker had ended, while it waited or during this line (#96). One that cannot even start
                     # (no engine) is not tried again here.
                     ended = engine is not None and isinstance(error, WorkerEnded)
@@ -1143,6 +1155,8 @@ class Reader:
                             note("dropped", id=job.name, lines=1, reason="newer_while_made")
                         self.tell_voicing()
                         continue
+                    if unmade and job.answer is not None and job.key[1] != NELKA:
+                        skipped(job.answer, cpu_busy(cores, cpu_times()) >= BUSY_CPU)
                     if clip:
                         if clip[1] in ("live", "cloud"):
                             self.remember(job.key, clip[0])
@@ -1462,6 +1476,10 @@ SPEECH_LINE_SECONDS = 60  # one line; past this the worker is taken as stuck and
 # second of each other. Ten times that with nothing heard is a stuck GPU (seen once in #78), not a slow line (#80).
 SPEECH_GPU_FIRST = (5, 0.1)  # seconds, and seconds a character
 SPEECH_GPU_NEXT = 5
+# When other programs keep every core busy, a line on the GPU waits for the CPU too: slow, not stuck (#75). Taken as
+# stuck, it would be made again from the start, and after two of them on the CPU, which is the busy part.
+BUSY_CPU = 0.85  # of all cores, by everything on this PC while the line was waited for
+BUSY_PATIENCE = 3
 GPU_STALLS = 2  # the GPU got stuck this many times since the app started: the CPU makes the voice from then on
 # It takes about 2 GB. Unloaded, the next answer waited 1 s (CPU) to 28 s (GPU) for it, so it stays while the app
 # runs (#78); NEMU_SPEECH_IDLE_SECONDS lets it go after that long a quiet time.
@@ -1470,6 +1488,44 @@ try:
 except (KeyError, ValueError):
     SPEECH_IDLE_SECONDS = None
 SPEECH_PROTOCOL = 4  # docs/worker.md of speech.cpp v0.19.0
+
+
+# The voice goes before a build or another program that fills every core (#75): it works for a second or two at a time
+# and somebody is waiting for it. One step above normal, as Windows itself does for the window in front; never "high",
+# which could make the mouse and other programs' sound stutter. NEMU_SPEECH_PRIORITY=normal turns it off.
+ABOVE_NORMAL = 0x00008000
+
+
+def voice_priority():
+    """The creation flag (also the priority class) for the processes that make and play the voice; 0 leaves it."""
+    return ABOVE_NORMAL if os.name == "nt" and os.environ.get("NEMU_SPEECH_PRIORITY") != "normal" else 0
+
+
+def raise_priority():
+    """This worker feeds the sound to Windows piece by piece: starved of CPU, a line that is already made breaks up."""
+    if voice_priority():
+        kernel = ctypes.windll.kernel32
+        kernel.GetCurrentProcess.restype = ctypes.c_void_p
+        kernel.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        if not kernel.SetPriorityClass(kernel.GetCurrentProcess(), voice_priority()):
+            note("failed", step="priority")
+
+
+def cpu_times():
+    """(idle, all) time of this PC's cores since it started, or None. Two of them tell how busy it was between."""
+    if os.name != "nt":
+        return None
+    idle, kernel, user = ctypes.c_ulonglong(), ctypes.c_ulonglong(), ctypes.c_ulonglong()
+    if not ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)):
+        return None
+    return idle.value, kernel.value + user.value  # the kernel's time includes the idle time
+
+
+def cpu_busy(before, after):
+    """How much of the cores was used between two cpu_times(), 0 to 1. 0 when it is not known."""
+    if not before or not after or after[1] <= before[1]:
+        return 0.0
+    return 1 - (after[0] - before[0]) / (after[1] - before[1])
 
 
 def log_stream():
@@ -1503,7 +1559,7 @@ class SpeechCppProcess:
         environment = dict(os.environ, SPEECH_NO_UPDATE_CHECK="1")
         self.child = popen(
             command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log_stream(), encoding="utf-8",
-            env=environment, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            env=environment, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | voice_priority(),
         )
         self.line_seconds = line_seconds
         self.lines = deque()
@@ -1548,6 +1604,19 @@ class SpeechCppProcess:
         wait = SPEECH_GPU_NEXT if sounding else SPEECH_GPU_FIRST[0] + SPEECH_GPU_FIRST[1] * chars
         return min(self.line_seconds, wait)
 
+    def answer(self, seconds):
+        """The next message of a line. On the GPU, a PC whose cores were all busy meanwhile gets more time (#75)."""
+        before = cpu_times()
+        try:
+            return self.next_message(seconds)
+        except TimeoutError:
+            busy = cpu_busy(before, cpu_times())
+            longer = min(self.line_seconds, seconds * BUSY_PATIENCE) - seconds
+            if self.device != "gpu" or busy < BUSY_CPU or longer <= 0:
+                raise
+            note("waiting", busy=round(busy, 2), seconds=round(longer, 1))
+            return self.next_message(longer)
+
     def next_message(self, seconds):
         with self.arrived:
             if not self.arrived.wait_for(lambda: self.lines, seconds):
@@ -1589,7 +1658,7 @@ class SpeechCppProcess:
         first = None
         try:
             while True:
-                message = self.next_message(self.patience(len(text), first is not None))
+                message = self.answer(self.patience(len(text), first is not None))
                 if message.get("id") != request:
                     continue  # an answer to a line cancelled before
                 kind = message.get("type")
@@ -1781,6 +1850,8 @@ def main():
         mouth = "numpy"
     except ImportError:
         mouth = "loudness"
+    if reader.speech:
+        raise_priority()
     Thread(target=reader.play_loop, daemon=True).start()
     timing("ready")
     note("worker", state="ready", engine="speech.cpp" if reader.speech else "Irodori",

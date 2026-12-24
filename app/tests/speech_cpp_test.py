@@ -138,6 +138,53 @@ class EngineTests(unittest.TestCase):
         engine.line_seconds = 2
         self.assertEqual(engine.patience(200, False), 2)
 
+    def busy(self, share):
+        """Make the PC look this busy (0 to 1) for as long as the test runs."""
+        self.addCleanup(setattr, voice, "cpu_times", voice.cpu_times)
+        clock = iter(range(1, 1000))
+        voice.cpu_times = lambda: (lambda at: (at * (1 - share) * 100, at * 100))(next(clock))
+
+    def test_a_slow_line_on_the_gpu_gets_more_time_only_while_other_programs_fill_the_cores(self):
+        """#75: a busy PC is not a stuck GPU. The first piece comes after 0.6 s here, and 0.3 s is the patience."""
+        for share, made in ((0.99, True), (0.2, False)):
+            with self.subTest(busy=share):
+                self.busy(share)
+                engine, _ = self.start(fake={"step": 0.6})
+                engine.device = "gpu"
+                engine.patience = lambda chars, sounding: 0.3
+                if made:
+                    self.assertTrue(engine.render(LINE, "neutral"))
+                else:
+                    with self.assertRaises(TimeoutError):
+                        engine.render(LINE, "neutral")
+
+    def test_a_stuck_gpu_is_still_found_on_a_busy_pc(self):
+        self.busy(0.99)
+        engine, _ = self.start(fake={"mode": "hang"})
+        engine.device = "gpu"
+        engine.patience = lambda chars, sounding: 0.2
+        started = time.monotonic()
+        with self.assertRaises(TimeoutError):
+            engine.render(LINE, "neutral")
+        self.assertGreater(time.monotonic() - started, 0.5)  # 0.2 s and then two more of them
+
+    @unittest.skipUnless(os.name == "nt", "Windows priorities")
+    def test_the_voice_goes_before_programs_that_fill_the_cores_unless_it_is_turned_off(self):
+        import ctypes
+        kept = os.environ.pop("NEMU_SPEECH_PRIORITY", None)
+        self.addCleanup(lambda: os.environ.pop("NEMU_SPEECH_PRIORITY", None) if kept is None
+                        else os.environ.update(NEMU_SPEECH_PRIORITY=kept))
+        ask = ctypes.windll.kernel32.GetPriorityClass
+        ask.argtypes = [ctypes.c_void_p]
+        self.assertEqual(ask(int(self.start()[0].child._handle)), voice.ABOVE_NORMAL)
+        os.environ["NEMU_SPEECH_PRIORITY"] = "normal"
+        self.assertNotEqual(ask(int(self.start()[0].child._handle)), voice.ABOVE_NORMAL)
+
+    def test_how_busy_the_pc_was_comes_from_two_readings(self):
+        self.assertEqual(voice.cpu_busy((100, 1000), (150, 2000)), 0.95)
+        self.assertEqual(voice.cpu_busy(None, (1, 2)), 0.0)
+        self.assertEqual(voice.cpu_busy((1, 2), (1, 2)), 0.0)
+
     def test_a_worker_that_dies_during_a_line_is_an_error(self):
         engine, _ = self.start(fake={"mode": "crash"})
         with self.assertRaises(voice.WorkerEnded) as caught:
@@ -253,6 +300,50 @@ class ReaderTests(unittest.TestCase):
         reader.handle({"type": "chatStart"})  # the AI is still thinking: nothing to read yet
         self.assertTrue(wait_until(lambda: reader.engine not in (None, first)))
         self.assertEqual(len(self.started), 2)
+
+    def skips(self, reader, text, finished, nelka=False):
+        told = []
+        self.addCleanup(setattr, voice, "skipped", voice.skipped)
+        voice.skipped = lambda answer, busy: told.append((answer, busy))
+        reader.handle({"type": "chatStart"})
+        reader.handle({"type": "chatNext", "nelka": nelka, "answer": 7})
+        reader.handle({"type": "chatFinish", "text": text})
+        self.assertTrue(wait_until(finished))
+        return told
+
+    def test_the_app_is_told_when_a_sentence_stays_without_a_voice(self):
+        """#75: the words are on the screen and nothing is heard: the chat says so under the answer."""
+        self.addCleanup(setattr, voice, "cpu_busy", voice.cpu_busy)
+        for used in (0.1, 1.0):  # says whether the PC was busy, and which answer it was
+            voice.cpu_busy = lambda *_: used
+            reader = self.reader("crash")
+            self.assertEqual(self.skips(reader, "つぎの返事。", lambda: not reader.chat), [(7, used == 1.0)])
+
+    def test_the_app_is_told_when_a_sentence_stops_in_the_middle(self):
+        reader = self.reader("late", "ok")
+        load = reader.load_engine
+
+        def streaming(root):
+            engine = load(root)
+            engine.streams = True
+            return engine
+
+        reader.load_engine = streaming
+        told = self.skips(reader, "つぎの返事。", lambda: reader.clips and reader.clips[0][1].since(0)[1] and reader.rendering is None)
+        self.assertEqual([answer for answer, _ in told], [7])
+
+    def test_nothing_is_told_of_nelka_who_has_no_voice_here(self):
+        reader = self.reader()
+        reader.load_engine = lambda root: (_ for _ in ()).throw(RuntimeError("no model"))
+        self.assertEqual(self.skips(reader, "つぎの返事。", lambda: not reader.chat, nelka=True), [])
+
+    def test_nothing_is_told_when_the_sentence_was_made_again_or_stopped(self):
+        reader = self.reader("crash", "ok")
+        self.assertEqual(self.skips(reader, "つぎの返事。", lambda: reader.clips), [])
+        reader = self.reader(step=0.3)
+        self.assertEqual(self.skips(reader, "つぎの返事。", lambda: reader.engine is not None and reader.engine.current), [])
+        reader.handle({"type": "chatStop"})
+        self.assertTrue(wait_until(lambda: reader.rendering is None))
 
     def test_a_sentence_that_already_sounds_is_not_read_again_from_its_start(self):
         reader = self.reader("late", "ok")
