@@ -15,6 +15,7 @@ import { addRotation, bendLegs, type Pose, type Rig, shiftWeight } from "./motio
 // - 肩：沈んだあとに、少しはずむ
 // - 腰をひねる（twist）・腰を左右に出して両腕を振る（swing）・その場で足踏み（march）：人が踊った記録から、周期・振れ幅・
 //   体の部分どうしのずれを取り出して決めた（下の HUMAN の説明）。記録をそのまま再生はしない（NEMU. は腕が短く、コートが厚い）
+// - 覚えた踊り（dance）は、ここではなく dance-pose.ts
 // - 座っているとき（legs が 0）：脚は使わず、上半身でうなずき、左右に揺れる
 
 /** 拍の前後で、体が沈んでいる形。拍ちょうどで 1。沈むのは速く（before 拍）、戻るのはゆっくり（after 拍）。x は拍の進み（0〜1） */
@@ -75,11 +76,13 @@ export interface GrooveResult {
   rise: number;
   /** 腰を横へ動かす長さ（メートル。プラスで体の左＝画面の右へ）。足は元の場所に残してある */
   shift: number;
+  /** 腰を前へ動かす長さ（メートル）。足は元の場所に残してある */
+  slide: number;
 }
 
 /** 曲に合わせて揺れる動きを、ポーズに足す */
 export function poseGroove(pose: Pose, rig: Rig, m: Motion): GrooveResult {
-  const out: GrooveResult = { drop: 0, rise: 0, shift: 0 };
+  const out: GrooveResult = { drop: 0, rise: 0, shift: 0, slide: 0 };
   const g = m.groove;
   if (!g) return out;
   const leg = rig.thigh + rig.shin;

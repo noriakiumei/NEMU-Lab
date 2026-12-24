@@ -91,6 +91,11 @@ pub(super) fn act(performer: &Performer, screen: &mut Screen, job: Job, log: &mu
             }),
         ),
         Job::FindFiles { query, folder } => ("find_files", find_files(performer, &query, folder.as_deref())),
+        Job::IdleProcesses => ("list_idle_processes", crate::care::list_for_ai(performer.app())),
+        Job::CloseProcesses { keys } => (
+            "close_processes",
+            not_stopped().and_then(|_| crate::care::close_for_ai(performer.app(), &keys, || STOP.load(Ordering::Relaxed))),
+        ),
         Job::Download { url, say } => (
             "download",
             not_stopped().and_then(|_| {

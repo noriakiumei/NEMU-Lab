@@ -3,7 +3,8 @@
     {"id": "motion-inspector.html", "kind": "debug", "label": "モーション検証"},
     {"id": "index.html", "kind": "user", "label": "NEMU. のウィンドウ（デスクトップの上の NEMU.）"},
     {"id": "settings.html", "kind": "user", "label": "家（箱庭）とチャットと設定の画面（デバッグ用の画面もこの中）"},
-    {"id": "preview.html", "kind": "user", "label": "作業中の画面"}
+    {"id": "preview.html", "kind": "user", "label": "作業中の画面"},
+    {"id": "dance-video.html", "kind": "user", "label": "踊りの動画を読むページ（画面には出ない）"}
   ],
   "settings": [
     {"id": "size", "kind": "user", "label": "NEMU. の大きさ"},
@@ -14,6 +15,7 @@
     {"id": "reset", "kind": "user", "label": "記録を消す"},
     {"id": "memory", "kind": "user", "label": "NEMU. の記憶"},
     {"id": "dials", "kind": "user", "label": "ネムの性格"},
+    {"id": "dances", "kind": "user", "label": "ネムの踊り"},
     {"id": "persona", "kind": "user", "label": "記憶・人格"},
     {"id": "cloud", "kind": "user", "label": "ほかの PC とそろえる"},
     {"id": "ai", "kind": "user", "label": "AI に任せる"},
@@ -30,6 +32,9 @@
     {"id": "hear", "kind": "user", "label": "声で話しかける"},
     {"id": "voice-cloud", "kind": "user", "label": "ElevenLabs ですぐ話す"},
     {"id": "notify", "kind": "user", "label": "デスクトップ通知"},
+    {"id": "care-processes", "kind": "user", "label": "バックグラウンドプロセス"},
+    {"id": "care-storage", "kind": "user", "label": "ストレージの使用配分"},
+    {"id": "care-builds", "kind": "user", "label": "ビルドの片づけ"},
     {"id": "motions", "kind": "debug", "label": "NEMU. の動き"},
     {"id": "motion-inspector", "kind": "debug", "label": "モーション検証"},
     {"id": "state-actions", "kind": "debug", "label": "状態ごとの動き"},

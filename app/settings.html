@@ -324,6 +324,20 @@
               <p id="dials-status" class="row-note" role="status"></p>
             </section>
 
+            <section class="card" data-ui="dances" aria-labelledby="dances-title">
+              <h3 id="dances-title" class="card-title">ネムの踊り</h3>
+              <p class="card-note">踊っている人の動画（MP4・WebM）か、動きの記録（BVH）を選ぶと、ネムがその踊りを覚えて、曲の拍に合わせて踊ります。1 人だけが、全身で映っている動画を選んでください（はじめの 60 秒まで）。覚えるのはこの PC の中だけで、動画は残さず、どこにも送りません。踊りはドキュメントの NEMU フォルダの dances にあります。</p>
+              <div class="button-row">
+                <button id="dance-learn" class="button is-tonal" type="button">踊りを覚えさせる</button>
+                <button id="dance-stop" class="button is-text" type="button" hidden>やめる</button>
+                <label class="dance-bpm">テンポ（分かれば）<input id="dance-bpm" class="input is-small" type="number" min="40" max="240" step="0.1" inputmode="decimal" placeholder="自動" /></label>
+                <label class="dance-bpm dance-from">出どころ・利用条件（任意）<input id="dance-from" class="input is-small" type="text" maxlength="160" autocomplete="off" /></label>
+                <input id="dance-file" type="file" accept="video/mp4,video/webm,.bvh" hidden />
+              </div>
+              <p id="dance-status" class="row-note" role="status"></p>
+              <div id="dances" class="stack"></div>
+            </section>
+
             <section class="card" data-ui="persona" aria-labelledby="persona-title">
               <h3 id="persona-title" class="card-title">記憶・人格</h3>
               <p class="card-note">あなたがチャットで言った好みと「覚えて」です。気分や関係性も、ここにある経験から決まります。この PC の中だけに置き、ほかの PC とはそろえません。直したり忘れたりすると、次の返事から変わります。</p>
@@ -486,6 +500,75 @@
 
           </div>
 
+          <div id="tab-care" class="tab-panel" role="tabpanel" data-tab-label="PC の手入れ" data-tab-icon="desktop">
+            <h2 class="tab-title">PC の手入れ</h2>
+            <section class="card" data-ui="care-processes" aria-labelledby="care-processes-title">
+              <h3 id="care-processes-title" class="card-title">バックグラウンドプロセス</h3>
+              <label class="row">
+                <span class="row-text">
+                  <span class="row-title">使っていないバックグラウンドプロセスを閉じる</span>
+                  <span class="row-note">オンにすると、下のボタンか、チャットで「使ってないアプリを閉じて」と頼んで閉じられます。勝手には閉じません。チャットで頼んだときは、閉じる前に名前を出して聞きます。</span>
+                </span>
+                <input id="care-processes-on" class="switch" type="checkbox" role="switch" />
+              </label>
+              <div id="care-processes-body" class="care-body" hidden>
+                <div class="button-row">
+                  <button id="care-processes-find" class="button is-tonal" type="button">使っていないものを調べる</button>
+                  <button id="care-processes-close" class="button is-danger" type="button" disabled>選んだものを閉じる</button>
+                </div>
+                <p id="care-processes-note" class="row-note" role="status"></p>
+                <ul id="care-processes-list" class="care-list"></ul>
+              </div>
+            </section>
+            <section class="card" data-ui="care-storage" aria-labelledby="care-storage-title">
+              <h3 id="care-storage-title" class="card-title">ストレージの使用配分</h3>
+              <label class="row">
+                <span class="row-text">
+                  <span class="row-title">ストレージの使用配分表</span>
+                  <span class="row-note">オンにすると、どのフォルダが何 GB 使っているかを表で見られます。大きさを数えるだけで、何も消しません。</span>
+                </span>
+                <input id="care-storage-on" class="switch" type="checkbox" role="switch" />
+              </label>
+              <div id="care-storage-body" class="care-body" hidden>
+                <div class="button-row">
+                  <select id="care-drive" class="select" aria-label="調べるドライブ"></select>
+                  <button id="care-storage-scan" class="button is-tonal" type="button">表を作る</button>
+                  <button id="care-storage-stop" class="button is-text" type="button" hidden>やめる</button>
+                </div>
+                <p id="care-storage-note" class="row-note" role="status"></p>
+                <div id="care-storage-table" class="care-table"></div>
+              </div>
+            </section>
+            <section class="card" data-ui="care-builds" aria-labelledby="care-builds-title">
+              <h3 id="care-builds-title" class="card-title">ビルドの片づけ</h3>
+              <label class="row">
+                <span class="row-text">
+                  <span class="row-title">NEMU. や Rust のビルドを自動で片づける</span>
+                  <span class="row-note">オンにすると、NEMU. を起動して 5 分後と、そのあと 1 日ごとに、しばらく使っていないビルド（cargo の target フォルダ）を消します。コードは消しません。消したビルドは、次にビルドするときに作り直すので、その 1 回は時間がかかります。</span>
+                </span>
+                <input id="care-builds-on" class="switch" type="checkbox" role="switch" />
+              </label>
+              <div id="care-builds-body" class="care-body" hidden>
+                <label class="field">
+                  <span class="field-label">自動で消すまでの日数</span>
+                  <select id="care-keep-days" class="select">
+                    <option value="1">1 日使っていなければ消す</option>
+                    <option value="3">3 日使っていなければ消す</option>
+                    <option value="7">7 日使っていなければ消す</option>
+                    <option value="14">14 日使っていなければ消す</option>
+                  </select>
+                  <span id="care-builds-last" class="field-note"></span>
+                </label>
+                <div class="button-row">
+                  <button id="care-builds-find" class="button is-tonal" type="button">いまのビルドを調べる</button>
+                  <button id="care-builds-remove" class="button is-danger" type="button" disabled>選んだものを消す</button>
+                </div>
+                <p id="care-builds-note" class="row-note" role="status"></p>
+                <ul id="care-builds-list" class="care-list"></ul>
+              </div>
+            </section>
+          </div>
+
           <!-- デバッグ用の欄。作る人が動きなどを確かめるためのもの -->
           <div id="debug" class="tab-panel" role="tabpanel" data-tab-label="デバッグ" data-tab-icon="debug">
             <h2 class="tab-title">デバッグ</h2>
@@ -609,6 +692,8 @@
 
           <p class="font-credit">文字：LINE Seed JP（© LY Corporation、SIL Open Font License 1.1）</p>
           <p class="font-credit">歩く動き：Bandai-Namco-Research-Motiondataset（© Bandai Namco Research Inc.、CC BY-NC 4.0 https://creativecommons.org/licenses/by-nc/4.0/）を NEMU. の骨に合わせて変換</p>
+          <p class="font-credit">踊る動き：CMU Graphics Lab Motion Capture Database（mocap.cs.cmu.edu。The database was created with funding from NSF EIA-0196217）から取り出した数値を、NEMU. の骨に合わせて変換</p>
+          <p class="font-credit">動画から踊りを読む部品：MediaPipe（© The MediaPipe Authors、Apache License 2.0）</p>
         </div>
       </div>
       <p id="motion-status" class="toast" role="status"></p>

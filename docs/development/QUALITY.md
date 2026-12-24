@@ -99,6 +99,13 @@ INF-006 で増えたもの：どの PR でも「動かすものを選ぶ」（Li
 
 マージの条件：本人がマージを任せている。PR の先頭の SHA で CI が通っている（`dev.mjs ci <番号>` で確かめる。CI の結果がない PR は GitHub も止める。手元の試験は代わりにならない）。検査そのものを変える PR は、本人がその PR のマージを明示したときだけ。`gh pr merge <番号> -R noriakiumei/NEMU-Lab --merge --match-head-commit <確かめた SHA>` で入れる。
 
+`dev.mjs ci` が見るもの：
+
+- **結果の出所**：この PR の `pull_request` の実行で、決まったワークフロー（`check` は `check.yml`、ほかは `app-build.yml`。`local.mjs` の `CHECK_WORKFLOWS`）の、GitHub Actions の結果だけを採る。push・手動の実行・別の PR・出所の分からないものは、同じ名前でも採らない。
+- **ジョブの中の検査**：`local.mjs` の `CHECK_STEPS` に書いた検査は、ジョブが通っていても、そのステップが飛んでいれば合格にしない（Windows のジョブの中の、記憶・人格の中核の検査）。
+- **CI のあとに `main` が進んだとき**：この PR と同じファイルか、共通の境目（`CONTRACTS`）が変わっていれば止める。`main` を取り込んで CI をやり直す。重ならなければ、進んだ件数を知らせるだけ（並行の作業のたびに全部の CI をやり直さないため。重ならない変更どうしの食い違いは残る）。いつ入ったかは、コミットの日時ではなく、GitHub の push・マージの記録で見る。
+- **結びつく Issue**：ブランチの番号と `Closes` の Issue の前提が崩れていれば止める（`check <番号>` のマージの判定と同じ）。Issue のない PR は、CI だけで決める。
+
 | 起きたこと | 判断 |
 | --- | --- |
 | `dev.mjs ci <番号>` が「マージできる」と出た | マージしてよい（任されていれば）。出た SHA を `--match-head-commit` に渡す |
