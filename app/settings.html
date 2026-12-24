@@ -304,6 +304,17 @@
               <div id="memory-list" class="memory-list stack"></div>
             </section>
 
+            <section class="card" data-ui="tension" aria-labelledby="tension-title">
+              <div class="slider-head">
+                <h3 id="tension-title" class="card-title"><label for="tension">ネムのテンション</label></h3>
+                <output id="tension-value" class="slider-value" for="tension">ふだん</output>
+              </div>
+              <input id="tension" class="slider" type="range" min="-2" max="2" step="1" value="0" />
+              <div class="slider-scale" aria-hidden="true"><span>低い</span><span>高い</span></div>
+              <p id="tension-note" class="card-note"></p>
+              <p id="tension-status" class="row-note" role="status"></p>
+            </section>
+
             <section class="card" data-ui="persona" aria-labelledby="persona-title">
               <h3 id="persona-title" class="card-title">記憶・人格</h3>
               <p class="card-note">あなたがチャットで言った好みと「覚えて」です。気分や関係性も、ここにある経験から決まります。この PC の中だけに置き、ほかの PC とはそろえません。直したり忘れたりすると、次の返事から変わります。</p>

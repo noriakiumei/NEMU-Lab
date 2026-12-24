@@ -13,6 +13,7 @@
     {"id": "setup", "kind": "user", "label": "AI との接続（設定から開くセットアップ）"},
     {"id": "reset", "kind": "user", "label": "記録を消す"},
     {"id": "memory", "kind": "user", "label": "NEMU. の記憶"},
+    {"id": "tension", "kind": "user", "label": "ネムのテンション"},
     {"id": "persona", "kind": "user", "label": "記憶・人格"},
     {"id": "cloud", "kind": "user", "label": "ほかの PC とそろえる"},
     {"id": "ai", "kind": "user", "label": "AI に任せる"},

@@ -96,6 +96,8 @@ fn main() {
             "consent_set",
             "notify_level",
             "set_notify_level",
+            "tension_level",
+            "set_tension_level",
             "notify_try",
         ]),
     ))
