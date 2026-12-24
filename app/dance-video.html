@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <!--
+      踊りの動画を読むページ（設定の「ネムの踊り」が、覚えるあいだだけ見えないところに開く）。
+      MediaPipe は、使われ方の記録（動画の中身ではない）を Google へ送ろうとする。このページからは、アプリの中のファイルにしかつながらないようにして、止める
+    -->
+    <meta http-equiv="Content-Security-Policy" content="connect-src 'self' blob: data:; form-action 'none'" />
+    <title>踊りの動画を読む</title>
+  </head>
+  <body>
+    <script type="module" src="/src/dance/video-page.ts"></script>
+  </body>
+</html>
