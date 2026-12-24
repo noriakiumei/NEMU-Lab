@@ -37,3 +37,13 @@ node tools/call-bench/run.mjs "<確認用の nemu.exe>" <確認用の置き場�
 - 確認用の nemu.exe は、別の identifier で作ったもの（`docs/setup.md`「隔離して試す」）。ふだんの NEMU. は止めない。
 - Codex と Antigravity は、身代わりを置いて呼ばれないようにする。
 - 話しかけることばは `BENCH_TEXT`、待つ秒数は `BENCH_IDLE_SEC` で変えられる。
+
+## 何もしていないときの CPU を分ける（`idle.mjs`）
+
+```powershell
+node tools/call-bench/idle.mjs "<確認用の nemu.exe>" <確認用の置き場所> result.json
+```
+
+AI は呼ばない。家にいるとき・デスクトップに出たときのそれぞれで、体・家の描く処理を片方ずつ止め、プロセスの種類ごとの CPU と、描いた回数を出す。設定の「動きのなめらかさ」の 3 段階も測る。7 分ほどかかる。
+
+配る形と同じ速さで測るには、確認用の nemu.exe を、リリースの作りに `CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true` を足して作る（`NEMU_DEV_ROOT` はデバッグのときだけ効くため）。

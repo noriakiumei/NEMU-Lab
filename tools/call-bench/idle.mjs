@@ -166,6 +166,11 @@ try {
   await house.eval("__bench.resume()");
   await house.invoke("set_shadow", { on: info.shadow !== "off" });
   await body.eval("__bench.every = 1");
+  // 設定の「動きのなめらかさ」（app/src/smoothness.ts）。家のウィンドウで選ぶと、体のウィンドウに storage のイベントで届く
+  for (const [level, label] of [["normal", "ふつう"], ["light", "軽い"], ["smooth", "なめらか"]]) {
+    await house.eval(`localStorage.setItem("nemu.smoothness", ${JSON.stringify(level)})`);
+    await measure(`デスクトップ・家を止める：なめらかさ「${label}」`, { stopHouse: true });
+  }
   if (PROFILE) {
     await body.eval("__bench.resume()");
     await house.eval("__bench.resume()");
