@@ -36,6 +36,7 @@
     {"id": "care-storage", "kind": "user", "label": "ストレージの使用配分"},
     {"id": "care-builds", "kind": "user", "label": "ビルドの片づけ"},
     {"id": "motions", "kind": "debug", "label": "NEMU. の動き"},
+    {"id": "music-motions", "kind": "debug", "label": "音楽の動き"},
     {"id": "motion-inspector", "kind": "debug", "label": "モーション検証"},
     {"id": "state-actions", "kind": "debug", "label": "状態ごとの動き"},
     {"id": "idle-frequency", "kind": "debug", "label": "待機の動きの頻度"},

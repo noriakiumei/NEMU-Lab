@@ -3,7 +3,7 @@
 // ブラウザで開いたとき（npm run dev）は、画面を閉じるまで覚えているだけ。
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { allDances, type Dance, type DanceSong } from "./dance/dance";
+import { allDances, type Dance, type DancePart, type DanceSong } from "./dance/dance";
 import firstDances from "./dance/first-dances.json";
 import { asDance, learnFile } from "./dance/learn-file";
 
@@ -12,12 +12,16 @@ let mock: Dance[] = [];
 
 async function save(dance: Dance): Promise<unknown[]> {
   if (isTauri()) return invoke<unknown[]>("dance_save", { dance });
-  return (mock = [...mock.filter((d) => d.id !== dance.id), dance]);
+  const others = mock.filter((d) => d.id !== dance.id).map((d) => ({ ...d, songs: d.songs.filter((s) => !dance.songs.some((x) => same(x, s))) }));
+  return (mock = [...others, dance]);
 }
 async function remove(id: string): Promise<unknown[]> {
   if (isTauri()) return invoke<unknown[]>("dance_remove", { id });
   return (mock = mock.filter((d) => d.id !== id));
 }
+
+/** 踊るところの呼び名 */
+const PARTS: [DancePart, string][] = [["full", "フルで踊る"], ["hype", "サビだけ"], ["some", "一部だけ"]];
 
 /** 「自分から覚える」の度合いの呼び名（src-tauri/src/dances/practice.rs の PLAYS・PER_DAY と同じ並び） */
 const LEVELS = [
@@ -39,6 +43,8 @@ export async function setupDanceSettings() {
   const tempo = document.querySelector<HTMLInputElement>("#dance-bpm")!;
   const from = document.querySelector<HTMLInputElement>("#dance-from")!;
   const status = document.querySelector<HTMLElement>("#dance-status")!;
+  /** 「曲に合わせて踊る」を開いたところの、曲ごとの一覧 */
+  const book = document.querySelector<HTMLElement>("#dance-songs")!;
   let songs: DanceSong[] = [];
   let working: AbortController | null = null;
 
@@ -61,6 +67,20 @@ export async function setupDanceSettings() {
     b.addEventListener("click", run);
     return b;
   };
+
+  /** 踊るところ（フル・サビだけ・一部だけ）を選ぶ */
+  function partSelect(dance: Dance, song: DanceSong): HTMLSelectElement {
+    const select = document.createElement("select");
+    select.className = "select is-small";
+    select.setAttribute("aria-label", `「${songName(song)}」の踊るところ`);
+    for (const [part, name] of PARTS) select.add(new Option(name, part, false, part === (song.part ?? "full")));
+    select.addEventListener("change", () => {
+      const { part: _, ...rest } = song;
+      const next: DanceSong = select.value === "full" ? rest : { ...rest, part: select.value as "hype" | "some" };
+      void change(save({ ...dance, songs: dance.songs.map((s) => (same(s, song) ? next : s)) }), "踊るところを変えられませんでした");
+    });
+    return select;
+  }
 
   function item(dance: Dance): HTMLElement {
     const box = document.createElement("div");
@@ -89,19 +109,6 @@ export async function setupDanceSettings() {
     }
     head.append(words, acts);
 
-    const any = document.createElement("label");
-    any.className = "row";
-    const anyTitle = document.createElement("span");
-    anyTitle.className = "row-title";
-    anyTitle.textContent = "どの曲でも、ときどき踊る";
-    const check = document.createElement("input");
-    check.type = "checkbox";
-    check.className = "switch";
-    check.setAttribute("role", "switch");
-    check.checked = dance.any;
-    check.addEventListener("change", () => keep({ any: check.checked }));
-    any.append(anyTitle, check);
-
     const chosen = document.createElement("div");
     chosen.className = "dance-songs";
     for (const song of dance.songs) {
@@ -109,14 +116,14 @@ export async function setupDanceSettings() {
       line.className = "dance-song";
       const name = document.createElement("span");
       name.textContent = songName(song) + (song.own ? "・ネムが選んだ" : "");
-      line.append(name, button("外す", `「${songName(song)}」では踊らないようにする`, () => keep({ songs: dance.songs.filter((s) => !same(s, song)) })));
+      line.append(name, partSelect(dance, song), button("外す", `「${songName(song)}」では踊らないようにする`, () => keep({ songs: dance.songs.filter((s) => !same(s, song)) })));
       chosen.append(line);
     }
     const rest = songs.filter((song) => !dance.songs.some((s) => same(s, song)));
     const select = document.createElement("select");
     select.className = "select is-small";
-    select.setAttribute("aria-label", `「${dance.name}」を必ず踊る曲を足す`);
-    select.add(new Option(rest.length > 0 ? "必ず踊る曲を足す…" : "聞いた曲がまだありません", ""));
+    select.setAttribute("aria-label", `「${dance.name}」を踊る曲を足す`);
+    select.add(new Option(rest.length > 0 ? "踊る曲を足す…" : "聞いた曲がまだありません", ""));
     rest.forEach((song, i) => select.add(new Option(songName(song), String(i))));
     select.disabled = rest.length === 0;
     select.addEventListener("change", () => {
@@ -124,12 +131,53 @@ export async function setupDanceSettings() {
       if (select.value && song) keep({ songs: [...dance.songs, song] });
     });
     chosen.append(select);
-    box.append(head, any, chosen);
+    box.append(head, chosen);
+    return box;
+  }
+
+  /** 曲ごとの一覧の 1 行：どの踊りを、どこで踊るか */
+  function songItem(dance: Dance, song: DanceSong, dances: Dance[]): HTMLElement {
+    const box = document.createElement("div");
+    box.className = "row";
+    const words = document.createElement("span");
+    words.className = "row-text";
+    const title = document.createElement("span");
+    title.className = "row-title";
+    title.textContent = songName(song);
+    const note = document.createElement("span");
+    note.className = "row-note";
+    note.textContent = song.own ? "ネムが選んだ" : "自分で選んだ";
+    words.append(title, note);
+    const acts = document.createElement("span");
+    acts.className = "button-row";
+    const which = document.createElement("select");
+    which.className = "select is-small";
+    which.setAttribute("aria-label", `「${songName(song)}」で踊る踊り`);
+    for (const d of dances) which.add(new Option(d.name, d.id, false, d.id === dance.id));
+    which.addEventListener("change", () => {
+      const next = dances.find((d) => d.id === which.value);
+      // ほかの踊りからは、保存するときに外れる（1 つの曲で踊るのは 1 つだけ）
+      const { own: _, ...chosen } = song;
+      if (next) void change(save({ ...next, songs: [...next.songs.filter((s) => !same(s, song)), chosen] }), "踊りを変えられませんでした");
+    });
+    acts.append(which, partSelect(dance, song));
+    if (isTauri()) acts.append(button("踊ってみる", `「${songName(song)}」の踊りを踊ってみる`, () => void invoke("dance_try", { id: dance.id }).catch(console.error)));
+    acts.append(button("外す", `「${songName(song)}」では踊らないようにする`, () => void change(save({ ...dance, songs: dance.songs.filter((s) => !same(s, song)) }), "曲を外せませんでした")));
+    box.append(words, acts);
     return box;
   }
 
   function show(saved: unknown[]) {
-    list.replaceChildren(...allDances(saved, firstDances).map(item));
+    const dances = allDances(saved, firstDances);
+    list.replaceChildren(...dances.map(item));
+    const rows = dances.flatMap((dance) => dance.songs.map((song) => songItem(dance, song, dances)));
+    if (rows.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "row-note";
+      empty.textContent = "踊れる曲は、まだありません。「記憶」の「ネムの踊り」で踊る曲を選ぶか、「自分から覚える」を「しない」のほかにすると増えます。";
+      rows.push(empty);
+    }
+    book.replaceChildren(...rows);
   }
 
   const load = async () => {
@@ -184,15 +232,16 @@ export async function setupDanceSettings() {
     try {
       const bpm = tempo.value ? Number(tempo.value) : undefined;
       if (bpm !== undefined && !(bpm >= 40 && bpm <= 240)) throw new Error("テンポは 40〜240 で入れてください");
-      const { learned, unsure } = await learnFile(picked, bpm, (done) => (status.textContent = `踊りを見ています…（${Math.round(done * 100)}%）`), working.signal);
+      const found = await learnFile(picked, bpm, (done) => (status.textContent = `踊りを見ています…（${Math.round(done * 100)}%）`), working.signal);
       // 計算のあいだに押された「やめる」が届くのを待ってから、残す
       await new Promise((done) => setTimeout(done));
       working.signal.throwIfAborted();
-      const dance = asDance(picked.name, learned, from.value);
+      const { learned, unsure } = found;
+      const dance = asDance(picked.name, found, from.value);
       show(await save(dance));
       tempo.value = "";
       from.value = "";
-      status.textContent = `「${dance.name}」を覚えました（${Math.round(learned.bpm)} BPM・${learned.beats} 拍）。${unsure ? "テンポがはっきり読めませんでした。拍に合わないときは" : "テンポが違うときは"}、忘れてから、テンポを入れて覚え直してください。`;
+      status.textContent = `「${dance.name}」を覚えました（${Math.round(learned.bpm)} BPM・${learned.beats} 拍）。下で踊る曲を選ぶと、その曲で踊ります。${unsure ? "テンポがはっきり読めませんでした。拍に合わないときは" : "テンポが違うときは"}、忘れてから、テンポを入れて覚え直してください。`;
     } catch (error) {
       const stopped = working.signal.aborted;
       if (!stopped) console.error(error);

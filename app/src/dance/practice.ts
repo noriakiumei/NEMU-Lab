@@ -18,8 +18,7 @@ export async function practiceDances() {
       const file = new File([await invoke<ArrayBuffer>("dance_practice_read", { name })], name);
       const found = await learnFile(file, undefined, () => {}, mine.signal);
       unsure = found.unsure;
-      // テンポがはっきり読めなかったものは、どの曲でも踊ることにはしない（曲を選べば踊る）
-      dance = { ...asDance(name, found.learned), any: !unsure };
+      dance = asDance(name, found);
     } catch (error) {
       if (!mine.signal.aborted) console.error("踊りを覚えられなかった", error);
     } finally {

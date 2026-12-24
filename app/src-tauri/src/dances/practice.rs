@@ -169,8 +169,8 @@ fn choose(stock: &[Dance], learned: &[Dance], bpm: f64) -> Option<Dance> {
         [(1.0, 0.0), (0.5, 0.1), (2.0, 0.1)].iter().map(|(rate, more)| (bpm * rate / own).log2().abs() + more).fold(f64::INFINITY, f64::min)
     };
     let near = |d: &Dance| [1.0, 0.5, 2.0].iter().any(|rate| (bpm * rate / bpm_of(d)).log2().abs() <= FAR);
-    // どの曲でも踊らず、曲も付いていないものは、使わない（テンポがはっきり読めなかったものなど）。練習用の踊りは、曲を外したあとでも使える
-    let usable = |d: &&Dance| !d.songs.is_empty() || d.rest.get("any") == Some(&true.into()) || stock.iter().any(|s| s.id == d.id);
+    // テンポがはっきり読めなかったものは、使う人が曲を選ぶまで使わない
+    let usable = |d: &&Dance| !d.songs.is_empty() || d.rest.get("unsure") != Some(&true.into());
     learned
         .iter()
         .filter(usable)
@@ -203,7 +203,7 @@ fn learn_song(app: &AppHandle) -> bool {
     let found = super::with(|dances| {
         let song = next_song(&played, dances, &state)?;
         let mut dance = choose(&stock(), dances, song.bpm)?;
-        dance.songs.push(Song { title: song.title.clone(), artist: song.artist.clone(), own: true });
+        dance.songs.push(Song { title: song.title.clone(), artist: song.artist.clone(), own: true, part: None });
         let mut next = dances.clone();
         put(&mut next, dance.clone());
         if next.len() > super::MAX_DANCES {
@@ -415,7 +415,7 @@ mod tests {
         let mut state = State { level: 2, ..State::default() };
         assert_eq!(next_song(&songs, &[], &state).unwrap().title, "b");
         let mut dance = stock().remove(0);
-        dance.songs.push(Song { title: "b".into(), artist: String::new(), own: false });
+        dance.songs.push(Song { title: "b".into(), artist: String::new(), own: false, part: None });
         assert_eq!(next_song(&songs, &[dance], &state).unwrap().title, "d");
         // 使う人が踊りを外した曲に、また付けない
         state.songs = vec![print(&["b", ""]), print(&["d", ""])];
@@ -444,9 +444,9 @@ mod tests {
     fn a_dance_with_an_unclear_tempo_is_not_chosen() {
         let mut dance = stock().remove(0);
         dance.id = "dance-x".into();
-        assert!(choose(&[], std::slice::from_ref(&dance), bpm_of(&dance)).is_none());
-        dance.rest.insert("any".into(), true.into());
         assert!(choose(&[], std::slice::from_ref(&dance), bpm_of(&dance)).is_some());
+        dance.rest.insert("unsure".into(), true.into());
+        assert!(choose(&[], std::slice::from_ref(&dance), bpm_of(&dance)).is_none());
     }
 
     #[test]
@@ -458,7 +458,7 @@ mod tests {
         }
         // もう何曲も踊っているものより、ほかの近い踊りを選ぶ
         let mut busy = choose(&all, &[], 99.0).unwrap();
-        busy.songs = (0..6).map(|i| Song { title: i.to_string(), artist: String::new(), own: true }).collect();
+        busy.songs = (0..6).map(|i| Song { title: i.to_string(), artist: String::new(), own: true, part: None }).collect();
         assert_ne!(choose(&all, std::slice::from_ref(&busy), 99.0).unwrap().id, busy.id);
     }
 

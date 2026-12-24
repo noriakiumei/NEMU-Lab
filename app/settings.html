@@ -326,7 +326,7 @@
 
             <section class="card" data-ui="dances" aria-labelledby="dances-title">
               <h3 id="dances-title" class="card-title">ネムの踊り</h3>
-              <p class="card-note">踊っている人の動画（MP4・WebM）・MMD のモーション（VMD）・動きの記録（BVH）を選ぶと、ネムがその踊りを覚えて、曲の拍に合わせて踊ります。動画は、1 人だけが全身で映っているものを選んでください（はじめの 60 秒まで）。配布されているものは、利用条件（MMD の外で使ってよいかなど）を確かめてください。覚えるのはこの PC の中だけで、動画は残さず、どこにも送りません。踊りはドキュメントの NEMU フォルダの dances にあります。</p>
+              <p class="card-note">踊っている人の動画（MP4・WebM）・MMD のモーション（VMD）・動きの記録（BVH）を選ぶと、ネムがその踊りを覚えます。踊る曲を選ぶと、その曲の拍に合わせて踊ります。動画は、1 人だけが全身で映っているものを選んでください（はじめの 60 秒まで）。配布されているものは、利用条件（MMD の外で使ってよいかなど）を確かめてください。覚えるのはこの PC の中だけで、動画は残さず、どこにも送りません。踊りはドキュメントの NEMU フォルダの dances にあります。</p>
               <div class="button-row">
                 <button id="dance-learn" class="button is-tonal" type="button">踊りを覚えさせる</button>
                 <button id="dance-stop" class="button is-text" type="button" hidden>やめる</button>
@@ -602,6 +602,18 @@
               <h3 id="motion-title" class="card-title">NEMU. の動き</h3>
               <p class="card-note">ボタンを押して、デスクトップ上の NEMU. の動きを試せます。</p>
               <div id="motions" class="actions"></div>
+            </section>
+
+            <section class="card" data-ui="music-motions" aria-labelledby="music-motions-title">
+              <h3 id="music-motions-title" class="card-title">音楽の動き</h3>
+              <p class="card-note">「曲にノル」は、拍に合わせて体を揺らす動き。「踊る」は、覚えた振り付けを踊る動きです。ボタンを押すと、曲が流れているふりをして試せます。</p>
+              <div id="music-motions" class="actions"></div>
+              <details id="dance-book" class="more stack">
+                <summary>曲に合わせて踊る</summary>
+                <p class="card-note">踊るのは、ここにある曲だけです。覚えていない曲では、曲にノルだけにします。「サビだけ」は、曲が盛り上がってきたところで見分けます。踊らないところでは、曲にノリます。</p>
+                <div id="dance-motions" class="actions"></div>
+                <div id="dance-songs" class="stack"></div>
+              </details>
             </section>
 
             <section class="card" data-ui="effects" aria-labelledby="effects-title">

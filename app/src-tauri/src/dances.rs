@@ -25,6 +25,9 @@ pub struct Song {
     /// NEMU. が自分で選んだ（使う人が選んだのではない）。「チャットの記録を消す」で消す
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub own: bool,
+    /// 踊るところ（`hype` サビだけ・`some` 一部だけ）。なければフル。意味は `dance/dance.ts` の `DancePart`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<String>,
 }
 
 impl Song {
@@ -81,13 +84,13 @@ fn with<T>(work: impl FnOnce(&mut Vec<Dance>) -> T) -> T {
 }
 
 /// 曲に合う踊りを選ぶ
-fn pick(dances: &[Dance], title: &str, artist: &str) -> Option<String> {
+fn pick(dances: &[Dance], title: &str, artist: &str) -> Option<(String, Option<String>)> {
     let (title, artist) = (crate::music::plain(title), crate::music::plain(artist));
-    dances.iter().find(|d| d.songs.iter().any(|s| s.title == title && s.artist == artist)).map(|d| d.id.clone())
+    dances.iter().find_map(|d| d.songs.iter().find(|s| s.title == title && s.artist == artist).map(|s| (d.id.clone(), s.part.clone())))
 }
 
-/// この曲で踊ると決めてある踊りの id
-pub fn for_song(title: &str, artist: &str) -> Option<String> {
+/// この曲で踊ると決めてある踊りの id と、踊るところ
+pub fn for_song(title: &str, artist: &str) -> Option<(String, Option<String>)> {
     with(|dances| pick(dances, title, artist))
 }
 
@@ -228,7 +231,7 @@ pub fn dance_remove(app: AppHandle, id: String) -> Result<Vec<Dance>, String> {
 /// 踊る曲の候補：いま流れている曲と、最近聞いた曲
 #[tauri::command(async)]
 pub fn dance_songs() -> Vec<Song> {
-    crate::music::songs().into_iter().map(|(title, artist)| Song { title, artist, own: false }).collect()
+    crate::music::songs().into_iter().map(|(title, artist)| Song { title, artist, own: false, part: None }).collect()
 }
 
 /// 踊ってみる（曲が流れているふりをして、1 回り踊る）
@@ -242,7 +245,7 @@ mod tests {
     use super::*;
 
     fn dance(id: &str, songs: &[(&str, &str)]) -> Dance {
-        let songs = songs.iter().map(|(t, a)| Song { title: t.to_string(), artist: a.to_string(), own: false }).collect();
+        let songs = songs.iter().map(|(t, a)| Song { title: t.to_string(), artist: a.to_string(), own: false, part: None }).collect();
         let mut rest = Map::new();
         rest.insert("name".into(), Value::from("踊り"));
         Dance { id: id.into(), songs, rest }
@@ -278,8 +281,9 @@ mod tests {
         let mut all = vec![dance("a", &[("夜の歌", "だれか"), ("朝の歌", "")])];
         let changed = put(&mut all, dance("b", &[("夜の歌", "だれか")]));
         assert_eq!(changed, ["b", "a"]);
-        assert_eq!(pick(&all, "夜の歌", "だれか").as_deref(), Some("b"));
-        assert_eq!(pick(&all, "朝の歌", "").as_deref(), Some("a"));
+        all[1].songs[0].part = Some("hype".into());
+        assert_eq!(pick(&all, "夜の歌", "だれか"), Some(("b".into(), Some("hype".into()))));
+        assert_eq!(pick(&all, "朝の歌", ""), Some(("a".into(), None)));
         assert_eq!(pick(&all, "夜の歌", "べつの人"), None);
         assert_eq!(put(&mut all, dance("a", &[])), ["a"], "同じ id は置きかえる");
         assert_eq!(all.len(), 2);
@@ -289,7 +293,7 @@ mod tests {
     fn song_names_are_compared_as_they_are_kept_in_the_record() {
         // 記録では括弧を外すので、流れている曲の題名も同じ形にして比べる
         let all = vec![dance("a", &[(crate::music::plain("夜の歌（Live）").as_str(), "")])];
-        assert_eq!(pick(&all, "夜の歌（Live）", "").as_deref(), Some("a"));
+        assert_eq!(pick(&all, "夜の歌（Live）", "").map(|p| p.0).as_deref(), Some("a"));
     }
 
     #[test]

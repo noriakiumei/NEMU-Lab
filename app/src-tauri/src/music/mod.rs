@@ -71,6 +71,8 @@ pub struct MusicPayload {
     pub energy: f64,
     /// この曲で踊ると決めてある踊り（`dances.rs`）。曲名の代わりに、踊りの id だけを送る
     pub dance: Option<String>,
+    /// その踊りを踊るところ。フルなら None
+    pub part: Option<String>,
 }
 
 /// SMTC から読んだこと
@@ -254,6 +256,7 @@ impl Listener {
             confidence,
             energy: if self.playing { self.tracker.energy() } else { 0.0 },
             dance: None,
+            part: None,
         })
     }
 
@@ -498,7 +501,8 @@ pub fn watch(window: tauri::WebviewWindow) {
                 }
             }
             if let Some(mut payload) = payload {
-                payload.dance = noted.as_ref().filter(|_| payload.playing).and_then(|(title, artist)| crate::dances::for_song(title, artist));
+                let dance = noted.as_ref().filter(|_| payload.playing).and_then(|(title, artist)| crate::dances::for_song(title, artist));
+                (payload.dance, payload.part) = dance.map_or((None, None), |(id, part)| (Some(id), part));
                 if window.emit_to(window.label(), "music", payload).is_err() {
                     break; // ウィンドウが閉じられた
                 }

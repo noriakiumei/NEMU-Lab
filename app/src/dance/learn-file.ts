@@ -33,8 +33,8 @@ export async function learnFile(file: File, bpm: number | undefined, progress: (
 }
 
 /** 覚えたものを、名前を付けた踊りにする。from は、使う人が書いた出どころ・利用条件 */
-export function asDance(fileName: string, learned: Learned, from = ""): Dance {
+export function asDance(fileName: string, { learned, unsure }: { learned: Learned; unsure: boolean }, from = ""): Dance {
   const name = fileName.replace(/\.[^.]*$/, "").slice(0, 60) || "踊り";
   const source = [fileName.slice(0, 120), from.trim().slice(0, 160)].filter(Boolean).join("・");
-  return { version: 1, id: `dance-${Date.now().toString(36)}`, name, any: true, songs: [], source, ...learned };
+  return { version: 1, id: `dance-${Date.now().toString(36)}`, name, ...(unsure ? { unsure } : {}), songs: [], source, ...learned };
 }

@@ -182,11 +182,13 @@ document.querySelector("#clear-chat")!.addEventListener("click", async () => {
 
 // 動きのボタンの一覧は motions.json に 1 か所だけ書く。タスクトレイの「動きを見る」（src-tauri/src/tray.rs）も同じファイルを読む。
 // 足し方は docs/motions.md の「動きを足すとき」
-type Motion = { id: string; group: string; label: string; symbol: string; ani?: string };
+type Motion = { id: string; group: string; label: string; symbol: string; ani?: string; set?: string };
 const MOTIONS: Motion[] = MOTION_LIST;
-/** 設定の画面の欄（settings.html の id）と、そこに並べる動きの group */
+/** 設定の画面の欄（settings.html の id）と、そこに並べる動きの group（set があれば、そちら） */
 const MOTION_PANELS = [
   ["#motions", "motion"],
+  ["#music-motions", "music"],
+  ["#dance-motions", "dance"],
   ["#pointer-actions", "pointer"],
   ["#state-actions", "state"],
   ["#idle-actions", "idle"],
@@ -548,6 +550,6 @@ for (const [selector, command, done] of [
   });
 }
 for (const [selector, group] of MOTION_PANELS) {
-  showActions(document.querySelector<HTMLElement>(selector)!, MOTIONS.filter((m) => m.group === group));
+  showActions(document.querySelector<HTMLElement>(selector)!, MOTIONS.filter((m) => (m.set ?? m.group) === group));
 }
 setupSliders();
