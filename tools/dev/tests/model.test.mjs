@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { areasOf, config, parseConfig } from "../lib/config.mjs";
 import { bodyDeps, build, byTurn, cycles } from "../lib/model.mjs";
+import { BASE_MS, HANG_MS, LIMIT, check } from "./perf.mjs";
 
 const REPO = config.repo, NOW = Date.parse("2026-12-20T00:00:00Z");
 const issue = (number, o = {}) => ({ number, title: `t${number}`, state: "OPEN", stateReason: null, body: "- [ ] 動く", labels: ["機能", "領域:画面"], blockedBy: [], createdAt: "", updatedAt: "", ...o });
@@ -70,11 +71,11 @@ test("多くを止めているもの・優先のものを先に並べる", () =>
   assert.equal(r.at(2).impact, 2);
   assert.deepEqual(r.issues.filter((i) => i.status === "ready").sort(byTurn).map((i) => i.n), [5, 2, 1]);
 });
-test("3,000 件の長い鎖でも、あふれず 2 秒以内", () => {
+test("3,000 件の長い鎖でも、あふれずに終わる", () => {
   const t = performance.now();
   const r = make(Array.from({ length: 3000 }, (_, k) => issue(k + 1, { blockedBy: k ? on(k) : [] })));
   assert.equal(r.at(1).impact, 2999);
-  assert.ok(performance.now() - t < 2000, `${performance.now() - t} ms`);
+  assert.ok(performance.now() - t < HANG_MS, `${performance.now() - t} ms`);
 });
 test("循環の検査は、つながった別の組を混ぜない", () => {
   const g = { a: ["b"], b: ["a", "c"], c: ["d"], d: ["c"] };
@@ -87,4 +88,10 @@ test("開発領域は 1 件足すだけで、ラベルと絞り込みに出る�
   assert.deepEqual(r.issues[0].areas, ["vr"]);
   assert.throws(() => parseConfig(JSON.stringify({ areas: [{ key: "a", name: "A", color: "red" }] })));
   assert.throws(() => parseConfig(JSON.stringify({ areas: [{ key: "a", name: "A", color: "112233" }, { key: "a", name: "B", color: "112233" }] })));
+});
+test("速さの測定（perf.mjs --check）：10 倍遅い退行は見つけ、1 回だけ遅いのは見逃す", () => {
+  const at = (list) => { let k = 0; return check({ runs: list.length, run: () => ({ ms: list[k++ % list.length] }) }); };
+  assert.ok(at([BASE_MS * 50, BASE_MS]).every((r) => r.ok), "ほかの処理に割り込まれた回");
+  assert.ok(at([BASE_MS * LIMIT + 1, BASE_MS * 50]).every((r) => !r.ok), "どの回も遅い");
+  assert.ok(HANG_MS >= 30_000, "ふつうのテストの上限は、PC の重さで届かない大きさ");
 });
