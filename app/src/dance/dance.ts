@@ -66,6 +66,32 @@ export interface DanceSong {
   at?: number[];
 }
 
+/**
+ * サビの音の特徴（決定 058。src-tauri/src/music/print.rs の Sound と同じ形）。踊りを覚えた動画の音を、1 秒に 20 回、16 の高さの帯の強さにしたもの。
+ * 流れている曲と照らし合わせて、サビのどこかを聞き分けるのに使う。音には戻せない
+ */
+export interface DanceSound {
+  version: 1;
+  /** 並びのはじめから、踊りのはじめの拍までの秒数 */
+  start: number;
+  /** コマごとの、帯の強さ（整数 16 個）。無音のコマは空 */
+  frames: number[][];
+}
+const SOUND_BANDS = 16;
+/** 置いておけるコマの数（3 秒〜62 秒） */
+const SOUND_FRAMES = [60, 1240] as const;
+
+/** サビの音の特徴として読めるものだけを返す（中身は Rust が作り、Rust が使う。ここでは、形だけを見る） */
+export function parseSound(raw: unknown): DanceSound | null {
+  if (!raw || typeof raw !== "object") return null;
+  const s = raw as Partial<DanceSound>;
+  if (s.version !== 1 || typeof s.start !== "number" || !Number.isFinite(s.start) || !Array.isArray(s.frames)) return null;
+  if (s.frames.length < SOUND_FRAMES[0] || s.frames.length > SOUND_FRAMES[1]) return null;
+  const whole = (v: unknown) => Number.isInteger(v) && Math.abs(v as number) <= 127;
+  if (!s.frames.every((f) => Array.isArray(f) && (f.length === 0 || f.length === SOUND_BANDS) && f.every(whole))) return null;
+  return { version: 1, start: s.start, frames: s.frames };
+}
+
 export interface Dance {
   version: 1;
   /** ファイルの名前にもなる（英小文字・数字・ハイフン） */
@@ -86,6 +112,8 @@ export interface Dance {
   source: string;
   /** beats × PER_BEAT 個。それぞれ CHANNELS の並び（脚の向きもある踊りは、続けて LEG_CHANNELS） */
   frames: number[][];
+  /** 動画から覚えた踊りの、サビの音の特徴。あれば、サビの始まりを書かなくても、音で聞き分けて踊り出す */
+  sound?: DanceSound;
 }
 
 const text = (v: unknown, max: number) => (typeof v === "string" ? v.slice(0, max) : "");
@@ -118,8 +146,9 @@ export function parseDance(raw: unknown): Dance | null {
   for (const frame of frames) {
     if (!Array.isArray(frame) || frame.length !== width || !frame.every((v) => Number.isFinite(v) && Math.abs(v) <= LIMIT)) return null;
   }
+  const sound = parseSound(d.sound);
   const songs = (Array.isArray(d.songs) ? d.songs : []).map((s) => ({ title: text(s?.title, 200), artist: text(s?.artist, 200), ...(s?.own === true ? { own: true as const } : {}), ...(s?.part === "hype" || s?.part === "some" ? { part: s.part } : {}), ...(starts(s?.at).length > 0 ? { at: starts(s?.at) } : {}) })).filter((s) => s.title);
-  return { version: 1, id: d.id, name: text(d.name, 60) || d.id, ...(d.unsure === true ? { unsure: true as const } : {}), ...(d.hands === "point" || d.hands === "grip" ? { hands: d.hands } : {}), ...(typeof d.shoulder === "number" && d.shoulder >= 0.15 && d.shoulder <= 0.7 ? { shoulder: d.shoulder } : {}), songs, bpm, beats, source: text(d.source, 300), frames };
+  return { version: 1, id: d.id, name: text(d.name, 60) || d.id, ...(d.unsure === true ? { unsure: true as const } : {}), ...(d.hands === "point" || d.hands === "grip" ? { hands: d.hands } : {}), ...(typeof d.shoulder === "number" && d.shoulder >= 0.15 && d.shoulder <= 0.7 ? { shoulder: d.shoulder } : {}), songs, bpm, beats, source: text(d.source, 300), frames, ...(sound ? { sound } : {}) };
 }
 
 /** 踊りの at 拍めの形。最後まで行ったら、はじめに戻って続ける */

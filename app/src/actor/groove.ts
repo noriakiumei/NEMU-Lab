@@ -521,9 +521,16 @@ export class GrooveClock {
       let rate = at === null ? danceRate(want, this.tempo) : this.chorusRate;
       // 「曲にノル」はどのテンポの曲でも出るので、元の振り付けより急がせない（半分の速さで乗る）
       if (part && this.tempo * rate > want.bpm * PART_HURRY) rate /= 2;
-      this.dancing = { dance: want, from: at === null ? Math.round(this.beat) : Math.round(this.beat * Math.max(1, rate) - at / Math.min(1, rate)) / Math.max(1, rate), rate, part };
+      // サビのどこかを音で聞き分けた曲では、拍に丸めず、聞き分けたとおりに合わせる
+      const snap = (v: number) => (this.music?.chorusHeard ? v : Math.round(v));
+      this.dancing = { dance: want, from: at === null ? Math.round(this.beat) : snap(this.beat * Math.max(1, rate) - at / Math.min(1, rate)) / Math.max(1, rate), rate, part };
     }
     const now = this.dancing;
+    if (now && at !== null && this.music?.chorusHeard) {
+      // 踊っている途中で聞き分けられたら、少しずつ寄せる（大きくずれていれば、下で合わせ直す）
+      const off = (this.beat - now.from) * now.rate - at;
+      if (Math.abs(off) < CHORUS_SLIP) now.from += (off / now.rate) * Math.min(1, dt * PULL);
+    }
     const off = at === null || !now ? 0 : (this.beat - now.from) * now.rate - at;
     const slipped = !!now && Math.abs(off - Math.round(off / now.dance.beats) * now.dance.beats) > CHORUS_SLIP + Math.max(0, at ?? 0) * CHORUS_DRIFT;
     const on = want !== null && sure && now?.dance === want && !slipped;

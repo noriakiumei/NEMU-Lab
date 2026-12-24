@@ -10,6 +10,9 @@
 //! 曲を聞いているあいだは、出ている音の波形も読んで、音の鳴り始めを帯ごとに見る（`onset.rs`。決定 050）。音量だけだと、
 //! 音を大きく詰めた曲でテンポを間違えやすい。波形は、鳴り始めの強さを出したら捨てる。残さず、どこにも送らない。
 //!
+//! 踊りにサビの音の特徴が置いてある曲では、波形から同じ特徴を出して、サビのどこかを聞き分ける（`print.rs`。決定 058）。
+//! これも、比べたら捨てる。持っているのは、直近 3 秒ぶんの特徴だけ。
+//!
 //! 曲名・アーティスト名は、曲が替わったかを見るのと、聞いた曲を覚えておく（`heard.rs`）のに使う。フロントエンドには送らない。
 //! 使う人が設定で入れたときだけ、テンポを調べるために曲名を外へ送る（`search.rs`。決定 053）。
 //! Windows 以外では何もしない。
@@ -18,6 +21,7 @@ mod about;
 mod beat;
 mod heard;
 mod onset;
+pub(crate) mod print;
 pub(crate) mod search;
 #[cfg(windows)]
 mod windows;
@@ -79,6 +83,8 @@ pub struct MusicPayload {
     pub part: Option<String>,
     /// サビの始まりから何秒たったか（始まる前は負）。サビの始まりを書いていない曲・何秒目か分からないアプリでは None
     pub chorus: Option<f64>,
+    /// `chorus` を、流れている音を聞き分けて決めたか（`print.rs`。拍までちょうど合っている）
+    pub chorus_heard: bool,
     /// 使う人が貼ったコメントから読んだ、いまの場面の雰囲気（`about.rs`）
     pub feel: Option<Feel>,
 }
@@ -278,6 +284,7 @@ impl Listener {
             dance: None,
             part: None,
             chorus: None,
+            chorus_heard: false,
             feel: None,
         })
     }
@@ -601,7 +608,7 @@ fn note(finished: Vec<Listen>, now: Option<(&str, &str)>, shown: bool, bpm: f64)
 pub fn watch(window: tauri::WebviewWindow) {
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
-    use tauri::Emitter;
+    use tauri::{Emitter, Manager};
 
     let media = Arc::new(Mutex::new(Media::default()));
     // SMTC は答えが遅いことがあるので、別のスレッドで 1 秒ごとに読む（音の大きさを測る間隔を乱さないため）
@@ -622,11 +629,14 @@ pub fn watch(window: tauri::WebviewWindow) {
         let mut meter = windows::Meter::new();
         let mut listener = Listener::default();
         // 出ている音の波形を読むもの。曲を聞いているあいだだけ開く
-        let mut wave: Option<(windows::Loopback, onset::Onsets)> = None;
+        let mut wave: Option<(windows::Loopback, onset::Onsets, print::Printer)> = None;
         let mut wave_retry = 0.0;
         // 最後に波形が届いた時刻。音は出ているのに届かなければ、出力先が替わったとみなして開き直す
         let mut wave_at = 0.0;
         let mut found: Vec<Attack> = Vec::new();
+        // サビを音で聞き分けるもの。曲の鳴り始めの番号と踊りの id が同じあいだ、使い続ける
+        let mut ear: Option<((u32, String), print::Ear)> = None;
+        let mut frames: Vec<Option<print::Frame>> = Vec::new();
         let mut noted: Option<(String, String)> = None;
         // テンポを調べたか確かめた、曲の鳴り始めの番号と曲名。同じ曲が続いているあいだは、調べ直さない
         let mut asked: Option<(u32, String, String)> = None;
@@ -648,24 +658,40 @@ pub fn watch(window: tauri::WebviewWindow) {
                 wave_retry = t + WAVE_RETRY;
                 wave_at = t;
                 wave = windows::Loopback::open().map(|w| {
-                    let onsets = onset::Onsets::new(w.rate());
-                    (w, onsets)
+                    let (onsets, printer) = (onset::Onsets::new(w.rate()), print::Printer::new(w.rate()));
+                    (w, onsets, printer)
                 });
             }
             let peak = meter.peak();
-            if let Some((loopback, onsets)) = wave.as_mut() {
+            if let Some((loopback, onsets, printer)) = wave.as_mut() {
                 found.clear();
-                let alive = loopback.read(|sample| found.extend(onsets.push(sample)));
+                frames.clear();
+                let listening = ear.is_some();
+                let alive = loopback.read(|sample| {
+                    found.extend(onsets.push(sample));
+                    if listening {
+                        printer.push(sample, |frame| frames.push(frame));
+                    }
+                });
                 // 何も鳴っていないあいだは、波形も届かない
                 if !found.is_empty() || peak <= AUDIBLE {
                     wave_at = t;
                 }
                 if alive && t - wave_at < WAVE_LOST {
                     listener.attacks(t, &found);
+                    if let Some((_, ear)) = ear.as_mut() {
+                        let position = listener.media.position_now();
+                        for frame in frames.drain(..) {
+                            ear.hear(t, frame, position);
+                        }
+                    }
                 } else {
                     // 出力先が替わった・外れた
                     wave = None;
                     listener.no_wave();
+                    if let Some((_, ear)) = ear.as_mut() {
+                        ear.lost();
+                    }
                 }
             }
             let payload = listener.step(t, peak);
@@ -690,12 +716,29 @@ pub fn watch(window: tauri::WebviewWindow) {
                 }
             }
             if let Some(mut payload) = payload {
+                let mut danced = false;
                 if let Some((title, artist)) = noted.as_ref().filter(|_| payload.playing) {
                     if let Some((id, song)) = crate::dances::for_song(title, artist) {
-                        payload.chorus = song.since_chorus(listener.media.position_now());
+                        danced = true;
+                        // サビだけ踊る曲で、踊りにサビの音の特徴があれば、聞き分ける。聞き分けられたら、アプリの言う「何秒目か」より優先する
+                        let key = (payload.song, id.clone());
+                        if ear.as_ref().map(|(k, _)| k) != Some(&key) {
+                            let sound = song.part.as_deref().filter(|part| *part == "hype").and_then(|_| crate::dances::sound_for(&id));
+                            ear = sound.map(|sound| (key, print::Ear::new(&sound)));
+                        }
+                        let heard = ear.as_ref().and_then(|(_, ear)| ear.now(t));
+                        payload.chorus = heard.or_else(|| song.since_chorus(listener.media.position_now()));
+                        payload.chorus_heard = heard.is_some();
+                        // 聞き分けて見つけたサビの始まりは、踊り終わってから、その曲に書き足す（次からは、サビの頭から踊れる）
+                        if let Some(at) = ear.as_mut().and_then(|(_, ear)| ear.take_found(t)) {
+                            crate::dances::heard_chorus(window.app_handle(), &id, title, artist, at);
+                        }
                         (payload.dance, payload.part) = (Some(id), song.part);
                     }
                     payload.feel = with_about(|about| about.get(&plain(title), &plain(artist)).and_then(|s| s.feel(listener.media.position)));
+                }
+                if !danced {
+                    ear = None;
                 }
                 if window.emit_to(window.label(), "music", payload).is_err() {
                     break; // ウィンドウが閉じられた

@@ -87,7 +87,7 @@ impl Onsets {
 }
 
 /// その場で計算する FFT（長さは 2 のべき乗）
-fn fft(re: &mut [f64], im: &mut [f64]) {
+pub(super) fn fft(re: &mut [f64], im: &mut [f64]) {
     let n = re.len();
     let mut j = 0;
     for i in 1..n {

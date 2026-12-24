@@ -41,6 +41,8 @@ export interface Music {
   part?: "hype" | "some" | null;
   /** サビの始まりから何秒たったか（始まる前は負）。サビの始まりを書いていない・何秒目か分からないときは null で、音の大きさで見分ける */
   chorus?: number | null;
+  /** chorus を、流れている音を聞き分けて決めたか（踊りに置いてあるサビの音の特徴と照らし合わせた。拍までちょうど合っている） */
+  chorusHeard?: boolean;
   /** いまの場面の雰囲気（はねる・ゆったり・激しい。設定の「曲の雰囲気」）。分からなければ null */
   feel?: SongFeel | null;
 }

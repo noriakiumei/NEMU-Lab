@@ -12,8 +12,9 @@ const vite = await createServer({
   appType: "custom",
 });
 after(() => vite.close());
-const { allDances, CHANNELS, danceAt, danceRate, HANDS_TOUCH, heelBob, LEG_CHANNELS, MORE_CHANNELS, parseDance, PER_BEAT, readStarts, writeStarts } = await vite.ssrLoadModule("/src/dance/dance.ts");
+const { allDances, CHANNELS, danceAt, danceRate, HANDS_TOUCH, heelBob, LEG_CHANNELS, MORE_CHANNELS, parseDance, parseSound, PER_BEAT, readStarts, writeStarts } = await vite.ssrLoadModule("/src/dance/dance.ts");
 const { beatOfMotion, beatOfSound, findClaps, learnDance, shapeClaps, toChannels } = await vite.ssrLoadModule("/src/dance/learn.ts");
+const { cutSound } = await vite.ssrLoadModule("/src/dance/learn-file.ts");
 const { readBvh } = await vite.ssrLoadModule("/src/dance/bvh.ts");
 const { readVmd } = await vite.ssrLoadModule("/src/dance/vmd.ts");
 const stock = (await vite.ssrLoadModule("/src/dance/stock-dances.json")).default;
@@ -727,7 +728,7 @@ test("サビの途中へ早送りしても、その場所の振り付けから�
 });
 
 /** サビの頭が 0 秒の曲を from 秒目から流し、踊りに入った回数・最後のずれ（拍）・最後に踊っていた時刻を返す */
-function chorusRun(raw, { bpm = raw.bpm, from = -20, seconds = 60, known = () => true, tempo = () => bpm, change = {} }) {
+function chorusRun(raw, { bpm = raw.bpm, from = -20, seconds = 60, known = () => true, tempo = () => bpm, change = {}, shift = 0, heard = () => false }) {
   const g = new GrooveClock();
   g.setDances([parseDance({ ...raw, id: "a" })]);
   let [ins, was, off, last, next] = [0, false, 0, null, 0];
@@ -735,14 +736,14 @@ function chorusRun(raw, { bpm = raw.bpm, from = -20, seconds = 60, known = () =>
     const now = from + t;
     if (t >= next) {
       next += 0.1;
-      g.setMusic({ playing: true, song: 1, bpm: known(t) ? tempo(t) : 0, phase: ((((now * bpm) / 60) % 1) + 1) % 1, confidence: known(t) ? 0.6 : 0, energy: 1, dance: "a", part: "hype", chorus: now, ...(t >= (change.at ?? Infinity) ? change.music : {}) });
+      g.setMusic({ playing: true, song: 1, bpm: known(t) ? tempo(t) : 0, phase: ((((now * bpm) / 60) % 1) + 1) % 1, confidence: known(t) ? 0.6 : 0, energy: 1, dance: "a", part: "hype", chorus: now + shift, chorusHeard: heard(t), ...(t >= (change.at ?? Infinity) ? change.music : {}) });
     }
     g.update(DT, true);
     if (g.inDance && !was) ins++;
     was = g.inDance;
     if (!was) continue;
     last = now;
-    const at = (now * bpm * danceRate(raw, bpm)) / 60;
+    const at = ((now + shift) * bpm * danceRate(raw, bpm)) / 60;
     const d = (g.beat - g.dancing.from) * g.dancing.rate - at;
     if (at < raw.beats - 1) off = d - Math.round(d / raw.beats) * raw.beats;
   }
@@ -766,6 +767,44 @@ test("サビの途中から聞き始めても、拍があとから分かって�
       assert.ok(Math.abs(off) < 0.75, `${raw.id} ${from}+${late}：${off.toFixed(2)} 拍ずれた`);
     }
   }
+});
+
+test("サビのどこかを音で聞き分けた曲では、拍に丸めず、聞き分けたとおりに踊る。途中で聞き分けられたら、踊りをやめずに寄せる", () => {
+  const raw = first[0];
+  // 聞き分けたサビの時刻が、拍の数え方と 0.3 拍ずれている
+  const shift = (0.3 * 60) / raw.bpm;
+  const long = (raw.beats * 60) / raw.bpm;
+  const rounded = chorusRun(raw, { seconds: 20 + long - 3, shift });
+  assert.ok(Math.abs(rounded.off) > 0.2, `聞き分けていなければ、拍に丸める（${rounded.off.toFixed(2)} 拍）`);
+  const heard = chorusRun(raw, { seconds: 20 + long - 3, shift, heard: () => true });
+  assert.equal(heard.ins, 1);
+  assert.ok(Math.abs(heard.off) < 0.08, `${heard.off.toFixed(2)} 拍ずれた`);
+  // サビに入って 3 秒たってから聞き分けられた
+  const late = chorusRun(raw, { seconds: 20 + long - 3, shift, heard: (t) => t > 23 });
+  assert.equal(late.ins, 1, "踊りをやめて入り直さない");
+  assert.ok(Math.abs(late.off) < 0.08, `${late.off.toFixed(2)} 拍ずれた`);
+});
+
+test("サビの音の特徴：形の合うものだけを踊りに残す。覚えた踊りは、元の記録の何秒目から始まるかを返す", () => {
+  const frames = Array.from({ length: 80 }, (_, i) => (i === 3 ? [] : Array.from({ length: 16 }, (_, b) => ((i * 7 + b * 3) % 40) - 20)));
+  const sound = { version: 1, start: 0.28, frames };
+  assert.deepEqual(parseDance({ ...first[0], sound }).sound, sound);
+  assert.deepEqual(parseSound({ ...sound, extra: 1 }), sound);
+  for (const broken of [null, { ...sound, version: 2 }, { ...sound, start: "0" }, { ...sound, frames: frames.slice(0, 10) }, { ...sound, frames: frames.map((f) => f.slice(0, 5)) }, { ...sound, frames: frames.map((f) => f.map((v) => v + 0.5)) }]) {
+    assert.equal(parseSound(broken), null);
+    assert.equal(parseDance({ ...first[0], sound: broken }).sound, undefined);
+  }
+  // はじめの拍が 0.5 秒目の記録：踊りは、その拍から数えて区切りのよい所から始まる
+  const learned = learnDance(dancer({ seconds: 20 }), { bpm: 120, first: 0.5, sure: 1 });
+  assert.ok(learned.from >= 0.5 && Math.abs(((learned.from - 0.5) / 0.5) % 1) < 1e-9, `${learned.from}`);
+  // 音は、踊りの 4 秒前から、踊り終わりの 0.5 秒後までを切り出す
+  const rate = 100;
+  const cut = cutSound(new Float32Array(60 * rate), rate, { ...learned, from: 10, bpm: 120, beats: 16 });
+  assert.equal(cut.samples.length, (4 + 8 + 0.5) * rate);
+  assert.equal(cut.start, 4);
+  const early = cutSound(new Float32Array(5 * rate), rate, { ...learned, from: 1, bpm: 120, beats: 16 });
+  assert.equal(early.samples.length, 5 * rate);
+  assert.equal(early.start, 1);
 });
 
 test("踊りの速さを選び分ける境目のテンポが揺れても、入りと抜けをくり返さない", () => {

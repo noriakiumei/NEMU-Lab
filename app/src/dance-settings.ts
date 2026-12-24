@@ -86,7 +86,7 @@ export async function setupDanceSettings() {
     const at = document.createElement("input");
     at.className = "input is-small dance-starts";
     at.placeholder = "サビの始まり（例 1:02、2:45）";
-    at.title = "曲の何分何秒でサビが始まるか。書くと、サビの頭から踊ります。空なら、音の大きさでサビを見分けます";
+    at.title = "曲の何分何秒でサビが始まるか。書くと、サビの頭から踊ります。動画から覚えた踊りは、空でも、音を聞き分けて踊り、分かった時刻をここに書き足します。ほかは、音の大きさでサビを見分けます";
     at.setAttribute("aria-label", `「${songName(song)}」のサビの始まり`);
     at.value = writeStarts(song.at ?? []);
     at.addEventListener("change", () => {

@@ -166,6 +166,7 @@ pub fn run() {
             dances::dance_save,
             dances::dance_remove,
             dances::dance_songs,
+            dances::dance_sound,
             dances::dance_try,
             dances::find::dance_find,
             dances::find::dance_find_name,
