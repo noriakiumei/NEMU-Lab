@@ -88,8 +88,8 @@ export class HeadphoneClock {
     }
   }
 
-  /** 音楽が流れているあいだの、ふだんの発生（grooving は、いま乗っているか。wants は曲が流れているか） */
-  private live(dt: number, grooving: boolean, wants: boolean) {
+  /** 音楽が流れているあいだの、ふだんの発生（grooving は、いま乗っているか。wants は曲が流れているか。踊っているあいだは手を使うので、始めない） */
+  private live(dt: number, grooving: boolean, wants: boolean, dancing: boolean) {
     if (wants || grooving) {
       this.quiet = 0;
       this.song += dt;
@@ -98,7 +98,7 @@ export class HeadphoneClock {
       if (this.auto && this.worn && !this.action && (this.quiet += dt) > 4) this.put(false);
       return;
     }
-    if (!grooving || this.action || this.handsFull) return;
+    if (!grooving || this.action || dancing || this.handsFull) return;
     if (!this.worn && this.song > this.wish) {
       // 着けない曲もある。次の曲か、1 分後にまた考える
       this.wish = this.song + 60;
@@ -114,10 +114,14 @@ export class HeadphoneClock {
     if (!wants) this.wish = 6;
   }
   private auto = false;
+  private danced = false;
 
   /** 1 コマ進める。allowed は、手が空いているか（つかまれた・ほかの動きが始まったら false） */
-  update(dt: number, allowed: boolean, grooving: boolean, wants: boolean): Headphones | null {
-    if (allowed) this.live(dt, grooving, wants);
+  update(dt: number, allowed: boolean, grooving: boolean, wants: boolean, dancing = false): Headphones | null {
+    if (allowed) this.live(dt, grooving, wants, dancing);
+    // 片耳を押さえているときに踊り始めたら、手を離して踊る
+    if (dancing && !this.danced) this.pressFor = 0;
+    this.danced = dancing;
     if (!allowed) {
       if (this.action) {
         // 途中でやめる：近いほうへ収める

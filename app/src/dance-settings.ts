@@ -4,10 +4,10 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { allDances, type Dance, type DancePart, type DanceSong } from "./dance/dance";
-import firstDances from "./dance/first-dances.json";
+import { builtInDances } from "./dance/built-in";
 import { asDance, learnFile } from "./dance/learn-file";
 
-const FIRST = new Set(firstDances.map((d) => d.id));
+const FIRST = new Set(builtInDances.map((d) => d.id));
 let mock: Dance[] = [];
 
 async function save(dance: Dance): Promise<unknown[]> {
@@ -171,7 +171,7 @@ export async function setupDanceSettings() {
   }
 
   function show(saved: unknown[]) {
-    const dances = allDances(saved, firstDances);
+    const dances = allDances(saved, builtInDances);
     list.replaceChildren(...dances.map(item));
     const rows = dances.flatMap((dance) => dance.songs.map((song) => songItem(dance, song, dances)));
     if (rows.length === 0) {

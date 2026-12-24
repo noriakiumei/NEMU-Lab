@@ -24,6 +24,8 @@ const { Actor } = await vite.ssrLoadModule("/src/actor.ts");
 const { createPlaceholderBody } = await vite.ssrLoadModule("/src/characters/placeholder.ts");
 const { PX_PER_METER } = await vite.ssrLoadModule("/src/stage.ts");
 const first = (await vite.ssrLoadModule("/src/dance/first-dances.json")).default;
+const { watchedDances } = await vite.ssrLoadModule("/src/dance/watched.ts");
+const { builtInDances } = await vite.ssrLoadModule("/src/dance/built-in.ts");
 const DT = 1 / 60;
 
 /** 2 拍で 1 往復、腰を左右に出して腕を振る人（y が上。脚の長さ 0.9 m）。拍ちょうどで動きが止まる */
@@ -254,7 +256,7 @@ function stand() {
 }
 const play = (actor, t, bpm, dance) => actor.setMusic({ playing: true, song: 7, bpm, phase: ((t * bpm) / 60) % 1, confidence: 0.6, energy: 1, dance });
 
-for (const raw of [...first, ...stock]) {
+for (const raw of [...first, ...stock, ...watchedDances]) {
   test(`体で踊る（${raw.name}）：足が床に沈まず、形が飛ばない`, () => {
     const actor = stand();
     actor.setDances([parseDance(raw)]);
@@ -469,4 +471,31 @@ test("踊っている途中で曲から外されたら、早めにやめて曲�
   assert.ok(actor.grooveClock.inDance);
   for (const end = t + 6; t < end; t += DT) { play(actor, t, first[0].bpm); actor.update(DT); }
   assert.ok(!actor.grooveClock.inDance);
+});
+
+test("踊っているあいだは、自分からヘッドホンに手をやらない（片手が踊りから外れない）", () => {
+  const actor = stand();
+  actor.setDances([parseDance(first[0])]);
+  actor.wearHeadphones();
+  let danced = 0;
+  for (let t = 0; t < 90; t += DT) {
+    play(actor, t, first[0].bpm, first[0].id);
+    actor.update(DT);
+    if (!actor.grooveClock.inDance || (danced += DT) < 3) continue;
+    assert.ok(!actor.headphoneClock.active, `${t.toFixed(1)} 秒に手をやった`);
+  }
+  assert.ok(danced > 60);
+});
+
+test("動画を見て作った踊りは、2 本の曲で別々にあり、出どころを書いてあり、曲は使う人が決めるまで空", () => {
+  assert.equal(allDances([], builtInDances).length, first.length + watchedDances.length, "読めない踊り・重なった id がある");
+  const from = (name) => watchedDances.filter((d) => d.source.includes(name));
+  assert.ok(from("心予報").length >= 4 && from("快晴").length >= 4);
+  assert.equal(from("心予報").length + from("快晴").length, watchedDances.length);
+  assert.ok(watchedDances.every((d) => d.songs.length === 0));
+  // 腕の向きは、いつも長さ 1（手が届かない場所を書いても、腕が伸び縮みしない）
+  for (const d of watchedDances) for (const f of d.frames) for (const bone of ["leftArm", "leftFore", "rightArm", "rightFore"]) {
+    const size = Math.hypot(...["X", "Y", "Z"].map((axis) => f[CHANNELS.indexOf(bone + axis)]));
+    assert.ok(Math.abs(size - 1) < 0.01, `${d.id} の ${bone} が ${size.toFixed(3)}`);
+  }
 });
