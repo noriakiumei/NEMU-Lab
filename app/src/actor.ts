@@ -1830,7 +1830,7 @@ export class Actor extends FollowActor {
     this.maybeBeatWalk(dt, groove !== null);
     // 話しかけられて外すあいだは、聞き返すひとことを話していても、手を止めない
     const takingOff = this.listening > 0 && patOk && !pat && !this.busy && !this.dodge && !sitMoving;
-    const headphones = this.headphoneClock.update(dt, ((grooveOk || this.walk?.gait === "beat") && !this.talking) || takingOff, groove !== null, this.grooveClock.wants);
+    const headphones = this.headphoneClock.update(dt, ((grooveOk || this.walk?.gait === "beat") && !this.talking) || takingOff, groove !== null, this.grooveClock.wants, this.grooveClock.inDance);
     const calmState = this.state === "idle" || this.state === "done";
     const canLook =
       !this.commandActive && !this.dragging && !this.spinDrag && !this.follow && !this.gaze && !think && !pat && activeCue === null &&
