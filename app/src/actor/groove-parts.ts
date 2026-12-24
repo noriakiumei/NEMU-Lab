@@ -24,12 +24,10 @@ function part(id: string, name: string, from: number, beats: number, usual: numb
   return { dance: { ...whole, id: `part-${id}`, name, beats, songs: [], frames: whole.frames.slice(from * PER_BEAT, (from + beats) * PER_BEAT) }, usual, slow, feels };
 }
 
+// 「抱きしめて左右に揺れる」「両手を広げて胸で交差」「ヘッドホンに手を当てて揺れる」は、人がノるときにはしない動きなので外した（本人の指定、2026-12-24）
 export const PARTS: readonly GroovePart[] = [
   // 「心予報」。両手の人差し指は、groove.ts の point がある
   part("watched-palms", "手をひらいて合わせる", 0, 2, 1, 0.5, ["bouncy"]),
-  part("watched-hug", "抱きしめて左右に揺れる", 1, 2, 0.5, 1.5, ["gentle"]),
   // 「快晴」
-  part("watched-cross", "両手を広げて胸で交差", 0, 4, 1, 0, ["bouncy", "intense"]),
-  part("watched-listen", "ヘッドホンに手を当てて揺れる", 0, 2, 1, 1, ["gentle", "bouncy"]),
   part("watched-guitar", "ギターを弾くまね", 0, 4, 1, 0, ["intense"]),
 ];
