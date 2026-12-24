@@ -237,6 +237,11 @@ export class GrooveClock {
     return Math.max(this.clap, this.jump, this.point, this.wave, this.rock) > 0.02;
   }
 
+  /** 拍ごとに跳んでいるか（移る途中も） */
+  get hopping(): boolean {
+    return this.jump > 0.05;
+  }
+
   /** ゆっくりの曲か。テンポが分からないあいだは、体を揺らすテンポで見る */
   private get slow(): boolean {
     const m = this.music;

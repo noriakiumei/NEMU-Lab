@@ -199,6 +199,9 @@ export class Actor extends FollowActor {
   private readonly watch = new CursorWatch();
   /** 曲に合わせて揺れる（groove）の時間割 */
   private readonly grooveClock = new GrooveClock();
+  /** 曲に乗るのに脚と腕を使うか（1）、腰かけて上半身だけか（0） */
+  private grooveLegs: 0 | 1 = 1;
+  private grooveWasOk = false;
   /** 中間アニメーションのルール（指示のないあいだに、何を気にして、次に何をするか） */
   readonly links: Links;
   /**
@@ -1719,9 +1722,15 @@ export class Actor extends FollowActor {
       this.listening <= 0;
     this.updateListening(dt);
     this.feedGrooveSample(dt);
+    // 跳んでいる途中で別の動きが始まったら、宙の高さと形からなめらかにつなぐ（一瞬で床へ落ちないように）
+    if (this.grooveWasOk && !grooveOk && this.grooveClock.hopping) this.beginTransition();
+    this.grooveWasOk = grooveOk;
     const groove = this.grooveClock.update(dt, grooveOk, !this.talking);
-    // 腰かけきっているときは、脚を使わずに上半身だけで揺れる（腰かける・立つ途中は揺れない）
-    if (groove) groove.legs = this.sitClock.seated ? 0 : 1;
+    // 腰かけきっているときは、脚を使わずに上半身だけで揺れる（腰かける・立つ途中は揺れない）。
+    // 立ち上がるときは、揺れが収まりきるまで上半身だけのままにする（手が、ふちから乗り方の形へ一瞬で飛ばないように）
+    if (this.sitClock.seated) this.grooveLegs = 0;
+    else if (!groove || (!this.sitClock.active && grooveOk)) this.grooveLegs = 1;
+    if (groove) groove.legs = this.grooveLegs;
     // ほかの動きをしていなければ、待機の動きをする。何か始まったら、すぐやめる（重ねない。#146）
     const idleBusy =
       activeCue !== null ||

@@ -237,3 +237,43 @@ test("手拍子：拍ちょうどで両手が合い、拍と拍のあいだで�
   }
   assert.ok(gap.on < 0.12 && gap.off > gap.on * 3, `拍で ${gap.on.toFixed(2)} m・あいだで ${gap.off.toFixed(2)} m`);
 });
+
+/** 8 秒乗ってから act をして、そのあと 1 コマで動いたいちばん長い距離 */
+function leapAfter(kind, act, { seat = false, ready = () => true } = {}) {
+  const actor = stand();
+  if (seat) actor.sit(true);
+  for (let t = 0; t < 4; t += DT) actor.update(DT);
+  actor.sampleGroove(kind, 120, 60);
+  let t = 0;
+  while (t < 8 || !ready(actor)) { actor.update(DT); t += DT; assert.ok(t < 12); }
+  const bones = Object.values(actor.body.rig.bones);
+  const at = () => { actor.root.updateWorldMatrix(true, true); return bones.map((b) => b.getWorldPosition(new Vector3())); };
+  let last = at();
+  let most = 0;
+  let hips = 0;
+  act(actor);
+  for (let u = 0; u < 1; u += DT) {
+    actor.update(DT);
+    const now = at();
+    most = Math.max(most, ...now.map((p, i) => p.distanceTo(last[i])));
+    if (u < 0.1) hips = Math.max(hips, Math.abs(last[bones.indexOf(actor.body.rig.bones.hips)].y - now[bones.indexOf(actor.body.rig.bones.hips)].y));
+    last = now;
+  }
+  actor.dispose?.();
+  return { most, hips };
+}
+
+for (const kind of KINDS) {
+  test(`座って乗っている途中で立ち上がっても、手が一瞬で飛ばない（${kind}）`, () => {
+    const { most } = leapAfter(kind, (a) => a.sit(false), { seat: true });
+    assert.ok(most < 0.12, `1 コマで ${most.toFixed(2)} m`);
+  });
+}
+
+const airborne = (a) => { const b = a.grooveClock.beatNow; return Math.abs(b - Math.floor(b) - 0.545) < 0.03; };
+for (const [name, act] of [["クリック", (a) => a.tap()], ["スクロール", (a) => a.scroll(true)], ["つかむ", (a) => a.grab(a.x, (a.groundY + a.headY) / 2)]]) {
+  test(`ジャンプで宙にいるときに${name}が始まっても、体が一瞬で上下しない`, () => {
+    const { hips } = leapAfter("jump", act, { ready: airborne });
+    assert.ok(hips < 0.035, `1 コマで ${(hips * 100).toFixed(1)} cm`);
+  });
+}
