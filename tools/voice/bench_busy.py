@@ -6,7 +6,8 @@
 One model is loaded, then every line is made `--times` times. `--busy N` starts N loops at the normal priority just
 for the lines (not for the load) and always ends them. `--limit` is how long the lines may take in all. Nothing is played and nothing leaves this PC. For each line:
 seconds to its first piece, to its end, the length of its sound, and `lead`: how long the sound must be held back
-from its first piece so that it never runs dry (0: the pieces come faster than they play)."""
+from its first piece so that it never runs dry (0: the pieces come faster than they play). `start` is when the app
+would start to play it (its end, when not before), and `pieces` when each piece came and how long it sounds."""
 import argparse
 import base64
 import importlib.util
