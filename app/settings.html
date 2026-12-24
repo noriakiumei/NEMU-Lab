@@ -324,6 +324,20 @@
               <p id="dials-status" class="row-note" role="status"></p>
             </section>
 
+            <section class="card" data-ui="dances" aria-labelledby="dances-title">
+              <h3 id="dances-title" class="card-title">ネムの踊り</h3>
+              <p class="card-note">踊っている人の動画（MP4・WebM）か、動きの記録（BVH）を選ぶと、ネムがその踊りを覚えて、曲の拍に合わせて踊ります。1 人だけが、全身で映っている動画を選んでください（はじめの 60 秒まで）。覚えるのはこの PC の中だけで、動画は残さず、どこにも送りません。踊りはドキュメントの NEMU フォルダの dances にあります。</p>
+              <div class="button-row">
+                <button id="dance-learn" class="button is-tonal" type="button">踊りを覚えさせる</button>
+                <button id="dance-stop" class="button is-text" type="button" hidden>やめる</button>
+                <label class="dance-bpm">テンポ（分かれば）<input id="dance-bpm" class="input is-small" type="number" min="40" max="240" step="0.1" inputmode="decimal" placeholder="自動" /></label>
+                <label class="dance-bpm dance-from">出どころ・利用条件（任意）<input id="dance-from" class="input is-small" type="text" maxlength="160" autocomplete="off" /></label>
+                <input id="dance-file" type="file" accept="video/mp4,video/webm,.bvh" hidden />
+              </div>
+              <p id="dance-status" class="row-note" role="status"></p>
+              <div id="dances" class="stack"></div>
+            </section>
+
             <section class="card" data-ui="persona" aria-labelledby="persona-title">
               <h3 id="persona-title" class="card-title">記憶・人格</h3>
               <p class="card-note">あなたがチャットで言った好みと「覚えて」です。気分や関係性も、ここにある経験から決まります。この PC の中だけに置き、ほかの PC とはそろえません。直したり忘れたりすると、次の返事から変わります。</p>
@@ -678,6 +692,8 @@
 
           <p class="font-credit">文字：LINE Seed JP（© LY Corporation、SIL Open Font License 1.1）</p>
           <p class="font-credit">歩く動き：Bandai-Namco-Research-Motiondataset（© Bandai Namco Research Inc.、CC BY-NC 4.0 https://creativecommons.org/licenses/by-nc/4.0/）を NEMU. の骨に合わせて変換</p>
+          <p class="font-credit">踊る動き：CMU Graphics Lab Motion Capture Database（mocap.cs.cmu.edu。The database was created with funding from NSF EIA-0196217）から取り出した数値を、NEMU. の骨に合わせて変換</p>
+          <p class="font-credit">動画から踊りを読む部品：MediaPipe（© The MediaPipe Authors、Apache License 2.0）</p>
         </div>
       </div>
       <p id="motion-status" class="toast" role="status"></p>

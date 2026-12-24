@@ -13,6 +13,7 @@ mod cue;
 mod cursor;
 mod demo;
 mod desk;
+mod dances;
 mod dials;
 #[cfg(test)]
 mod eval;
@@ -161,6 +162,11 @@ pub fn run() {
             notify::set_notify_level,
             dials::dials_get,
             dials::dial_set,
+            dances::dances_list,
+            dances::dance_save,
+            dances::dance_remove,
+            dances::dance_songs,
+            dances::dance_try,
             notify::notify_try,
             care::care_settings,
             care::care_switch,
