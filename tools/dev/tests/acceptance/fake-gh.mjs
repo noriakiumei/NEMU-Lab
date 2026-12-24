@@ -64,10 +64,16 @@ function gh(fakeGitHub, args, opt = {}) {
   if (a === "api" && b === "--paginate" && c === "--slurp") return FAULT === "down" ? bad(NETWORK) : ok([refsUnder("refs/claims/")]);
   if (a === "pr" && b === "view") {
     const p = state().pulls[c];
-    return p ? ok({ headRefOid: p.sha, isDraft: false, state: "OPEN", changedFiles: p.files.length }) : bad("not found");
+    return p ? ok({ headRefOid: p.sha, headRefName: p.branch, baseRefName: "main", closingIssuesReferences: [], isDraft: false, state: "OPEN", changedFiles: p.files.length }) : bad("not found");
   }
   const files = /pulls\/(\d+)\/files$/.exec(c ?? ""), checks = /commits\/(\w+)\/check-runs$/.exec(c ?? "");
   if (files) return ok(state().pulls[files[1]].files.map((f) => JSON.stringify([f])).join("\n"));
+  const lines = (rows) => ok(rows.map((x) => JSON.stringify(x)).join("\n"));
+  const flows = /actions\/runs\?head_sha=(\w+)&/.exec(c ?? ""), job = /actions\/jobs\/(\d+)$/.exec(b ?? "");
+  if (flows) return lines(state().flows[flows[1]] ?? []);
+  if (job) return lines(state().steps[job[1]] ?? []);
+  // main は、CI のあとに進んでいない
+  if (/\/activity\?ref=refs\/heads\/main&/.test(b ?? "")) return lines([{ at: "2026-01-01T00:00:00Z", before: "0".repeat(40), after: out(git(["rev-parse", "refs/heads/main"])) }]);
   if (checks) return ok((state().checks[checks[1]] ?? []).map((x) => JSON.stringify(x)).join("\n"));
   return bad(`模擬にない gh：${args.slice(0, 4).join(" ")}`);
 }

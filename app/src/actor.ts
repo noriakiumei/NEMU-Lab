@@ -2,6 +2,8 @@ import * as THREE from "three";
 import type { GaitKind, CharacterBody, IdleAct, IdleMotion, Low, Motion, Sit } from "./character";
 import { CueBoard, cueFacing, type CuePose } from "./cue-board";
 import type { AgentState, Emotion, PressStyle, Reaction } from "./messages";
+import { isLateNight } from "./characters/face";
+import { FEELING_EMOTION, readFeelings, type Feeling } from "./characters/feelings";
 import { clamp, PX_PER_METER, SIZE } from "./stage";
 import {
   CROUCH_DOWN,
@@ -34,6 +36,7 @@ import {
   POINT_STAGES,
   POINT_TURN,
   POINT_WALK_LEAD,
+  WALK_LEAD,
   POINT_WINDUP,
   POINT_WITHDRAW,
   POKE,
@@ -53,12 +56,13 @@ import { POCKET_TIME, POCKET_JOIN_UNTIL, POCKET_STORED, popTimeline, type Pocket
 import { FollowActor } from "./actor/follow";
 import type { WalkPace } from "./actor/base";
 import { CursorWatch } from "./actor/watch";
-import { GrooveClock } from "./actor/groove";
+import { GrooveClock, type HumanGroove } from "./actor/groove";
 import { Links } from "./actor/links";
 import { linkNumber, SETTINGS } from "./behavior-record";
 import type { DeskWindow } from "./desk";
 import { HeadphoneClock } from "./actor/headphones";
 import type { Music } from "./backend";
+import type { Dance } from "./dance/dance";
 import type { PatEvent } from "./actor/pat";
 import { AIR_LEDGE, FLOOR_LEDGE, type Ledge } from "./actor/sit";
 
@@ -136,6 +140,12 @@ const SIT_ONLY_IDLE: ReadonlySet<IdleAct> = new Set<IdleAct>(["swing", "nodOff",
 const WALL_NEAR = 0.36;
 /** 話していないときに、表情を残しておく長さ（秒） */
 const EMOTION_LINGER = 4;
+/** チャットの返事のあと、その気分が顔に残る長さ（秒） */
+const MOOD_LINGER = 40;
+/** 曲の途中で話しかけられて、返事を待って聞いている長さの上限（秒）。返事が来なくても、ここで曲に戻る */
+const LISTEN_LIMIT = 45;
+/** 返事を話し終えてから、曲に戻るまで（秒） */
+const LISTEN_AFTER = 3;
 /** 束の端をそろえ始めるとき（たたむ版の時刻）と、その長さ（秒） */
 const ALIGN_AT = 0.8;
 const ALIGN_TIME = 0.6;
@@ -241,8 +251,11 @@ export class Actor extends FollowActor {
     };
   }
 
+  /** 自分から x へ歩いてよいか：使う人が作業している場所へは行かない・横切らない（main.ts が入れる。keep-clear.ts） */
+  clearWay: (x: number) => boolean = () => true;
+
   /** いまの高さのまま歩いて行ける範囲（CSS ピクセル）。宙に立っているときは、歩かない */
-  private room(): { left: number; right: number } {
+  room(): { left: number; right: number } {
     if (this.groundY >= this.stage.floorY - 1) return { left: this.clampX(-Infinity), right: this.clampX(Infinity) };
     const margin = SIT_MARGIN * PX_PER_METER;
     const foot = this.foot?.open?.find(([a, b]) => this.x >= a && this.x <= b) ?? (this.foot && [this.foot.left, this.foot.right]);
@@ -255,6 +268,7 @@ export class Actor extends FollowActor {
   private stroll(x: number, lead: number, onArrive: (interrupted: boolean) => void): boolean {
     const to = this.clampX(x);
     if (this.busy || this.dodge || this.sitClock.active || Math.abs(to - this.x) < STROLL_MIN * PX_PER_METER) return false;
+    if (!this.clearWay(to)) return false;
     this.startWalk(to, onArrive, "free", undefined, { lead });
     return true;
   }
@@ -278,7 +292,14 @@ export class Actor extends FollowActor {
 
   /** 使う人が聞いている曲の様子（#204）。Rust から 0.1 秒ごとに届く */
   setMusic(music: Music) {
-    this.grooveClock.setMusic(music);
+    this.liveMusic = music;
+    // 見本を踊っているあいだは、本物の曲と入れかわり続けないよう、最後の様子だけ持っておく
+    if (!this.grooveSample) this.grooveClock.setMusic(music);
+  }
+
+  /** 覚えた踊り（設定の「ネムの踊り」） */
+  setDances(dances: readonly Dance[]) {
+    this.grooveClock.setDances(dances);
   }
   /** 腰かけられるウィンドウの上のふち（バックエンドが知らせる。setLedges）。床（タスクバーの上の端）は入れない */
   private ledges: readonly Ledge[] = [];
@@ -917,21 +938,78 @@ export class Actor extends FollowActor {
     if (action === "press") this.headphoneClock.press(6);
     else this.headphoneClock.put(action === "on");
   }
+  /**
+   * 曲を聞いている途中で話しかけられた：ヘッドホンを外して、返事をし終えるまで曲に乗るのをやめる。
+   * ヘッドホンを着けても着けかけてもいなければ、false（聞き返さない）。そのときも、覚えた踊りの途中なら、踊りはやめて聞く
+   */
+  askBack(): boolean {
+    const asks = this.headphoneClock.takeOff();
+    if (!asks && !this.grooveClock.inDance) return false;
+    this.idleClock.wake(true);
+    this.listening = LISTEN_LIMIT;
+    this.listenReplied = false;
+    return asks;
+  }
+  /** 話しかけられて、曲に乗るのをやめて聞いている残りの秒数（0 なら、ふだんどおり） */
+  private listening = 0;
+  /** 聞いているあいだに、返事を話しはじめた（話し終えたら、少しして曲に戻る） */
+  private listenReplied = false;
+  private updateListening(dt: number) {
+    if (this.listening <= 0) return;
+    this.listening = Math.max(0, this.listening - dt);
+    if (this.listenReplied && !this.talking) {
+      this.listening = Math.min(this.listening, LISTEN_AFTER);
+      this.listenReplied = false;
+    }
+  }
+
   /** もう着けた状態にして、外す（検証画面） */
   wearHeadphones() {
     this.headphoneClock.worn = true;
     this.headphones("off");
   }
 
+  /** 本物の曲の、最後に届いた様子 */
+  private liveMusic: Music | null = null;
+  private grooveSample: { t: number; time: number; bpm: number } | null = null;
+  /** 人の動きから取った乗り方の見本：曲が流れているふりをして、その乗り方だけをする（「動きを見る」・検証画面） */
+  sampleGroove(kind: HumanGroove, bpm = 120, time = 14) {
+    this.grooveClock.only = kind;
+    this.grooveSample = { t: 0, time, bpm };
+  }
+  /** 覚えた踊りの見本：元のテンポの曲が流れているふりをして、1 回り踊る（設定の「踊ってみる」・検証画面） */
+  sampleDance(dance: Dance) {
+    this.grooveClock.only = dance;
+    this.grooveSample = { t: 0, time: ((dance.beats + 6) * 60) / dance.bpm, bpm: dance.bpm };
+  }
+  private feedGrooveSample(dt: number) {
+    const s = this.grooveSample;
+    if (!s) return;
+    s.t += dt;
+    const playing = s.t < s.time;
+    this.grooveClock.setMusic({ playing, song: -1000, bpm: playing ? s.bpm : 0, phase: ((s.t * s.bpm) / 60) % 1, confidence: playing ? 0.6 : 0, energy: playing ? 1 : 0 });
+    if (playing) return;
+    this.grooveSample = null;
+    this.grooveClock.only = null;
+    if (this.liveMusic) this.grooveClock.setMusic(this.liveMusic);
+  }
+
   /** ヘッドホンを着けて乗っているあいだ、ときどき拍に合わせて少し進む（指示書 G③） */
   private maybeBeatWalk(dt: number, grooving: boolean) {
-    if (!grooving || !this.headphoneClock.worn || this.headphoneClock.active || !this.canStroll) return;
+    if (!grooving || this.grooveClock.inDance || !this.headphoneClock.worn || this.headphoneClock.active || !this.canStroll) return;
     this.beatWalkIn -= dt;
     if (this.beatWalkIn > 0) return;
-    this.beatSeconds = 60 / this.grooveClock.bpm;
+    // 足が拍ちょうどで着くよう、拍と拍の真ん中で進み始める（planBeatWalk。歩き出す前に、行き先を見る時間がある）
+    const beat = 60 / this.grooveClock.bpm;
+    const at = this.grooveClock.beatNow + WALK_LEAD / beat - 0.5;
+    if (at - Math.floor(at) > (dt / beat) * 1.5) return;
+    this.beatSeconds = beat;
     this.beatWalkIn = 20 + this.random() * 25;
     const dir = this.x > this.stage.width / 2 ? -1 : 1;
-    this.walkTo(this.x + dir * (0.7 + this.random() * 0.6) * PX_PER_METER, undefined, "free", "beat");
+    const step = dir * (0.7 + this.random() * 0.6) * PX_PER_METER;
+    // 使う人が作業している側へは進まない。どちらへも進めなければ、その場で乗る
+    const to = [this.x + step, this.x - step].map((x) => this.clampX(x)).find((x) => Math.abs(x - this.x) >= Math.abs(step) / 2 && this.clearWay(x));
+    if (to !== undefined) this.walkTo(to, undefined, "free", "beat");
   }
 
   /** 体をこの場所へ移す（となりの画面へ歩いて移ったとき） */
@@ -952,10 +1030,43 @@ export class Actor extends FollowActor {
     const step = 0.16 * PX_PER_METER;
     let dir = watch!.x > this.x ? -1 : 1;
     if (Math.abs(this.clampX(this.x + dir * step) - this.x) < step * 0.9) dir = -dir;
+    if (!this.clearWay(this.x + dir * step)) return;
     this.walkTo(this.x + dir * step, undefined, "free");
   }
 
   private emotionAge = 0;
+  /** 返事を話しているときの、文ごとの気持ちと、いまの文の残り（秒） */
+  private lines: { feeling: Feeling; seconds: number }[] = [];
+  /** 話のあとに残る気分と、残りの長さ（秒） */
+  private mood: Feeling | null = null;
+  private moodLeft = 0;
+
+  /** チャットの返事を話しはじめる。文ごとの気持ちに合わせて顔を変え、話し終わったら、その気分をしばらく残す。mood は人格の気分、seconds は吹き出しを出しておく長さ */
+  sayReply(text: string, mood: Feeling | null, seconds: number) {
+    this.lines = readFeelings(text, mood ?? "neutral", seconds);
+    const last = this.lines.filter((line) => line.feeling !== "neutral").pop()?.feeling;
+    this.mood = mood ?? last ?? null;
+    this.moodLeft = MOOD_LINGER;
+    if (this.listening > 0) this.listenReplied = true;
+    this.showLine();
+  }
+
+  private showLine() {
+    if (this.lines.length > 0) this.emotion = FEELING_EMOTION[this.lines[0].feeling];
+    this.emotionAge = 0;
+  }
+
+  /** 話している文を進める。最後の文の顔は、話し終わる（setEmotion が呼ばれる）まで続ける */
+  private updateLines(dt: number) {
+    if (this.lines.length > 0) {
+      this.lines[0].seconds -= dt;
+      if (this.lines.length > 1 && this.lines[0].seconds <= 0) {
+        this.lines.shift();
+        this.showLine();
+      }
+    } else if (this.mood && (this.moodLeft -= dt) <= 0) this.mood = null;
+  }
+
   /** 吹き出しもないのに表情だけ残っていたら、ふだんの顔へ戻す（要望49。できたあとに、ずっと笑ったままになっていた） */
   private fadeEmotion(dt: number) {
     if (this.emotion === "neutral" || this.talking) {
@@ -975,6 +1086,11 @@ export class Actor extends FollowActor {
   /** 散歩（stroll.ts）を始めてよいか：何もしていない・座っていない・つかまれていない・作業中でない・マウスとあそんでいない */
   get canStroll(): boolean {
     return this.dynamicIdle && !this.busy && !this.links.attending && !this.sitClock.active && this.held <= 0.01 && this.state === "idle" && !this.follow && !this.patted;
+  }
+
+  /** 床に立っているか（ウィンドウの上や宙ではない） */
+  get onFloor(): boolean {
+    return this.groundY >= this.stage.floorY - 1;
   }
 
   /** 何も指示がないまま待っている時間（秒） */
@@ -1317,6 +1433,7 @@ export class Actor extends FollowActor {
   setEmotion(emotion: Emotion) {
     this.emotion = emotion;
     this.emotionAge = 0;
+    this.lines = [];
   }
 
   /** 指示が来た。待機の動きをすぐやめ、待ち時間を 0 に戻す */
@@ -1597,8 +1714,12 @@ export class Actor extends FollowActor {
     // 待機の動き（座っているときの足ぶらぶらも）をしているときは、終わるのを待ってから揺れ始める
     const grooveOk =
       patOk && !pat && !this.busy && !this.dodge && this.hopT < 0 && this.crouchAmount <= 0.01 &&
-      (this.state === "idle" || this.state === "done") && !this.idle && !sitMoving;
-    const groove = this.grooveClock.update(dt, grooveOk);
+      (this.state === "idle" || this.state === "done") && !this.idle && !sitMoving &&
+      // 話しかけられて聞いているあいだ（askBack）は、曲に乗らない
+      this.listening <= 0;
+    this.updateListening(dt);
+    this.feedGrooveSample(dt);
+    const groove = this.grooveClock.update(dt, grooveOk, !this.talking);
     // 腰かけきっているときは、脚を使わずに上半身だけで揺れる（腰かける・立つ途中は揺れない）
     if (groove) groove.legs = this.sitClock.seated ? 0 : 1;
     // ほかの動きをしていなければ、待機の動きをする。何か始まったら、すぐやめる（重ねない。#146）
@@ -1609,7 +1730,8 @@ export class Actor extends FollowActor {
       this.headBumpTime !== null ||
       pat !== null ||
       // 揺れているあいだと、揺れ始めるのを待っているあいだは、待機の動きを始めない
-      this.grooveClock.moving ||
+      // （曲が静かで、控えめにうなずいているだけのときは、待機の動きにゆずる）
+      (this.grooveClock.moving && !this.grooveClock.yields) ||
       (this.grooveClock.wants && !this.idle) ||
       (this.talking && !reacting) ||
       this.hopT >= 0 ||
@@ -1633,7 +1755,8 @@ export class Actor extends FollowActor {
       // 気になるものを見ているあいだは、新しい待機の動きを始めない
       !this.links.attending);
     // 考え中・作業中は、待機の動き（あくび・スマホなど）をしない。立って待つ体重の乗せかえだけは続ける
-    const quiet = !reacting && (this.state === "thinking" || this.state === "working" || think !== null);
+    // 話しかけられて聞いているあいだも、待機の動きをしないで聞く
+    const quiet = !reacting && (this.state === "thinking" || this.state === "working" || think !== null || this.listening > 0);
     // 指示なしで歩いているだけなら、待ち時間は数えつづける
     const own = ownWalk && !this.commandActive && !this.dragging && pat === null && !this.talking;
     const idlePose = this.idleClock.update(dt, idleBusy, idleActs, quiet, own);
@@ -1670,8 +1793,11 @@ export class Actor extends FollowActor {
     );
     this.maybeBackOff(dt, watch);
     this.fadeEmotion(dt);
+    this.updateLines(dt);
     this.maybeBeatWalk(dt, groove !== null);
-    const headphones = this.headphoneClock.update(dt, (grooveOk || this.walk?.gait === "beat") && !this.talking, groove !== null, this.grooveClock.wants);
+    // 話しかけられて外すあいだは、聞き返すひとことを話していても、手を止めない
+    const takingOff = this.listening > 0 && patOk && !pat && !this.busy && !this.dodge && !sitMoving;
+    const headphones = this.headphoneClock.update(dt, ((grooveOk || this.walk?.gait === "beat") && !this.talking) || takingOff, groove !== null, this.grooveClock.wants);
     const calmState = this.state === "idle" || this.state === "done";
     const canLook =
       !this.commandActive && !this.dragging && !this.spinDrag && !this.follow && !this.gaze && !think && !pat && activeCue === null &&
@@ -1738,6 +1864,9 @@ export class Actor extends FollowActor {
                 ? { ...watch, feetX: this.x, groundY: this.groundY }
                 : null,
       emotion: this.emotion,
+      feeling: this.lines[0]?.feeling ?? null,
+      mood: this.lines.length > 0 ? null : this.mood,
+      lateNight: isLateNight(new Date().getHours()),
       idle,
       pat,
       headBump: null,

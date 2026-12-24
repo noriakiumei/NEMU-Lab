@@ -13,6 +13,9 @@ import { addRotation, bendLegs, type Pose, type Rig, shiftWeight } from "./motio
 // - 横にゆったり（drift）：2 拍かけて片方の足に乗り、少しとどまってから、また 2 拍かけて反対の足へ。上半身は大きめに傾き、
 //   頭と腕は、もっと遅れてついてくる。ひざはやわらかくゆるめたまま
 // - 肩：沈んだあとに、少しはずむ
+// - 腰をひねる（twist）・腰を左右に出して両腕を振る（swing）・その場で足踏み（march）：人が踊った記録から、周期・振れ幅・
+//   体の部分どうしのずれを取り出して決めた（下の HUMAN の説明）。記録をそのまま再生はしない（NEMU. は腕が短く、コートが厚い）
+// - 覚えた踊り（dance）は、ここではなく dance-pose.ts
 // - 座っているとき（legs が 0）：脚は使わず、上半身でうなずき、左右に揺れる
 
 /** 拍の前後で、体が沈んでいる形。拍ちょうどで 1。沈むのは速く（before 拍）、戻るのはゆっくり（after 拍）。x は拍の進み（0〜1） */
@@ -43,6 +46,23 @@ const ARM_OPEN = 0.07;
 /** 横にゆったり：腰を横へ動かす長さ・かかとを浮かす高さ（脚の長さとの比）、上半身・頭が傾く角度（ラジアン）、
  * 頭・腕が遅れる長さ（拍）、ひざをゆるめる深さ */
 const DRIFT = { x: 0.085, heel: 0.02, lean: 0.065, head: 0.1, headLag: 0.45, arm: 0.08, armLag: 0.7, knee: 0.05, twist: 0.05 };
+/**
+ * 人の動きから取った乗り方（#17）。出どころは CMU Graphics Lab Motion Capture Database（mocap.cs.cmu.edu。
+ * NSF EIA-0196217 の支援で作られた）の被験者 15 の踊りの記録（15_05）。骨の角度と場所を 6 秒ごとに区切り、
+ * 周期・振れ幅・位相を測った（脚の長さ = 1、角度はラジアン、位相は 1 往復 = 1）。
+ *
+ * - twist（108〜114 秒。ツイスト）：1 往復 0.73 秒（2 拍）。腰の向き ±0.47、肩は腰と逆へ（腰との差 0.35、位相は半往復ずれる）、
+ *   手は腰から見て前後に ±0.21（左右で逆）、ひじ 1.2、ひざは曲げたまま（0.97）、頭の上下 0.075
+ * - swing（117〜123 秒）：1 往復 1.13 秒（2 拍）。腰が横へ 0.10、上半身は腰と逆の側へ 0.17 傾く、頭は起きたまま（胸に対して 0.20 戻す）、
+ *   両手はそろって前へ 0.23・上へ 0.15（腰より 1/3 往復遅れる）、ひじの曲げ伸ばし 0.54、1 拍ごとに 0.017 沈む
+ * - march（132〜138 秒）：1 往復 1.43 秒（2 歩）。ひざの曲げ ±0.25・足の上げ 0.04（左右で逆）、同じ側の手が前へ 0.3・ひじ 0.35、
+ *   腰の向き 0.19、腰が横へ 0.057、1 歩に 2 回沈む
+ *
+ * NEMU. の体（腕が短い・コートが厚い・頭が大きい）に合わせて、角度は人の 4〜5 割にしてある
+ */
+const TWIST = { hips: 0.2, chest: 0.15, arm: 0.2, armLag: 0.1, elbow: 0.45, knee: 0.07, head: 0.03 };
+const SWING = { x: 0.065, heel: 0.015, lean: 0.07, head: 0.08, arm: 0.16, armLag: 0.66, elbow: 0.25, elbowBase: 0.3, knee: 0.05 };
+const MARCH = { x: 0.035, heel: 0.045, knee: 0.06, hips: 0.08, arm: 0.2, elbow: 0.3, lean: 0.02 };
 /** 沈んだあと、肩がはずむ角度（ラジアン）と遅れ（拍） */
 const SHRUG = 0.05;
 const SHRUG_LAG = 0.2;
@@ -56,11 +76,13 @@ export interface GrooveResult {
   rise: number;
   /** 腰を横へ動かす長さ（メートル。プラスで体の左＝画面の右へ）。足は元の場所に残してある */
   shift: number;
+  /** 腰を前へ動かす長さ（メートル）。足は元の場所に残してある */
+  slide: number;
 }
 
 /** 曲に合わせて揺れる動きを、ポーズに足す */
 export function poseGroove(pose: Pose, rig: Rig, m: Motion): GrooveResult {
-  const out: GrooveResult = { drop: 0, rise: 0, shift: 0 };
+  const out: GrooveResult = { drop: 0, rise: 0, shift: 0, slide: 0 };
   const g = m.groove;
   if (!g) return out;
   const leg = rig.thigh + rig.shin;
@@ -78,30 +100,41 @@ export function poseGroove(pose: Pose, rig: Rig, m: Motion): GrooveResult {
     return Math.sign(c) * Math.abs(c) ** 0.75 * g.drift;
   };
   const drift = drifted(0);
-  const level = Math.max(g.nod, bounce, g.sway, g.drift * 0.7);
+  // 人の動きから取った乗り方：どれも 2 拍で 1 往復。偶数の拍で体の左、奇数の拍で右
+  const turn = Math.cos(Math.PI * b);
+  const turnLate = (lag: number) => Math.cos(Math.PI * (b - lag));
+  const { twist, swing, march } = g;
+  const level = Math.max(g.nod, bounce, g.sway, g.drift * 0.7, twist, swing, march);
 
   // ひざ（立っているとき）：ふだん少しゆるめて、拍で沈む
   if (legs > 0) {
-    out.drop += bendLegs(pose, rig, ((KNEE.base + KNEE.beat * sink) * bounce + DRIFT.knee * g.drift) * legs, true);
-    out.shift = (SWAY_X * side + DRIFT.x * drift) * leg * legs;
-    out.drop += shiftWeight(pose, rig, out.shift, (SWAY_HEEL * Math.abs(side) + DRIFT.heel * Math.abs(drift)) * leg * legs);
+    const knee = TWIST.knee * twist + SWING.knee * sink * swing + MARCH.knee * sink * march;
+    out.drop += bendLegs(pose, rig, ((KNEE.base + KNEE.beat * sink) * bounce + DRIFT.knee * g.drift + knee) * legs, true);
+    out.shift = (SWAY_X * side + DRIFT.x * drift + (SWING.x * swing + MARCH.x * march) * turn) * leg * legs;
+    // 足踏みは、拍で片方の足に乗りきり、反対の足のかかとがいちばん上がる。乗せかえは拍と拍のあいだ
+    const heel = SWAY_HEEL * Math.abs(side) + DRIFT.heel * Math.abs(drift) + (SWING.heel * swing + MARCH.heel * march) * Math.abs(turn);
+    out.drop += shiftWeight(pose, rig, out.shift, heel * leg * legs);
   }
   // 座っているとき：背中で沈み、上半身で左右に揺れる
   const seated = 1 - legs;
-  addRotation(pose, "spine", SEATED_BOB * sink * bounce * seated, 0, -SEATED_SWAY * (side + 1.4 * drift) * seated);
+  addRotation(pose, "spine", SEATED_BOB * sink * bounce * seated, 0, -SEATED_SWAY * (side + 1.4 * drift + 0.8 * swing * turn) * seated);
 
   // 上半身：体重を乗せた側へ傾き、腰を少しひねる。胸は沈むときに少し前へ
-  const lean = SWAY_LEAN * side + DRIFT.lean * drifted(0.15);
-  addRotation(pose, "hips", 0, (SWAY_TWIST * side + DRIFT.twist * drift) * legs, 0);
-  addRotation(pose, "spine", 0, -SWAY_TWIST * 0.5 * side, -lean * 0.6);
-  addRotation(pose, "chest", 0.03 * sink * bounce, 0, -lean * 0.4);
+  // swing は、腰を出した側と逆へ上半身が傾く（立っているときだけ）。march は、乗った足の側へ少しだけ
+  const lean = SWAY_LEAN * side + DRIFT.lean * drifted(0.15) + (MARCH.lean * march - SWING.lean * swing * legs) * turn;
+  // twist：腰が回り、上半身は逆へ回って、顔は前を向いたまま
+  const hipTurn = (TWIST.hips * twist + MARCH.hips * march) * turn;
+  const chestTurn = -TWIST.chest * twist * turn;
+  addRotation(pose, "hips", 0, (SWAY_TWIST * side + DRIFT.twist * drift + hipTurn) * legs, 0);
+  addRotation(pose, "spine", 0, -SWAY_TWIST * 0.5 * side + chestTurn * 0.5, -lean * 0.6);
+  addRotation(pose, "chest", 0.03 * sink * bounce, chestTurn * 0.5, -lean * 0.4);
   // 頭：ひざより遅れてうなずき、腰より遅れて横へ傾く。鳴り始めには、顔を上げて少し首をかしげる（お？）
   addRotation(
     pose,
     "head",
     NOD * g.nod * (nod - 0.35) - 0.1 * g.notice,
-    0,
-    -SWAY_HEAD * sideLate(HEAD_LAG) - DRIFT.head * drifted(DRIFT.headLag) + 0.09 * g.notice,
+    -(hipTurn * legs + chestTurn) * 0.8 + TWIST.head * twist * turnLate(0.25),
+    -SWAY_HEAD * sideLate(HEAD_LAG) - DRIFT.head * drifted(DRIFT.headLag) + 0.09 * g.notice + SWING.head * swing * legs * turnLate(0.1),
   );
   addRotation(pose, "spine", -0.025 * g.notice, 0, 0);
   // 肩：沈んだあとに、少しはずむ
@@ -111,11 +144,15 @@ export function poseGroove(pose: Pose, rig: Rig, m: Motion): GrooveResult {
   // 腕：上半身が傾いても、重さで下がったまま（肩と上半身の傾きの分を戻す）。ふりこのように遅れて振れ、ひじはゆるく曲げる。
   // 座っているときは、手をふちについたまま（腕は上半身についていくだけ）
   if (legs <= 0) return out;
-  const swing = ARM_SWING * sideLate(ARM_LAG) + DRIFT.arm * drifted(DRIFT.armLag);
+  const hang = ARM_SWING * sideLate(ARM_LAG) + DRIFT.arm * drifted(DRIFT.armLag);
+  // twist：腰が体の左へ回る（左の腰が引ける）とき、左手が前。march：上げた足と同じ側の手が前。swing：両手がそろって、腰より遅れて前へ
+  const pump = (1 - turnLate(SWING.armLag)) / 2;
   for (const arm of ["right", "left"] as const) {
     const sign = arm === "right" ? 1 : -1;
-    addRotation(pose, `${arm}UpperArm`, 0, 0, sign * shrug + lean - swing - sign * ARM_OPEN * level);
-    poseArm(pose, arm, 0, 0, ELBOW * level);
+    const fore = sign * (TWIST.arm * twist * turnLate(TWIST.armLag) + MARCH.arm * march * turn) + SWING.arm * swing * pump;
+    addRotation(pose, `${arm}UpperArm`, -fore, 0, sign * shrug + lean - hang - sign * ARM_OPEN * level);
+    const bend = TWIST.elbow * twist + (SWING.elbowBase + SWING.elbow * pump) * swing + MARCH.elbow * march * (0.5 + 0.5 * sign * turn);
+    poseArm(pose, arm, 0, 0, ELBOW * level + bend);
   }
   return out;
 }

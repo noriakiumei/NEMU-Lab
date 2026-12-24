@@ -1,6 +1,7 @@
 // 手元の作業場所（worktree とブランチ）を調べる。finish・pause が、消してよいか・残っている変更がないかを決めるのに使う。
 // どれも cwd（そのリポジトリのどこか）で git を動かす。テストは一時的なリポジトリで試す。
 import { resolve } from "node:path";
+import * as local from "../local.mjs";
 import { git } from "./sh.mjs";
 
 const shown = (p) => p && resolve(p).replace(/\\/g, "/").toLowerCase();
@@ -29,17 +30,40 @@ export function unsaved(branch, cwd) {
 /** ブランチの中身が、最新の origin/main にすべて入っているか（手元の main は古いことがあるので見ない）。fetch は呼ぶ側 */
 export const merged = (branch, cwd) => !!git(["rev-parse", "--verify", `refs/heads/${branch}`], { cwd, quiet: true }) && git(["merge-base", "--is-ancestor", `refs/heads/${branch}`, "origin/main"], { cwd, quiet: true }) !== null;
 
+/** Git が無視するもののうち、消しても作り直せるもの。ここにないものは、作り直せないとみなす。リポジトリだけのものは local.mjs の REBUILDABLE に足す（パスの正規表現。フォルダは / で終わる） */
+const REBUILDABLE = [/(^|\/)(node_modules|target|dist|coverage|__pycache__|\.pytest_cache|\.ruff_cache|\.mypy_cache|\.vite)\//, /\.(pyc|tsbuildinfo)$/, /(^|\/)(\.DS_Store|Thumbs\.db|desktop\.ini)$/, ...(local.REBUILDABLE ?? [])];
+
+/** Git が無視していて、作り直せると分かっていないファイル・フォルダ。調べられなければ null。git worktree remove は、これを確かめずに消す */
+export function precious(path) {
+  const out = git(["status", "--porcelain", "-z", "--ignored=matching", "--untracked-files=all"], { cwd: path, quiet: true });
+  return out === null ? null : out.split("\0").filter((l) => l.startsWith("!! ")).map((l) => l.slice(3)).filter((f) => !REBUILDABLE.some((r) => r.test(f)));
+}
+
+/**
+ * worktree を消す。調べてから消すまでに変わったかもしれないので、直前にもう一度確かめる。
+ * 返すのは { removed, why }（why は消さなかった理由）。fetch は呼ぶ側
+ */
+export function removeWorktree({ branch, path, main, here }) {
+  const plan = cleanupPlan({ worktree: worktreeOf(branch, main)?.path, main, here, isMerged: merged(branch, main), left: unsaved(branch, main), ignored: precious(path) });
+  if (!plan.remove) return { removed: false, why: plan.why };
+  git(["worktree", "remove", path], { cwd: main }); // --force は付けない。消せないものは残す
+  return { removed: true, why: "" };
+}
+
 /**
  * 予約を終えたあと、手元の何を片づけてよいか。
  * worktree：そのブランチの worktree（なければ null）。main：元のフォルダ。here：今いるフォルダ。
- * 消すのは、main に入り・残っている変更がなく・今いるところでも元のフォルダでもない worktree と、そのブランチだけ
+ * ignored：precious の結果（null なら調べられなかった）
+ * 消すのは、main に入り・残っている変更も作り直せないファイルもなく・今いるところでも元のフォルダでもない worktree と、そのブランチだけ
  */
-export function cleanupPlan({ worktree, main, here, isMerged, left }) {
+export function cleanupPlan({ worktree, main, here, isMerged, left, ignored = null }) {
   if (left) return { remove: false, why: left };
   if (!worktree) return { remove: false, branchOnly: isMerged, why: isMerged ? "" : "まだ main に入っていない" };
   if (shown(worktree) === shown(main)) return { remove: false, why: "元のフォルダなので残す" };
   if (!isMerged) return { remove: false, why: "まだ main に入っていない" };
   if (shown(worktree) === shown(here)) return { remove: false, why: "今いる作業場所なので残す（元のフォルダから finish すると片づく）" };
+  if (!ignored) return { remove: false, why: "Git が無視しているファイルを調べられなかった" };
+  if (ignored.length) return { remove: false, why: `Git の管理の外に、作り直せないかもしれないファイルがある：${ignored.slice(0, 10).join("、")}${ignored.length > 10 ? ` ほか ${ignored.length - 10} 件` : ""}。要るものを移すか、要らないと確かめて消してから、もう一度 finish する` };
   return { remove: true, why: "" };
 }
 

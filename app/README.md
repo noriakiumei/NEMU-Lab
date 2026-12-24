@@ -240,6 +240,7 @@ NEMU. をドラッグして、ウィンドウの上のふちかタスクバー�
 | 試すこと | 期待すること |
 | --- | --- |
 | 起動する | デスクトップの右下、タスクバーの上に NEMU. が立つ |
+| 動いているあいだに、もう一度起動する | NEMU. は 1 人のまま。動いているほうの家のウィンドウが前に出る |
 | NEMU. の外をクリックする | 下のアプリ（デスクトップやブラウザ）が反応する |
 | マウスカーソルを NEMU. の近くでゆっくり動かす | NEMU. が目と頭でカーソルを追う。カーソルを遠くへ離すと正面に戻る |
 | NEMU. をクリックする | NEMU. がはねて「！」が出る。使っていたアプリのフォーカスは外れない |
@@ -336,6 +337,8 @@ nemu.send({ type: "setShadow", on: false }); // 影を消す（true でつける
 | `src/characters/idle-pose.ts` | 人型の待機の動き（体重の乗せかえ、きょろきょろ、あくび、のび、スマホ、居眠りなど）の骨の角度と顔 |
 | `src/characters/pat-pose.ts` | 人型の、頭を撫でられる動きの骨の角度と顔 |
 | `src/characters/think-pose.ts` | 人型の、考え中（ani_考え中）の骨の角度と顔。上半身だけ動かす |
+| `src/characters/face.ts` | NEMU.・ネルカが、どの場面でどの表情をするか（先に使う順番、話している気持ち、動き、目が回る、話のあとに残る気分、夜ふけ） |
+| `src/characters/feelings.ts` | 返事のことばから、文ごとの気持ちを読む。ことばの決まりは声（`src-tauri/voice/delivery.py`）と同じで、違えばテスト（`tests/face.test.mjs`）が落ちる |
 | `src/characters/vrm.ts` | VRM のキャラ。読み込み、背の高さをそろえる、表情・まばたき、髪や服のゆれ |
 | `src/characters/coat.ts` | NEMU. のコートの形を、腕の上げ方に合わせて変える |
 | `src/characters/placeholder.ts` | 仮の体（VRM と同じ骨を持つ）。VRM を読めないときも、これが出る |
@@ -346,6 +349,7 @@ nemu.send({ type: "setShadow", on: false }); // 影を消す（true でつける
 | `src/task-chip.ts` | AI に任せた作業のあいだ、NEMU. のそばに出す「いまやっていること」と「止める」の札（#434） |
 | `src/bubble.ts` | 吹き出しと、頭の上の「！」 |
 | `settings.html`・`src/settings.ts` | 家とチャットのウィンドウ。チャットの画面と、タブで分けた設定の画面 |
+| `src/dance/`・`src/dance-settings.ts`・`dance-video.html` | 踊りを覚える：BVH（`bvh.ts`）か動画（`video.ts`。外への通信を止めた別のページで動かす）から関節を読み、拍で数えた踊りにする（`learn.ts`）。踊りのデータの形は `dance.ts`、はじめから入れる踊りは `first-dances.json`、設定の画面は `dance-settings.ts` |
 | `../DESIGN.md`・`scripts/design-tokens.mjs`・`src/tokens.css` | 見た目の決まり（色・文字・角丸・余白・動き）。`npm run design` で DESIGN.md の YAML から `tokens.css`（CSS 変数）を作る。ずれていると `npm run build` が落ちる |
 | `src/ui.css`・`src/ui.ts`・`src/icons.ts` | どの画面でも使う部品（ボタン・スイッチ・スライダー・カード・タブ・トースト）とアイコン |
 | `src/theme.ts` | 色のテーマ。家の時刻に合わせて昼（明るい）と夜（暗い）を切り替え、空の色を決める。設定の「色のテーマ」で固定できる |
@@ -362,7 +366,8 @@ nemu.send({ type: "setShadow", on: false }); // 影を消す（true でつける
 | `src-tauri/src/stage.rs` | ウィンドウの置き方、床の高さ |
 | `src-tauri/src/cursor.rs` | マウスの位置をフロントエンドに送る |
 | `src-tauri/src/voice.rs`・`src-tauri/voice/`・`src/voice.ts` | NEMU. の声（#343）。吹き出しのセリフとチャットの返事を、この PC の Irodori-TTS で読み上げる。[`docs/voice.md`](../docs/voice.md) |
-| `src-tauri/src/music/` | 使う人が曲を聞いているか（SMTC と音量メーター）と、テンポ・拍の位置をフロントエンドに送る（#204）。`beat.rs` にテンポと拍の推定、`windows.rs` に Windows の中身 |
+| `src-tauri/src/music/` | 使う人が曲を聞いているか（SMTC と音量メーター）と、テンポ・拍の位置（曲が流れているあいだだけ、出力先の音の波形から測る。決定 050）、聞いた曲の記憶（`heard.rs`）をフロントエンドに送る（#204）。`beat.rs` にテンポと拍の推定、`windows.rs` に Windows の中身 |
+| `src-tauri/src/dances.rs` | 覚えた踊りの置き場所（`ドキュメント\NEMU\dances\`）と、いまの曲に決めた踊り（決定 052） |
 | `src-tauri/src/messages.rs` | メッセージの形（`src/messages.ts` と同じ） |
 | `src-tauri/src/brain.rs` | 頭。体で起きたことを受け取り、次の指示を決める |
 | `src-tauri/src/ai/` | AI に任せる。AI の CLI を起動し、呼ばれた道具を行い、時間をログに残す。`mod.rs` に始める・止める・ログ、`launch.rs` に CLI の起動と頼み方、`act.rs` に道具を1つずつ行うところ、`look.rs` に操作のあとに画面を読み直すところ |
@@ -388,6 +393,7 @@ nemu.send({ type: "setShadow", on: false }); // 影を消す（true でつける
 | `src-tauri/src/talk/` | 会話の短期記憶（`mod.rs`）、雑談を言うかの判断（`judge.rs`）、日本語の読み取り（`words.rs`） |
 | `src-tauri/experience/` | 記憶・人格の中核（経験・感情・関係性・行動意図・バックアップ）。アプリとは別の crate |
 | `src-tauri/src/routine.rs` | ルーティン。時刻やきっかけで頭脳に話題を考えさせ、「！」を出す。クリックされたら話す |
+| `src-tauri/src/single.rs` | NEMU. を 1 つだけ動かす。2 つ目の起動は終わり、動いているほうの家のウィンドウを前に出す |
 | `src-tauri/src/tray.rs` | タスクトレイのアイコン、AI に任せる、ルーティンを試す、デモの開始、動きを1つずつ出す、キャラを替える、影をつける、終了 |
 
 決めたことと理由は、[`docs/decisions/`](../docs/decisions/) の 003（置き場所）・004（ウィンドウの形）・005（メッセージの形）・007（押す場所の取り方と押し方）・010（キャラの差し替え）・011（NEMU.の手のパーツ）。

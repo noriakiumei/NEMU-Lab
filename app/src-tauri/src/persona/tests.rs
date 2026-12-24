@@ -154,3 +154,39 @@ fn reads_the_state_life_writes() {
     let read: LifeNow = serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
     assert!(!read.act.is_empty() && read.needs.dev.is_finite());
 }
+
+/// 全件の検査のあいだも、会話の処理が鍵を取れる。検査中に忘れたことは、公開したバックアップに残らない
+#[test]
+fn talking_goes_on_while_a_backup_is_checked() {
+    let temp = Temp::new("backup");
+    *ENGINE.lock().unwrap() = Some(open(temp.0.clone(), false));
+    let tell = |text: &str| attempt(|_, db| listen(db, Place::Nemu, text, BodySignals::default())).expect("会話の処理ができない");
+    tell("紅茶が好き");
+    let mut checks = 0;
+    let done = back_up(
+        |db| db.stage_backup().map(Some),
+        |job| {
+            checks += 1;
+            // ここで鍵が空いていなければ、会話は検査が終わるまで待たされる
+            assert!(ENGINE.try_lock().is_ok(), "検査のあいだ、鍵をかけたままになっている");
+            tell("今日はいい天気だね");
+            if checks == 1 {
+                tell("プリンが好き");
+                let forgotten = attempt(|_, db| {
+                    let id = db.listing(Place::Nemu, 50)?.into_iter().find(|n| n.note.text == "紅茶が好き").ok_or("ない")?.note.id;
+                    let c = command(db, Place::Nemu, "forget", "", &id)?;
+                    db.apply(&c)
+                });
+                assert!(forgotten.is_some());
+            }
+            job.verify()
+        },
+    );
+    assert_eq!(done, Ok(()));
+    assert_eq!(checks, 2, "検査中に消したので、1 回だけ取り直す");
+    // アプリと同じように閉じてから、バックアップに戻す
+    *ENGINE.lock().unwrap() = None;
+    let restored = Store::open_durable(&temp.0, true).unwrap();
+    let texts: Vec<String> = restored.listing(Place::Nemu, 50).unwrap().into_iter().map(|n| n.note.text).collect();
+    assert!(texts.iter().any(|t| t == "プリンが好き") && texts.iter().all(|t| t != "紅茶が好き"), "{texts:?}");
+}

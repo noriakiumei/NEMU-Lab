@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
 import time
 import types
 import unittest
@@ -138,23 +138,87 @@ class EngineTests(unittest.TestCase):
         engine.line_seconds = 2
         self.assertEqual(engine.patience(200, False), 2)
 
+    def busy(self, share):
+        """Make the PC look this busy (0 to 1) for as long as the test runs."""
+        self.addCleanup(setattr, voice, "cpu_times", voice.cpu_times)
+        clock = iter(range(1, 1000))
+        voice.cpu_times = lambda: (lambda at: (at * (1 - share) * 100, at * 100))(next(clock))
+
+    def test_a_slow_line_on_the_gpu_gets_more_time_only_while_other_programs_fill_the_cores(self):
+        """#75: a busy PC is not a stuck GPU. The first piece comes after 0.6 s here, and 0.3 s is the patience."""
+        for share, made in ((0.99, True), (0.2, False)):
+            with self.subTest(busy=share):
+                self.busy(share)
+                engine, _ = self.start(fake={"step": 0.6})
+                engine.device = "gpu"
+                engine.patience = lambda chars, sounding: 0.3
+                if made:
+                    self.assertTrue(engine.render(LINE, "neutral"))
+                else:
+                    with self.assertRaises(TimeoutError):
+                        engine.render(LINE, "neutral")
+
+    def test_a_stuck_gpu_is_still_found_on_a_busy_pc(self):
+        self.busy(0.99)
+        engine, _ = self.start(fake={"mode": "hang"})
+        engine.device = "gpu"
+        engine.patience = lambda chars, sounding: 0.2
+        started = time.monotonic()
+        with self.assertRaises(TimeoutError):
+            engine.render(LINE, "neutral")
+        self.assertGreater(time.monotonic() - started, 0.5)  # 0.2 s and then two more of them
+
+    @unittest.skipUnless(os.name == "nt", "Windows priorities")
+    def test_the_voice_goes_before_programs_that_fill_the_cores_unless_it_is_turned_off(self):
+        import ctypes
+        kept = os.environ.pop("NEMU_SPEECH_PRIORITY", None)
+        self.addCleanup(lambda: os.environ.pop("NEMU_SPEECH_PRIORITY", None) if kept is None
+                        else os.environ.update(NEMU_SPEECH_PRIORITY=kept))
+        ask = ctypes.windll.kernel32.GetPriorityClass
+        ask.argtypes = [ctypes.c_void_p]
+        self.assertEqual(ask(int(self.start()[0].child._handle)), voice.ABOVE_NORMAL)
+        os.environ["NEMU_SPEECH_PRIORITY"] = "normal"
+        self.assertNotEqual(ask(int(self.start()[0].child._handle)), voice.ABOVE_NORMAL)
+
+    def test_how_busy_the_pc_was_comes_from_two_readings(self):
+        self.assertEqual(voice.cpu_busy((100, 1000), (150, 2000)), 0.95)
+        self.assertEqual(voice.cpu_busy(None, (1, 2)), 0.0)
+        self.assertEqual(voice.cpu_busy((1, 2), (1, 2)), 0.0)
+
     def test_a_worker_that_dies_during_a_line_is_an_error(self):
         engine, _ = self.start(fake={"mode": "crash"})
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(voice.WorkerEnded) as caught:
             engine.render(LINE, "neutral")
+        self.assertTrue(caught.exception.making)
+
+    def test_a_worker_that_ended_while_it_waited_is_told_apart(self):
+        engine, _ = self.start()
+        self.assertFalse(engine.gone())
+        engine.child.kill()
+        engine.child.wait()
+        self.assertTrue(engine.gone())
+        with self.assertRaises(voice.WorkerEnded) as caught:
+            for _ in range(2):  # Windows may take the first write after the end
+                engine.render(LINE, "neutral")
+        self.assertIsNone(engine.current)
 
 
 class ReaderTests(unittest.TestCase):
     """The chat's queue with speech.cpp as the engine (the play loop is not started: no sound)."""
 
-    def reader(self, mode="ok", step=0.01):
+    def reader(self, *modes, step=0.01):
+        """`modes` are those of the worker's first start, its second and so on; the last one stays."""
+        modes = modes or ("ok",)
         assets = TemporaryDirectory()
         self.addCleanup(assets.cleanup)
         root = Path(assets.name)
         (root / "presets.json").write_text("[]", encoding="utf-8")
         reader = voice.Reader(root, root / "reference.pt", {"exe": "speech.exe", "model": "model.gguf", "device": "cpu"})
         self.started = []
-        popen = fake(mode, step, self.started)
+
+        def popen(command, **options):
+            return fake(modes[min(len(self.started), len(modes) - 1)], step, self.started)(command, **options)
+
         reader.load_engine = lambda _root: voice.SpeechCppProcess("speech.exe", "model.gguf", "sample.wav", popen=popen, line_seconds=2)
         self.addCleanup(reader.close_engine)
         Thread(target=reader.render_loop, args=(root,), daemon=True).start()
@@ -203,8 +267,142 @@ class ReaderTests(unittest.TestCase):
         time.sleep(0.3)
         self.assertEqual([clip[0].key[0] for clip in reader.clips], ["新しい返事。"])
 
+    def say(self, reader, text):
+        reader.handle({"type": "chatStart"})
+        reader.handle({"type": "chatFinish", "text": text})
+
+    def test_the_first_sentence_is_read_after_the_worker_ended_between_two_answers(self):
+        """#96: it was skipped (the words were only on the screen) and the voice came back from the second one."""
+        reader = self.reader()
+        self.say(reader, "さいしょの返事。")
+        self.assertTrue(wait_until(lambda: reader.clips))
+        reader.engine.child.kill()
+        reader.engine.child.wait()
+        self.say(reader, LINE)
+        self.assertTrue(wait_until(lambda: reader.clips))
+        self.assertEqual(reader.clips[0][0].key[0], "おかえり。")
+        self.assertEqual(len(self.started), 2)
+
+    def test_a_sentence_is_made_again_when_the_worker_ends_while_making_it(self):
+        reader = self.reader("crash", "ok")
+        self.say(reader, LINE)
+        self.assertTrue(wait_until(lambda: reader.clips))
+        self.assertEqual(reader.clips[0][0].key[0], "おかえり。")
+        self.assertEqual(len(self.started), 2)
+
+    def test_the_worker_is_loaded_again_when_the_chat_starts_not_at_the_first_sentence(self):
+        reader = self.reader()
+        self.say(reader, "さいしょの返事。")
+        self.assertTrue(wait_until(lambda: reader.clips))
+        first = reader.engine
+        first.child.kill()
+        first.child.wait()
+        reader.handle({"type": "chatStart"})  # the AI is still thinking: nothing to read yet
+        self.assertTrue(wait_until(lambda: reader.engine not in (None, first)))
+        self.assertEqual(len(self.started), 2)
+
+    def skips(self, reader, text, finished, nelka=False):
+        told = []
+        self.addCleanup(setattr, voice, "skipped", voice.skipped)
+        voice.skipped = lambda answer, busy: told.append((answer, busy))
+        reader.handle({"type": "chatStart"})
+        reader.handle({"type": "chatNext", "nelka": nelka, "answer": 7})
+        reader.handle({"type": "chatFinish", "text": text})
+        self.assertTrue(wait_until(finished))
+        return told
+
+    def test_the_app_is_told_when_a_sentence_stays_without_a_voice(self):
+        """#75: the words are on the screen and nothing is heard: the chat says so under the answer."""
+        self.addCleanup(setattr, voice, "cpu_busy", voice.cpu_busy)
+        for used in (0.1, 1.0):  # says whether the PC was busy, and which answer it was
+            voice.cpu_busy = lambda *_: used
+            reader = self.reader("crash")
+            self.assertEqual(self.skips(reader, "つぎの返事。", lambda: not reader.chat), [(7, used == 1.0)])
+
+    def test_the_app_is_told_when_a_sentence_stops_in_the_middle(self):
+        reader = self.reader("late", "ok")
+        load = reader.load_engine
+
+        def streaming(root):
+            engine = load(root)
+            engine.streams = True
+            return engine
+
+        reader.load_engine = streaming
+        told = self.skips(reader, "つぎの返事。", lambda: reader.clips and reader.clips[0][1].since(0)[1] and reader.rendering is None)
+        self.assertEqual([answer for answer, _ in told], [7])
+
+    def test_nothing_is_told_of_nelka_who_has_no_voice_here(self):
+        reader = self.reader()
+        reader.load_engine = lambda root: (_ for _ in ()).throw(RuntimeError("no model"))
+        self.assertEqual(self.skips(reader, "つぎの返事。", lambda: not reader.chat, nelka=True), [])
+
+    def test_nothing_is_told_when_the_sentence_was_made_again_or_stopped(self):
+        reader = self.reader("crash", "ok")
+        self.assertEqual(self.skips(reader, "つぎの返事。", lambda: reader.clips), [])
+        reader = self.reader(step=0.3)
+        self.assertEqual(self.skips(reader, "つぎの返事。", lambda: reader.engine is not None and reader.engine.current), [])
+        reader.handle({"type": "chatStop"})
+        self.assertTrue(wait_until(lambda: reader.rendering is None))
+
+    def test_a_sentence_that_already_sounds_is_not_read_again_from_its_start(self):
+        reader = self.reader("late", "ok")
+        load = reader.load_engine
+
+        def streaming(root):
+            engine = load(root)
+            engine.streams = True
+            return engine
+
+        reader.load_engine = streaming
+        self.say(reader, "つぎの返事。")
+        self.assertTrue(wait_until(lambda: reader.clips and reader.clips[0][1].since(0)[1] and reader.rendering is None))
+        time.sleep(0.2)
+        self.assertEqual((len(reader.clips), len(reader.jobs), len(self.started)), (1, 0, 1))
+
+    def test_a_stop_while_the_worker_is_loaded_again_leaves_nothing_of_the_old_answer(self):
+        reader = self.reader("crash", "ok")
+        load, going, go = reader.load_engine, Event(), Event()
+
+        def slow(root):
+            if self.started:
+                going.set()
+                go.wait(10)
+            return load(root)
+
+        reader.load_engine = slow
+        self.say(reader, "古い返事。")
+        self.assertTrue(going.wait(10))
+        reader.handle({"type": "chatStop"})
+        go.set()
+        self.assertTrue(wait_until(lambda: reader.engine is not None and reader.rendering is None))
+        self.assertFalse(reader.clips or reader.jobs)
+        self.say(reader, "新しい返事。")
+        self.assertTrue(wait_until(lambda: reader.clips))
+        self.assertEqual([clip[0].key[0] for clip in reader.clips], ["新しい返事。"])
+
+    def test_a_gpu_that_ends_the_worker_at_every_line_is_left_for_the_cpu(self):
+        reader = self.reader("crash", "crash", "ok")
+        load = reader.load_engine
+
+        def on_the_gpu(root):
+            engine = load(root)
+            engine.device = "gpu" if reader.speech["device"] != "cpu" else "cpu"
+            return engine
+
+        reader.speech["device"], reader.load_engine = "auto", on_the_gpu
+        self.say(reader, LINE)
+        self.assertTrue(wait_until(lambda: reader.clips))
+        self.assertEqual((reader.speech["device"], reader.engine.device, len(self.started)), ("cpu", "cpu", 3))
+
+    def test_a_worker_that_cannot_start_is_not_started_again_for_the_same_sentence(self):
+        reader = self.reader("fatal")
+        self.say(reader, "つぎの返事。")
+        self.assertTrue(wait_until(lambda: self.started and not reader.chat))
+        self.assertEqual(len(self.started), 1)
+
     def test_a_broken_engine_skips_the_line_and_sends_nothing_outside(self):
-        reader = self.reader(mode="crash")
+        reader = self.reader("crash")
         sent = []
         voice.urllib.request.urlopen, kept = (lambda *a, **k: sent.append(a)), voice.urllib.request.urlopen
         self.addCleanup(setattr, voice.urllib.request, "urlopen", kept)
@@ -214,6 +412,7 @@ class ReaderTests(unittest.TestCase):
         self.assertFalse(reader.clips)
         self.assertFalse(sent)
         self.assertIsNone(reader.engine)
+        self.assertEqual(len(self.started), 4)  # each of the two sentences is tried twice, never more
 
     def test_settings_come_from_the_app(self):
         kept = dict(os.environ)

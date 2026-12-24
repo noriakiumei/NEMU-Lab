@@ -1,5 +1,7 @@
 import { Actor } from "../actor";
 import type { IdleAct } from "../character";
+import { allDances } from "../dance/dance";
+import firstDances from "../dance/first-dances.json";
 import catalog from "../motions.json";
 import { PX_PER_METER } from "../stage";
 import type { Scene } from "three";
@@ -26,6 +28,10 @@ const samples: Record<string, Clip> = {
   "headphones-off": clip(9, setHeadphonesOff),
   "headphones-full": clip(10, a => a.headphones("press")),
   "gait-beat": clip(14, a => a.sampleGait("beat")),
+  "groove-twist": clip(16, a => a.sampleGroove("twist", 150)),
+  "groove-swing": clip(16, a => a.sampleGroove("swing", 108)),
+  "groove-dance": clip(16, a => a.sampleDance(allDances([], firstDances)[0]!)),
+  "groove-march": clip(16, a => a.sampleGroove("march", 120)),
   "motion-sit": clip(4, a => a.sit(true)),
 };
 for (const style of ["stretch", "leap"] as const) {

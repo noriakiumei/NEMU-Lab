@@ -12,6 +12,8 @@ use std::{
 const PERIOD: Duration = Duration::from_secs(6 * 3600);
 const CHANGE_LIMIT: i64 = 64;
 const RETRY: Duration = Duration::from_secs(300);
+/// 検査中に撤回か別のバックアップがあり、コピーが古くなった。取り直せばよい
+pub const SUPERSEDED: &str = "superseded backup";
 
 pub(super) struct Lease {
     _lock: fs::File,
@@ -273,6 +275,10 @@ impl Store {
         }
         self.stage_snapshot().map(Some)
     }
+    /// 時期に関係なくコピーを取る。重い検査（`BackupJob::verify`）は、呼ぶ側がロックの外でする。
+    pub fn stage_backup(&self) -> Result<BackupJob> {
+        self.stage_snapshot()
+    }
     pub(super) fn write_snapshot(&self) -> Result<()> {
         let job = self.stage_snapshot()?;
         self.publish_verified(job.verify())
@@ -321,7 +327,7 @@ impl Store {
         }
         // 検査中の撤回や新しい手動バックアップを古いコピーで上書きしない。
         if job.last != m.last.get() || job.epoch != self.epoch()? {
-            return Err("superseded backup".into());
+            return Err(SUPERSEDED.into());
         }
         self.track_failure((|| {
             self.check_guard()?;

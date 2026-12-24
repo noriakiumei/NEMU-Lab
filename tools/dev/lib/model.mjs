@@ -33,6 +33,7 @@ export const REASONS = {
   cycle: ["block", "循環依存の中にある"],
   "parent-unavailable": ["block", "親の Issue が取れていない"],
   "parent-other-repo": ["block", "親が別のリポジトリにあり、その前提を見ていない"],
+  "parent-partial": ["block", "親の Issue の情報が取り切れていない"],
   "parent-cycle": ["block", "親子のつながりが輪になっている"],
   "record-partial": ["block", "この Issue の情報が上限で切れている"],
   "fetch-incomplete": ["block", "GitHub からの取得が不完全"],
@@ -167,6 +168,14 @@ export function build(raw, config, now = Date.now()) {
     lineage.set(i.n, r);
     return r;
   };
+  const cut = new Set(gaps.filter((g) => g.n && (!g.field || DEEP.includes(g.field))).map((g) => g.n));
+  const partial = (t) => cut.has(t.n) || t.partial.some((f) => DEEP.includes(f));
+  // 受け継ぐ前提が分からないか（親・祖先が取れない、情報が足りない）。親ごとに 1 回だけ数える
+  const unsure = new Map();
+  const inheritsUnknown = (t) => {
+    if (!unsure.has(t.n)) { const a = ancestors(t); unsure.set(t.n, !!(a.missing || a.foreign || a.loop || a.list.some(partial))); }
+    return unsure.get(t.n);
+  };
   for (const i of all) {
     const up = ancestors(i).list;
     const family = new Set(up.map((p) => p.n));
@@ -184,7 +193,7 @@ export function build(raw, config, now = Date.now()) {
     const t = byNumber.get(d);
     if (t) {
       if (t.open) return "open";
-      if (t.lifecycle === "completed") return t.partial.some((f) => DEEP.includes(f)) ? "unknown" : "via";
+      if (t.lifecycle === "completed") return partial(t) || inheritsUnknown(t) ? "unknown" : "via";
       return { "not-planned": "dropped", duplicate: "duplicate" }[t.lifecycle] ?? "unconfirmed";
     }
     const o = raw.others?.[d];
@@ -280,6 +289,7 @@ export function build(raw, config, now = Date.now()) {
       if (anc.missing) codes.add("parent-unavailable");
       if (anc.foreign) codes.add("parent-other-repo");
       if (anc.loop) codes.add("parent-cycle");
+      if (anc.list.some(partial)) codes.add("parent-partial");
       if (i.partial.length || gaps.some((g) => g.n === i.n)) codes.add("record-partial");
       if (everywhere.length) codes.add("fetch-incomplete");
       if (!hasDoneWhen && !FOR_HUMAN.some((l) => i.labels.includes(l))) codes.add("no-done-when");
@@ -289,7 +299,7 @@ export function build(raw, config, now = Date.now()) {
       if (FOR_HUMAN.some((l) => i.labels.includes(l))) codes.add("for-human");
     }
     i.reasonCodes = [...codes];
-    const unknownData = ["dependency-unknown", "dependency-inconsistent", "parent-unavailable", "parent-other-repo", "parent-cycle", "record-partial", "fetch-incomplete"].filter((c) => codes.has(c));
+    const unknownData = ["dependency-unknown", "dependency-inconsistent", "parent-unavailable", "parent-other-repo", "parent-cycle", "parent-partial", "record-partial", "fetch-incomplete"].filter((c) => codes.has(c));
     i.dataQuality = !unknownData.length ? "complete" : codes.has("fetch-incomplete") || (codes.has("record-partial") && i.partial.includes("record")) ? "unknown" : "partial";
     i.work = !i.open || !i.claim ? "none" : i.claim.state === "paused" ? "paused" : "active";
     const blocked = i.blockingIssues.length || i.waitingOutside.length || i.inCycle;
@@ -334,6 +344,7 @@ export function build(raw, config, now = Date.now()) {
     if (anc.missing) say("warn", i.n, "parent-missing", `#${i.n} の親 #${anc.missing} が取れていない。親の前提を確かめられないので、着手できるとは言わない`);
     if (anc.foreign) say("warn", i.n, "parent-other-repo", `#${i.n} の親 ${anc.foreign} は別のリポジトリにあり、その前提を見ていない`);
     if (anc.loop) say("error", i.n, "parent-cycle", `#${i.n} の親子のつながりが輪になっている`);
+    if (i.reasonCodes.includes("parent-partial")) say("warn", i.n, "parent-partial", `#${i.n} の親（${anc.list.filter(partial).map((p) => `#${p.n}`).join("・")}）の情報が取り切れていない。親の前提を確かめられないので、着手できるとは言わない`);
     if (i.partial.length) say("warn", i.n, "partial", `#${i.n} の ${i.partial.join("・")} が取り切れていない`);
     if (i.bodyDeps.length) say("warn", i.n, "body-deps", `#${i.n} の本文の Depends on ${i.bodyDeps.map((d) => `#${d}`).join("・")} が GitHub の依存にない。依存なら Blocked by に付け、違えば本文を直すか照合済みにする（判定には使っていない）`);
     for (const e of i.external) say("note", i.n, "external", `#${i.n} は外の ${e} を待っている。終わったか人が確かめ、終わったら行を消す`);

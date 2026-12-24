@@ -170,6 +170,61 @@ fn test_03_rephrased_question() {
     assert_eq!(d.makes("テストの結果どうだった？"), Verdict::Deliver);
 }
 
+/// 読み取れずに同じ質問が出ていた言い方（V2-018）。ことばの種類ごとに 1 つ以上、架空の例で確かめる
+#[test]
+fn test_03b_rephrased_in_other_words() {
+    for (first, second) in [
+        // 話題がひらがな
+        ("テストの結果どうだった？", "てすと、どうだった？"),
+        ("しけんどうだった？", "試験の結果って出た？"),
+        // 何のことか言わない
+        ("大会の結果どうだった？", "あれ、うまくいった？"),
+        // 同じ出来事の、別の呼び方
+        ("明日の発表の準備は進んだ？", "プレゼンの準備、順調？"),
+        ("宿題は終わった？", "課題、もう片付いた？"),
+        ("昨日のおでかけ、どうだった？", "旅行はどうだったの？"),
+        // 知りたいことの、別の聞き方
+        ("面接の結果どうだった？", "面接、手応えあった？"),
+        ("面接の結果どうだった？", "面接は通った？"),
+        ("レポートは進んだ？", "レポート、はかどってる？"),
+        ("今日やりたいことある？", "今日は何しようか、決めた？"),
+        ("お昼ごはん食べた？", "ランチは何にしたの？"),
+        ("体調どう？", "無理してない？"),
+    ] {
+        let mut d = Desk::new();
+        d.nemu(first);
+        d.pass(20);
+        assert_eq!(d.makes(second), Verdict::Discard, "{first} → {second}");
+    }
+    // 言われたことが、質問の答えになっている
+    for (said, second) in [("お昼はラーメンにしたよ", "お昼なに食べた？"), ("てすと、ごうかくしたよ", "テストの結果どうだった？")] {
+        let mut d = Desk::new();
+        d.user(said);
+        d.pass(20);
+        assert_eq!(d.makes(second), Verdict::Discard, "{said} → {second}");
+    }
+    // 順位や合否を言わない答えでも、時間がたってから聞き直さない。事実にはしない
+    for reply in ["まあまあかな", "ばっちり！", "だめだったよ", "うーん、微妙", "通ったよ！"] {
+        let mut d = Desk::new();
+        d.nemu("面接の結果どうだった？");
+        d.user(reply);
+        d.pass(60 * 8);
+        assert_eq!(d.makes("面接の結果って出た？"), Verdict::Discard, "{reply}");
+    }
+    // 別のことは、これまでどおり聞ける
+    for (first, second) in [
+        ("テストの結果どうだった？", "バイトはどうだった？"),
+        ("ランチは何にしたの？", "夕飯は何にするの？"),
+        ("大会の結果どうだった？", "宿題は終わった？"),
+        ("今日やりたいことある？", "旅行、うまくいった？"),
+    ] {
+        let mut d = Desk::new();
+        d.nemu(first);
+        d.pass(20);
+        assert_eq!(d.makes(second), Verdict::Deliver, "{first} → {second}（{}）", d.why());
+    }
+}
+
 #[test]
 fn test_04_following_up_is_fine() {
     let mut d = Desk::new();

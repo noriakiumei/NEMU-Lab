@@ -12,7 +12,8 @@ interface CommandActivities {
 export function interruptForCommand(command: BodyCommand, { stopScript, nemu, stroll }: CommandActivities) {
   const { type } = command;
   // 影と動きの名前の表示を変えても、進行中の動きは続ける。
-  if (type === "setShadow" || type === "motionLabel") return;
+  // 話しかけられた知らせも、ここでは何も止めない（ヘッドホンを着けているときだけ、体が自分で外す）。
+  if (type === "setShadow" || type === "motionLabel" || type === "spokenTo") return;
 
   stopScript();
   // idle・react は待機の動きを使う。作業表示の更新でも待機の動きを止めない。

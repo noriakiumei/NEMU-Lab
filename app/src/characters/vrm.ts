@@ -16,14 +16,11 @@ import {
 import type { Motion } from "../character";
 import type { LipShape, LipVowel } from "../lip-sync";
 import { clamp } from "../stage";
+import { FaceClock } from "./face";
 import { Coat } from "./coat";
 import { HumanoidBody, type HumanoidModel } from "./humanoid";
-import { idleFace } from "./idle-pose";
-import { patFace } from "./pat-pose";
-import { grooveFace } from "./groove-pose";
 import { headphones } from "./headphones";
 import { seatDepthOf } from "./sit-pose";
-import { thinkFace } from "./think-pose";
 import type { ArmFit } from "./arm-fit";
 import { BONES, type BoneName, type Rig } from "./motion";
 import { PLACEHOLDER_HEIGHT } from "./placeholder";
@@ -109,12 +106,14 @@ const EYE_DOWN_MAX = 0.7;
 const HALF_CLOSED = "sleepy";
 
 const EMOTIONS = ["happy", "angry", "sad", "relaxed", "surprised"] as const;
-/** 待機の動きと撫でられたときに使う、NEMU. のモデルに足してある表情（ほかの VRM になければ、何もしない） */
-const EXTRA_EXPRESSIONS = ["yawn", "drowsy", "squeeze", "laugh", "teary", "cat"] as const;
+/** 場面に合わせて使う（face.ts）、NEMU. のモデルに足してある表情（ほかの VRM になければ、何もしない） */
+const EXTRA_EXPRESSIONS = ["yawn", "drowsy", "squeeze", "laugh", "teary", "cat", "sparkle", "pout", "dizzy"] as const;
 /** ほおを赤くする表情の名前（NEMU. のモデルに足してある。ほかの表情に重ねられる） */
 const BLUSH = "blush";
 /** 目を閉じる表情。NEMU. のモデルでは、上へ広くぼかしたほおの赤み（別の板）を自分で出すので、BLUSH を重ねない（重ねると赤みが濃くなる） */
 const CLOSED_EYE_BLUSH = ["happy", "laugh", "yawn"];
+/** 目を閉じている（ほとんど閉じている）表情。まばたきを重ねない */
+const EYES_SHUT = ["happy", "laugh", "yawn", "squeeze", "drowsy"];
 /** 2D の顔で、口の絵だけを替える表情（目の絵は替えないので、まばたきを重ねられる） */
 const MOUTH_ONLY = "cat";
 /**
@@ -132,27 +131,28 @@ function lipExpression(shape: LipShape) {
 }
 
 /**
- * 表情の口の絵を、別の表情（名前.mouth）に分ける。2D の顔は口の絵の場所をずらして絵を替えるので、
+ * 表情の口（目）の絵を、別の表情（名前.mouth・名前.eyes）に分ける。names は、その場所の絵だけを替える表情で、これは分けない。2D の顔は口の絵の場所をずらして絵を替えるので、
  * 笑顔の口とリップシンクの口を同時に選ぶと、ずれが足されて別の絵が出る。分けておけば、しゃべっているあいだは
- * 目は笑顔のまま、口だけリップシンクの絵にできる。返すのは [もとの表情, 口だけの表情] の組
+ * 目は笑顔のまま、口だけリップシンクの絵にできる。目も同じで、口は表情のまま、まばたきできる。
+ * 返すのは [もとの表情, 分けた表情] の組
  */
-function splitMouths(em: VRMExpressionManager, lips: string[]): [string, string][] {
+function splitParts(em: VRMExpressionManager, names: string[], suffix: string): [string, string][] {
   const materials = new Set<THREE.Material>();
-  for (const name of lips) {
+  for (const name of names) {
     for (const bind of em.getExpression(name)?.binds ?? []) {
       if (bind instanceof VRMExpressionTextureTransformBind) materials.add(bind.material);
     }
   }
   const pairs: [string, string][] = [];
   for (const expression of em.expressions) {
-    if (lips.includes(expression.expressionName)) continue;
-    const mouth = expression.binds.filter(
+    if (names.includes(expression.expressionName)) continue;
+    const binds = expression.binds.filter(
       (bind) => bind instanceof VRMExpressionTextureTransformBind && materials.has(bind.material),
     );
-    if (mouth.length === 0) continue;
-    const part = new VRMExpression(`${expression.expressionName}.mouth`);
+    if (binds.length === 0) continue;
+    const part = new VRMExpression(`${expression.expressionName}.${suffix}`);
     part.isBinary = expression.isBinary;
-    for (const bind of mouth) {
+    for (const bind of binds) {
       expression.deleteBind(bind);
       part.addBind(bind);
     }
@@ -364,13 +364,18 @@ function vrmModel(loaded: VRM, random: () => number): HumanoidModel {
   }
   const handAt = new THREE.Vector3();
   let handSize = 0;
-  /** リップシンクの口の絵がそろっているか、と表情の口を分けた組（splitMouths） */
+  /** リップシンクの口の絵がそろっているか、と表情の口を分けた組（splitParts） */
   const lips = loaded.expressionManager && LIP_EXPRESSIONS.every((name) => loaded.expressionManager!.getExpression(name))
     ? LIP_EXPRESSIONS
     : null;
-  const mouthParts = lips && loaded.expressionManager ? splitMouths(loaded.expressionManager, lips) : [];
+  const mouthParts = lips && loaded.expressionManager ? splitParts(loaded.expressionManager, lips, "mouth") : [];
+  /** 表情の目を分けた組。目を開けた表情のまま、まばたきするのに使う */
+  const eyeParts = flatFace ? splitParts(loaded.expressionManager!, ["blink", "blinkLeft", "blinkRight", HALF_CLOSED], "eyes") : [];
+  // まばたきはこちらで決めるので、表情がまばたきを止める決まり（overrideBlink）は使わない
+  for (const [base] of eyeParts) loaded.expressionManager!.getExpression(base)!.overrideBlink = "none";
   let nextBlink = 2;
-  let lastEmotion = "neutral";
+  const faceClock = new FaceClock();
+  let lastShown: string | null = null;
   let easing = 0;
   /** 目を向けたい向きと、いまの向き（-1〜1。x は画面の右、y は上がプラス） */
   const eyeWant = { x: 0, y: 0 };
@@ -388,40 +393,28 @@ function vrmModel(loaded: VRM, random: () => number): HumanoidModel {
     em.setValue("lookRight", Math.max(0, -eyeNow.x) * EYE_X_MAX);
     em.setValue("lookUp", Math.max(0, eyeNow.y));
     em.setValue("lookDown", Math.max(0, -eyeNow.y) * EYE_DOWN_MAX);
-    // 待機の動き（あくび・居眠りなど）の顔。モデルにその表情がなければ、目を閉じる度合いだけ使う
-    const idle = idleFace(m);
-    // 撫でられているあいだは、その顔を先にする（しゃべっている表情よりも）
-    const pat = patFace(m);
-    // 考え中の顔（抜けたあとに、ぱっと思いつく）。待機の動きは考え中には来ない
-    const think = thinkFace(m);
-    const thinking = think && (em.getExpression(think.expression) ? think.expression : think.fallback);
-    // 曲に乗って目を細めているときは、その顔（しゃべっている・考え中・待機の表情があれば、そちらが先）
-    const groove = m.emotion === "neutral" && !thinking && !idle.expression ? grooveFace(m) : null;
-    const inPain = (m.headBump?.pain ?? 0) > 0.32;
-    const wanted = inPain
-      ? (em.getExpression("teary") ? "teary" : "sad")
-      : pat
-      ? (em.getExpression(pat.expression) ? pat.expression : pat.fallback)
-      : thinking ?? idle.expression ?? groove?.expression;
-    const expression = wanted && em.getExpression(wanted) ? wanted : null;
-    let emotion = pat || inPain ? "neutral" : m.emotion;
+    // いまの場面に合う顔（face.ts）。モデルにその表情がなければ、決まった表情か、ふだんの顔にする
+    const want = faceClock.update(m);
+    const has = (name: string | null | undefined) => (name && em.getExpression(name) ? name : null);
+    const shown = want.face && (has(want.face.expression) ?? has(want.face.fallback));
+    /** 目の絵を替えている表情か（口だけ・半目は、まばたきの絵をそのまま使える） */
+    const ownEyes = shown !== null && shown !== MOUTH_ONLY && shown !== HALF_CLOSED;
     // 笑顔の終わり（要望49）：笑った目の絵からふだんの目へ、ぱっと替えず、半目を一瞬はさむ
-    if (emotion !== lastEmotion) {
-      if (flatFace && emotion === "neutral" && CLOSED_EYE_BLUSH.includes(lastEmotion)) easing = 0.18;
-      lastEmotion = emotion;
+    if (shown !== lastShown) {
+      if (flatFace && !ownEyes && lastShown && CLOSED_EYE_BLUSH.includes(lastShown)) easing = 0.18;
+      lastShown = shown;
     }
-    easing = emotion === "neutral" ? Math.max(0, easing - m.dt) : 0;
-    for (const name of EMOTIONS) em.setValue(name, name === emotion || name === expression ? 1 : 0);
-    for (const name of EXTRA_EXPRESSIONS) em.setValue(name, name === expression ? 1 : 0);
-    const ownBlush = CLOSED_EYE_BLUSH.includes(expression ?? emotion);
-    if (em.getExpression(BLUSH)) em.setValue(BLUSH, ownBlush ? 0 : pat?.blush ?? 0);
+    easing = ownEyes ? 0 : Math.max(0, easing - m.dt);
+    for (const name of [...EMOTIONS, ...EXTRA_EXPRESSIONS]) em.setValue(name, name === shown ? 1 : 0);
+    const ownBlush = shown !== null && CLOSED_EYE_BLUSH.includes(shown);
+    if (em.getExpression(BLUSH)) em.setValue(BLUSH, ownBlush ? 0 : want.face?.blush ?? 0);
 
     // 声に合わせた口（リップシンク）。しゃべっているあいだは、表情の口の代わりに出す（目は表情のまま）
     const lip = m.lip ?? null;
     if (lips) {
-      const want = lip ? lipExpression(lip) : null;
-      for (const name of lips) em.setValue(name, name === want ? 1 : 0);
-      for (const [base, part] of mouthParts) em.setValue(part, want ? 0 : em.getValue(base) ?? 0);
+      const mouth = lip ? lipExpression(lip) : null;
+      for (const name of lips) em.setValue(name, name === mouth ? 1 : 0);
+      for (const [base, part] of mouthParts) em.setValue(part, mouth ? 0 : em.getValue(base) ?? 0);
     } else {
       for (const [vowel, name] of Object.entries(PRESET_MOUTH)) {
         const on = lip && lip.vowel === vowel;
@@ -433,18 +426,20 @@ function vrmModel(loaded: VRM, random: () => number): HumanoidModel {
     // 0（開いている）〜1（閉じている）。カーソルが顔のごく近くに入ったときの一度だけのまばたき（m.look.blink）も重ねる
     const blink = Math.max(t > 0 ? Math.max(0, 1 - Math.abs(t / (BLINK_TIME / 2) - 1)) : 0, m.look?.blink ?? 0);
     if (t > BLINK_TIME) nextBlink = m.time + 2 + random() * 3;
-    const closed = Math.max(blink, expression && expression !== MOUTH_ONLY ? 0 : pat ? 0 : Math.max(idle.closed, groove?.closed ?? 0));
+    // 表情で目の絵を替えているあいだは、まばたきだけ（目を閉じる度合いは使わない）
+    const closed = Math.max(blink, shown && shown !== MOUTH_ONLY ? 0 : want.closed);
     if (!flatFace) {
       em.setValue("blink", closed);
-      em.setValue(HALF_CLOSED, expression === HALF_CLOSED ? 1 : 0);
+      em.setValue(HALF_CLOSED, shown === HALF_CLOSED ? 1 : 0);
       return;
     }
-    // 2D の顔は、開き → 半目 → 閉じ → 半目 → 開きの絵を1枚ずつ出す。
-    // 2枚の絵を同時に選ぶと別の絵が出るので、表情で目の絵を替えているあいだは、まばたきしない
-    const k =
-      easing > 0 && !expression ? 0.4 : emotion === "neutral" && (!expression || expression === HALF_CLOSED || expression === MOUTH_ONLY) ? closed : 0;
-    em.setValue("blink", k > 0.6 ? 1 : 0);
-    em.setValue(HALF_CLOSED, expression === HALF_CLOSED || (k > 0.1 && k <= 0.6) ? 1 : 0);
+    // 2D の顔は、開き → 半目 → 閉じ → 半目 → 開きの絵を1枚ずつ出す。2枚の絵を同時に選ぶと別の絵が出るので、
+    // 目を開けた表情のまばたきは、その表情の目の絵だけを外して（eyeParts）、閉じた目の絵を出す。口とほおは表情のまま
+    const k = ownEyes ? (EYES_SHUT.includes(shown) ? 0 : closed) : easing > 0 ? 0.4 : closed;
+    const shut = k > 0.6;
+    em.setValue("blink", shut ? 1 : 0);
+    em.setValue(HALF_CLOSED, !ownEyes && !shut && (shown === HALF_CLOSED || k > 0.1) ? 1 : 0);
+    for (const [base, part] of eyeParts) em.setValue(part, shut ? 0 : em.getValue(base) ?? 0);
   };
 
   return {
