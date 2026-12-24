@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>NEMU.</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="stage-viewport"><canvas id="stage"></canvas></div>
+    <div id="bubble" class="speech-bubble" hidden></div>
+    <button id="cue-mark" class="speech-bubble" type="button" aria-label="カンペを見る" hidden>！</button>
+    <button id="cue-card" type="button" title="次のお題" aria-label="次のお題" hidden><span></span></button>
+    <div id="agent-state" hidden><span class="mark"></span><span class="label"></span></div>
+    <div id="task-chip" hidden><span class="task-dot" aria-hidden="true"></span><span class="task-text" aria-live="polite"></span><button class="task-stop" type="button">止める</button></div>
+    <button id="notice" type="button" aria-label="NEMU. のお知らせを聞く" hidden>！<span class="notice-count" hidden></span></button>
+    <div id="typed" hidden></div>
+    <div id="zzz" hidden aria-hidden="true"><span>z</span><span>z</span><span>Z</span></div>
+    <div id="panel" hidden></div>
+    <div id="pat-hand" hidden aria-hidden="true"></div>
+    <div id="pick-hint" hidden>押してほしい場所をクリック（右クリックで終わる）</div>
+    <div id="motion-label" hidden aria-hidden="true"></div>
+    <div id="voice-label" hidden aria-hidden="true"></div>
+    <div id="status"></div>
+    <div id="motion-demo"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
