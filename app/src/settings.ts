@@ -1,3 +1,4 @@
+import { SMOOTHNESS_KEY, smoothness } from "./smoothness";
 import "./fonts";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -236,6 +237,21 @@ function showActions(container: HTMLElement, actions: Motion[]) {
     });
     container.append(button);
   }
+}
+
+// ---- 動きのなめらかさ。選んだ値は localStorage に残し、NEMU. のウィンドウが storage のイベントで受け取る（smoothness.ts） ----
+const smoothnessChoices = [...document.querySelectorAll<HTMLInputElement>('input[name="smoothness"]')];
+function showSmoothness() {
+  const now = smoothness();
+  for (const input of smoothnessChoices) input.checked = input.value === now;
+}
+showSmoothness();
+for (const input of smoothnessChoices) {
+  input.addEventListener("change", () => {
+    if (!input.checked) return;
+    localStorage.setItem(SMOOTHNESS_KEY, smoothness(input.value));
+    status.textContent = "動きのなめらかさを変えました";
+  });
 }
 
 // ---- 影をつける・消す。いまの状態は、NEMU. のウィンドウが localStorage に残したもの（main.ts の SHADOW_KEY） ----
