@@ -281,10 +281,11 @@ impl Talk {
     /// `ask` を聞かないほうがよければ、その理由
     pub fn asked(&self, ask: &Ask, now: NaiveDateTime) -> Option<&'static str> {
         // 何の結果か言わずに結果だけ話してくれたときは、しばらくはその話だとみなす
-        let vague = |q: &Question| {
-            q.state == Answered::Yes && q.ask.keys.is_empty() && q.ask.aspect == ask.aspect && now - q.at < Duration::hours(3)
-        };
-        self.questions.iter().find(|q| !q.over(now) && (q.ask.same(ask) || vague(q))).map(Question::reason)
+        let recent = |q: &Question| q.ask.aspect == ask.aspect && now - q.at < Duration::hours(3);
+        let vague = |q: &Question| q.state == Answered::Yes && q.ask.keys.is_empty() && recent(q);
+        // 「あれ、うまくいった？」のように、何のことか言わずに聞くのは、少し前に聞いたことの続きだとみなす
+        let again = |q: &Question| ask.keys.is_empty() && ask.aspect != Aspect::Other && recent(q);
+        self.questions.iter().find(|q| !q.over(now) && (q.ask.same(ask) || vague(q) || again(q))).map(Question::reason)
     }
 
     /// 使う人が話し始めた（まだ中身は受け取っていない）。作っている途中の雑談は、古い会話を見て作ったものになる
@@ -466,7 +467,8 @@ impl Talk {
                 }
                 q.state = match () {
                     _ if words::unsettled(text) => Answered::Later,
-                    _ if outcome && no_outcome => Answered::Partly,
+                    _ if outcome && no_outcome && !words::tells_how(text) => Answered::Partly,
+                    _ if outcome => Answered::Yes,
                     _ if text.trim().chars().count() <= 3 => Answered::Partly,
                     _ => Answered::Yes,
                 };

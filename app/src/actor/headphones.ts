@@ -4,11 +4,14 @@ import { clamp } from "../stage";
 // 首に掛けたヘッドホンを、着ける・外す・片耳を押さえる（指示書 G）の時間割。見せ方は characters/headphones.ts と humanoid.ts。
 // - 着ける：目を下げる → 両手を左右のカップに添える → 持ち上げて耳に合わせる → 片手ずつ離す。手が触れるまで、ヘッドホンは動かない
 // - 途中でつかまれたら：手を離し、近いほう（首か耳）へ収める。次は、その状態から始まる
+// - 話しかけられたら（takeOff）：着けていれば外す。着けている途中なら、耳に近ければ着け終えてすぐ外し、首に近ければそのまま戻す
 
 const ON = { touch: 0.6, lift: 0.85, set: 2.25, right: 2.55, left: 2.85, end: 3.3 };
 const OFF = { touch: 0.5, lift: 0.7, set: 1.8, right: 2, left: 2.2, end: 2.6 };
 /** つかまれたときに、ヘッドホンが収まる速さ・手が離れる速さ（1 秒あたり） */
 const SETTLE = 5;
+/** 話しかけられて外したあと、曲がこの秒数つづくまでは、自分から着け直さない */
+const REWEAR = 30;
 
 const smooth = (x: number) => {
   const u = clamp(x, 0, 1);
@@ -48,6 +51,26 @@ export class HeadphoneClock {
     this.action = on ? "on" : "off";
     this.t = 0;
     this.pressFor = 0;
+  }
+
+  /**
+   * 話しかけられたので外す。着けても着けかけてもいなければ、何もせず false。
+   * 外したあとは、曲が rewear 秒つづくまで、自分からは着け直さない
+   */
+  takeOff(rewear = REWEAR): boolean {
+    if (!this.worn && this.action !== "on") return false;
+    this.pressFor = 0;
+    this.pressNext = 0;
+    this.wish = this.song + rewear;
+    if (this.action === "on") {
+      // 耳に近ければ、着け終えてからすぐ外す（途中で向きを変えると、ヘッドホンが跳ぶ）。首に近ければ、そのまま戻す
+      if (this.k >= 0.5) this.queueOff = true;
+      else this.action = null;
+    } else if (!this.action) {
+      this.action = "off";
+      this.t = 0;
+    }
+    return true;
   }
 
   /** 片耳を押さえる（seconds 秒）。着けていなければ、着けてから */
@@ -95,6 +118,7 @@ export class HeadphoneClock {
         this.worn = this.k >= 0.5;
         this.action = null;
         this.pressNext = 0;
+        this.queueOff = false;
       }
       this.pressFor = 0;
     }
@@ -116,6 +140,12 @@ export class HeadphoneClock {
         if (!on) this.auto = false;
         if (on && this.pressNext > 0) this.pressFor = this.pressNext;
         this.pressNext = 0;
+        if (on && this.queueOff) {
+          this.action = "off";
+          this.t = 0;
+          this.pressFor = 0;
+        }
+        this.queueOff = false;
       }
     } else {
       const away = Math.min(1, dt * SETTLE * 2);

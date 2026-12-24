@@ -490,6 +490,9 @@ const NEXT_LINE_GAP_MS = 300;
 let speech = 0;
 
 /** セリフを 1 つずつ吹き出しに出す。全部言い終えたら onEnd(false)、途中でほかのセリフに替わったら onEnd(true) */
+/** 曲を聞いている途中で話しかけられたときの、聞き返すひとこと */
+const ASK_BACK_LINE = "……ん、何？";
+
 function speak(lines: string[], emotion: Emotion | undefined, onEnd: (interrupted: boolean) => void) {
   const turn = ++speech;
   const next = (i: number) => {
@@ -655,6 +658,10 @@ function handle(command: BodyCommand) {
       break;
     case "gait":
       nemu.sampleGait(command.kind);
+      break;
+    case "spokenTo":
+      // 曲を聞いている途中で話しかけられたら、ヘッドホンを外しながら聞き返す。返事が来たら、その吹き出しに替わる
+      if (nemu.askBack()) speak([ASK_BACK_LINE], undefined, () => {});
       break;
     case "strollNow":
       stroll.startNow();
@@ -1389,6 +1396,15 @@ function playSample(motion: SampleMotion) {
       );
       break;
     }
+    case "grooveTwist":
+      nemu.sampleGroove("twist", 150);
+      break;
+    case "grooveSwing":
+      nemu.sampleGroove("swing", 108);
+      break;
+    case "grooveMarch":
+      nemu.sampleGroove("march", 120);
+      break;
     case "groove":
     case "grooveSlow": {
       // 曲が流れているふり。groove は 118 BPM：静かに始まる → サビで盛り上がる → 静かになる → また盛り上がる → 止まる。

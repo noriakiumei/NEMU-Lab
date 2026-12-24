@@ -155,6 +155,8 @@ pub enum BodyCommand {
     Gait { kind: String },
     /// ヘッドホン（指示書 G）：on・off・press・full（着けてから外すまで通し）
     Headphones { action: String },
+    /// 使う人がチャットで話しかけた。ヘッドホンで曲を聞いている途中なら、外して聞き返す（ほかのときは何もしない）
+    SpokenTo,
     /// 吹き出しにセリフを出し、そのあいだ表情を変える
     Say {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -331,6 +333,10 @@ pub enum SampleMotion {
     Groove,
     /// `Groove` のゆっくりの曲（74 BPM）。体を横にゆったり揺らす乗り方が多くなる
     GrooveSlow,
+    /// 人の動きから取った乗り方だけを見せる（腰をひねる・腰を左右に出して両腕を振る・その場で足踏み）
+    GrooveTwist,
+    GrooveSwing,
+    GrooveMarch,
     /// 起動したときの、下から出てくる動き
     Enter,
     /// 終了のセリフを出して消え、また出てくる（アプリは終わらない）
