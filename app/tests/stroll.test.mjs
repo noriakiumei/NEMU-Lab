@@ -190,3 +190,30 @@ test("使う人が作業している場所にあるものは、見に行かな�
   assert.equal(director.phase, "off");
   assert.equal(body.walks.length, 1);
 });
+
+test("気づいたあとに使う人がそこで作業を始めたら、近づかずに見るだけにする", async () => {
+  const body = fakeBody();
+  const director = new StrollDirector(body, async () => [frame(1000, 300)], () => 1920, () => 1, () => "high", () => 0);
+  director.tick(1);
+  await settle();
+  assert.equal(director.phase, "notice");
+  body.clearWay = () => false;
+  director.tick(1);
+  assert.equal(director.phase, "watch");
+  assert.equal(body.walks.length, 0);
+});
+
+test("となりの画面に移っても、使う人が作業しているところへは入らず、端で止まる", async () => {
+  const body = fakeBody();
+  let crossed = false;
+  body.clearWay = () => !crossed;
+  const screens = { neighbors: async () => [false, true], over: async () => (crossed = true) };
+  const director = new StrollDirector(body, async () => [], () => 1920, () => 1, () => "high", () => 0, screens);
+  director.tick(1);
+  await settle();
+  assert.deepEqual(body.walks, [1920]);
+  body.arrive();
+  await settle();
+  assert.equal(director.phase, "off");
+  assert.equal(body.walks.length, 1);
+});

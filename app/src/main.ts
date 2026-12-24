@@ -91,11 +91,14 @@ window.addEventListener("storage", (event) => {
 });
 // 使う人がほかのアプリで文字を打っているか。打っているあいだは描く回数を減らし、ウィンドウの中も読まない（user-work.ts）
 const work = new UserWork();
-if (backend.name === "tauri") void listen<boolean>("typing", (event) => work.setTyping(event.payload, performance.now()));
+if (backend.name === "tauri") void listen<boolean>("typing", (event) => {
+  work.setTyping(event.payload, performance.now());
+  workPlace.typed(performance.now()); // 打ち始めと打ち終わり
+});
 // 使う人が作業している場所。自分から歩くときは避け、打っているところに立っていたらよける（keep-clear.ts）
 const workPlace = new WorkPlace();
 const stepAside = new StepAside();
-if (backend.name === "tauri") void listen<Box | null>("caret", (event) => workPlace.setCaret(event.payload));
+if (backend.name === "tauri") void listen<Box>("caret", (event) => workPlace.setCaret(event.payload));
 function bodySpan(): BodySpan {
   const { left, right } = nemu.room();
   return { half: 0.3 * PX_PER_METER, top: nemu.headY, bottom: nemu.feetY, lo: left, hi: right };
@@ -105,9 +108,12 @@ function workZones() {
   if (work.typing) workPlace.typed(now);
   return workPlace.zones(now, bodySpan(), SIZE);
 }
-nemu.clearWay = (x) => clearWay(nemu.x, x, bodySpan().half, workZones());
+nemu.clearWay = (x) => {
+  const body = bodySpan();
+  return clearWay(nemu.x, Math.min(Math.max(x, body.lo), body.hi), body.half, workZones());
+};
 function keepClear(dt: number) {
-  const working = work.typing || workPlace.clickedJustNow(performance.now());
+  const working = work.typing || workPlace.clickedNear(performance.now(), nemu.x, bodySpan(), SIZE);
   const may = working && !inRoom && !clickThrough.hit && !bubble.shown && script === null && nemu.onFloor && nemu.canStroll;
   const to = stepAside.tick(dt, may, nemu.x, bodySpan(), workZones);
   if (to === null) return;
@@ -124,7 +130,8 @@ const stroll = new StrollDirector(
   () => (mayRead() ? strollLevel : "off"),
   Math.random,
   {
-    neighbors: () => backend.neighbors(),
+    // 使う人がとなりの画面で作業しているとき（カーソルか、いちばん前のウィンドウがこの画面にない）は、そこへ行かない
+    neighbors: async () => (workPlace.elsewhere(performance.now(), stage.width) ? [false, false] : backend.neighbors()),
     async over(dir) {
       const resized = nextResize();
       if (!(await backend.walkOver(dir))) return false;
@@ -1459,7 +1466,7 @@ void backend.onDesk((map) => {
   // 新しく開いたウィンドウ・ページに気づく（最初の知らせは、もともと開いていたもの）
   const opened = deskKey === "" ? null : newcomer(deskWindows(), map.windows);
   setDesk(map.windows);
-  workPlace.windows = map.windows;
+  workPlace.setWindows(map.windows);
   if (opened) nemu.noticeWindow(opened);
   edgeLedges = map.ledges;
   const key = JSON.stringify(map.windows);

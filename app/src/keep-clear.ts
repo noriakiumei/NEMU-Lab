@@ -38,17 +38,32 @@ const CLICK_NOW = 3_000;
 /** カーソル・文字を入れている場所・クリックした場所の、まわりの広さ（CSS ピクセル。大きさの倍率をかける前） */
 const PAD = { cursor: 90, caret: 110, click: 90 };
 
+/** 作業している（いちばん前の）ウィンドウ */
+const frontOf = (windows: readonly DeskWindow[]) => windows.find((w) => !w.taskbar && !w.topmost);
+
 export class WorkPlace {
-  windows: readonly DeskWindow[] = [];
+  private windows: readonly DeskWindow[] = [];
   private cursor: { x: number; y: number } | null = null;
   private caret: Box | null = null;
   private click: { x: number; y: number; at: number } | null = null;
   private pressed = false;
+  /** カーソルが、この画面の外にある */
+  private outside = false;
   private lastActive = -Infinity;
+  private frontId: number | null = null;
+
+  setWindows(windows: readonly DeskWindow[]) {
+    this.windows = windows;
+    // 別のウィンドウに移ったら、前に文字を入れていた場所は忘れる
+    const id = frontOf(windows)?.id ?? null;
+    if (id !== this.frontId) this.caret = null;
+    this.frontId = id;
+  }
 
   /** カーソルが動いた・ボタンを押した。onNemu は、NEMU. の上にあるか（撫でる・つかむのは作業ではない） */
   pointer(x: number, y: number, inside: boolean, button: boolean, onNemu: boolean, now: number) {
     this.lastActive = now;
+    this.outside = !inside;
     this.cursor = inside && !onNemu ? { x, y } : null;
     if (button && !this.pressed && inside && !onNemu) this.click = { x, y, at: now };
     this.pressed = button;
@@ -58,12 +73,27 @@ export class WorkPlace {
     this.lastActive = now;
   }
 
-  setCaret(caret: Box | null) {
+  /** 文字を入れている場所。打つ手を休めているあいだも（作業中のあいだは）覚えておく */
+  setCaret(caret: Box) {
     this.caret = caret;
   }
 
-  clickedJustNow(now: number): boolean {
-    return this.click !== null && now - this.click.at < CLICK_NOW;
+  /** NEMU. のすぐそば（クリックした場所の範囲か、クリックしたウィンドウに体が重なるところ）を、いまクリックしたか */
+  clickedNear(now: number, here: number, body: BodySpan, scale: number): boolean {
+    const c = this.click;
+    if (!c || now - c.at >= CLICK_NOW) return false;
+    const pad = PAD.click * scale;
+    const over = (box: Box) => box.left < here + body.half && box.right > here - body.half && box.top < body.bottom && box.bottom > body.top;
+    if (over({ left: c.x - pad, right: c.x + pad, top: c.y - pad, bottom: c.y + pad })) return true;
+    const front = frontOf(this.windows);
+    return front !== undefined && c.x >= front.left && c.x < front.right && c.y >= front.top && c.y < front.bottom && over(front);
+  }
+
+  /** 使う人が、いま、この画面（幅 width）の外で作業しているか */
+  elsewhere(now: number, width: number): boolean {
+    if (now - this.lastActive >= ACTIVE_FOR) return false;
+    const front = frontOf(this.windows);
+    return this.outside || (front !== undefined && (front.right <= 0 || front.left >= width));
   }
 
   /** いま避けるところ。体の高さにかからないものは、横に重なっていても邪魔にならないので入れない */
@@ -78,7 +108,7 @@ export class WorkPlace {
     if (this.cursor) add(point(this.cursor), PAD.cursor * scale, true);
     if (this.caret) add(this.caret, PAD.caret * scale, true);
     if (this.click && now - this.click.at < CLICK_FOR) add(point(this.click), PAD.click * scale, true);
-    const front = this.windows.find((w) => !w.taskbar && !w.topmost);
+    const front = frontOf(this.windows);
     if (front) {
       // 画面いっぱいのウィンドウでは、よける先がなくなるので、画面の両端に体 1 つ分ずつ残す
       const left = Math.max(front.left, body.lo + body.half);

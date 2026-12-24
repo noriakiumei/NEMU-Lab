@@ -20,7 +20,7 @@ const zone = (left, right, near = false) => ({ left, right, near });
 
 test("いちばん前のウィンドウだけを避ける。手を動かしていなければ避けない", () => {
   const place = new WorkPlace();
-  place.windows = [win(0, 1600, { taskbar: true }), win(0, 300, { topmost: true }), win(500, 900), win(1000, 1400)];
+  place.setWindows([win(0, 1600, { taskbar: true }), win(0, 300, { topmost: true }), win(500, 900), win(1000, 1400)]);
   assert.deepEqual(place.zones(0, body, 1), []);
   place.typed(0);
   assert.deepEqual(place.zones(0, body, 1), [zone(500, 900)]);
@@ -29,7 +29,7 @@ test("いちばん前のウィンドウだけを避ける。手を動かして�
 
 test("画面いっぱいのウィンドウでも、両端に立つところが残る", () => {
   const place = new WorkPlace();
-  place.windows = [win(-8, 1608)];
+  place.setWindows([win(-8, 1608)]);
   place.typed(0);
   const zones = place.zones(0, body, 1);
   assert.equal(quietSpot(500, body, zones), body.lo);
@@ -43,9 +43,9 @@ test("カーソル・文字を入れている場所・クリックした場所�
   assert.equal(place.zones(0, body, 1).length, 1);
   place.setCaret({ left: 300, right: 302, top: 600, bottom: 620 });
   assert.equal(place.zones(0, body, 1).length, 2);
-  place.setCaret(null);
+  place.setWindows([win(0, 10, { id: 7, top: 0, bottom: 10 })]); // 別のウィンドウに移ったら忘れる
   place.pointer(700, 700, true, true, false, 1);
-  assert.ok(place.clickedJustNow(2));
+  assert.ok(place.clickedNear(2, 700, body, 1));
   place.pointer(1200, 200, true, false, false, 3); // カーソルは離れたが、クリックした場所はしばらく残る
   assert.equal(place.zones(4, body, 1).length, 1);
   assert.equal(place.zones(1 + CLICK_FOR, body, 1).length, 0);
@@ -55,7 +55,7 @@ test("NEMU. の上のカーソルとクリックは、作業とみなさない�
   const place = new WorkPlace();
   place.pointer(700, 700, true, true, true, 0);
   assert.deepEqual(place.zones(0, body, 1), []);
-  assert.ok(!place.clickedJustNow(0));
+  assert.ok(!place.clickedNear(0, 700, body, 1));
 });
 
 test("避けるところへは歩かず、横切らない。いま重なっているところからは出てよい", () => {
@@ -92,4 +92,28 @@ test("しばらく重なっていたら 1 回だけよけ、すぐにはまた�
   assert.deepEqual(run(1), []);
   assert.deepEqual(run(5), [440]);
   assert.deepEqual(run(10), [440]);
+});
+
+test("遠くのクリックではよけない。体が重なっているウィンドウの中なら、よける", () => {
+  const place = new WorkPlace();
+  place.setWindows([win(500, 900)]);
+  place.pointer(1300, 700, true, true, false, 0);
+  assert.ok(!place.clickedNear(0, 700, body, 1));
+  place.pointer(1300, 700, true, false, false, 1);
+  place.pointer(880, 150, true, true, false, 2);
+  assert.ok(place.clickedNear(2, 600, body, 1));
+  assert.ok(!place.clickedNear(2, 300, body, 1));
+});
+
+test("カーソルか前のウィンドウがとなりの画面にあれば、使う人はそこで作業している", () => {
+  const place = new WorkPlace();
+  place.setWindows([win(500, 900)]);
+  place.pointer(700, 300, true, false, false, 0);
+  assert.ok(!place.elsewhere(0, 1600));
+  place.pointer(1700, 300, false, false, false, 0);
+  assert.ok(place.elsewhere(0, 1600));
+  assert.ok(!place.elsewhere(ACTIVE_FOR, 1600));
+  place.pointer(700, 300, true, false, false, 0);
+  place.setWindows([win(1600, 2400)]);
+  assert.ok(place.elsewhere(0, 1600));
 });

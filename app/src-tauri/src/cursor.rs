@@ -100,15 +100,15 @@ pub fn watch(window: WebviewWindow) {
                 is_typing = on;
                 let _ = window.emit_to(window.label(), "typing", on);
             }
-            if !is_typing || tick.is_multiple_of(CARET_EVERY) {
-                let at = if is_typing { crate::typing::caret() } else { None };
-                let at = at.map(|[left, top, right, bottom]| CaretPayload {
+            // 打っているあいだだけ見る。打ち終えたあとは、フロントエンドが最後の場所を覚えている（app/src/keep-clear.ts）
+            if is_typing && tick.is_multiple_of(CARET_EVERY) {
+                let at = crate::typing::caret().map(|[left, top, right, bottom]| CaretPayload {
                     left: (f64::from(left) - f.x) / f.scale,
                     top: (f64::from(top) - f.y) / f.scale,
                     right: (f64::from(right) - f.x) / f.scale,
                     bottom: (f64::from(bottom) - f.y) / f.scale,
                 });
-                if at != caret {
+                if at.is_some() && at != caret {
                     let _ = window.emit_to(window.label(), "caret", at.clone());
                     caret = at;
                 }

@@ -136,6 +136,8 @@ export class StrollDirector {
   private refreshTimer = 0;
   private token = 0;
   private lookBack = false;
+  /** デバッグの「今すぐ」：作業している場所でも行く */
+  private forced = false;
 
   constructor(
     private readonly body: StrollBody,
@@ -166,11 +168,15 @@ export class StrollDirector {
         this.cancel("となりの画面へ行けなかった");
         return;
       }
-      this.walk((dir > 0 ? 0 : this.stageWidth()) + dir * (220 + 240 * this.random()) * this.scale(), () => {
+      const arrived = () => {
         this.phase = "off";
         this.sinceLast = 0;
         this.note("となりの画面に着いた");
-      });
+      };
+      const to = (dir > 0 ? 0 : this.stageWidth()) + dir * (220 + 240 * this.random()) * this.scale();
+      // 使う人が作業しているところなら、中へは進まず、端で止まる
+      if (this.mayWalk(to)) this.walk(to, arrived);
+      else arrived();
     });
     return true;
   }
@@ -218,6 +224,7 @@ export class StrollDirector {
     }
     this.target = target;
     this.last = target;
+    this.forced = force;
     // 気づく：まだ動かず、目だけ先に向ける
     this.phase = "notice";
     this.t = 0;
@@ -273,6 +280,11 @@ export class StrollDirector {
     switch (this.phase) {
       case "notice":
         if (this.t >= this.wait) {
+          // 気づいているあいだに、使う人がそこで作業を始めていたら、行かずに見るだけにする
+          if (!this.forced && !this.mayWalk(this.standFor(target))) {
+            this.startWatch(1.2 + this.random());
+            break;
+          }
           this.phase = "approach";
           this.walk(this.standFor(target), () => this.startWatch(2.2 + 1.6 * this.random()));
         }

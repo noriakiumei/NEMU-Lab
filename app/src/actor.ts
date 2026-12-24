@@ -937,7 +937,7 @@ export class Actor extends FollowActor {
     const dir = this.x > this.stage.width / 2 ? -1 : 1;
     const step = dir * (0.7 + this.random() * 0.6) * PX_PER_METER;
     // 使う人が作業している側へは進まない。どちらへも進めなければ、その場で乗る
-    const to = [this.x + step, this.x - step].find((x) => this.clearWay(this.clampX(x)));
+    const to = [this.x + step, this.x - step].map((x) => this.clampX(x)).find((x) => Math.abs(x - this.x) >= Math.abs(step) / 2 && this.clearWay(x));
     if (to !== undefined) this.walkTo(to, undefined, "free", "beat");
   }
 
@@ -959,6 +959,7 @@ export class Actor extends FollowActor {
     const step = 0.16 * PX_PER_METER;
     let dir = watch!.x > this.x ? -1 : 1;
     if (Math.abs(this.clampX(this.x + dir * step) - this.x) < step * 0.9) dir = -dir;
+    if (!this.clearWay(this.x + dir * step)) return;
     this.walkTo(this.x + dir * step, undefined, "free");
   }
 
