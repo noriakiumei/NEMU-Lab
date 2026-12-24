@@ -1,0 +1,100 @@
+// 踊りの形（決定 052）。人の踊りから覚えた動きを、拍で区切った「体の部分ごとの動きの値」で持つ。
+// 骨の角度や、動画・動きの記録そのものは持たない。ネムの体への当てはめは characters/dance-pose.ts、覚え方は learn.ts。
+//
+// 1 つの踊りは JSON 1 つ（ドキュメント\NEMU\dances\<id>.json）。アプリのコードを足さずに、踊りを増やせる。
+
+/** 1 拍をいくつに区切って覚えるか */
+export const PER_BEAT = 8;
+
+/**
+ * 値の並び。長さは脚の長さ = 1、角度はラジアン。左右は、踊る人（ネム）の体の左右。どれも、その場に立っている形からのずれ
+ * - x・z：腰が体の左へ・前へ動いた長さ、down：腰が下がった長さ（跳ぶとマイナス）
+ * - yaw：腰の向き（プラスで体の左へ）、pitch・roll：上半身が前へ・体の左へ傾く角度、twist：腰から見た胸の向き
+ * - headPitch・headRoll：胸から見た頭の、前へ・体の左への傾き
+ * - 〜FootZ・X・Y：足が前へ・体の左へ・上へ動いた長さ
+ * - 〜Arm・〜Fore の X・Y・Z：胸から見た、上腕・前腕の向き（X は体の左、Y は上、Z は前。長さ 1）
+ */
+export const CHANNELS = [
+  "x", "z", "down", "yaw", "pitch", "roll", "twist", "headPitch", "headRoll",
+  "leftFootZ", "leftFootX", "leftFootY", "rightFootZ", "rightFootX", "rightFootY",
+  "leftArmX", "leftArmY", "leftArmZ", "leftForeX", "leftForeY", "leftForeZ",
+  "rightArmX", "rightArmY", "rightArmZ", "rightForeX", "rightForeY", "rightForeZ",
+] as const;
+export type Channel = (typeof CHANNELS)[number];
+export type DancePose = Record<Channel, number>;
+
+/** 値の範囲。外から来たファイルの値が大きすぎても、体が壊れないようにする */
+const LIMIT = 2;
+/** 1 つの踊りの長さ（拍）。8 拍の倍数 */
+export const MIN_BEATS = 8;
+export const MAX_BEATS = 64;
+
+export interface DanceSong {
+  title: string;
+  artist: string;
+}
+
+export interface Dance {
+  version: 1;
+  /** ファイルの名前にもなる（英小文字・数字・ハイフン） */
+  id: string;
+  name: string;
+  /** どの曲でも、ときどき踊る */
+  any: boolean;
+  /** この曲が流れたら、必ず踊る */
+  songs: DanceSong[];
+  /** 踊りの元のテンポ（BPM）と長さ（拍） */
+  bpm: number;
+  beats: number;
+  /** 何から覚えたか（ファイルの名前。はじめから入っているものは、出どころと利用条件も） */
+  source: string;
+  /** beats × PER_BEAT 個。それぞれ CHANNELS の並び */
+  frames: number[][];
+}
+
+const text = (v: unknown, max: number) => (typeof v === "string" ? v.slice(0, max) : "");
+
+/** 保存されたものを読む。踊りとして使えなければ null */
+export function parseDance(raw: unknown): Dance | null {
+  if (!raw || typeof raw !== "object") return null;
+  const d = raw as Partial<Dance>;
+  if (d.version !== 1 || typeof d.id !== "string" || !/^[a-z0-9-]{1,64}$/.test(d.id)) return null;
+  const { beats, bpm, frames } = d;
+  if (typeof beats !== "number" || !Number.isInteger(beats) || beats % 8 !== 0 || beats < MIN_BEATS || beats > MAX_BEATS) return null;
+  if (typeof bpm !== "number" || !(bpm >= 30 && bpm <= 300)) return null;
+  if (!Array.isArray(frames) || frames.length !== beats * PER_BEAT) return null;
+  for (const frame of frames) {
+    if (!Array.isArray(frame) || frame.length !== CHANNELS.length || !frame.every((v) => Number.isFinite(v) && Math.abs(v) <= LIMIT)) return null;
+  }
+  const songs = (Array.isArray(d.songs) ? d.songs : []).map((s) => ({ title: text(s?.title, 200), artist: text(s?.artist, 200) })).filter((s) => s.title);
+  return { version: 1, id: d.id, name: text(d.name, 60) || d.id, any: d.any === true, songs, bpm, beats, source: text(d.source, 300), frames };
+}
+
+/** 踊りの at 拍めの形。最後まで行ったら、はじめに戻って続ける */
+export function danceAt(dance: Dance, at: number): DancePose {
+  const n = dance.frames.length;
+  const s = (((at * PER_BEAT) % n) + n) % n;
+  const i = Math.floor(s) % n;
+  const u = s - Math.floor(s);
+  const [a, b, c, d] = [-1, 0, 1, 2].map((k) => dance.frames[(i + k + n) % n]!);
+  const out = {} as DancePose;
+  CHANNELS.forEach((name, k) => {
+    // となり合う 4 点を通る、なめらかな曲線（Catmull-Rom）
+    const [p, q, r, t] = [a![k]!, b![k]!, c![k]!, d![k]!];
+    out[name] = q + 0.5 * u * (r - p + u * (2 * p - 5 * q + 4 * r - t + u * (3 * (q - r) + t - p)));
+  });
+  return out;
+}
+
+/** 曲のテンポ（体を揺らすテンポ）で踊るとき、1 拍に踊りを何拍進めるか。元の速さにいちばん近くなるように、半分・そのまま・倍から選ぶ */
+export function danceRate(dance: Dance, tempo: number): number {
+  const off = (rate: number) => Math.abs(Math.log2((tempo * rate) / dance.bpm)) + (rate === 1 ? 0 : 0.1);
+  return [1, 0.5, 2].reduce((best, rate) => (off(rate) < off(best) ? rate : best));
+}
+
+/** はじめから入っている踊りと、覚えた踊りを合わせる。はじめからの踊りに名前や曲を付けて保存したものは、保存したほうを使う */
+export function allDances(saved: readonly unknown[], first: readonly unknown[]): Dance[] {
+  const own = saved.map(parseDance).filter((d) => d !== null);
+  const base = first.map(parseDance).filter((d) => d !== null && !own.some((o) => o.id === d.id)) as Dance[];
+  return [...base, ...own];
+}
