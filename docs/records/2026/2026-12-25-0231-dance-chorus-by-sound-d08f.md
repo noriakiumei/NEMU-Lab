@@ -9,15 +9,15 @@
 <!-- 自動：ここから（dev.mjs record が書き直す。手で直さない） -->
 - ブランチ：`chore/dance-chorus-by-sound`
 - 基準：`53620ea`（origin/main との分かれ目）
-- 変わった場所：app（1）、app/src-tauri（5）、app/src（7）、app/tests（1）、docs/decisions（3）、docs（1）
+- 変わった場所：app（1）、app/src-tauri（8）、app/src（7）、app/tests（1）、docs/decisions（3）、docs（1）、docs/records（1）
 - 変えた共通の境目：Tauri の IPC
-- 領域の仕様：docs/voice.md、docs/motions.md、app/src/behavior-record/README.md
+- 領域の仕様：docs/voice.md、docs/motions.md、app/src/behavior-record/README.md、docs/decisions/037-ai-consent-and-copilot-key.md
 - 試験（`dev.mjs test` が残したもの。動かしていないものは通ったことにしない）：
-  - 軽いチェック：落ちた（`3573ce2`、2026-12-25 02:24 JST）
-  - フロントエンド：通った（`3573ce2`、2026-12-25 02:24 JST）。そのあとに変わった：app/src-tauri/src/dances.rs、app/src-tauri/src/music/mod.rs、app/src-tauri/src/music/print.rs ほか 4 件（今の差分の証拠ではない）
-  - アプリ全体（Windows・インストーラー）：落ちた（`3573ce2`、2026-12-25 02:25 JST）
-- 状態：作業中（最終保存 2026-12-25 02:31 JST）
-<!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"3573ce201ba04d0ca096aa8dfead20503dc24d08","result":"failed","dirty":false},{"job":"frontend","name":"フロントエンド","sha":"3573ce201ba04d0ca096aa8dfead20503dc24d08","result":"passed","dirty":false},{"job":"windows","name":"アプリ全体（Windows・インストーラー）","sha":"3573ce201ba04d0ca096aa8dfead20503dc24d08","result":"failed","dirty":false}] -->
+  - 軽いチェック：通った（`f555bab`、2026-12-25 02:48 JST）
+  - フロントエンド：通った（`f555bab`、2026-12-25 02:48 JST）
+  - アプリ全体（Windows・インストーラー）：通った（`f555bab`、2026-12-25 02:48 JST）
+- 状態：作業中（最終保存 2026-12-25 02:48 JST）
+<!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"f555bab0f0b53acc8bee657bc4803b2dd2f01ba9","result":"passed","dirty":false},{"job":"frontend","name":"フロントエンド","sha":"f555bab0f0b53acc8bee657bc4803b2dd2f01ba9","result":"passed","dirty":false},{"job":"windows","name":"アプリ全体（Windows・インストーラー）","sha":"f555bab0f0b53acc8bee657bc4803b2dd2f01ba9","result":"passed","dirty":false}] -->
 <!-- 自動：ここまで -->
 
 ## 目的
