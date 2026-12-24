@@ -187,7 +187,7 @@ export type Reaction = "success" | "failure" | "waiting" | "search";
 export type PressStyle = "stretch" | "leap";
 
 /** 見本（sample）で見せる動き */
-export type SampleMotion = "hop" | "grab" | "headBump" | "spin" | "enter" | "exit" | "pat" | "groove" | "grooveSlow" | "grooveTwist" | "grooveSwing" | "grooveMarch" | "grooveClap" | "grooveJump" | "groovePoint" | "grooveWave" | "grooveRock" | "grooveParts" | "dance";
+export type SampleMotion = "hop" | "grab" | "headBump" | "spin" | "enter" | "exit" | "pat" | "groove" | "grooveSlow" | "grooveTwist" | "grooveSwing" | "grooveMarch" | "grooveClap" | "grooveJump" | "groovePoint" | "grooveWave" | "grooveRock" | "grooveParts" | "dance" | "danceHype" | "danceSome";
 
 /** NEMU. の状態（#163）。idle：何もしていない、thinking：考え中、working：作業中、waiting：使う人の確認待ち、done：できた、trouble：困った */
 export type AgentState = "idle" | "thinking" | "working" | "waiting" | "done" | "trouble";

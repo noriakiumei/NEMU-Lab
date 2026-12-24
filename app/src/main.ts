@@ -1438,6 +1438,12 @@ function playSample(motion: SampleMotion) {
     case "dance":
       nemu.sampleDance(dances[0]!);
       break;
+    case "danceHype":
+      nemu.sampleDancePart(dances[0]!, "hype");
+      break;
+    case "danceSome":
+      nemu.sampleDancePart(dances[0]!, "some");
+      break;
     case "groove":
     case "grooveSlow": {
       // 曲が流れているふり。groove は 118 BPM：静かに始まる → サビで盛り上がる → 静かになる → また盛り上がる → 止まる。
@@ -1446,6 +1452,7 @@ function playSample(motion: SampleMotion) {
       const time = slow ? 40 : 48;
       const bpm = slow ? 74 : 118;
       const song = --sampleSong;
+      nemu.endGrooveSample();
       runScript(
         time,
         (k) => {
