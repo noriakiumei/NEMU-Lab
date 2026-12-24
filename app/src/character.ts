@@ -257,6 +257,8 @@ export interface IdleMotion {
   side: number;
   /** はっと気づく（startle）とき：その前にしていた動き。そこからなめらかに戻す */
   prev?: IdleMotion;
+  /** 台本で動かすとき：この回に選んだ、場所・速さ・回数など（characters/gesture/。試作） */
+  take?: import("./characters/gesture/script").GestureTake;
   /** 前の動きから、手を腰のうしろで組んだまま始まる（idle.ts の CLASPED。いったん下ろしてまた組まない） */
   clasped?: boolean;
 }

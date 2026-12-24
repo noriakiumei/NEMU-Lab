@@ -47,12 +47,12 @@ NEMU. の動きの名前（ani_）が、コードのどこに当たり、どう�
 | ani_確認待ち | `status` の `state` が `"waiting"` | `messages.ts`、`actor.ts` | 「動きを見る」→「状態：確認待ち」 |
 | ani_困った | `status` の `state` が `"trouble"` | `messages.ts`、`actor.ts` | 「動きを見る」→「状態：困った」 |
 | ani_体重移動 | 小さいほうは `Motion` の `rest`。大きいほうは待機の動き（`IdleAct`）の `"shift"` | `character.ts`、`idle.ts` | 何もしないで立っていると、小さく出る。大きいほうは「動きを見る」→「待機を見る」→「体重移動」 |
-| ani_きょろきょろ | 待機の動き（`IdleAct`）の `"look"` | `character.ts`、`idle.ts` | 「動きを見る」→「待機を見る」→「きょろきょろ」 |
-| ani_あくび | 待機の動き（`IdleAct`）の `"yawn"` | `character.ts`、`idle.ts` | 「動きを見る」→「待機を見る」→「あくび」 |
+| ani_きょろきょろ | 待機の動き（`IdleAct`）の `"look"`。毎回少しずれる（台本：`gesture/scripts.ts`） | `character.ts`、`idle.ts`、`characters/gesture/` | 「動きを見る」→「待機を見る」→「きょろきょろ」 |
+| ani_あくび | 待機の動き（`IdleAct`）の `"yawn"`。毎回少しずれる（台本：`gesture/scripts.ts`） | `character.ts`、`idle.ts`、`characters/gesture/` | 「動きを見る」→「待機を見る」→「あくび」 |
 | ani_のび | 待機の動き（`IdleAct`）の `"stretch"`（ani_背伸びジャンプで押す の `"stretch"` とは別） | `character.ts`、`idle.ts` | 「動きを見る」→「待機を見る」→「のび」 |
 | ani_首回し | 待機の動き（`IdleAct`）の `"neck"` | `character.ts`、`idle.ts` | 「動きを見る」→「待機を見る」→「首回し」 |
 | ani_つま先トントン | 待機の動き（`IdleAct`）の `"toeTap"` | `character.ts`、`idle.ts` | 「動きを見る」→「待機を見る」→「つま先トントン」 |
-| ani_頭かき | 待機の動き（`IdleAct`）の `"scratch"` | `character.ts`、`idle.ts` | 「動きを見る」→「待機を見る」→「頭かき」 |
+| ani_頭かき | 待機の動き（`IdleAct`）の `"scratch"`。毎回少しずれる（台本：`gesture/scripts.ts`） | `character.ts`、`idle.ts`、`characters/gesture/` | 「動きを見る」→「待機を見る」→「頭かき」 |
 | ani_スマホ | 待機の動き（`IdleAct`）の `"phone"` | `character.ts`、`idle.ts` | 「動きを見る」→「待機を見る」→「スマホ」 |
 | ani_居眠り | 待機の動き（`IdleAct`）の `"doze"` | `character.ts`、`idle.ts` | 「動きを見る」→「待機を見る」→「居眠り」 |
 | ani_はっと気づく | 待機の動き（`IdleAct`）の `"startle"` | `character.ts`、`idle.ts` | 「動きを見る」→「待機を見る」→「はっと気づく」 |

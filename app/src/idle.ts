@@ -1,6 +1,8 @@
 import { SETTINGS } from "./behavior-record";
 import type { IdleAct, IdleMotion } from "./character";
 import { smooth } from "./actor/curves";
+import { type GestureTake, takeOf } from "./characters/gesture/script";
+import { SCRIPTS } from "./characters/gesture/scripts";
 import type { Scene } from "./actor/scene";
 
 export const DYNAMIC_IDLE_KEY = "nemu.dynamicIdle";
@@ -141,6 +143,9 @@ export class IdleClock {
   idleFor = 0;
   /** 待機の動きが出る頻度（倍率。デバッグ用）。動きと動きのあいだの、ただ立っている時間をこれで割る */
   frequency: number = IDLE_FREQUENCY.normal;
+  /** 台本のある動きを、台本で動かす（gesture/scripts.ts。false は、前の動きと見比べるとき用） */
+  scripted = true;
+  private lastTake: Partial<Record<IdleAct, GestureTake>> = {};
   /** いまの場面（actor/scene.ts）。使う人が PC を使っている・かまっているあいだは、眠くならない */
   scene: Scene = "alone";
   private current: IdleMotion | null = null;
@@ -287,7 +292,15 @@ export class IdleClock {
   private start(act: IdleAct): IdleMotion {
     this.links = 0;
     this.linkTried = false;
-    return { act, t: 0, time: TIMES[act], w: 1, side: this.random() < 0.5 ? 1 : -1 };
+    // 前の動きが消えかけたまま始めても、消え具合を引き継がない（すぐ終わってしまうため）
+    this.left = 1;
+    const side = this.random() < 0.5 ? 1 : -1;
+    const script = this.scripted ? SCRIPTS[act] : undefined;
+    if (script) {
+      const take = (this.lastTake[act] = takeOf(script, this.random, this.lastTake[act]));
+      return { act, t: 0, time: take.total, w: 1, side, take };
+    }
+    return { act, t: 0, time: TIMES[act], w: 1, side };
   }
 
   private end() {
