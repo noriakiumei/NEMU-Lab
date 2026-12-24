@@ -9,6 +9,7 @@ import { Gait } from "./gait";
 import { LeapFeet } from "./leap-feet";
 import { dozeHands, HUMANOID_IDLE_ACTS, idleWeight, gestureState, palmAmount, poseIdle, restState } from "./idle-pose";
 import { posePat } from "./pat-pose";
+import { poseDance } from "./dance-pose";
 import { poseGroove } from "./groove-pose";
 import { fitArms } from "./arm-fit";
 import { poseSit, SEAT_PAD, seatDepthOf, SIT_YAW, sitSwingBody, swingBody } from "./sit-pose";
@@ -750,6 +751,13 @@ export class HumanoidBody implements CharacterBody {
     const groove = poseGroove(pose, this.rig, m);
     this.drop += groove.drop;
     this.rise += groove.rise;
+    // 覚えた踊りを踊る（曲に乗っているあいだだけ来る）
+    const dance = m.groove?.dance
+      ? poseDance(pose, this.rig, m.groove, { half: this.hipHalf, front: this.hipFront, shoulder: this.shoulderX, arm: this.armLength })
+      : null;
+    this.drop += dance?.drop ?? 0;
+    this.rise += dance?.rise ?? 0;
+    this.slide += dance?.slide ?? 0;
     // ヘッドホン：着ける・外すときは目を下げて、頭を少し迎えに行かせる。片耳を押さえるときは、その手へ少し傾ける
     const hp = m.headphones;
     if (hp) {
@@ -871,7 +879,7 @@ export class HumanoidBody implements CharacterBody {
     if (idle.plant > 0) {
       this.drop += plantFeet(pose, this.rig, this.hipHalf, this.hipFront, planted, (pose.hips?.y ?? 0) * idle.plant);
     }
-    this.shift += idle.shift / Math.cos(planted) + pat.shift + groove.shift;
+    this.shift += idle.shift / Math.cos(planted) + pat.shift + groove.shift + (dance?.shift ?? 0);
     // ふちに腰かける：脚は腰かけた形に置きかえ、脚で決まる体の上下・横のずれを消す（上半身の動きは残す）
     if (this.useMocapSwing && m.sit) poseMocapSwing(pose, m, "upperBody");
     else swingBody(pose, m);

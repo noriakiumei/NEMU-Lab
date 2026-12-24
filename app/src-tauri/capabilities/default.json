@@ -22,6 +22,7 @@
     "allow-life-now",
     "allow-nemu-place",
     "allow-desktop-character",
-    "allow-voice-request"
+    "allow-voice-request",
+    "allow-dances-list"
   ]
 }

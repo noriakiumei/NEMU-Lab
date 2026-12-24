@@ -1,6 +1,7 @@
 import type * as THREE from "three";
 import type { CuePose } from "./cue-board";
 import type { Emotion } from "./messages";
+import type { Dance } from "./dance/dance";
 import type { LipShape } from "./lip-sync";
 import type { Feeling } from "./characters/feelings";
 
@@ -288,6 +289,8 @@ export interface Groove {
   twist: number;
   swing: number;
   march: number;
+  /** 覚えた踊りを踊っている様子：踊り・度合い（0〜1）・踊りの何拍めか。踊っていなければ null */
+  dance: { dance: Dance; k: number; at: number } | null;
   /** 曲の鳴り始めに「お？」と気づく度合い（0〜1。0.7 秒くらいで上がって下がる） */
   notice: number;
   /** 気持ちよさそうに目を細める度合い（0〜1） */

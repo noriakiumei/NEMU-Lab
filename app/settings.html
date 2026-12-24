@@ -324,6 +324,19 @@
               <p id="dials-status" class="row-note" role="status"></p>
             </section>
 
+            <section class="card" data-ui="dances" aria-labelledby="dances-title">
+              <h3 id="dances-title" class="card-title">ネムの踊り</h3>
+              <p class="card-note">踊っている人の動画（MP4・WebM）か、動きの記録（BVH）を選ぶと、ネムがその踊りを覚えて、曲の拍に合わせて踊ります。1 人だけが、全身で映っている動画を選んでください（はじめの 60 秒まで）。覚えるのはこの PC の中だけで、動画は残さず、どこにも送りません。踊りはドキュメントの NEMU フォルダの dances にあります。</p>
+              <div class="button-row">
+                <button id="dance-learn" class="button" type="button">踊りを覚えさせる</button>
+                <button id="dance-stop" class="button is-text" type="button" hidden>やめる</button>
+                <label class="dance-bpm">テンポ（分かれば）<input id="dance-bpm" class="input is-small" type="number" min="40" max="240" step="0.1" inputmode="decimal" placeholder="自動" /></label>
+                <input id="dance-file" type="file" accept="video/mp4,video/webm,.bvh" hidden />
+              </div>
+              <p id="dance-status" class="row-note" role="status"></p>
+              <div id="dances" class="stack"></div>
+            </section>
+
             <section class="card" data-ui="persona" aria-labelledby="persona-title">
               <h3 id="persona-title" class="card-title">記憶・人格</h3>
               <p class="card-note">あなたがチャットで言った好みと「覚えて」です。気分や関係性も、ここにある経験から決まります。この PC の中だけに置き、ほかの PC とはそろえません。直したり忘れたりすると、次の返事から変わります。</p>

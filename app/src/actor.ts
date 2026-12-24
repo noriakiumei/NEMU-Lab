@@ -62,6 +62,7 @@ import { linkNumber, SETTINGS } from "./behavior-record";
 import type { DeskWindow } from "./desk";
 import { HeadphoneClock } from "./actor/headphones";
 import type { Music } from "./backend";
+import type { Dance } from "./dance/dance";
 import type { PatEvent } from "./actor/pat";
 import { AIR_LEDGE, FLOOR_LEDGE, type Ledge } from "./actor/sit";
 
@@ -288,6 +289,11 @@ export class Actor extends FollowActor {
   /** 使う人が聞いている曲の様子（#204）。Rust から 0.1 秒ごとに届く */
   setMusic(music: Music) {
     this.grooveClock.setMusic(music);
+  }
+
+  /** 覚えた踊り（設定の「ネムの踊り」） */
+  setDances(dances: readonly Dance[]) {
+    this.grooveClock.setDances(dances);
   }
   /** 腰かけられるウィンドウの上のふち（バックエンドが知らせる。setLedges）。床（タスクバーの上の端）は入れない */
   private ledges: readonly Ledge[] = [];
@@ -938,6 +944,11 @@ export class Actor extends FollowActor {
     this.grooveClock.only = kind;
     this.grooveSample = { t: 0, time, bpm };
   }
+  /** 覚えた踊りの見本：元のテンポの曲が流れているふりをして、1 回り踊る（設定の「踊ってみる」・検証画面） */
+  sampleDance(dance: Dance) {
+    this.grooveClock.only = dance;
+    this.grooveSample = { t: 0, time: ((dance.beats + 6) * 60) / dance.bpm, bpm: dance.bpm };
+  }
   private feedGrooveSample(dt: number) {
     const s = this.grooveSample;
     if (!s) return;
@@ -951,7 +962,7 @@ export class Actor extends FollowActor {
 
   /** ヘッドホンを着けて乗っているあいだ、ときどき拍に合わせて少し進む（指示書 G③） */
   private maybeBeatWalk(dt: number, grooving: boolean) {
-    if (!grooving || !this.headphoneClock.worn || this.headphoneClock.active || !this.canStroll) return;
+    if (!grooving || this.grooveClock.inDance || !this.headphoneClock.worn || this.headphoneClock.active || !this.canStroll) return;
     this.beatWalkIn -= dt;
     if (this.beatWalkIn > 0) return;
     // 足が拍ちょうどで着くよう、拍と拍の真ん中で進み始める（planBeatWalk。歩き出す前に、行き先を見る時間がある）
@@ -1670,7 +1681,7 @@ export class Actor extends FollowActor {
       patOk && !pat && !this.busy && !this.dodge && this.hopT < 0 && this.crouchAmount <= 0.01 &&
       (this.state === "idle" || this.state === "done") && !this.idle && !sitMoving;
     this.feedGrooveSample(dt);
-    const groove = this.grooveClock.update(dt, grooveOk);
+    const groove = this.grooveClock.update(dt, grooveOk, !this.talking);
     // 腰かけきっているときは、脚を使わずに上半身だけで揺れる（腰かける・立つ途中は揺れない）
     if (groove) groove.legs = this.sitClock.seated ? 0 : 1;
     // ほかの動きをしていなければ、待機の動きをする。何か始まったら、すぐやめる（重ねない。#146）
