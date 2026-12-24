@@ -4,7 +4,7 @@
 // - 確認用の nemu.exe は、別の identifier で作ったデバッグビルド（docs/setup.md「隔離して試す」）。ふだんの NEMU. は止めない・触らない。
 // - Codex と Antigravity は、何もしない身代わりを PATH の先頭に置いて、呼ばれないようにする。
 import { spawn, execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -96,8 +96,11 @@ try {
 
   // 読む道具を、全部のあいだ動かす
   const csv = resolve(outFile.replace(/\.json$/, "") + ".csv");
+  rmSync(csv, { force: true });
   const total = IDLE_SEC * 2 + 200;
   const sampler = spawn("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(here, "sample.ps1"), "-RootPid", String(child.pid), "-Seconds", String(total), "-Out", csv], { stdio: "ignore" });
+  // 読む道具は、動きはじめたときに csv の見出しを書く。そこを 0 秒にして、時刻をそろえる
+  for (let i = 0; i < 300 && !existsSync(csv); i++) await sleep(200);
   const t0 = Date.now();
   const at = () => (Date.now() - t0) / 1000;
   const phases = [];
@@ -113,15 +116,15 @@ try {
 
   phases.push({ name: "AI を呼んでいる", from: at() });
   await invoke("chat_send", { room: null, brain: "claude", model: null, effort: null, text: TEXT, photo: null });
-  let answered = false;
-  for (let i = 0; i < 120; i++) {
-    await sleep(1000);
-    const s = await invoke("chat_status");
-    if (s.done?.length) answered = true;
-    if (!s.busy && (answered || i > 5)) break;
+  let seen = false;
+  for (let i = 0; i < 240; i++) {
+    await sleep(500);
+    const busy = (await invoke("chat_status")).busy;
+    seen ||= busy;
+    if (!busy && (seen || i > 20)) break;
   }
   phases.at(-1).to = at();
-  phases.at(-1).answered = answered;
+  phases.at(-1).started = seen;
 
   phases.push({ name: "返事のあと（何もしない）", from: at() });
   await sleep(IDLE_SEC * 1000);

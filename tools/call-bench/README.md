@@ -24,3 +24,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\call-bench\sample.ps1 
 1. 確認用のアプリを、別の保存先で起動する（[setup.md](../../docs/setup.md) の「隔離して試す」）。
 2. 何もしないで 30 秒、チャットで 1 回話しかけて返事が終わるまで、終わってから 30 秒、を続けて測る。
 3. これを 3 回くり返し、名前ごとの private と CPU の中央値を比べる。
+
+## 1 つの手順で測る（`run.mjs`）
+
+```powershell
+node tools/call-bench/run.mjs "<確認用の nemu.exe>" <確認用の置き場所> result.json
+```
+
+確認用のアプリを起動し、同意の前 30 秒 → 同意のあと 30 秒 → 1 回話しかけて返事が終わるまで → そのあと 30 秒を測って、`result.json` と `result.csv` を書く。終わったら、起動したアプリだけを止める。
+
+- **実際の AI（Claude Code の CLI）を 1 回呼ぶ。** 本人が明示したときだけ動かす。
+- 確認用の nemu.exe は、別の identifier で作ったもの（`docs/setup.md`「隔離して試す」）。ふだんの NEMU. は止めない。
+- Codex と Antigravity は、身代わりを置いて呼ばれないようにする。
+- 話しかけることばは `BENCH_TEXT`、待つ秒数は `BENCH_IDLE_SEC` で変えられる。
