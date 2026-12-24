@@ -107,9 +107,8 @@ const SUITS: Record<SongFeel, (s: Style) => boolean> = {
 /** 雰囲気が分かっているとき、合う乗り方だけから選ぶ割合と、そのときのいちばん小さい選ばれやすさ */
 const SUIT_CHANCE = 0.85;
 const SUIT_LEAST = 1;
-/** 雰囲気ごとの、乗る大きさ・「どの曲でも」の踊りを選ぶ割合（何倍か） */
+/** 雰囲気ごとの、乗る大きさ（何倍か）。踊りには使わない */
 const FEEL_SIZE: Record<SongFeel, number> = { bouncy: 1, gentle: 0.8, intense: 1.1 };
-const FEEL_DANCE: Record<SongFeel, number> = { bouncy: 1.5, gentle: 0.3, intense: 1 };
 const INTRO = style({ nod: 0.9, bounce: 0.75, sway: 0.7 });
 /** ゆっくりの曲の鳴り始めと、テンポがまだ分からないとき */
 const INTRO_SLOW = style({ nod: 0.4, bounce: 0.15, drift: 1 });
@@ -416,7 +415,7 @@ export class GrooveClock {
     if (this.only) return null;
     if (this.assigned) return this.assigned;
     const free = this.dances.filter((d) => d.any && !this.style.dance);
-    return free.length > 0 && Math.random() < DANCE_CHANCE * (this.feel ? FEEL_DANCE[this.feel] : 1) ? free[Math.floor(Math.random() * free.length)]! : null;
+    return free.length > 0 && Math.random() < DANCE_CHANCE ? free[Math.floor(Math.random() * free.length)]! : null;
   }
 
   private quiet() {

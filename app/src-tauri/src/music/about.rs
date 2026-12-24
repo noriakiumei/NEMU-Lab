@@ -24,7 +24,7 @@ const SAME_SCENE: u32 = 4;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Feel {
-    /// はねる・踊りたくなる
+    /// はねる・リズムに乗りたくなる
     Bouncy,
     /// ゆったり・しっとり
     Gentle,
