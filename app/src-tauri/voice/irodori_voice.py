@@ -1048,6 +1048,11 @@ class Reader:
             if preload or (job and not clip and job.key[1] != NELKA):
                 name = "speech.cpp" if self.speech else "Irodori"
                 try:
+                    if engine and getattr(engine, "gone", lambda: False)():
+                        # it ended while it waited (#96): loaded again now, beside the AI's thinking, not at the first line
+                        note("engine", state="reloading", reason="ended")
+                        engine.close()
+                        engine = self.engine = None
                     if engine and wanted.voice not in getattr(engine, "voices", (wanted.voice,)):
                         # the model was loaded before this voice's file was there: it starts again with it (a few seconds)
                         note("engine", state="reloading", reason="voice", pattern=wanted.id)
@@ -1101,16 +1106,20 @@ class Reader:
                     note("failed", id=job.name if job else None, engine=name, error=type(error).__name__,
                          seconds=round(time.monotonic() - started, 1))
                     stuck = isinstance(error, TimeoutError)
-                    if stuck and getattr(engine, "device", "") == "gpu":
+                    # The worker had ended, while it waited or during this line (#96). One that cannot even start
+                    # (no engine) is not tried again here.
+                    ended = engine is not None and isinstance(error, WorkerEnded)
+                    if (stuck or ended and error.making) and getattr(engine, "device", "") == "gpu":
                         self.gpu_stalls += 1
                         if self.gpu_stalls >= GPU_STALLS and self.speech["device"] != "cpu":
-                            # the voice never needs the GPU: slower lines are better than lost ones
+                            # the voice never needs the GPU: slower lines are better than lost ones. A driver that
+                            # ends the worker at every line counts too.
                             self.speech["device"] = "cpu"
-                            note("failed", step="gpu", error="stalled", count=self.gpu_stalls)
+                            note("failed", step="gpu", error="stalled" if stuck else "ended", count=self.gpu_stalls)
                     if engine:
                         engine.close()
                         engine = self.engine = None
-                    if stuck and job and not streamed and self.retried != job.name:
+                    if (stuck or ended) and job and not streamed and self.retried != job.name:
                         # nothing of the line was heard yet: it is made again once the worker is back, not lost
                         self.retried = job.name
                         with self.changed:
@@ -1434,6 +1443,14 @@ class Cancelled(Exception):
     """The line being made was stopped (a newer answer, or the app said stop). The engine stays loaded."""
 
 
+class WorkerEnded(RuntimeError):
+    """speech.cpp's process is gone (it crashed or was ended from outside): while `making` a line, or while it waited."""
+
+    def __init__(self, making):
+        super().__init__("speech.cpp stopped")
+        self.making = making
+
+
 # speech.cpp (#12, docs/architecture-v2/VOICE.md): Irodori-TTS v5 Small PDD (2 or 4 steps) in C++, kept loaded.
 # The app chooses the model file (voice.rs, SPEECH_MODELS) and the device (this PC's GPU if any, else the CPU, #78).
 SPEECH_MODEL = "Irodori-TTS-1.3B-PDD-4step-v5-Q8_0.gguf"
@@ -1537,7 +1554,7 @@ class SpeechCppProcess:
                 raise TimeoutError("speech.cpp did not answer")
             message = self.lines.popleft()
         if message is None:
-            raise RuntimeError("speech.cpp stopped")
+            raise WorkerEnded(making=True)
         return message
 
     def send(self, message):
@@ -1558,11 +1575,15 @@ class SpeechCppProcess:
         stream = None
         self.current = request
         started = time.monotonic()
-        self.send({
-            "type": "synthesize", "id": request, "text": f"[{tag}]{text}", "voice": pattern.voice,
-            **({"instructions": caption} if caption else {}),
-            "language": "ja", "duration_scale": round(length * delivery.LENGTH, 3),
-        })
+        try:
+            self.send({
+                "type": "synthesize", "id": request, "text": f"[{tag}]{text}", "voice": pattern.voice,
+                **({"instructions": caption} if caption else {}),
+                "language": "ja", "duration_scale": round(length * delivery.LENGTH, 3),
+            })
+        except OSError as error:  # it ended while it waited for this line: nobody reads the pipe any more
+            self.current = None
+            raise WorkerEnded(making=False) from error
         tail = delivery.Tail(48000, "piece" if piece_of_sentence else "sentence")
         pcm = []
         first = None
@@ -1608,6 +1629,10 @@ class SpeechCppProcess:
         if tail.cut:
             note("cut_end", style=style, chars=len(text))  # the model gave the line too little room (#82)
         return wave
+
+    def gone(self):
+        """Whether the process has ended by itself or from outside."""
+        return self.child.poll() is not None
 
     def cancel(self):
         """Stop the line being made (it ends with "cancelled" at the next sampler step)."""

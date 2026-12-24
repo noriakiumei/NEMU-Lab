@@ -111,6 +111,8 @@ export type BodyCommand =
   /** 見本（デバッグ）：音楽に乗りながら進む（指示書 G） */
   | { type: "gait"; kind: "beat" }
   | { type: "headphones"; action: "on" | "off" | "press" | "full" }
+  /** 使う人がチャットで話しかけた。ヘッドホンで曲を聞いている途中なら、外して聞き返す（ほかのときは何もしない） */
+  | { type: "spokenTo" }
   /** デバッグ：待たずに今すぐ散歩して、気になるものを眺める（指示書 D） */
   | { type: "strollNow" }
   /** 吹き出しにセリフを出し、そのあいだ表情を変える */

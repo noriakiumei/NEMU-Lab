@@ -203,3 +203,24 @@ html,
 .consent-table thead th { color: var(--color-on-surface-variant); font: var(--type-label-sm); }
 .consent-table tbody th { font: var(--type-label-md); white-space: nowrap; }
 .consent-error { color: var(--color-danger); }
+
+/* ---- PC の手入れ（pc-care.ts） ---- */
+.care-body { display: grid; gap: var(--space-md); padding-top: var(--space-md); }
+.care-body[hidden] { display: none; }
+.care-body .select { width: auto; max-width: 100%; }
+.care-body .row-note:empty { display: none; }
+.care-list { display: grid; margin: 0; padding: 0; list-style: none; }
+.care-list:empty { display: none; }
+.care-list .check { width: 100%; padding: var(--space-sm) 0; }
+.care-list .check input { flex: none; }
+.care-list li + li { border-top: 1px solid var(--color-outline-variant); }
+.care-list :is(.row-title, .row-note) { overflow-wrap: anywhere; }
+.care-table { display: grid; gap: var(--space-xs); }
+.care-table details > :not(summary) { margin-left: var(--space-lg); }
+.care-table summary { list-style: none; cursor: pointer; }
+.care-table summary .care-usage-name::after { content: " ▸"; color: var(--color-primary); }
+.care-table details[open] > summary .care-usage-name::after { content: " ▾"; }
+.care-usage { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px var(--space-md); padding: var(--space-xs) 0; font: var(--type-body-md); }
+.care-usage-name { overflow-wrap: anywhere; }
+.care-usage-size { font-variant-numeric: tabular-nums; }
+.care-usage-bar { grid-column: 1 / -1; height: 6px; border-radius: var(--radius-full); background: linear-gradient(to right, var(--color-primary) var(--share), var(--color-surface-container-high) var(--share)); }
