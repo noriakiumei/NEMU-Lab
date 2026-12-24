@@ -1,4 +1,5 @@
 import type { Motion } from "../character";
+import { partHips } from "./dance-pose";
 import { poseArm } from "./idle-pose";
 import { curlFingers, type HandGoal, reachHand } from "./arm-reach";
 import { addRotation, bendLegs, moveFoot, plantFeet, type Pose, type Rig, soleOf } from "./motion";
@@ -124,7 +125,7 @@ interface Stance {
 }
 
 /** 腰を動かしても、床についた足が元の場所から動かないよう、両脚の形を決める。腰が下がる量（メートル）を返す */
-export function standLegs(pose: Pose, rig: Rig, hip: HipSize, s: Stance): number {
+function standLegs(pose: Pose, rig: Rig, hip: HipSize, s: Stance): number {
   const front = rig.thighFront ?? 0;
   const back = rig.shinBack ?? 0;
   const tall = rig.thigh * Math.cos(front) + rig.shin * Math.cos(back);
@@ -254,15 +255,16 @@ export function poseGroove(pose: Pose, rig: Rig, m: Motion, hip: HipSize): Groov
     const depth = knee * legs;
     addRotation(pose, "spine", depth * 0.45, 0, 0);
     addRotation(pose, "head", -depth * 0.3, 0, 0);
+    const part = partHips(g, leg);
     const flying = high(hop.air) * jump * legs;
-    out.shift = x;
-    out.slide = ROCK.slide * leg * rock * turn * legs;
+    out.shift = x + part.x;
+    out.slide = ROCK.slide * leg * rock * turn * legs + part.z;
     out.rise = JUMP.height * leg * flying;
     out.drop = standLegs(pose, rig, hip, {
-      down: bendLegs({}, rig, depth, true),
-      x,
+      down: bendLegs({}, rig, depth, true) + part.down,
+      x: out.shift,
       z: out.slide,
-      yaw: (SWAY_TWIST * side + DRIFT.twist * drift + hipTurn) * legs,
+      yaw: (SWAY_TWIST * side + DRIFT.twist * drift + hipTurn) * legs + part.yaw,
       heel: { left: ((x < 0 ? free : 0) + both) * leg * legs, right: ((x > 0 ? free : 0) + both) * leg * legs },
       tall: both * leg * legs * 0.6,
       tuck: JUMP.tuck * leg * flying,
