@@ -1,10 +1,11 @@
-import type { JointName, Skeleton, Vec } from "./learn";
+import { rank, type JointName, type Skeleton, type Vec } from "./learn";
 
 // 踊っている人の動画から、関節の場所を読む。MediaPipe の Pose Landmarker（Apache-2.0）を、この PC の中（WebView）で動かす。
 // 動画も、読み取った場所も、外へは送らない。部品とモデルはアプリに入っていて、覚えるときだけ読み込む。
 //
 // MediaPipe の「体の大きさでの場所」（worldLandmarks）は、いつも腰が原点なので、体が沈む・横へ動くのが分からない。
-// 床についている足は動かない、とみなして、腰の動きを戻す（standOnFloor）。跳んだ高さは分からない（足が床についているものとして読む）。
+// 床についている足は動かない、とみなして、腰の動きを戻す（standOnFloor）。
+// 跳んだ高さは、画面の中で両足が床の高さから上がったぶんから読む（leaps）。
 
 /** 1 秒に見るコマ数と、覚えるのに使ういちばん長い時間（秒） */
 const FPS = 24;
@@ -20,6 +21,13 @@ const LANDMARKS: Record<JointName, number[]> = {
 };
 type Frame = Record<JointName, Vec>;
 type Landmark = { x: number; y: number; z: number };
+/** 1 コマで見つかった人：体の大きさでの場所と、画面の中の足（どちらの単位も、脚の長さで割れば比べられる） */
+interface Found {
+  frame: Frame;
+  /** 低いほうの足首の、画面での高さ（下が大きい）と、脚の長さ */
+  foot: number;
+  leg: number;
+}
 
 /** MediaPipe の座標（y は下、z は奥）を、y が上・z が手前の向きに直す */
 export function fromLandmarks(points: readonly Landmark[]): Frame {
@@ -29,6 +37,12 @@ export function fromLandmarks(points: readonly Landmark[]): Frame {
       return [joint, [mean("x"), -mean("y"), -mean("z")]];
     }),
   ) as Frame;
+}
+
+/** 画面の中の、低いほうの足首の高さと、脚の長さ */
+export function feetOnScreen(points: readonly Landmark[], width: number, height: number): Pick<Found, "foot" | "leg"> {
+  const long = (a: number, b: number) => Math.hypot((points[a]!.x - points[b]!.x) * width, (points[a]!.y - points[b]!.y) * height);
+  return { foot: Math.max(points[27]!.y, points[28]!.y) * height, leg: Math.max(long(23, 25) + long(25, 27), long(24, 26) + long(26, 28)) };
 }
 
 /** 人が見つからなかったコマを、前後のコマからつなぐ */
@@ -46,11 +60,41 @@ export function fillGaps(found: readonly (Frame | null)[]): Frame[] {
   });
 }
 
-/** 腰が原点のままの場所を、床に立っている場所に直す：低いほうの足は床につき、動かない */
-export function standOnFloor(frames: readonly Frame[]): Frame[] {
+/** 1〜2 コマだけの読みちがい（手足が一瞬飛ぶ）を、前後 2 コマずつの真ん中の値で消す */
+export function dropSpikes(frames: readonly Frame[]): Frame[] {
+  return frames.map((f, i) => {
+    const near = [-2, -1, 0, 1, 2].map((k) => frames[Math.min(frames.length - 1, Math.max(0, i + k))]!);
+    return Object.fromEntries(Object.keys(f).map((j) => [j, [0, 1, 2].map((a) => rank(near.map((n) => n[j as JointName][a]!), 0.5))])) as Frame;
+  });
+}
+
+/** 床の高さを見る長さ（前後の秒）。カメラが動く・近づくのは、これよりゆっくりとみなす */
+const FLOOR_SPAN = 1;
+/** 跳んだとみなす高さ（脚の長さに対する割合）。かかとが上がる・読み取りの揺れは、これより小さい */
+const LEAP = 0.06;
+/** 人が跳べる高さ。これより高く出たら、カメラの切りかわりなど */
+const LEAP_MAX = 0.6;
+
+/** 両足が床から離れた高さ（脚の長さに対する割合）。画面の中の低いほうの足が、前後 1 秒の床の高さからどれだけ上がったか */
+export function leaps(seen: readonly (Pick<Found, "foot" | "leg"> | null)[], fps: number): number[] {
+  const span = Math.round(FLOOR_SPAN * fps);
+  return seen.map((now, i) => {
+    if (!now) return 0;
+    const near = seen.slice(Math.max(0, i - span), i + span + 1).filter((n) => n !== null);
+    const leg = rank(near.map((n) => n.leg), 0.8);
+    const foot = rank(seen.slice(Math.max(0, i - 2), i + 3).flatMap((n) => (n ? [n.foot] : [])), 0.5);
+    const up = (rank(near.map((n) => n.foot), 0.8) - foot) / leg - LEAP;
+    return up > 0 && up < LEAP_MAX ? up : 0;
+  });
+}
+
+/** 腰が原点のままの場所を、床に立っている場所に直す：低いほうの足は床につき、動かない。up は、跳んでいる高さ（脚の長さに対する割合） */
+export function standOnFloor(frames: readonly Frame[], up: readonly number[] = []): Frame[] {
+  const long = (a: Vec, b: Vec) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  const leg = rank(frames.map((f) => long(f.leftHip, f.leftKnee) + long(f.leftKnee, f.leftAnkle)), 0.5);
   const hip = [0, 0];
   return frames.map((f, i) => {
-    const floor = Math.min(f.leftAnkle[1], f.rightAnkle[1]);
+    const floor = Math.min(f.leftAnkle[1], f.rightAnkle[1]) - (up[i] ?? 0) * leg;
     const before = frames[i - 1];
     if (before) {
       // どちらの足に乗っているか（0 = 左、1 = 右）。同じ高さなら半分ずつ
@@ -118,18 +162,19 @@ export async function readVideo(file: File, progress: (done: number) => void, si
     landmarker = await openLandmarker();
     const seconds = Math.min(MAX_VIDEO_SECONDS, video.duration);
     const count = Math.floor(seconds * FPS);
-    const found: (Frame | null)[] = [];
+    const found: (Found | null)[] = [];
     for (let i = 0; i < count; i++) {
       signal.throwIfAborted();
       const at = (i + 0.5) / FPS;
       const seeked = waitFor(video, "seeked");
       video.currentTime = at;
       await seeked;
-      const points = landmarker.detectForVideo(video, Math.round(at * 1000)).worldLandmarks[0];
-      found.push(points ? fromLandmarks(points) : null);
+      const { worldLandmarks, landmarks } = landmarker.detectForVideo(video, Math.round(at * 1000));
+      const [points, seen] = [worldLandmarks[0], landmarks[0]];
+      found.push(points && seen ? { frame: fromLandmarks(points), ...feetOnScreen(seen, video.videoWidth, video.videoHeight) } : null);
       if (i % 5 === 0) progress(i / count);
     }
-    return { fps: FPS, frames: standOnFloor(fillGaps(found)) };
+    return { fps: FPS, frames: standOnFloor(dropSpikes(fillGaps(found.map((f) => f && f.frame))), leaps(found, FPS)), faced: true };
   } finally {
     landmarker?.close();
     video.removeAttribute("src");
