@@ -117,37 +117,60 @@ fn write(dir: &Path, dance: &Dance) -> Result<(), String> {
     crate::folder::write_atomic(&dir.join(format!("{}.json", dance.id)), text.as_bytes()).map_err(|e| e.to_string())
 }
 
-/// 踊りから曲を外す。変わったものだけ書き直す
-fn drop_songs(gone: impl Fn(&Song) -> bool) {
+/// 踊りから曲を外し、変わった踊りの id を返す
+fn drop_songs(dances: &mut [Dance], gone: impl Fn(&Song) -> bool) -> Vec<String> {
+    let mut changed = Vec::new();
+    for dance in dances {
+        let before = dance.songs.len();
+        dance.songs.retain(|s| !gone(s));
+        if dance.songs.len() != before {
+            changed.push(dance.id.clone());
+        }
+    }
+    changed
+}
+
+fn drop_and_keep(app: &AppHandle, gone: impl Fn(&Song) -> bool) {
     with(|dances| {
-        for dance in dances.iter_mut() {
-            let before = dance.songs.len();
-            dance.songs.retain(|s| !gone(s));
-            if dance.songs.len() != before {
-                if let Err(e) = write(&folder(), dance) {
-                    eprintln!("踊りから曲を外せなかった: {e}");
-                }
+        let changed = drop_songs(dances, gone);
+        for dance in dances.iter().filter(|d| changed.contains(&d.id)) {
+            if let Err(e) = write(&folder(), dance) {
+                eprintln!("踊りから曲を外せなかった: {e}");
             }
+        }
+        if !changed.is_empty() {
+            tell(app, dances);
         }
     });
 }
 
+fn named(song: &Song, words: &[String]) -> bool {
+    let (title, artist) = (song.title.to_lowercase(), song.artist.to_lowercase());
+    words.iter().map(|w| w.trim().to_lowercase()).any(|w| !w.is_empty() && (title.contains(&w) || artist.contains(&w)))
+}
+
+/// `before` にあって、いまはどの踊りにもない曲
+fn lost(before: &[Dance], after: &[Dance]) -> Vec<Song> {
+    let has = |song: &Song| after.iter().any(|d| d.songs.iter().any(|s| s.same(song)));
+    before.iter().flat_map(|d| &d.songs).filter(|s| !has(s)).cloned().collect()
+}
+
 /// `words` をふくむ曲を、どの踊りからも外す（チャットで「〜は忘れて」）
-pub fn forget(words: &[String]) {
-    let words: Vec<String> = words.iter().map(|w| w.trim().to_lowercase()).filter(|w| !w.is_empty()).collect();
-    drop_songs(|s| words.iter().any(|w| s.title.to_lowercase().contains(w) || s.artist.to_lowercase().contains(w)));
+pub fn forget(app: &AppHandle, words: &[String]) {
+    drop_and_keep(app, |s| named(s, words));
 }
 
 /// NEMU. が自分で選んだ曲を、踊りから外す（「チャットの記録を消す」）。使う人が選んだ曲は残す
-pub fn clear() {
-    drop_songs(|s| s.own);
+pub fn clear(app: &AppHandle) {
+    drop_and_keep(app, |s| s.own);
 }
 
-/// 体（デスクトップの NEMU.）に、いまの踊りを知らせる
+/// 体（デスクトップの NEMU.）に、いまの踊りを知らせる。設定の画面には、変わったことだけを知らせる（読み直す）
 fn tell(app: &AppHandle, dances: &[Dance]) {
     if let Err(e) = app.emit_to("main", "dances", dances) {
         eprintln!("踊りを体に知らせられなかった: {e}");
     }
+    let _ = app.emit_to("settings", "dances-changed", ());
 }
 
 // ---- 画面から呼ぶコマンド ----
@@ -164,7 +187,7 @@ pub fn dance_save(app: AppHandle, dance: Dance) -> Result<Vec<Dance>, String> {
     if !valid(&dance.id) {
         return Err("踊りの id が正しくない".into());
     }
-    with(|dances| {
+    let (all, lost) = with(|dances| {
         let mut next = dances.clone();
         let changed = put(&mut next, dance);
         if next.len() > MAX_DANCES {
@@ -173,10 +196,13 @@ pub fn dance_save(app: AppHandle, dance: Dance) -> Result<Vec<Dance>, String> {
         for dance in next.iter().filter(|d| changed.contains(&d.id)) {
             write(&folder(), dance)?;
         }
+        let lost = lost(dances, &next);
         *dances = next;
         tell(&app, dances);
-        Ok(dances.clone())
-    })
+        Ok::<_, String>((dances.clone(), lost))
+    })?;
+    practice::declined(&app, &lost);
+    Ok(all)
 }
 
 /// 踊りを忘れる。ファイルも消す。替えたあとの一覧を返す
@@ -185,15 +211,18 @@ pub fn dance_remove(app: AppHandle, id: String) -> Result<Vec<Dance>, String> {
     if !valid(&id) {
         return Err("踊りの id が正しくない".into());
     }
-    with(|dances| {
+    let (all, lost) = with(|dances| {
         match std::fs::remove_file(folder().join(format!("{id}.json"))) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
             _ => {}
         }
+        let before = dances.clone();
         dances.retain(|d| d.id != id);
         tell(&app, dances);
-        Ok(dances.clone())
-    })
+        Ok((dances.clone(), lost(&before, dances)))
+    })?;
+    practice::declined(&app, &lost);
+    Ok(all)
 }
 
 /// 踊る曲の候補：いま流れている曲と、最近聞いた曲
@@ -225,6 +254,23 @@ mod tests {
         for bad in ["", "../a", "a/b", "a\\b", "A", "a.json", "踊り", "c:"] {
             assert!(!valid(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn forgetting_drops_songs_but_moving_a_song_does_not_lose_it() {
+        let before = vec![dance("a", &[("Night Song", "Who"), ("朝の歌", "")]), dance("b", &[])];
+        let mut all = before.clone();
+        assert_eq!(drop_songs(&mut all, |s| named(s, &[" ".into(), "night".into()])), ["a"]);
+        assert_eq!(lost(&before, &all).iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["Night Song"]);
+        // ほかの踊りに移した曲は、外したことにしない
+        let mut moved = before.clone();
+        put(&mut moved, dance("b", &[("朝の歌", "")]));
+        assert!(lost(&before, &moved).is_empty());
+        // 「チャットの記録を消す」では、NEMU. が選んだ曲だけを外す
+        let mut own = before.clone();
+        own[0].songs[1].own = true;
+        drop_songs(&mut own, |s| s.own);
+        assert_eq!(own[0].songs.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["Night Song"]);
     }
 
     #[test]

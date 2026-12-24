@@ -423,3 +423,21 @@ test("ネムが自分で選んだ曲のしるしは、読み直しても残る",
   const dance = parseDance({ ...first[0], songs: [{ title: "a", artist: "", own: true }, { title: "b", artist: "" }] });
   assert.deepEqual(dance.songs, [{ title: "a", artist: "", own: true }, { title: "b", artist: "" }]);
 });
+
+test("足もとの札の名前：曲に決めた踊りは「フルで踊る」、ときどき踊るだけなら名前を出さない", () => {
+  for (const [dance, want] of [[first[0].id, true], [undefined, false]]) {
+    const actor = stand();
+    actor.setDances([parseDance({ ...first[0], any: true })]);
+    let seen = 0;
+    for (let t = 0; t < 150 && seen < 200; t += DT) {
+      play(actor, t, first[0].bpm, dance);
+      actor.update(DT);
+      if (!actor.grooveClock.inDance) continue;
+      seen++;
+      const names = actor.motionNames;
+      assert.equal(names.includes("ani_曲に合わせてフルで踊る"), want);
+      assert.ok(!names.includes("ani_曲に乗る"));
+    }
+    assert.ok(seen > 0, "踊らなかった");
+  }
+});

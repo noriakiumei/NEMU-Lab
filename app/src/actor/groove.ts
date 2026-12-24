@@ -180,6 +180,12 @@ export class GrooveClock {
     return this.danceK > 0.02;
   }
 
+  /** 曲の始まりから終わりまで踊ると決めてある踊り（試すときの踊りも）を踊っているか */
+  get inFullDance(): boolean {
+    const now = this.dancing?.dance;
+    return this.inDance && now !== undefined && (now === this.assigned || now === this.only);
+  }
+
   /** この曲で踊ると決めてある踊り */
   private get assigned(): Dance | null {
     const id = this.music?.dance;

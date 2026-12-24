@@ -40,7 +40,7 @@ struct State {
     /// 曲に踊りを付けた日と、その日の数
     day: String,
     count: u32,
-    /// 前に踊りを付けた曲・読んだファイルの指紋。使う人が外した曲に、また付けないため
+    /// 使う人が踊りを外した曲（また付けない）と、もう読んだファイルの指紋
     songs: Vec<String>,
     files: Vec<String>,
     /// 最後にしたこと（設定に出す）
@@ -52,11 +52,34 @@ struct Job {
     name: String,
     print: String,
     since: Instant,
+    /// やめるよう頼んだ
     stopping: bool,
+    /// 時間がかかりすぎたので、もう読まない（使う人が戻った・スリープしたのでやめたときは、次にまた読む）
+    slow: bool,
+}
+
+/// 読んでいる最中のファイルを、次の見回りでどうするか
+#[derive(Debug, PartialEq)]
+enum Next {
+    Wait,
+    Stop { slow: bool },
+    GiveUp { slow: bool },
+}
+
+/// `spent` は、読み始めて（やめるよう頼んだあとは、頼んで）からの時間。`slept` は、PC がスリープしていた
+fn next(stopping: bool, slow: bool, spent: Duration, away: bool, slept: bool) -> Next {
+    match stopping {
+        false if !away || slept => Next::Stop { slow: false },
+        false if spent > FILE_LIMIT => Next::Stop { slow: true },
+        true if spent > REST && !slept => Next::GiveUp { slow },
+        _ => Next::Wait,
+    }
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 static JOB: Mutex<Option<Job>> = Mutex::new(None);
+/// 残すのに失敗したファイル。アプリを起動し直すまで、もう読まない（同じ失敗をくり返さない）
+static FAILED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn with<T>(app: &AppHandle, work: impl FnOnce(&mut State) -> T) -> T {
     let path = app.path().app_data_dir().ok().map(|d| d.join("dance-practice.json"));
@@ -89,6 +112,10 @@ fn job() -> std::sync::MutexGuard<'static, Option<Job>> {
     JOB.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+fn failed() -> std::sync::MutexGuard<'static, Vec<String>> {
+    FAILED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// 指紋（FNV-1a）。元の名前には戻せない短い数
 fn print(parts: &[&str]) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -96,6 +123,20 @@ fn print(parts: &[&str]) -> String {
         h = (h ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
     }
     format!("{h:016x}")
+}
+
+/// 使う人が踊りを外した曲を覚えておく（曲名は残さない）
+pub fn declined(app: &AppHandle, songs: &[Song]) {
+    if !songs.is_empty() {
+        with(app, |s| {
+            for song in songs {
+                let mark = print(&[&song.title, &song.artist]);
+                if !s.songs.contains(&mark) {
+                    s.songs.push(mark);
+                }
+            }
+        });
+    }
 }
 
 /// 聞いた曲
@@ -128,8 +169,11 @@ fn choose(stock: &[Dance], learned: &[Dance], bpm: f64) -> Option<Dance> {
         [(1.0, 0.0), (0.5, 0.1), (2.0, 0.1)].iter().map(|(rate, more)| (bpm * rate / own).log2().abs() + more).fold(f64::INFINITY, f64::min)
     };
     let near = |d: &Dance| [1.0, 0.5, 2.0].iter().any(|rate| (bpm * rate / bpm_of(d)).log2().abs() <= FAR);
+    // どの曲でも踊らず、曲も付いていないものは、使わない（テンポがはっきり読めなかったものなど）。練習用の踊りは、曲を外したあとでも使える
+    let usable = |d: &&Dance| !d.songs.is_empty() || d.rest.get("any") == Some(&true.into()) || stock.iter().any(|s| s.id == d.id);
     learned
         .iter()
+        .filter(usable)
         .chain(stock.iter().filter(|s| !learned.iter().any(|l| l.id == s.id)))
         .filter(|d| bpm_of(d) > 0.0 && near(d))
         .min_by(|a, b| {
@@ -171,12 +215,11 @@ fn learn_song(app: &AppHandle) -> bool {
         }
         *dances = next;
         super::tell(app, dances);
-        Some((print(&[&song.title, &song.artist]), dance))
+        Some(dance)
     });
-    let Some((song, dance)) = found else { return false };
+    let Some(dance) = found else { return false };
     let name = dance.rest.get("name").and_then(|n| n.as_str()).unwrap_or("踊り").to_string();
     with(app, |s| {
-        s.songs.push(song);
         s.count += 1;
         // 曲名は、ここには残さない（「忘れて」で消す場所を増やさない）
         s.last = format!("{} よく聞く曲で「{name}」を踊れるようになった", chrono::Local::now().format("%m/%d %H:%M"));
@@ -216,10 +259,14 @@ pub fn start(app: AppHandle) {
         let mut input = crate::typing::last_input();
         let mut quiet = Instant::now();
         let mut rested = Instant::now();
+        let mut looked = Instant::now();
         loop {
             std::thread::sleep(LOOK);
+            // 見回りの間がとても空いたのは、PC がスリープしていたから
+            let slept = looked.elapsed() > LOOK * 6;
+            looked = Instant::now();
             let now = crate::typing::last_input();
-            if now.is_none() || now != input {
+            if now.is_none() || now != input || slept {
                 input = now;
                 quiet = Instant::now();
             }
@@ -227,19 +274,23 @@ pub fn start(app: AppHandle) {
             {
                 let mut job = job();
                 if let Some(now) = job.as_mut() {
-                    let late = now.since.elapsed() > FILE_LIMIT;
-                    if (!away || late) && !now.stopping {
-                        now.stopping = true;
-                        let _ = app.emit_to("main", "dance-practice-stop", ());
-                    }
-                    // 画面側から返事がなくても、いつまでも待たない。時間がかかりすぎるファイルは、もう読まない
-                    if now.since.elapsed() > FILE_LIMIT + REST {
-                        let mark = now.print.clone();
-                        *job = None;
-                        drop(job);
-                        with(&app, |s| s.files.push(mark));
-                    }
                     rested = Instant::now();
+                    match next(now.stopping, now.slow, now.since.elapsed(), away, slept) {
+                        Next::Wait => {}
+                        Next::Stop { slow } => {
+                            (now.stopping, now.slow, now.since) = (true, slow, Instant::now());
+                            let _ = app.emit_to("main", "dance-practice-stop", ());
+                        }
+                        // 画面側から返事がなくても、いつまでも待たない
+                        Next::GiveUp { slow } => {
+                            let mark = now.print.clone();
+                            *job = None;
+                            drop(job);
+                            if slow {
+                                with(&app, |s| s.files.push(mark));
+                            }
+                        }
+                    }
                     continue;
                 }
             }
@@ -251,8 +302,11 @@ pub fn start(app: AppHandle) {
                 continue;
             }
             rested = Instant::now();
-            if let Some((name, print)) = next_file(&practice_folder(), &state.files) {
-                *job() = Some(Job { name: name.clone(), print, since: Instant::now(), stopping: false });
+            // 覚えられる数いっぱいなら、読み始めない
+            let room = super::with(|dances| dances.len() < super::MAX_DANCES);
+            let done = [state.files, failed().clone()].concat();
+            if let Some((name, print)) = next_file(&practice_folder(), &done).filter(|_| room) {
+                *job() = Some(Job { name: name.clone(), print, since: Instant::now(), stopping: false, slow: false });
                 if app.emit_to("main", "dance-practice", &name).is_err() {
                     *job() = None;
                 }
@@ -286,7 +340,7 @@ pub fn dance_learning_set(app: AppHandle, level: usize) -> Result<(), String> {
     with(&app, |s| s.level = level);
     if level == 0 {
         if let Some(now) = job().as_mut() {
-            now.stopping = true;
+            (now.stopping, now.since) = (true, Instant::now());
             let _ = app.emit_to("main", "dance-practice-stop", ());
         }
     }
@@ -306,31 +360,34 @@ pub fn dance_practice_open() -> Result<(), String> {
 /// いま読むよう頼んだファイルの中身。ほかのファイルは渡さない
 #[tauri::command(async)]
 pub fn dance_practice_read(name: String) -> Result<tauri::ipc::Response, String> {
-    if !job().as_ref().is_some_and(|j| j.name == name) {
+    if job().as_ref().is_none_or(|j| j.name != name) {
         return Err("頼んでいないファイル".into());
     }
     std::fs::read(practice_folder().join(name)).map(tauri::ipc::Response::new).map_err(|e| e.to_string())
 }
 
-/// 読み終えた知らせ。dance がなければ、覚えられなかった（stopped は、使う人が戻ったのでやめた）
+/// 読み終えた知らせ。dance がなければ、覚えられなかった（stopped は、とちゅうでやめた）。unsure は、テンポがはっきり読めなかった
 #[tauri::command(async)]
-pub fn dance_practice_done(app: AppHandle, name: String, dance: Option<Dance>, stopped: bool) -> Result<(), String> {
+pub fn dance_practice_done(app: AppHandle, name: String, dance: Option<Dance>, stopped: bool, unsure: bool) -> Result<(), String> {
     let Some(done) = job().take_if(|j| j.name == name) else { return Err("頼んでいないファイル".into()) };
-    let learned = match dance {
-        Some(dance) => super::dance_save(app.clone(), dance).map(|_| true),
-        None => Ok(false),
+    // ファイルの名前は曲名のことが多いので、ここには残さない
+    let what = match dance {
+        Some(dance) => {
+            if let Err(e) = super::dance_save(app.clone(), dance) {
+                failed().push(done.print);
+                return Err(e);
+            }
+            if unsure { "練習のフォルダから 1 つ覚えた（テンポがはっきり読めなかったので、曲を選ぶと踊る）" } else { "練習のフォルダから 1 つ覚えた" }
+        }
+        // やめただけのものは、次に使っていないときに、もう一度読む
+        None if stopped && !done.slow => return Ok(()),
+        None => "練習のフォルダに、覚えられないファイルがあった",
     };
-    // やめただけのものは、次に使っていないときに、もう一度読む
-    if stopped {
-        return Ok(());
-    }
-    let at = chrono::Local::now().format("%m/%d %H:%M");
-    let ok = matches!(learned, Ok(true));
     with(&app, |s| {
         s.files.push(done.print);
-        s.last = if ok { format!("{at} 練習のフォルダの「{name}」を覚えた") } else { format!("{at} 練習のフォルダの「{name}」は覚えられなかった") };
+        s.last = format!("{} {what}", chrono::Local::now().format("%m/%d %H:%M"));
     });
-    learned.map(|_| ())
+    Ok(())
 }
 
 #[cfg(test)]
@@ -366,6 +423,30 @@ mod tests {
         // 度合いが低いほど、多く聞くまで待つ。「しない」では選ばない
         assert_eq!(next_song(&songs, &[], &State { level: 4, songs: state.songs.clone(), ..State::default() }).unwrap().title, "a");
         assert!(next_song(&songs, &[], &State::default()).is_none());
+    }
+
+    #[test]
+    fn sleeping_or_coming_back_only_puts_a_file_off() {
+        let (short, long) = (Duration::from_secs(30), FILE_LIMIT + LOOK);
+        assert_eq!(next(false, false, short, true, false), Next::Wait);
+        // 使う人が戻った・スリープした：やめるだけで、次にまた読む。スリープで時間が飛んでいても同じ
+        assert_eq!(next(false, false, short, false, false), Next::Stop { slow: false });
+        assert_eq!(next(false, false, long, true, true), Next::Stop { slow: false });
+        assert_eq!(next(true, false, short, false, false), Next::Wait);
+        assert_eq!(next(true, false, long, true, true), Next::Wait);
+        assert_eq!(next(true, false, REST + LOOK, true, false), Next::GiveUp { slow: false });
+        // 起きたまま時間がかかりすぎた：もう読まない
+        assert_eq!(next(false, false, long, true, false), Next::Stop { slow: true });
+        assert_eq!(next(true, true, REST + LOOK, true, false), Next::GiveUp { slow: true });
+    }
+
+    #[test]
+    fn a_dance_with_an_unclear_tempo_is_not_chosen() {
+        let mut dance = stock().remove(0);
+        dance.id = "dance-x".into();
+        assert!(choose(&[], std::slice::from_ref(&dance), bpm_of(&dance)).is_none());
+        dance.rest.insert("any".into(), true.into());
+        assert!(choose(&[], std::slice::from_ref(&dance), bpm_of(&dance)).is_some());
     }
 
     #[test]

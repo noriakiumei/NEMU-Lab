@@ -2,6 +2,7 @@
 // 覚えるのは、この画面の中（dance/learn-file.ts）。残すのはバックエンド（src-tauri/src/dances.rs）。
 // ブラウザで開いたとき（npm run dev）は、画面を閉じるまで覚えているだけ。
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { allDances, type Dance, type DanceSong } from "./dance/dance";
 import firstDances from "./dance/first-dances.json";
 import { asDance, learnFile } from "./dance/learn-file";
@@ -206,5 +207,12 @@ export async function setupDanceSettings() {
   list.addEventListener("pointerenter", () => {
     if (!list.contains(document.activeElement)) void load();
   });
+  // NEMU. が自分から覚えたとき・「忘れて」と言われたときも、古い一覧のまま直して上書きしないように、読み直す
+  if (isTauri()) {
+    await listen("dances-changed", () => {
+      void load();
+      void loadLevel().catch(console.error);
+    });
+  }
   await Promise.all([load(), loadLevel().catch(console.error)]);
 }

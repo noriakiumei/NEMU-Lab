@@ -13,14 +13,18 @@ export async function practiceDances() {
     if (working) return;
     const mine = (working = new AbortController());
     let dance = null;
+    let unsure = false;
     try {
       const file = new File([await invoke<ArrayBuffer>("dance_practice_read", { name })], name);
-      dance = asDance(name, (await learnFile(file, undefined, () => {}, mine.signal)).learned);
+      const found = await learnFile(file, undefined, () => {}, mine.signal);
+      unsure = found.unsure;
+      // テンポがはっきり読めなかったものは、どの曲でも踊ることにはしない（曲を選べば踊る）
+      dance = { ...asDance(name, found.learned), any: !unsure };
     } catch (error) {
       if (!mine.signal.aborted) console.error("踊りを覚えられなかった", error);
     } finally {
       working = null;
     }
-    await invoke("dance_practice_done", { name, dance, stopped: dance === null && mine.signal.aborted }).catch(console.error);
+    await invoke("dance_practice_done", { name, dance, stopped: dance === null && mine.signal.aborted, unsure }).catch(console.error);
   });
 }
