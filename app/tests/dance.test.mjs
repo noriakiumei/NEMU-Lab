@@ -508,6 +508,56 @@ test("サビの途中へ早送りしても、その場所の振り付けから�
   assert.ok(Math.abs(off - Math.round(off / beats) * beats) < 0.75, `${off.toFixed(2)} 拍ずれた`);
 });
 
+/** サビの頭が 0 秒の曲を from 秒目から流し、踊りに入った回数・最後のずれ（拍）・最後に踊っていた時刻を返す */
+function chorusRun(raw, { bpm = raw.bpm, from = -20, seconds = 60, known = () => true, tempo = () => bpm, change = {} }) {
+  const g = new GrooveClock();
+  g.setDances([parseDance({ ...raw, id: "a" })]);
+  let [ins, was, off, last, next] = [0, false, 0, null, 0];
+  for (let t = 0; t < seconds; t += DT) {
+    const now = from + t;
+    if (t >= next) {
+      next += 0.1;
+      g.setMusic({ playing: true, song: 1, bpm: known(t) ? tempo(t) : 0, phase: ((((now * bpm) / 60) % 1) + 1) % 1, confidence: known(t) ? 0.6 : 0, energy: 1, dance: "a", part: "hype", chorus: now, ...(t >= (change.at ?? Infinity) ? change.music : {}) });
+    }
+    g.update(DT, true);
+    if (g.inDance && !was) ins++;
+    was = g.inDance;
+    if (!was) continue;
+    last = now;
+    const at = (now * bpm * danceRate(raw, bpm)) / 60;
+    const d = (g.beat - g.dancing.from) * g.dancing.rate - at;
+    if (at < raw.beats - 1) off = d - Math.round(d / raw.beats) * raw.beats;
+  }
+  return { ins, off, last };
+}
+
+test("踊っている途中で、曲の何秒目か分からなくなった・踊るところを変えたときも、踊り終わる", () => {
+  for (const music of [{ chorus: null }, { chorus: null, part: "some", dance: null }]) {
+    const { last } = chorusRun(first[0], { seconds: 90, change: { at: 25, music } });
+    assert.ok(last > 0 && last < 20, `${last} 秒まで踊った`);
+  }
+});
+
+test("サビの途中から聞き始めても、拍があとから分かっても、1 回だけ入って、ずれずに踊る", () => {
+  for (const raw of [first[0], first[1], stock[0]]) {
+    for (const [from, late] of [[2, 0], [3, 0], [2, 3]]) {
+      const long = (raw.beats * 60) / raw.bpm;
+      if (from + late + 4 > long * 0.7) continue;
+      const { ins, off } = chorusRun(raw, { from, seconds: long + 5, known: (t) => t >= late });
+      assert.equal(ins, 1, `${raw.id} ${from}+${late}`);
+      assert.ok(Math.abs(off) < 0.75, `${raw.id} ${from}+${late}：${off.toFixed(2)} 拍ずれた`);
+    }
+  }
+});
+
+test("踊りの速さを選び分ける境目のテンポが揺れても、入りと抜けをくり返さない", () => {
+  for (const edge of [2 ** -0.55, 2 ** 0.55]) {
+    const bpm = first[0].bpm * edge;
+    const { ins } = chorusRun(first[0], { bpm, seconds: 70, tempo: (t) => bpm * (1 + 0.012 * Math.sin(t * 2)) });
+    assert.equal(ins, 1, edge.toFixed(2));
+  }
+});
+
 test("サビの始まりは「1:02、2:45」のように書く。読めないものは受け取らない", () => {
   assert.deepEqual(readStarts("2:45、1:02.5"), [62.5, 165]);
   assert.deepEqual(readStarts("１：０２, 90"), [62, 90]);
