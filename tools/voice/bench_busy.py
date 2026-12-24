@@ -6,7 +6,8 @@
 One model is loaded, then every line is made `--times` times. `--busy N` starts N loops at the normal priority just
 for the lines (not for the load) and always ends them. `--limit` is how long the lines may take in all. Nothing is played and nothing leaves this PC. For each line:
 seconds to its first piece, to its end, the length of its sound, and `lead`: how long the sound must be held back
-from its first piece so that it never runs dry (0: the pieces come faster than they play)."""
+from its first piece so that it never runs dry (0: the pieces come faster than they play). `start` is when the app
+would start to play it (its end, when not before), and `pieces` when each piece came and how long it sounds."""
 import argparse
 import base64
 import importlib.util
@@ -61,6 +62,7 @@ def main():
         return message
 
     engine.next_message = next_message
+    begun = []  # when the app would start to play the line (`early`); at its end when never asked
     loops = []
     try:
         engine.render("うん。", "neutral")  # the first line after the load is slower than the rest
@@ -71,13 +73,13 @@ def main():
         for name in args.lines.split(","):
             rows = result["lines"][name] = []
             for _ in range(args.times):
-                del arrived[:]
+                del arrived[:], begun[:]
                 before, started = voice.cpu_times(), time.monotonic()
                 engine.line_seconds = max(1, until - started)
                 if started >= until:
                     raise TimeoutError
                 try:
-                    engine.render(LINES[name], "neutral")
+                    engine.render(LINES[name], "neutral", early=lambda: begun.append(time.monotonic()))
                 except TimeoutError:
                     rows.append({"timeout": round(time.monotonic() - started, 1)})
                     raise
@@ -87,8 +89,10 @@ def main():
                 for at, seconds in arrived:
                     lead = max(lead, at - first - sound)  # this piece must be there when the ones before it have played
                     sound += seconds
-                rows.append({"first": round(first - started, 2), "end": round(end, 2), "sound": round(sound, 2),
-                             "lead": round(lead, 2), "cpu": round(busy, 2)})
+                rows.append({"first": round(first - started, 2), "end": round(end, 2),
+                             "start": round(begun[0] - started if begun else end, 2), "sound": round(sound, 2),
+                             "lead": round(lead, 2), "cpu": round(busy, 2),
+                             "pieces": [(round(at - started, 2), round(seconds, 2)) for at, seconds in arrived]})
     except TimeoutError:
         result["stopped"] = "timeout"
     finally:
@@ -100,7 +104,7 @@ def main():
         if good:
             print(args.device, f"busy={args.busy}", args.priority, name, f"n={len(good)}", *(
                 f"{key}={statistics.median(row[key] for row in good):.2f}/{max(row[key] for row in good):.2f}"
-                for key in ("first", "end", "sound", "lead", "cpu")), flush=True)
+                for key in ("first", "start", "end", "sound", "lead", "cpu")), flush=True)
     if "stopped" in result:
         print("stopped: timeout", flush=True)
     args.out.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
