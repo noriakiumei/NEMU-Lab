@@ -49,8 +49,10 @@ pub struct Heard {
     pub songs: Vec<Song>,
 }
 
+/// 曲名は、再生しているページやアプリが決める文字。1 行にして、渡す文の区切りに使う括弧を外す（指示文のふりをさせない）
 fn clip(text: &str) -> String {
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let plain: String = text.chars().map(|c| if "（）()「」『』[]【】<>".contains(c) || c.is_control() { ' ' } else { c }).collect();
+    let line = plain.split_whitespace().collect::<Vec<_>>().join(" ");
     line.chars().take(NAME_CHARS).collect()
 }
 
