@@ -51,15 +51,26 @@ fn rv02_recent_failures_against_long_success() {
         p.value
     );
     assert!(high > 0.70 && p.value < 0.60 && weeks <= 12);
-    // 自己像は生涯の合計で決まる。成功 200 回のあとに失敗が 30 回続いても「最近はいける」のまま。
+    // 自己像は「最近は」と言うので、失敗が続いたら戻り、成功が続いたらまた言う（#120）。
     let mut p = Personality::default();
     for i in 0..200 {
         p.event("success", i * DAY);
     }
-    for i in 200..230 {
+    assert_eq!(p.self_image(), "この手のバグ、最近は割といける");
+    for i in 200..204 {
         p.event("failure", i * DAY);
     }
+    assert_eq!(p.self_image(), "この手のバグ、最近は割といける");
+    p.event("failure", 204 * DAY);
     println!("RV-02 skill {:.3} self_image {}", p.skill(), p.self_image());
+    assert_eq!(p.self_image(), "まだ決めつけないで確認する");
+    for i in 205..230 {
+        p.event("failure", i * DAY);
+    }
+    assert_eq!(p.self_image(), "まだ決めつけないで確認する");
+    for i in 230..234 {
+        p.event("success", i * DAY);
+    }
     assert_eq!(p.self_image(), "この手のバグ、最近は割といける");
 }
 
@@ -183,6 +194,9 @@ fn rv07_unseen_japanese() {
         ("猫が好きかもしれない", &[]),
         ("ピーマンだけは苦手", &["ピーマンが苦手"]),
         ("雨の日が好き", &["雨の日が好き"]),
+        ("ところてんが好き", &["ところてんが好き"]),
+        ("本当にまぐろが好き", &["まぐろが好き"]),
+        ("どれが苦手", &[]),
     ];
     let (mut right, mut held, mut wrong) = (vec![], vec![], vec![]);
     for (text, want) in cases {
@@ -210,8 +224,9 @@ fn rv07_unseen_japanese() {
     );
     println!("RV-07 held: {held:?}");
     println!("RV-07 wrong: {wrong:?}");
-    // いまの動き：20 例のうち 7 例を、ちがう対象・ちがう人・ちがう時点のまま保存する。
-    assert_eq!((right.len(), held.len(), wrong.len()), (7, 6, 7));
+    // 質問・別の人・過去の話を、本人のいまの好みとして保存しない（#123）。
+    assert!(wrong.is_empty(), "{wrong:?}");
+    assert_eq!((right.len(), held.len()), (18, 5));
 }
 
 /// RV-08　途中の 1 件を消したあとの人格は、はじめからその 1 件がなかった場合と同じか。
