@@ -3,7 +3,7 @@
 // - コードが変わるのに、この作業の記録がなければ落とす。実行に効く文書（runtime-files.mjs）もコードとして数える
 // - 記録に、要る見出しと中身があるかを見る（中身の良し悪しは見ない）
 // - 足した行に、PC ごとの絶対パス（文書だけ）や、認証情報の形をした文字があれば落とす
-// - 「開発記録：不要（理由）」は、コミットに書けばそのコミットの変更だけ、PR の本文に書けば PR 全体に効く
+// - 「開発記録：不要（理由）」は、コミットに書けばそのコミットの変更だけ、PR の本文に書いても、記録の要る変更には効かない（あとから足したコードまで免除しないように）
 // 事実（Issue・ブランチ・基準・試験と SHA）は、道具が「自動」の欄に入れる。判断・原因・未検証・再開地点は AI が書く。
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -17,8 +17,24 @@ const NOT_CODE = /\.(md|txt)$/;
 const DOCS = /^(docs\/|AGENTS\.md$|CLAUDE\.md$)/;
 export const SECTIONS = ["目的", "判断と理由", "問題と原因", "確かめたこと", "未検証・未解決", "次の再開地点"];
 const WAIVER = /開発記録\s*[：:]\s*不要\s*[（(]\s*([^）)\s][^）)]*)[）)]/;
-export const LOCAL_PATH = /[A-Za-z]:\\+Users\\+[^\\\s`'"<%]+|\/(?:home|Users)\/(?!runner\b|claude\b|<)[a-z][\w.-]+\//;
-export const SECRET = /sk-[A-Za-z0-9_-]{20,}|sk_[a-f0-9]{40,}|AIza[\w-]{35}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_\w{20,}|AKIA[0-9A-Z]{16}|discord(?:app)?\.com\/api\/webhooks\/\d+|-----BEGIN [A-Z ]*PRIVATE KEY/;
+const NAME = "[A-Za-z0-9\\u3040-\\u30ff\\u3400-\\u9fff][\\w.$\\u3040-\\u30ff\\u3400-\\u9fff-]*", END = "\\s\\x60'\"<>|（）「」、。";
+/**
+ * PC ごとの場所。Windows の利用者のフォルダ（区切りは \ と /）、C のほかのドライブ、ネットワークの場所、/home・/Users。
+ * 数えないもの：C:\\Program Files など、どの PC でも同じ場所。<名前>・…・$USER のような説明の書き方。URL の中。
+ * // で始まるネットワークの場所と、区切りが \\\\ のネットワークの場所の一部は、URL・コメント・文字列の書き方と見分けられないので見ない
+ */
+export const LOCAL_PATH = new RegExp([
+  String.raw`(?<!https?:\/\/\S*)[A-Za-z]:[\\/]+Users[\\/]+(?!(?:Public|Default)\b|[<%{$*…])(?:[\w.-]+(?: [\w.-]+){1,2}(?=[\\/])|[^\\/${END}]+)`,
+  String.raw`(?<![A-Za-z0-9])[ABD-Zabd-z]:[\\/]+(?![\\/<%{$*…])(?:[^${END}]| (?=[\w. -]{1,40}[\\/]))+`,
+  String.raw`(?<![\\\w.%})>\]])(?:\\\\${NAME}\\(?!\\)|\\{4}${NAME}\\\\(?!\\))${NAME}[^${END}]*`,
+  String.raw`(?<!https?:\/\/\S*)(?<![\w.})~-])(?:\/(?:mnt\/)?[A-Za-z])?\/(?:home|Users)\/(?!(?:runner|claude)\b)[A-Za-z][\w.-]*(?=[/${END}:,;)]|$)`,
+].join("|"));
+export const SECRET = /(?<![A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{20,}|sk_[a-f0-9]{40,}|xox[a-z]-[A-Za-z0-9%-]{10,}|xapp-\d-[A-Za-z0-9-]{10,}|gl(?:pat|dt|rt|ptt|cbt|agent|soat|ft|imt|oas)-[\w-]{20,})|AIza[\w-]{35}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_\w{20,}|AKIA[0-9A-Z]{16}|discord(?:app)?\.com\/api\/webhooks\/\d+|hooks\.slack\.com\/(?:services|workflows|triggers)\/\w+|-----BEGIN [A-Z ]*PRIVATE KEY/;
+/** GitHub に載せる本文（PR・Issue・コメント）にある、PC ごとの場所と認証情報の形 */
+export const bodyErrors = (body) => [
+  ...(LOCAL_PATH.test(body) ? ["PR の本文に、PC ごとの絶対パスがある。リポジトリの中の相対パスにする"] : []),
+  ...(SECRET.test(body) ? ["PR の本文に、認証情報の形をした文字がある（値は出さない）。消したうえで、その認証情報を無効にする"] : []),
+];
 export const AUTO_START = "<!-- 自動：ここから（dev.mjs record が書き直す。手で直さない） -->";
 export const AUTO_END = "<!-- 自動：ここまで -->";
 
@@ -126,27 +142,28 @@ export function addedLines(diff) {
  * 直すことの一覧を返す。空なら合格。
  * records：{ パス: 今の中身 }。commits：[{ sha, message, files }]（マージのコミットは除く）。body：PR の本文。
  * uncommitted：コミットしていない変更。issue：このブランチの Issue（あれば、その記録があるかも見る）。
- * texts は前の形（PR 全体に効く文章の一覧）。
+ * gone：消した（名前を変えた）ファイル。移動は、前と後の両方の名前で数える（記録の要る場所から出しても、記録が要る）。
  */
-export function check({ files, added, records = {}, commits = [], body = "", uncommitted = [], texts = [], issue = null }) {
+export function check({ files, added, records = {}, commits = [], body = "", uncommitted = [], gone = [], issue = null }) {
   const errors = [];
+  errors.push(...bodyErrors(body));
   for (const [path, lines] of Object.entries(added)) {
     for (const line of lines) {
       if (DOCS.test(path) && LOCAL_PATH.test(line)) errors.push(`${path}: PC ごとの絶対パスがある。リポジトリの中の相対パスにする：${line.trim().slice(0, 80)}`);
       if (SECRET.test(line)) errors.push(`${path}: 認証情報の形をした文字がある（値は出さない）。消してから、もう一度コミットする`);
     }
   }
-  for (const f of files) if (/^docs\/records\/.+\.md$/.test(f) && f !== "docs/records/README.md" && !RECORD.test(f)) errors.push(`${f}: 記録の名前は docs/records/<年>/<年-月-日>-<時分>-<短い英語>.md にする（dev.mjs record で作る）`);
+  for (const f of files) if (!gone.includes(f) && /^docs\/records\/.+\.md$/.test(f) && f !== "docs/records/README.md" && !RECORD.test(f)) errors.push(`${f}: 記録の名前は docs/records/<年>/<年-月-日>-<時分>-<短い英語>.md にする（dev.mjs record で作る）`);
   for (const [path, text] of Object.entries(records)) {
     const s = sections(text);
     const empty = SECTIONS.filter((name) => !s[name]);
     if (empty.length) errors.push(`${path}:「${empty.join("」「")}」が空か、ない。書くことがなければ「なし」と書く`);
   }
   const code = files.filter(needsRecord);
-  if (code.length && !Object.keys(records).length && !waiver([body, ...texts])) {
+  if (code.length && !Object.keys(records).length) {
     const waived = waivedFiles(commits, uncommitted), left = code.filter((f) => !waived.has(f));
     const some = code.length - left.length;
-    if (left.length) errors.push(`コードが変わった（${left.slice(0, 3).join("、")}${left.length > 3 ? ` ほか ${left.length - 3} 件` : ""}）のに、開発記録がない。「node tools/dev/dev.mjs record <短い英語>」で作って書く。要らない変更なら、そのコミットのメッセージか PR の本文に「開発記録：不要（理由）」と書く${some ? `（コミットの免除は、そのコミットが変えたファイルだけに効く。免除されたのは ${some} 件）` : ""}`);
+    if (left.length) errors.push(`コードが変わった（${left.slice(0, 3).join("、")}${left.length > 3 ? ` ほか ${left.length - 3} 件` : ""}）のに、開発記録がない。「node tools/dev/dev.mjs record <短い英語>」で作って書く。要らない変更なら、そのコミットのメッセージに「開発記録：不要（理由）」と書く${waiver([body]) ? "（PR の本文の免除は、記録の要る変更には効かない）" : ""}${some ? `（コミットの免除は、そのコミットが変えたファイルだけに効く。免除されたのは ${some} 件）` : ""}`);
   }
   if (issue && code.length && Object.keys(records).length && !Object.values(records).some((t) => belongsTo(t, { key: workKey({ issue }), issue }))) {
     errors.push(`このブランチは #${issue} の作業なのに、#${issue} の記録がない（入っている記録：${Object.keys(records).join("、")}）。「dev.mjs record」で、この作業の記録を作るか続きを書く`);
@@ -164,7 +181,7 @@ export function warnings({ records = {}, staleTests = {} }) {
 }
 
 const commitLog = (from, at) => {
-  const out = git(["log", "--no-merges", "--format=%x1e%H%x1f%B%x1f", "--name-only", `${from}..HEAD`], at) ?? "";
+  const out = git(["log", "--no-merges", "--format=%x1e%H%x1f%B%x1f", "--name-only", "--no-renames", `${from}..HEAD`], at) ?? "";
   return out.split("\x1e").filter((x) => x.trim()).map((chunk) => {
     const [sha, message, names = ""] = chunk.split("\x1f");
     return { sha: sha.trim(), message, files: names.split("\n").map((s) => s.trim()).filter(Boolean) };
@@ -177,11 +194,12 @@ export function collect({ base = "origin/main", body, worktree = false, cwd = pr
   const at = { cwd: top };
   const from = git(["merge-base", base, "HEAD"], at);
   const range = worktree ? [from] : [from, "HEAD"];
-  const files = git(["diff", "--name-only", ...range], at).split("\n").filter(Boolean);
+  const files = git(["diff", "--name-only", "--no-renames", ...range], at).split("\n").filter(Boolean);
+  const gone = git(["diff", "--name-only", "--no-renames", "--diff-filter=D", ...range], at).split("\n").filter(Boolean);
   const added = addedLines(git(["diff", "-U0", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", ...range], at));
   const uncommitted = [];
   if (worktree) {
-    uncommitted.push(...git(["diff", "--name-only", "HEAD"], at).split("\n").filter(Boolean));
+    uncommitted.push(...git(["diff", "--name-only", "--no-renames", "HEAD"], at).split("\n").filter(Boolean));
     for (const f of git(["ls-files", "--others", "--exclude-standard"], at).split("\n").filter(Boolean)) {
       files.push(f);
       uncommitted.push(f);
@@ -198,14 +216,14 @@ export function collect({ base = "origin/main", body, worktree = false, cwd = pr
   const staleTests = {};
   for (const [path, text] of Object.entries(records)) {
     for (const t of autoTests(text).filter((t) => t.result === "passed" && /^[0-9a-f]{7,40}$/.test(t.sha ?? ""))) {
-      const since = git(["diff", "--name-only", t.sha, ...(worktree ? [] : ["HEAD"])], { ...at, quiet: true });
+      const since = git(["diff", "--name-only", "--no-renames", t.sha, ...(worktree ? [] : ["HEAD"])], { ...at, quiet: true });
       const changed = since === null ? ["（その SHA が見つからない）"] : [...since.split("\n"), ...(worktree ? uncommitted : [])].filter((f) => f && needsRecord(f));
       if (changed.length) (staleTests[path] ??= []).push({ ...t, files: [...new Set(changed)] });
     }
   }
   // CI は切り離された HEAD なので、ブランチの名前は GITHUB_HEAD_REF から読む
   const head = branch ?? (git(["branch", "--show-current"], { ...at, quiet: true }) || process.env.GITHUB_HEAD_REF || "");
-  return { files, added, records, commits, body: body ? readFileSync(body, "utf8") : "", uncommitted, issue: issueOfBranch(head), staleTests, texts: [] };
+  return { files, added, records, commits, body: body ? readFileSync(body, "utf8") : "", uncommitted, issue: issueOfBranch(head), staleTests, gone };
 }
 
 /** この作業の記録を探す。files：このブランチで変わったファイル。まずブランチの中、なければ main にある同じ作業の記録（参考） */
