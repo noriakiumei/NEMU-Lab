@@ -289,7 +289,7 @@ pub fn setup(app: &App) -> tauri::Result<()> {
     for m in list.iter().filter(|m| m.set.is_some()) {
         music.append(&item(m, m.label.clone())?)?;
     }
-    motions.append(&music)?;
+    made.push(("motions-music", Built::Sub(music)));
     for m in list.iter().filter(|m| m.group == "state") {
         motions.append(&item(m, format!("状態：{}", m.label))?)?;
     }

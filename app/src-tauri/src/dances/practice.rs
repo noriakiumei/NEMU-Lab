@@ -169,8 +169,8 @@ fn choose(stock: &[Dance], learned: &[Dance], bpm: f64) -> Option<Dance> {
         [(1.0, 0.0), (0.5, 0.1), (2.0, 0.1)].iter().map(|(rate, more)| (bpm * rate / own).log2().abs() + more).fold(f64::INFINITY, f64::min)
     };
     let near = |d: &Dance| [1.0, 0.5, 2.0].iter().any(|rate| (bpm * rate / bpm_of(d)).log2().abs() <= FAR);
-    // テンポがはっきり読めなかったものは、使う人が曲を選ぶまで使わない
-    let usable = |d: &&Dance| !d.songs.is_empty() || d.rest.get("unsure") != Some(&true.into());
+    // テンポがはっきり読めなかったもの（と、前の版で「どの曲でも」をオフにしたもの）は、使う人が曲を選ぶまで使わない
+    let usable = |d: &&Dance| !d.songs.is_empty() || (d.rest.get("unsure") != Some(&true.into()) && d.rest.get("any") != Some(&false.into()));
     learned
         .iter()
         .filter(usable)

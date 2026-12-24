@@ -45,16 +45,19 @@ export async function setupDanceSettings() {
   const status = document.querySelector<HTMLElement>("#dance-status")!;
   /** 「曲に合わせて踊る」を開いたところの、曲ごとの一覧 */
   const book = document.querySelector<HTMLElement>("#dance-songs")!;
+  const bookStatus = document.querySelector<HTMLElement>("#dance-songs-status")!;
   let songs: DanceSong[] = [];
   let working: AbortController | null = null;
 
   const change = async (work: Promise<unknown[]>, failed: string) => {
     try {
       show(await work);
-      status.textContent = "";
+      status.textContent = bookStatus.textContent = "";
     } catch (error) {
       console.error(error);
-      status.textContent = failed;
+      // 選んだ欄が、変わったように見えたままにならないように戻す
+      await load();
+      status.textContent = bookStatus.textContent = failed;
     }
   };
 

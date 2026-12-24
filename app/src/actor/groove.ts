@@ -49,6 +49,9 @@ const QUIET: [number, number] = [4, 10];
 /** 盛り上がっている・静かとみなす大きさ（ここ十数秒の平均の何倍か） */
 const HYPE = 1.15;
 const CALM = 0.8;
+/** 「サビだけ」で踊り始める大きさと、踊り続ける大きさ。サビが続くと平均のほうが追いつくので、続けるほうは低くする（サビが終わると 1 より下がる） */
+const CHORUS = 1.1;
+const CHORUS_KEEP = 0.95;
 /** 盛り上がったときに大きく乗り直す・静かなときに控えめにする、1 秒あたりの見込み */
 const HYPE_CHANCE = 0.35;
 const CALM_CHANCE = 0.12;
@@ -284,7 +287,9 @@ export class GrooveClock {
         // 踊ると決めてある曲だと、あとから分かった（曲名は遅れて届く）・設定で選ばれた
         if (this.full && this.style.dance !== this.full && !this.only) this.left = Math.min(this.left, DANCE_INTRO);
         // 「サビだけ」の曲は、盛り上がってきたら、いまの乗り方を切り上げて踊る
-        if (this.phase === "groove" && this.music?.part === "hype" && this.assigned && !this.style.dance && !this.only && this.energy > HYPE && this.into >= BAR) this.left = 0;
+        if (this.phase === "groove" && this.music?.part === "hype" && this.assigned && !this.style.dance && !this.only && this.energy > CHORUS && this.into >= BAR) this.left = 0;
+        // 踊っている途中で、この曲から外された・別の踊りに替えられたら、早めに切り上げる
+        if (this.style.dance && !this.only && this.style.dance !== this.assigned) this.left = Math.min(this.left, DANCE_INTRO);
         // 曲が静かになったら、しばらく控えめにうなずくだけにする
         if (this.phase === "groove" && !this.style.dance && this.energy < CALM && Math.random() < dt * CALM_CHANCE) this.quiet();
         // 止まらずに、次の乗り方へ移る
@@ -404,7 +409,7 @@ export class GrooveClock {
   /** 次に踊る踊り。踊るのは、この曲に決めてあるときだけ（覚えていない曲では踊らない）。サビだけなら盛り上がっているあいだ、一部だけならところどころ。踊らないなら null */
   private pickDance(): Dance | null {
     if (this.only) return null;
-    if (this.music?.part === "hype") return this.energy > HYPE ? this.assigned : null;
+    if (this.music?.part === "hype") return this.energy > (this.style.dance ? CHORUS_KEEP : CHORUS) ? this.assigned : null;
     if (this.music?.part === "some") return !this.style.dance && Math.random() < DANCE_CHANCE ? this.assigned : null;
     return this.full;
   }

@@ -65,6 +65,7 @@
     {"id": "hide", "kind": "user", "label": "NEMU. を隠す"},
     {"id": "demo", "kind": "debug", "in": "menu", "label": "デモ：Chrome で「明日の天気」を調べる"},
     {"id": "motions", "kind": "debug", "label": "動きを見る"},
+    {"id": "motions-music", "kind": "debug", "in": "motions", "label": "音楽の動き"},
     {"id": "idle", "kind": "debug", "in": "motions", "label": "待機を見る"},
     {"id": "motion-label", "kind": "debug", "label": "動きの名前を出す・消す"},
     {"id": "characters", "kind": "debug", "label": "キャラを替える"},

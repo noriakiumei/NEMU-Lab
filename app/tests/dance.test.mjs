@@ -436,11 +436,20 @@ test("フル・サビだけ・一部だけ：踊るところが変わる", () =>
   const dance = first[0].id;
   const share = (danced, seconds) => (danced.length * DT) / seconds;
   assert.ok(share(danceFor(60, { dance }), 60) > 0.8);
-  // サビだけ：盛り上がるまでは踊らず、盛り上がったら踊り、収まったらやめる
-  const loud = (t) => (t > 60 && t < 90 ? 1.4 : 0.95);
-  const hype = danceFor(130, { dance, part: "hype" }, loud);
-  assert.ok(hype[0] > 60 && hype[0] < 72, `${hype[0]} 秒から踊った`);
-  assert.ok(hype.at(-1) < 110, `${hype.at(-1)} 秒まで踊った`);
+  // サビだけ：盛り上がるまでは踊らず、サビのあいだは踊り続け、終わったらやめる。
+  // 届く大きさは、ここ 12 秒の平均との比（src-tauri/src/music/beat.rs）なので、サビが続くと 1 に戻っていく
+  for (const loud of [1.25, 1.5]) {
+    let mean = 1;
+    const energy = (t) => {
+      const now = t > 60 && t < 90 ? loud : 1;
+      mean += (now - mean) * (DT / 12);
+      return now / mean;
+    };
+    const hype = danceFor(130, { dance, part: "hype" }, energy);
+    assert.ok(hype[0] > 60 && hype[0] < 74, `${hype[0]} 秒から踊った`);
+    assert.ok(share(hype.filter((t) => t > hype[0] && t < 90), 90 - hype[0]) > 0.95, "サビの途中でやめた");
+    assert.ok(hype.at(-1) < 120, `${hype.at(-1)} 秒まで踊った`);
+  }
   // 一部だけ：踊るところと、踊らないところがある
   const some = share(danceFor(400, { dance, part: "some" }), 400);
   assert.ok(some > 0.02 && some < 0.75, `${some.toFixed(2)}`);
@@ -450,4 +459,14 @@ test("踊るところ・テンポがはっきり読めなかったしるしは�
   const dance = parseDance({ ...first[0], unsure: true, songs: [{ title: "a", artist: "", part: "hype" }, { title: "b", artist: "", part: "x" }] });
   assert.equal(dance.unsure, true);
   assert.deepEqual(dance.songs, [{ title: "a", artist: "", part: "hype" }, { title: "b", artist: "" }]);
+});
+
+test("踊っている途中で曲から外されたら、早めにやめて曲に乗る", () => {
+  const actor = stand();
+  actor.setDances(first.map(parseDance));
+  let t = 0;
+  for (; t < 20; t += DT) { play(actor, t, first[0].bpm, first[0].id); actor.update(DT); }
+  assert.ok(actor.grooveClock.inDance);
+  for (const end = t + 6; t < end; t += DT) { play(actor, t, first[0].bpm); actor.update(DT); }
+  assert.ok(!actor.grooveClock.inDance);
 });
