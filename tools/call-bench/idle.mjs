@@ -5,40 +5,13 @@
 // - 家にいるとき・デスクトップに出たときのそれぞれで、体・家の描く処理を止めてみて、差を見る。
 import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
-import { Page, launch, sleep } from "./lib.mjs";
+import { Page, launch, processes, sleep } from "./lib.mjs";
 
 const [exe, devRoot, outFile = "idle-bench-result.json"] = process.argv.slice(2);
 if (!exe || !devRoot) throw new Error('使い方： node idle.mjs "<確認用の nemu.exe>" <確認用の置き場所> [結果の json]');
 const PORT = Number(process.env.BENCH_PORT ?? 9345);
 const SEC = Number(process.env.BENCH_SAMPLE_SEC ?? 20);
 const PROFILE = process.env.BENCH_PROFILE !== "0";
-
-/** root とその子孫のプロセス：{ pid, kind, cpu（秒の累計）, privateMb } */
-function processes(root) {
-  const text = execFileSync(
-    "powershell",
-    ["-NoProfile", "-NonInteractive", "-Command", "Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine,KernelModeTime,UserModeTime,PrivatePageCount | ForEach-Object { '{0}|{1}|{2}|{3}|{4}|{5}' -f $_.ProcessId,$_.ParentProcessId,$_.Name,(([double]$_.KernelModeTime+[double]$_.UserModeTime)/1e7),[int]($_.PrivatePageCount/1MB),$_.CommandLine }"],
-    { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
-  );
-  const all = text
-    .split(/\r?\n/)
-    .map((l) => l.split("|"))
-    .filter((c) => c.length >= 6)
-    .map(([pid, parent, name, cpu, priv, ...cmd]) => ({ pid: +pid, parent: +parent, name, cpu: +cpu, privateMb: +priv, cmd: cmd.join("|") }));
-  const pids = new Set([root]);
-  for (let grew = true; grew; ) {
-    grew = false;
-    for (const p of all) if (pids.has(p.parent) && !pids.has(p.pid)) (pids.add(p.pid), (grew = true));
-  }
-  return all
-    .filter((p) => pids.has(p.pid))
-    .map((p) => {
-      const type = /--type=([\w-]+)/.exec(p.cmd)?.[1];
-      const sub = /--utility-sub-type=([\w.]+)/.exec(p.cmd)?.[1];
-      const kind = p.name.toLowerCase() !== "msedgewebview2.exe" ? p.name : type === "utility" ? `webview:${sub?.split(".").at(-1) ?? "utility"}` : `webview:${type ?? "browser"}`;
-      return { pid: p.pid, kind, cpu: p.cpu, privateMb: p.privateMb };
-    });
-}
 
 // requestAnimationFrame を止められるようにし、呼ばれた回数を数える。数えるための描画は足さない（足すと、それ自体が CPU を使う）
 const HOOK = `(() => { if (window.__bench) return; const o = window.requestAnimationFrame.bind(window);
