@@ -4,7 +4,8 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { Conflict, claimsWith, loadToken, owns, parseClaim, saveToken } from "../lib/claims.mjs";
+import { Conflict, claimsWith, loadToken, owns, parseClaim, saveToken, dropOwnToken } from "../lib/claims.mjs";
+import { config } from "../lib/config.mjs";
 import { load } from "../lib/github.mjs";
 import { fakeGitHub } from "./fake-github.mjs";
 import { fakeRefs, network } from "./fake-refs.mjs";
@@ -204,6 +205,88 @@ test("休止のあと：中断した本人は終えられる。続ける（resum
   assert.equal(back.generation, 2);
   assert.equal(back.state, "active");
   assert.equal(owns(a.read(35), token(paused)).ok, false);
+});
+
+// ---- 続けるときの前提の確かめ（NEMU-Lab#56） ----
+/** 予約は模擬の refs、Issue は模擬の GitHub から読む。issues を差し替えると、中断のあいだの変化になる */
+const watching = (g, state) => async () => {
+  if (state.down) throw network();
+  const sha = g.refs.get("refs/claims/issue-35"), c = sha ? { 35: JSON.parse(g.commits.get(sha).message) } : {};
+  return load({ client: fakeGitHub({ issues: state.issues, claims: c }), cacheDir: mkdtempSync(join(tmpdir(), "nemu-claims-")), migrated: {} }).issues.find((i) => i.n === 35);
+};
+const closed = { state: "CLOSED", stateReason: "COMPLETED" }, dep = { number: 1, repo: config.repo };
+const fine = [{ number: 1, ...closed }, { number: 35, blockedBy: [dep] }];
+const changes = [
+  ["依存先が開き直された", [{ number: 1, stateReason: "REOPENED" }, { number: 35, blockedBy: [dep] }], /#1/],
+  ["Blocked by が足された", [{ number: 1, ...closed }, { number: 2 }, { number: 35, blockedBy: [dep, { ...dep, number: 2 }] }], /#2/],
+  ["要相談になった", [{ number: 1, ...closed }, { number: 35, blockedBy: [dep], labels: ["要相談"] }], /本人が決める/],
+  ["Issue が閉じた", [{ number: 1, ...closed }, { number: 35, ...closed, blockedBy: [dep] }], /閉じている/],
+];
+
+test("中断のあいだに前提が変わったら、resume は予約を書かずに止まり、変わったことを言う", async () => {
+  for (const [name, issues, text] of changes) for (const state of ["paused", "active"]) {
+    const { g, pc } = setup(), a = pc("a"), b = pc("b");
+    const old = a.update(a.take({ ...base, ai: "claude" }), { state });
+    let prepared = false;
+    await assert.rejects(b.renew(b.read(35), { ai: "codex", reason: "止まっていた", look: watching(g, { issues }), prepare: () => { prepared = true; } }), (e) => text.test(e.message) && /予約は変えていない/.test(e.message), name);
+    assert.equal(g.refs.get("refs/claims/issue-35"), old.sha, name);
+    assert.equal(prepared, false, "作業場所も作らない");
+  }
+});
+
+test("GitHub から読めないとき、resume は予約を書かない", async () => {
+  const { g, pc } = setup(), a = pc("a");
+  const old = a.update(a.take({ ...base, ai: "claude" }), { state: "paused" });
+  await assert.rejects(a.renew(a.read(35), { ai: "claude", look: watching(g, { down: true }) }), /connection reset/);
+  assert.equal(g.refs.get("refs/claims/issue-35"), old.sha);
+});
+
+test("予約を書いた直後に前提が変わった・読めなくなったら、自分が書いた予約だけを元の状態に戻す", async () => {
+  for (const next of [...changes.map(([, issues]) => ({ issues })), { down: true }]) {
+    const { g, pc } = setup(), a = pc("a"), state = { issues: fine }, kept = [];
+    const old = a.update(a.take({ ...base, ai: "claude" }), { state: "paused", next: "続き", reason: "休む" });
+    await assert.rejects(a.renew(a.read(35), { ai: "codex", look: watching(g, state), prepare: () => Object.assign(state, next), keep: (c) => kept.push(c), drop: (c) => kept.push(`消す ${c.sha}`) }), /「中断」（claude）に戻した。前の担当の控えは、もう使えない：claude が続けるには resume 35 で/);
+    const now = a.read(35);
+    assert.deepEqual([now.state, now.ai, now.next, now.reason, now.at], ["paused", "claude", "続き", "休む", old.at]);
+    assert.equal(now.generation, 2, "世代は戻さない");
+    assert.equal(kept.at(-1), `消す ${kept[0].sha}`, "控えを残さない");
+    noDelete(g);
+  }
+});
+
+test("自分の作業中の予約で、書いたあとに止まっても、自分の予約のまま。ほかの誰かが書いていれば触らない", async () => {
+  const { g, pc } = setup(), a = pc("a"), b = pc("b"), state = { issues: fine };
+  a.take({ ...base, ai: "claude" });
+  let mine;
+  await assert.rejects(a.renew(a.read(35), { mine: true, ai: "claude", look: watching(g, state), prepare: () => { state.issues = changes[0][1]; }, keep: (c) => { mine = c; } }), /「作業中」/);
+  assert.equal(owns(a.read(35), token(mine)).ok, true);
+  let first = true, theirs;
+  const look = watching(g, { issues: fine });
+  await assert.rejects(a.renew(a.read(35), { mine: true, ai: "claude", look: async () => { if (first) first = false; else theirs = b.takeover(b.read(35), { ai: "codex", reason: "引き取り" }); return look(); } }), /触っていない/);
+  assert.equal(g.refs.get("refs/claims/issue-35"), theirs.sha);
+});
+
+test("書いたあとに、同じ作業場所でほかの担当が引き取ったら、その担当の控えを消さない（NEMU-Lab#56）", async () => {
+  const { g, pc } = setup(), a = pc("a"), b = pc("b"), gitDir = mkdtempSync(join(tmpdir(), "nemu-claims-"));
+  a.update(a.take({ ...base, ai: "claude" }), { state: "paused" });
+  let times = 0;
+  const read = watching(g, { issues: fine }), look = async () => { if (times++) saveToken(gitDir, b.takeover(b.read(35), { ai: "codex", reason: "引き取り" })); return read(); };
+  await assert.rejects(a.renew(a.read(35), { ai: "claude", look, keep: (c) => saveToken(gitDir, c), drop: (c) => dropOwnToken(gitDir, c) }), /触っていない/);
+  assert.equal(owns(b.read(35), loadToken(gitDir, 35)).ok, true, "引き取った担当は、続けて pause・finish できる");
+  // 自分の書いた控えなら消す
+  dropOwnToken(gitDir, b.read(35));
+  assert.equal(loadToken(gitDir, 35), null);
+});
+
+test("前提が変わっていなければ、自分の予約も、中断・--take の引き取りも続けられる", async () => {
+  const { g, pc } = setup(), a = pc("a"), b = pc("b"), look = watching(g, { issues: fine });
+  const first = a.take({ ...base, ai: "claude" });
+  const same = await a.renew(a.read(35), { mine: true, ai: "claude", look });
+  assert.deepEqual([same.generation, same.ownerId], [1, first.ownerId]);
+  const taken = await b.renew(b.read(35), { ai: "codex", reason: "止まっていた", look });
+  assert.deepEqual([taken.generation, taken.ai, taken.state], [2, "codex", "active"]);
+  b.update(taken, { state: "paused" });
+  assert.equal((await a.renew(a.read(35), { ai: "claude", look })).generation, 3);
 });
 
 test("予約に書くのは決まった欄だけ（会話・認証情報の欄を足しても入らない）", () => {
