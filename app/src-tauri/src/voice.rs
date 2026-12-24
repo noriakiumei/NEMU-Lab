@@ -184,22 +184,52 @@ struct StageEvent {
     seconds: Option<f32>,
 }
 
-/// NEMU. が声を出している（出しそうな）段階か。待ち受け（#624）が自分の声を聞き取らないように使う
-fn speaking_stage(name: &str) -> bool {
-    name == "読み上げ中" || name.starts_with("声を作っている") || name == "声のモデルを読み込み中"
+/// これから声を出す段階か（まだ鳴っていない）
+fn preparing_stage(name: &str) -> bool {
+    name.starts_with("声を作っている") || name == "声のモデルを読み込み中"
 }
 
-/// 最後に声を出す段階だった時刻（いま出していれば None を返す quiet_for のため）
-static LAST_SPOKE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+/// 声が鳴っているか。ワーカーの「鳴らしはじめる・鳴り終えた」の知らせ（{"sounding": true か false}）だけで決める。
+/// 段階（STAGE）は表示のためのもので、鳴っている途中でも「返事を考え中」などに書きかわるので、ここには使わない
+struct Sounding {
+    on: bool,
+    ended: Option<std::time::Instant>,
+}
 
-/// NEMU. が黙ってからの時間。いま声を出す段階なら None。一度も話していなければとても長い時間
-pub fn quiet_for() -> Option<std::time::Duration> {
-    let current = STAGE.lock().unwrap_or_else(|e| e.into_inner());
-    if current.as_ref().is_some_and(|(stage, _)| speaking_stage(stage)) {
-        return None;
+static SOUNDING: Mutex<Sounding> = Mutex::new(Sounding { on: false, ended: None });
+
+impl Sounding {
+    fn set(&mut self, on: bool, now: std::time::Instant) {
+        if self.on && !on {
+            self.ended = Some(now);
+        }
+        self.on = on;
     }
-    let last = *LAST_SPOKE.lock().unwrap_or_else(|e| e.into_inner());
-    Some(last.map_or(std::time::Duration::MAX, |at| at.elapsed()))
+
+    /// 鳴っているか、鳴り終えてから tail がたっていない
+    fn within(&self, tail: std::time::Duration, now: std::time::Instant) -> bool {
+        self.on || self.ended.is_some_and(|at| now.saturating_duration_since(at) < tail)
+    }
+}
+
+fn set_sounding(on: bool) {
+    SOUNDING.lock().unwrap_or_else(|e| e.into_inner()).set(on, std::time::Instant::now());
+}
+
+/// ワーカーの {"sounding": true か false}
+fn sounding_report(value: &serde_json::Value) -> Option<bool> {
+    value.get("sounding")?.as_bool()
+}
+
+/// 声が鳴っているか、鳴り終えてから tail がたっていないか。待ち受け（#624）は、このあいだのマイクの音を捨てる
+pub fn sounding_within(tail: std::time::Duration) -> bool {
+    SOUNDING.lock().unwrap_or_else(|e| e.into_inner()).within(tail, std::time::Instant::now())
+}
+
+/// NEMU. が声を出しているか、出そうとしているか
+pub fn speaking() -> bool {
+    sounding_within(std::time::Duration::ZERO)
+        || STAGE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|(stage, _)| preparing_stage(stage))
 }
 
 pub fn stage(app: &AppHandle, name: &str) {
@@ -207,9 +237,6 @@ pub fn stage(app: &AppHandle, name: &str) {
     let mut current = STAGE.lock().unwrap_or_else(|e| e.into_inner());
     if current.as_ref().is_some_and(|(stage, _)| stage == name) {
         return;
-    }
-    if current.as_ref().is_some_and(|(stage, _)| speaking_stage(stage)) {
-        *LAST_SPOKE.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
     }
     let previous = current.take();
     *current = Some((name.to_string(), std::time::Instant::now()));
@@ -302,6 +329,10 @@ fn start_worker(app: &AppHandle, runtime: &Runtime, engine: Engine) -> std::io::
                     let _ = app.emit_to("main", "voice-lip", lip);
                     continue;
                 }
+                if let Some(on) = value.as_ref().and_then(sounding_report) {
+                    set_sounding(on);
+                    continue;
+                }
                 if let Some(report) = value.as_ref().and_then(cloud_report) {
                     cloud_failed(&app, report);
                     continue;
@@ -313,6 +344,8 @@ fn start_worker(app: &AppHandle, runtime: &Runtime, engine: Engine) -> std::io::
                     }
                 }
             }
+            // ワーカーが鳴らしている途中で落ちても、待ち受けが聞こえないままにならないように
+            set_sounding(false);
         });
     }
     Ok(child)
@@ -638,6 +671,36 @@ pub fn chat(app: &AppHandle, owner: Owner, request: VoiceRequest) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn own_voice_covers_the_clip_and_its_tail() {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let tail = Duration::from_millis(800);
+        let mut voice = Sounding { on: false, ended: None };
+        // 一度も話していない：起動してすぐでも聞く
+        assert!(!voice.within(tail, start));
+        voice.set(true, at(0));
+        assert!(voice.within(tail, at(60_000)));
+        voice.set(false, at(60_000));
+        assert!(voice.within(tail, at(60_799)));
+        assert!(!voice.within(tail, at(60_800)));
+        assert!(!voice.within(Duration::ZERO, at(60_000)));
+        // 鳴っていないときの「終わり」では、聞かない時間を延ばさない
+        voice.set(false, at(70_000));
+        assert!(!voice.within(tail, at(70_000)));
+    }
+
+    #[test]
+    fn worker_reports_when_the_voice_sounds() {
+        assert_eq!(sounding_report(&json!({"sounding": true})), Some(true));
+        assert_eq!(sounding_report(&json!({"sounding": false})), Some(false));
+        assert_eq!(sounding_report(&json!({"stage": "読み上げ中"})), None);
+        // 作っている段階はまだ鳴っていない。「読み上げ中」の表示が残っても、話しているとはみない
+        assert!(preparing_stage("声を作っている（speech.cpp）"));
+        assert!(!preparing_stage("読み上げ中"));
+    }
 
     #[test]
     fn worker_reports_cloud_failures_and_recovery() {

@@ -254,6 +254,12 @@ def stage(name):
     print(json.dumps({"stage": name}, ensure_ascii=False), flush=True)
 
 
+def sounding(on):
+    """Tell the app that a clip is about to sound (True) or has ended (False). While it is True the app's
+    hands-free listening drops the microphone, so that it does not answer this voice (hear.rs)."""
+    print(json.dumps({"sounding": on}), flush=True)
+
+
 def cloud_status(kind=None, reason=""):
     """Tell the app the last ElevenLabs failure (kind is a CloudError kind), or None after it reads again.
     The app shows it on the settings screen. reason is ElevenLabs' error name and status; never the key."""
@@ -694,6 +700,7 @@ class Reader:
             shapes = self.lip_for(job.key, wave)
             lips_shown = False
             try:
+                sounding(True)  # before the output opens; the finally below always tells the end
                 output = WindowsOutput(wave, self.volume)
                 with self.changed:
                     if job.turn != self.turn:
@@ -731,6 +738,7 @@ class Reader:
                     self.output = None
                     if output:
                         output.close()
+                    sounding(False)
                     self.maybe_end()
                     if not self.clips and not self.jobs and not self.rendering:
                         stage("終わり")

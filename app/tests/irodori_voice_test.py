@@ -6,7 +6,10 @@ import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from threading import Thread
+import time
 import unittest
+from unittest import mock
 
 
 spec = importlib.util.spec_from_file_location(
@@ -292,6 +295,47 @@ class NelkaTests(unittest.TestCase):
         self.assertIsNone(self.reader.render_cloud(("ここだよ。", "nelka")))
         self.assertEqual(len(sent), 1)
         self.assertTrue(self.reader.cloud_ready())
+
+
+class SoundingTests(unittest.TestCase):
+    """While a clip sounds, the app does not listen (hear.rs): the start and the end are always told as a pair."""
+
+    def play(self, output):
+        assets = TemporaryDirectory()
+        self.addCleanup(assets.cleanup)
+        root = Path(assets.name)
+        (root / "presets.json").write_text("[]", encoding="utf-8")
+        reader = voice.Reader(root, root / "reference.pt")
+        reader.lip_for = lambda *_: None
+        told = []
+        with mock.patch.object(voice, "WindowsOutput", output), \
+                mock.patch.object(voice, "sounding", told.append), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            with reader.changed:
+                job = mock.Mock(turn=reader.turn, expiry=None, key=("あ", "neutral"), queued=time.monotonic())
+                reader.clips.append((job, (Path(voice.__file__).parent / "happy-2.wav").read_bytes(), "preset"))
+            Thread(target=reader.play_loop, daemon=True).start()
+            until = time.monotonic() + 5
+            while told[-1:] != [False] and time.monotonic() < until:
+                time.sleep(0.01)
+        return told
+
+    def test_the_end_is_told_after_a_clip(self):
+        output = mock.Mock()
+        output.return_value.header.flags = 1  # WHDR_DONE
+        output.return_value.seconds.return_value = 0.1
+        self.assertEqual(self.play(output), [True, False])
+        output.return_value.close.assert_called_once()
+
+    def test_the_end_is_told_when_the_output_cannot_open(self):
+        self.assertEqual(self.play(mock.Mock(side_effect=OSError("no device"))), [True, False])
+
+    def test_the_report_is_one_line_of_json(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            voice.sounding(True)
+            voice.sounding(False)
+        self.assertEqual([json.loads(line) for line in out.getvalue().splitlines()], [{"sounding": True}, {"sounding": False}])
 
 
 class LipTests(unittest.TestCase):

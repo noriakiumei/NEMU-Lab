@@ -253,8 +253,8 @@ pub fn hear_key_set(app: AppHandle, key: String) -> Result<HearSettings, String>
 /// 待ち受け（キーを押さずに聞く）がオンか
 static ALWAYS: AtomicBool = AtomicBool::new(false);
 
-/// NEMU. が黙ってから、これより早く始まった声は、NEMU. の声の残りとして捨てる（秒）
-const ECHO_TAIL: f32 = 0.8;
+/// NEMU. の声が鳴り終えてからも、このあいだのマイクの音は、NEMU. の声の残り（部屋の響き・スピーカーの遅れ）として捨てる
+const ECHO_TAIL: std::time::Duration = std::time::Duration::from_millis(800);
 
 fn always_file(app: &AppHandle) -> Option<std::path::PathBuf> {
     use tauri::Manager;
@@ -309,7 +309,7 @@ fn start_listening(app: &AppHandle) {
             let app = app.clone();
             move |talking: bool| {
                 // NEMU. が話しているあいだは、段階の表示を読み上げのほうに任せる
-                if ALWAYS.load(Ordering::SeqCst) && crate::voice::quiet_for().is_some() {
+                if ALWAYS.load(Ordering::SeqCst) && !crate::voice::speaking() {
                     crate::voice::stage(&app, if talking { "聞いている" } else { "待ち受け中" });
                 }
             }
@@ -317,9 +317,9 @@ fn start_listening(app: &AppHandle) {
         let on_segment = {
             let app = app.clone();
             move |audio: engine::Audio| {
-                // NEMU. が話している・話し終えた直後に始まった声は、NEMU. 自身の声なので送らない
-                let quiet = crate::voice::quiet_for().map_or(0.0, |d| d.as_secs_f32());
-                if !ALWAYS.load(Ordering::SeqCst) || quiet < audio.seconds() + ECHO_TAIL {
+                // NEMU. 自身の声は、区切りを見つける前に捨ててある（engine::listen の own_voice）。
+                // ここでは、返事の声を作っているあいだに届いた声を送らない（言い足しで返事を止めない）
+                if !ALWAYS.load(Ordering::SeqCst) || crate::voice::speaking() {
                     return;
                 }
                 crate::voice::send(&app, crate::voice::VoiceRequest::Stop);
@@ -327,7 +327,7 @@ fn start_listening(app: &AppHandle) {
                 heard_audio(&app, audio, false);
             }
         };
-        if let Err(e) = engine::listen(&app, on_voice, on_segment) {
+        if let Err(e) = engine::listen(&app, || crate::voice::sounding_within(ECHO_TAIL), on_voice, on_segment) {
             eprintln!("待ち受けを始められなかった: {e}");
             say(&app, "マイクが見つからなかった…", Emotion::Sad);
             listening_failed(&app);
@@ -615,8 +615,10 @@ mod engine {
     }
 
     /// 止めるまで、マイクを開いたままにして、話した区切りごとに on_segment を呼ぶ（このスレッドで動く）。
+    /// own_voice が true のあいだ（NEMU. の声が鳴っている・鳴り終えた直後）の音は、区切りを見つけるところに渡さずに捨てる。
+    /// 区切りができてから長さと時刻で見分ける形では、話し終わりを待つ 2 秒のあいだに「黙ってからの時間」が過ぎ、短い声がすり抜けた。
     /// on_voice は、声が始まった（true）・終わった（false）とき
-    pub fn listen(app: &AppHandle, on_voice: impl Fn(bool), on_segment: impl Fn(Audio)) -> Result<(), String> {
+    pub fn listen(app: &AppHandle, own_voice: impl Fn() -> bool, on_voice: impl Fn(bool), on_segment: impl Fn(Audio)) -> Result<(), String> {
         use sherpa_onnx::{LinearResampler, SileroVadModelConfig, VadModelConfig, VoiceActivityDetector};
         prepare_runtime(app)?;
         let stop = Arc::new(AtomicBool::new(false));
@@ -646,9 +648,23 @@ mod engine {
         on_voice(false);
         let mut pending: Vec<f32> = Vec::new();
         let mut talking = false;
+        let mut muted = false;
         while !stop.load(Ordering::SeqCst) && !crate::tray::is_quitting() {
             std::thread::sleep(Duration::from_millis(30));
             let fresh = std::mem::take(&mut *buffer.lock().unwrap_or_else(|e| e.into_inner()));
+            if own_voice() {
+                if !muted {
+                    // 聞いている途中だった声も、NEMU. の声が混ざるので捨てる
+                    muted = true;
+                    pending.clear();
+                    vad.reset();
+                    if std::mem::take(&mut talking) {
+                        on_voice(false);
+                    }
+                }
+                continue;
+            }
+            muted = false;
             match &resampler {
                 Some(resampler) => pending.extend(resampler.resample(&fresh, false)),
                 None => pending.extend(fresh),
@@ -901,7 +917,7 @@ mod engine {
         false
     }
     pub fn stop_listening() {}
-    pub fn listen(_: &AppHandle, _on_voice: impl Fn(bool), _on_segment: impl Fn(Audio)) -> Result<(), String> {
+    pub fn listen(_: &AppHandle, _own_voice: impl Fn() -> bool, _on_voice: impl Fn(bool), _on_segment: impl Fn(Audio)) -> Result<(), String> {
         Err("声で話しかけるのは Windows だけ".into())
     }
     pub fn download(_: &AppHandle) -> Result<(), String> {
