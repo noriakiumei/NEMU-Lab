@@ -130,14 +130,16 @@ fn add_chorus(dance: &mut Dance, title: &str, artist: &str, at: f64) -> bool {
     true
 }
 
-/// サビの始まりを、音で聞き分けて見つけた（曲の `at` 秒目）。次からは、サビの頭から踊れるように、その曲に書き足す
-pub fn heard_chorus(app: &AppHandle, id: &str, title: &str, artist: &str, at: f64) {
-    let (title, artist) = (crate::music::plain(title), crate::music::plain(artist));
+/// 音で聞き分けて見つけたサビの始まりを、その踊りのその曲に書き足す。足したら、その踊りの番号を返す
+fn keep_chorus(dances: &mut [Dance], found: &crate::music::print::Found) -> Option<usize> {
+    let index = dances.iter().position(|d| d.id == found.id)?;
+    add_chorus(&mut dances[index], &crate::music::plain(&found.title), &crate::music::plain(&found.artist), found.at).then_some(index)
+}
+
+/// サビの始まりを、音で聞き分けて見つけた。次からは、サビの頭から踊れるように、その曲に書き足して残す
+pub fn heard_chorus(app: &AppHandle, found: &crate::music::print::Found) {
     with(|dances| {
-        let Some(index) = dances.iter().position(|d| d.id == id) else { return };
-        if !add_chorus(&mut dances[index], &title, &artist, at) {
-            return;
-        }
+        let Some(index) = keep_chorus(dances, found) else { return };
         if let Err(e) = write(&folder(), &dances[index]) {
             eprintln!("サビの始まりを残せなかった: {e}");
         }
@@ -373,6 +375,20 @@ mod tests {
             add_chorus(&mut d, "別の曲", "", 30.0 * f64::from(k));
         }
         assert_eq!(d.songs[1].at.len(), MAX_CHORUSES);
+    }
+
+    #[test]
+    fn a_heard_chorus_finds_its_dance_and_song_by_the_plain_names() {
+        let found = |id: &str, title: &str, at: f64| crate::music::print::Found { id: id.into(), title: title.into(), artist: "歌う人".into(), at };
+        let (title, artist) = (crate::music::plain("あの曲 (Official MV)"), crate::music::plain("歌う人"));
+        let mut dances = vec![dance("a", &[("別の曲", "")]), dance("b", &[(title.as_str(), artist.as_str())])];
+        assert_eq!(keep_chorus(&mut dances, &found("b", "あの曲 (Official MV)", 42.0)), Some(1));
+        assert_eq!(dances[1].songs[0].at, vec![42.0]);
+        // 同じサビをもう一度・知らない踊り・その踊りで踊らない曲
+        assert_eq!(keep_chorus(&mut dances, &found("b", "あの曲 (Official MV)", 43.0)), None);
+        assert_eq!(keep_chorus(&mut dances, &found("c", "あの曲 (Official MV)", 90.0)), None);
+        assert_eq!(keep_chorus(&mut dances, &found("a", "あの曲 (Official MV)", 90.0)), None);
+        assert!(dances[0].songs[0].at.is_empty());
     }
 
     #[test]

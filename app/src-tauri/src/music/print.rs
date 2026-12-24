@@ -190,6 +190,11 @@ impl Sound {
 pub struct Matcher {
     print: Vec<Option<Frame>>,
     start: f64,
+    /// 探すときの前計算：無音のコマを 0 にした並びと、帯ごとの和・2 乗の和・無音のコマの数（どれも、はじめからの積み上げ）
+    filled: Vec<Frame>,
+    sums: Vec<[f64; BANDS]>,
+    squares: Vec<f64>,
+    holes: Vec<u32>,
     /// 直近の、流れている音のコマ
     live: std::collections::VecDeque<Option<Frame>>,
     /// 合った所：そのときのコマの番号（流れている音）と、並びのどこか（コマ。小数つき）
@@ -203,7 +208,20 @@ pub struct Matcher {
 
 impl Matcher {
     pub fn new(sound: &Sound) -> Self {
-        Self { print: (0..sound.frames.len()).map(|i| sound.frame(i)).collect(), start: sound.start, live: std::collections::VecDeque::new(), lock: None, frames: 0, lost_since: None, guess: None }
+        let print: Vec<Option<Frame>> = (0..sound.frames.len()).map(|i| sound.frame(i)).collect();
+        let (mut sums, mut squares, mut holes) = (vec![[0.0f64; BANDS]], vec![0.0f64], vec![0u32]);
+        for frame in &print {
+            let (mut sum, mut square) = (sums[sums.len() - 1], squares[squares.len() - 1]);
+            for (k, v) in frame.iter().flatten().enumerate() {
+                sum[k] += f64::from(*v);
+                square += f64::from(*v) * f64::from(*v);
+            }
+            sums.push(sum);
+            squares.push(square);
+            holes.push(holes[holes.len() - 1] + u32::from(frame.is_none()));
+        }
+        let filled = print.iter().map(|frame| frame.unwrap_or([0.0; BANDS])).collect();
+        Self { print, start: sound.start, filled, sums, squares, holes, live: std::collections::VecDeque::new(), lock: None, frames: 0, lost_since: None, guess: None }
     }
 
     /// 聞き直す（波形が途切れた）
@@ -248,7 +266,7 @@ impl Matcher {
             return None;
         }
         // まだ合っていない：並びのすべての所と比べて、いちばん近い所を探す
-        let scores: Vec<f32> = (window..=self.print.len()).map(|end| self.near(end, window).unwrap_or(-1.0)).collect();
+        let scores = self.scores(window);
         let (best, &top) = scores.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1))?;
         let second = scores.iter().enumerate().filter(|(i, _)| i.abs_diff(best) > 6).map(|(_, s)| *s).fold(-1.0, f32::max);
         if top < NEAR || top - second < CLEAR {
@@ -270,6 +288,44 @@ impl Matcher {
         self.lost_since = None;
         self.guess = None;
         Some(self.seconds(place))
+    }
+
+    /// 流れている音の直近の `window` コマと、並びのすべての所との近さ（`near` と同じ値。比べられない所は −1）。
+    /// 合っていないあいだ、コマごとに全部の所を比べるので、無音のコマがないところは、前計算を使って軽く出す
+    fn scores(&self, window: usize) -> Vec<f32> {
+        let ends = window..=self.print.len();
+        let slow = |end: usize| self.near(end, window).unwrap_or(-1.0);
+        let Some(live) = self.live.iter().copied().collect::<Option<Vec<Frame>>>().filter(|live| live.len() == window) else {
+            return ends.map(slow).collect();
+        };
+        // 流れている音の側は、帯ごとの平均を 1 回だけ引く（引いてあれば、並びの側の平均は、掛けて足すときには消える）
+        let mut mean = [0.0f32; BANDS];
+        for frame in &live {
+            for k in 0..BANDS {
+                mean[k] += frame[k] / window as f32;
+            }
+        }
+        let live: Vec<Frame> = live.iter().map(|frame| std::array::from_fn(|k| frame[k] - mean[k])).collect();
+        let aa: f32 = live.iter().flatten().map(|v| v * v).sum();
+        ends.map(|end| {
+            let from = end - window;
+            if self.holes[end] != self.holes[from] {
+                return slow(end);
+            }
+            let mut ab = [0.0f32; BANDS];
+            for (a, b) in live.iter().zip(&self.filled[from..end]) {
+                for k in 0..BANDS {
+                    ab[k] += a[k] * b[k];
+                }
+            }
+            let mut bb = self.squares[end] - self.squares[from];
+            for k in 0..BANDS {
+                let sum = self.sums[end][k] - self.sums[from][k];
+                bb -= sum * sum / window as f64;
+            }
+            if aa > 1e-6 && bb > 1e-6 { ab.iter().sum::<f32>() / (aa * bb as f32).sqrt() } else { -1.0 }
+        })
+        .collect()
     }
 
     /// 並びの `place` コマめ（そこで終わる音）が、踊りのはじめの拍から何秒か
@@ -311,34 +367,56 @@ impl Matcher {
 
 /// コマが、これより長く（秒）届かなければ、合っていないとみなす（音が止まった）
 const STALE: f64 = 0.5;
+/// 合ったまま、これより長く（秒）続いたときだけ、サビの始まりとして書き足す（すぐ外れた合い方は、取り違えかもしれない）
+const HELD: f64 = 4.0;
+/// そのあいだ、アプリの言う「曲の何秒目か」も同じだけ進んでいること（秒。止まっている・飛ぶ時計の時刻は、書き足さない）
+const CLOCK_SLACK: f64 = 0.3;
+/// 曲を聞き始めてから、これより長く（秒）1 回も合わなければ、聞き分けるのを待たない（違う録音の曲。音の大きさでサビを見分ける、これまでの動きに戻す）
+const GIVE_UP: f64 = 120.0;
 
 /// いま聞いている曲のサビを、音で聞き分ける。時刻は、呼ぶ側の時計（秒）
 pub struct Ear {
     matcher: Matcher,
     /// 最後に合っていたコマ：踊りのはじめの拍からの秒数と、その時刻
     heard: Option<(f64, f64)>,
-    /// 合ったときに分かった、サビの始まり（曲の何秒目か）。まだ取り出していないもの
-    found: Option<f64>,
+    /// いまの合い方で分かったサビの始まり（曲の何秒目か）と、合い始めた時刻
+    found: Option<(f64, f64)>,
+    /// 続けて合ったので、書き足してよいサビの始まり。まだ取り出していないもの
+    sure: Option<f64>,
+    /// 聞き始めた時刻・最後にコマが届いた時刻・1 回でも合ったか
+    since: Option<f64>,
+    last: Option<f64>,
+    ever: bool,
 }
 
 impl Ear {
     pub fn new(sound: &Sound) -> Self {
-        Self { matcher: Matcher::new(sound), heard: None, found: None }
+        Self { matcher: Matcher::new(sound), heard: None, found: None, sure: None, since: None, last: None, ever: false }
     }
 
     /// 時刻 `t` に届いたコマを入れる。position は、アプリが教えてくれた「曲の何秒目か」
     pub fn hear(&mut self, t: f64, frame: Option<Frame>, position: Option<f64>) {
         let was = self.heard.is_some();
         self.heard = self.matcher.push(frame).map(|at| (at, t));
-        if let (false, Some((at, _)), Some(position)) = (was, self.heard, position) {
-            self.found = Some(position - at);
+        self.since.get_or_insert(t);
+        self.last = Some(t);
+        match (was, self.heard, position) {
+            (false, Some((at, _)), Some(position)) => self.found = Some((position - at, t)),
+            (true, Some((at, _)), Some(position)) => {
+                if let Some((start, _)) = self.found.filter(|(start, since)| t - since >= HELD && (position - at - start).abs() < CLOCK_SLACK) {
+                    self.sure = Some(start);
+                }
+            }
+            (_, Some(_), None) => {}
+            (_, None, _) => self.found = None,
         }
+        self.ever |= self.heard.is_some();
     }
 
     /// 波形が届かなくなった
     pub fn lost(&mut self) {
         self.matcher.reset();
-        self.heard = None;
+        (self.heard, self.found) = (None, None);
     }
 
     /// 時刻 `t` に、踊りのはじめの拍から何秒たったところか（始まる前は負）。合っていなければ None
@@ -346,12 +424,103 @@ impl Ear {
         self.heard.filter(|(_, when)| t - when < STALE).map(|(at, when)| at + (t - when))
     }
 
+    /// 合うのを待っているか：音は届いていて、いまは合っていない。待つあいだは、音の大きさでサビを見分けない（サビでない所で踊らないように）
+    pub fn waiting(&self, t: f64) -> bool {
+        let fresh = self.last.is_some_and(|last| t - last < STALE);
+        fresh && self.now(t).is_none() && (self.ever || self.since.is_some_and(|since| t - since < GIVE_UP))
+    }
+
     /// 見つけたサビの始まり（曲の何秒目か）を、合い終わったあとに 1 回だけ返す（踊っている途中で、踊りのファイルを書きかえないため）
     pub fn take_found(&mut self, t: f64) -> Option<f64> {
         if self.now(t).is_some() {
             return None;
         }
-        self.found.take()
+        self.sure.take()
+    }
+}
+
+/// 書き足すサビの始まり：どの踊りの、どの曲の、何秒目か
+#[derive(Debug, Clone, PartialEq)]
+pub struct Found {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub at: f64,
+}
+
+/// 曲が替わるのに合わせて、聞き分けるものを替える係（OS に触らない。`music/mod.rs` の測るスレッドが使う）
+#[derive(Default)]
+pub struct Chorus {
+    /// いまの曲（鳴り始めの番号）と踊り。同じあいだは、作り直さない
+    key: Option<(u32, String)>,
+    /// 聞き分けるものと、その曲の名前（踊りにサビの音の特徴がなければ None）
+    ear: Option<(Ear, String, String)>,
+    printer: Option<Printer>,
+    frames: Vec<Option<Frame>>,
+}
+
+impl Chorus {
+    /// いま流れている曲（鳴り始めの番号 `song`）と、その曲で「サビだけ」踊る踊り（なければ None）に合わせる。
+    /// 替わったら、sound で音の特徴を取り出して聞き分け始め、前の曲で分かったサビの始まりを返す
+    pub fn tune(&mut self, song: u32, dance: Option<&str>, title: &str, artist: &str, sound: impl FnOnce(&str) -> Option<Sound>) -> Option<Found> {
+        let key = dance.map(|id| (song, id.to_string()));
+        if key == self.key {
+            return None;
+        }
+        let found = self.found(|ear| ear.sure.take());
+        self.ear = dance.and_then(sound).map(|sound| (Ear::new(&sound), title.to_string(), artist.to_string()));
+        // 前の曲の音（大きさの手がかりも）を、次の曲に持ちこさない
+        (self.key, self.printer) = (key, None);
+        self.frames.clear();
+        found
+    }
+
+    /// 出ている音の波形を 1 つ入れる（聞き分ける曲のあいだだけ、コマにする）
+    pub fn sample(&mut self, rate: f64, sample: f64) {
+        if self.ear.is_none() {
+            return;
+        }
+        let Self { printer, frames, .. } = self;
+        printer.get_or_insert_with(|| Printer::new(rate)).push(sample, |frame| frames.push(frame));
+    }
+
+    /// 入れた波形のぶんを、時刻 `t` に聞いたものとして照らし合わせる
+    pub fn heard(&mut self, t: f64, position: Option<f64>) {
+        if let Some((ear, ..)) = self.ear.as_mut() {
+            for frame in self.frames.drain(..) {
+                ear.hear(t, frame, position);
+            }
+        }
+    }
+
+    /// 波形が届かなくなった（出力先が替わった・外れた）
+    pub fn lost(&mut self) {
+        self.printer = None;
+        self.frames.clear();
+        if let Some((ear, ..)) = self.ear.as_mut() {
+            ear.lost();
+        }
+    }
+
+    /// 踊りのはじめの拍から何秒たったところか。合っていなければ None
+    pub fn now(&self, t: f64) -> Option<f64> {
+        self.ear.as_ref().and_then(|(ear, ..)| ear.now(t))
+    }
+
+    /// 合うのを待っているか（`Ear::waiting`）
+    pub fn waiting(&self, t: f64) -> bool {
+        self.ear.as_ref().is_some_and(|(ear, ..)| ear.waiting(t))
+    }
+
+    /// 合い終わったあとに、分かったサビの始まりを 1 回だけ返す
+    pub fn take_found(&mut self, t: f64) -> Option<Found> {
+        self.found(|ear| ear.take_found(t))
+    }
+
+    fn found(&mut self, take: impl FnOnce(&mut Ear) -> Option<f64>) -> Option<Found> {
+        let id = self.key.as_ref()?.1.clone();
+        let (ear, title, artist) = self.ear.as_mut()?;
+        take(ear).map(|at| Found { id, title: title.clone(), artist: artist.clone(), at })
     }
 }
 
@@ -463,30 +632,135 @@ mod tests {
         assert!(seen.iter().filter(|(t, _)| *t > 29.0).all(|(_, at)| at.is_none()), "替わって 3 秒たっても、合ったまま");
     }
 
-    #[test]
-    fn the_ear_tells_where_the_chorus_started_once_it_is_over() {
-        let whole = song(7, 40.0, RATE);
-        let sound = sound_of(&whole[(20.0 * RATE) as usize..(32.0 * RATE) as usize], 0.0);
-        let mut ear = Ear::new(&sound);
-        let mut printer = Printer::new(RATE);
-        let mut found = Vec::new();
-        for (n, &s) in whole.iter().enumerate() {
+    /// 40 秒の曲（20〜32 秒目がサビ）を、時刻 100 秒から流す。アプリの言う「曲の何秒目か」は、流れている音より 0.3 秒進んでいる
+    fn play(chorus: &mut Chorus, whole: &[f64], from: f64, to: f64, mut each: impl FnMut(&mut Chorus, f64)) {
+        for (n, &s) in whole.iter().enumerate().take((to * RATE) as usize).skip((from * RATE) as usize) {
             let t = 100.0 + n as f64 / RATE;
-            // アプリの言う「曲の何秒目か」は、流れている音より 0.3 秒進んでいる
-            printer.push(s, |frame| ear.hear(t, frame, Some(t - 100.0 + 0.3)));
+            chorus.sample(RATE, s);
+            if n % 160 == 0 {
+                chorus.heard(t, Some(t - 100.0 + 0.3));
+            }
             if n % 1600 == 0 {
-                if let Some(now) = ear.now(t) {
-                    assert!((now - (t - 120.0)).abs() < 0.06, "{now}");
-                    assert!(t > 123.0 && t < 134.5);
-                }
-                found.extend(ear.take_found(t).map(|at| (t, at)));
+                each(chorus, t);
             }
         }
+    }
+
+    fn chorus_of(whole: &[f64]) -> Sound {
+        sound_of(&whole[(20.0 * RATE) as usize..(32.0 * RATE) as usize], 0.0)
+    }
+
+    #[test]
+    fn the_chorus_is_told_and_its_start_is_kept_once_it_is_over() {
+        let whole = song(7, 40.0, RATE);
+        let sound = chorus_of(&whole);
+        let mut chorus = Chorus::default();
+        assert_eq!(chorus.tune(1, Some("a"), "曲", "人", |id| (id == "a").then(|| sound.clone())), None);
+        // 同じ曲・同じ踊りのあいだは、作り直さない
+        assert_eq!(chorus.tune(1, Some("a"), "曲", "人", |_| panic!("作り直した")), None);
+        let mut found = Vec::new();
+        let mut waited = 0;
+        play(&mut chorus, &whole, 0.0, 40.0, |chorus, t| {
+            if let Some(now) = chorus.now(t) {
+                assert!((now - (t - 120.0)).abs() < 0.06, "{now}");
+                assert!(t > 123.0 && t < 134.5);
+            } else if chorus.waiting(t) {
+                waited += 1;
+            }
+            found.extend(chorus.take_found(t).map(|f| (t, f)));
+        });
+        // 合っていないあいだは、合うのを待っている
+        assert!(waited > 200, "{waited}");
         // サビが終わってから 1 回だけ。アプリの時計で 20.3 秒目
         assert_eq!(found.len(), 1, "{found:?}");
-        assert!(found[0].0 > 132.0 && (found[0].1 - 20.3).abs() < 0.06, "{found:?}");
-        // 音が止まったら、合っていないことにする
-        assert_eq!(ear.now(200.0), None);
+        let (t, f) = &found[0];
+        assert!(*t > 132.0 && (f.at - 20.3).abs() < 0.06, "{found:?}");
+        assert_eq!((f.id.as_str(), f.title.as_str(), f.artist.as_str()), ("a", "曲", "人"));
+        // 音が止まったら、合っていないことにして、待たない
+        assert_eq!(chorus.now(200.0), None);
+        assert!(!chorus.waiting(200.0));
+    }
+
+    #[test]
+    fn a_chorus_cut_short_by_the_next_song_is_still_kept_but_a_brief_match_is_not() {
+        let whole = song(7, 40.0, RATE);
+        let sound = chorus_of(&whole);
+        // サビの途中（29 秒目）で次の曲へ：合って 4 秒より長く続いたので、曲が替わるときに返す
+        let mut chorus = Chorus::default();
+        chorus.tune(1, Some("a"), "曲", "人", |_| Some(sound.clone()));
+        play(&mut chorus, &whole, 0.0, 29.0, |chorus, t| assert_eq!(chorus.take_found(t), None));
+        let found = chorus.tune(2, None, "", "", |_| panic!("踊らない曲")).expect("サビの始まり");
+        assert!((found.at - 20.3).abs() < 0.06 && found.title == "曲", "{found:?}");
+        assert_eq!(chorus.tune(3, Some("a"), "曲", "人", |_| Some(sound.clone())), None);
+        // 合って 2 秒ほど（25 秒目）で次の曲へ：取り違えかもしれないので、返さない
+        play(&mut chorus, &whole, 0.0, 25.0, |_, _| {});
+        assert!(chorus.now(125.0).is_some());
+        assert_eq!(chorus.tune(4, Some("b"), "別の曲", "人", |_| None), None);
+        // 音の特徴のない踊りの曲では、聞き分けない・待たない
+        play(&mut chorus, &whole, 0.0, 30.0, |chorus, t| assert!(chorus.now(t).is_none() && !chorus.waiting(t)));
+    }
+
+    #[test]
+    fn a_stopped_clock_or_a_song_that_never_matches_changes_nothing() {
+        let whole = song(7, 40.0, RATE);
+        let sound = chorus_of(&whole);
+        // アプリの言う「曲の何秒目か」が止まっている：踊りは合わせるが、サビの始まりは書き足さない
+        let mut chorus = Chorus::default();
+        chorus.tune(1, Some("a"), "曲", "人", |_| Some(sound.clone()));
+        let mut heard = 0;
+        for (n, &s) in whole.iter().enumerate() {
+            let t = 100.0 + n as f64 / RATE;
+            chorus.sample(RATE, s);
+            if n % 160 == 0 {
+                chorus.heard(t, Some(5.0));
+                heard += usize::from(chorus.now(t).is_some());
+                assert_eq!(chorus.take_found(t), None);
+            }
+        }
+        assert!(heard > 700, "{heard}");
+        assert_eq!(chorus.tune(2, None, "", "", |_| None), None);
+        // 違う曲が流れ続ける：2 分までは合うのを待ち、そのあとは待たない（音の大きさで見分ける、これまでの動きに戻る）
+        let other = song(8, 130.0, RATE);
+        chorus.tune(3, Some("a"), "曲", "人", |_| Some(sound.clone()));
+        for (n, &s) in other.iter().enumerate() {
+            let t = 300.0 + n as f64 / RATE;
+            chorus.sample(RATE, s);
+            if n % 1600 == 0 {
+                chorus.heard(t, None);
+                assert_eq!(chorus.now(t), None);
+                if t > 300.2 && (t - 300.0 - GIVE_UP).abs() > 1.0 {
+                    assert_eq!(chorus.waiting(t), t < 300.0 + GIVE_UP, "{t}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_quick_search_gives_the_same_scores_as_the_plain_one() {
+        let whole = song(7, 30.0, RATE);
+        let mut sound = sound_of(&whole[(10.0 * RATE) as usize..(22.0 * RATE) as usize], 0.0);
+        // 並びに無音のコマを混ぜる
+        sound.frames[100].clear();
+        sound.frames[101].clear();
+        let mut matcher = Matcher::new(&sound);
+        let window = (WINDOW * FPS) as usize;
+        let mut printer = Printer::new(RATE);
+        let mut live = Vec::new();
+        for &s in &whole[(5.0 * RATE) as usize..(9.0 * RATE) as usize] {
+            printer.push(s, |frame| live.push(frame));
+        }
+        for hole in [false, true] {
+            matcher.live = live[live.len() - window..].iter().copied().collect();
+            if hole {
+                matcher.live[7] = None;
+            }
+            let scores = matcher.scores(window);
+            assert_eq!(scores.len(), sound.frames.len() - window + 1);
+            for (i, score) in scores.iter().enumerate() {
+                let plain = matcher.near(window + i, window).unwrap_or(-1.0);
+                assert!((score - plain).abs() < 2e-4, "{i}: {score} と {plain}");
+            }
+        }
     }
 
     #[test]

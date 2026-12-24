@@ -347,13 +347,20 @@ export async function readVideo(file: File, progress: (done: number) => void, si
   }
 }
 
+/** 左右の音を平均して 1 本にする（NEMU. が聞く PC の音も、左右の平均。片方だけだと、サビの音の特徴が合わない） */
+export function mixDown(channels: Float32Array[], max: number): Float32Array {
+  const mixed = new Float32Array(Math.min(max, ...channels.map((c) => c.length)));
+  for (const channel of channels) for (let i = 0; i < mixed.length; i++) mixed[i]! += channel[i]! / channels.length;
+  return mixed;
+}
+
 /** 動画の音（モノラル）。音がない・読めないときは null */
 export async function readSound(file: File): Promise<{ rate: number; samples: Float32Array } | null> {
   const rate = 16000;
   try {
     const context = new OfflineAudioContext(1, rate, rate);
     const buffer = await context.decodeAudioData(await file.arrayBuffer());
-    const samples = buffer.getChannelData(0).slice(0, rate * MAX_VIDEO_SECONDS);
+    const samples = mixDown(Array.from({ length: buffer.numberOfChannels }, (_, c) => buffer.getChannelData(c)), rate * MAX_VIDEO_SECONDS);
     return samples.some((v) => Math.abs(v) > 0.01) ? { rate, samples } : null;
   } catch {
     return null;

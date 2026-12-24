@@ -18,7 +18,7 @@ const { cutSound } = await vite.ssrLoadModule("/src/dance/learn-file.ts");
 const { readBvh } = await vite.ssrLoadModule("/src/dance/bvh.ts");
 const { readVmd } = await vite.ssrLoadModule("/src/dance/vmd.ts");
 const stock = (await vite.ssrLoadModule("/src/dance/stock-dances.json")).default;
-const { dropSpikes, feetOnScreen, fillGaps, fromLandmarks, handsOnScreen, heelsUp, leaps, matchScreen, sinkOnScreen, standOnFloor } = await vite.ssrLoadModule("/src/dance/video.ts");
+const { dropSpikes, feetOnScreen, fillGaps, fromLandmarks, handsOnScreen, heelsUp, leaps, matchScreen, mixDown, sinkOnScreen, standOnFloor } = await vite.ssrLoadModule("/src/dance/video.ts");
 const { fitArm, fitArmToBody } = await vite.ssrLoadModule("/src/characters/dance-pose.ts");
 const { pushOut } = await vite.ssrLoadModule("/src/characters/body-shape.ts");
 const { GrooveClock } = await vite.ssrLoadModule("/src/actor/groove.ts");
@@ -783,6 +783,17 @@ test("サビのどこかを音で聞き分けた曲では、拍に丸めず、�
   const late = chorusRun(raw, { seconds: 20 + long - 3, shift, heard: (t) => t > 23 });
   assert.equal(late.ins, 1, "踊りをやめて入り直さない");
   assert.ok(Math.abs(late.off) < 0.08, `${late.off.toFixed(2)} 拍ずれた`);
+  // 曲のテンポを 1.5% 速く測り違えていても、聞き分けた時刻は踊りの元のテンポで拍に直すので、サビの終わりまでずれない
+  const fast = (t) => raw.bpm * 1.015;
+  const byTempo = chorusRun(raw, { seconds: 20 + long - 3, tempo: fast });
+  assert.ok(Math.abs(byTempo.off) > 0.06, `聞き分けていなければ、測ったテンポで数える（${byTempo.off.toFixed(2)} 拍）`);
+  const sure = chorusRun(raw, { seconds: 20 + long - 3, tempo: fast, heard: () => true });
+  assert.equal(sure.ins, 1);
+  assert.ok(Math.abs(sure.off) < 0.08, `${sure.off.toFixed(3)} 拍ずれた`);
+  // 聞き分けるのを待っているあいだ（サビは「まだ」と届く）は、音が大きくても踊り出さない。届かなければ、これまでどおり大きさで踊る
+  const loud = (chorus) => chorusRun(raw, { seconds: 30, change: { at: 0, music: { chorus, energy: 1.6 } } }).ins;
+  assert.equal(loud(-3600), 0);
+  assert.ok(loud(null) >= 1);
 });
 
 test("サビの音の特徴：形の合うものだけを踊りに残す。覚えた踊りは、元の記録の何秒目から始まるかを返す", () => {
@@ -805,6 +816,9 @@ test("サビの音の特徴：形の合うものだけを踊りに残す。覚�
   const early = cutSound(new Float32Array(5 * rate), rate, { ...learned, from: 1, bpm: 120, beats: 16 });
   assert.equal(early.samples.length, 5 * rate);
   assert.equal(early.start, 1);
+  // 左右の音は、平均して 1 本にする（NEMU. が聞く PC の音と同じ）
+  assert.deepEqual([...mixDown([new Float32Array([1, 0, 0.5, 9]), new Float32Array([0, 0, 0.5, 9])], 3)], [0.5, 0, 0.5]);
+  assert.deepEqual([...mixDown([new Float32Array([0.25, -0.5])], 10)], [0.25, -0.5]);
 });
 
 test("踊りの速さを選び分ける境目のテンポが揺れても、入りと抜けをくり返さない", () => {

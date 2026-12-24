@@ -279,8 +279,15 @@ export async function setupDanceSettings() {
   });
   // NEMU. が自分から覚えたとき・「忘れて」と言われたときも、古い一覧のまま直して上書きしないように、読み直す
   if (isTauri()) {
+    // 欄に書いている途中なら、書きかけを消さないように、欄を離れてから読み直す（サビを聞き分けたときにも届くので、曲を聞きながら書いていることがある）
+    let waiting = false;
+    const reload = () => {
+      waiting = list.contains(document.activeElement);
+      if (!waiting) void load();
+    };
+    list.addEventListener("focusout", () => setTimeout(() => waiting && reload()));
     await listen("dances-changed", () => {
-      void load();
+      reload();
       void loadLevel().catch(console.error);
     });
   }
