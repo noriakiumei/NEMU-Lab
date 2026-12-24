@@ -147,14 +147,19 @@ class EngineTests(unittest.TestCase):
 class ReaderTests(unittest.TestCase):
     """The chat's queue with speech.cpp as the engine (the play loop is not started: no sound)."""
 
-    def reader(self, mode="ok", step=0.01):
+    def reader(self, *modes, step=0.01):
+        """`modes` are those of the worker's first start, its second and so on; the last one stays."""
+        modes = modes or ("ok",)
         assets = TemporaryDirectory()
         self.addCleanup(assets.cleanup)
         root = Path(assets.name)
         (root / "presets.json").write_text("[]", encoding="utf-8")
         reader = voice.Reader(root, root / "reference.pt", {"exe": "speech.exe", "model": "model.gguf", "device": "cpu"})
         self.started = []
-        popen = fake(mode, step, self.started)
+
+        def popen(command, **options):
+            return fake(modes[min(len(self.started), len(modes) - 1)], step, self.started)(command, **options)
+
         reader.load_engine = lambda _root: voice.SpeechCppProcess("speech.exe", "model.gguf", "sample.wav", popen=popen, line_seconds=2)
         self.addCleanup(reader.close_engine)
         Thread(target=reader.render_loop, args=(root,), daemon=True).start()
@@ -203,8 +208,37 @@ class ReaderTests(unittest.TestCase):
         time.sleep(0.3)
         self.assertEqual([clip[0].key[0] for clip in reader.clips], ["新しい返事。"])
 
+    def say(self, reader, text):
+        reader.handle({"type": "chatStart"})
+        reader.handle({"type": "chatFinish", "text": text})
+
+    def test_the_first_sentence_is_read_after_the_worker_ended_between_two_answers(self):
+        """#96: it was skipped (the words were only on the screen) and the voice came back from the second one."""
+        reader = self.reader()
+        self.say(reader, "さいしょの返事。")
+        self.assertTrue(wait_until(lambda: reader.clips))
+        reader.engine.child.kill()
+        reader.engine.child.wait()
+        self.say(reader, LINE)
+        self.assertTrue(wait_until(lambda: reader.clips))
+        self.assertEqual(reader.clips[0][0].key[0], "おかえり。")
+        self.assertEqual(len(self.started), 2)
+
+    def test_a_sentence_is_made_again_when_the_worker_ends_while_making_it(self):
+        reader = self.reader("crash", "ok")
+        self.say(reader, LINE)
+        self.assertTrue(wait_until(lambda: reader.clips))
+        self.assertEqual(reader.clips[0][0].key[0], "おかえり。")
+        self.assertEqual(len(self.started), 2)
+
+    def test_a_worker_that_cannot_start_is_not_started_again_for_the_same_sentence(self):
+        reader = self.reader("fatal")
+        self.say(reader, "つぎの返事。")
+        self.assertTrue(wait_until(lambda: self.started and not reader.chat))
+        self.assertEqual(len(self.started), 1)
+
     def test_a_broken_engine_skips_the_line_and_sends_nothing_outside(self):
-        reader = self.reader(mode="crash")
+        reader = self.reader("crash")
         sent = []
         voice.urllib.request.urlopen, kept = (lambda *a, **k: sent.append(a)), voice.urllib.request.urlopen
         self.addCleanup(setattr, voice.urllib.request, "urlopen", kept)
@@ -214,6 +248,7 @@ class ReaderTests(unittest.TestCase):
         self.assertFalse(reader.clips)
         self.assertFalse(sent)
         self.assertIsNone(reader.engine)
+        self.assertEqual(len(self.started), 4)  # each of the two sentences is tried twice, never more
 
     def test_settings_come_from_the_app(self):
         kept = dict(os.environ)

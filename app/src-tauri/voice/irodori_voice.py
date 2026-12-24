@@ -1107,10 +1107,13 @@ class Reader:
                             # the voice never needs the GPU: slower lines are better than lost ones
                             self.speech["device"] = "cpu"
                             note("failed", step="gpu", error="stalled", count=self.gpu_stalls)
+                    # The worker had ended, while it waited or during this line (#96). One that cannot even start
+                    # (no engine) is not tried again here.
+                    ended = engine is not None and isinstance(error, WorkerEnded)
                     if engine:
                         engine.close()
                         engine = self.engine = None
-                    if stuck and job and not streamed and self.retried != job.name:
+                    if (stuck or ended) and job and not streamed and self.retried != job.name:
                         # nothing of the line was heard yet: it is made again once the worker is back, not lost
                         self.retried = job.name
                         with self.changed:
@@ -1434,6 +1437,10 @@ class Cancelled(Exception):
     """The line being made was stopped (a newer answer, or the app said stop). The engine stays loaded."""
 
 
+class WorkerEnded(RuntimeError):
+    """speech.cpp's process is gone (it crashed or was ended from outside)."""
+
+
 # speech.cpp (#12, docs/architecture-v2/VOICE.md): Irodori-TTS v5 Small PDD (2 or 4 steps) in C++, kept loaded.
 # The app chooses the model file (voice.rs, SPEECH_MODELS) and the device (this PC's GPU if any, else the CPU, #78).
 SPEECH_MODEL = "Irodori-TTS-1.3B-PDD-4step-v5-Q8_0.gguf"
@@ -1537,7 +1544,7 @@ class SpeechCppProcess:
                 raise TimeoutError("speech.cpp did not answer")
             message = self.lines.popleft()
         if message is None:
-            raise RuntimeError("speech.cpp stopped")
+            raise WorkerEnded("speech.cpp stopped")
         return message
 
     def send(self, message):
@@ -1558,11 +1565,15 @@ class SpeechCppProcess:
         stream = None
         self.current = request
         started = time.monotonic()
-        self.send({
-            "type": "synthesize", "id": request, "text": f"[{tag}]{text}", "voice": pattern.voice,
-            **({"instructions": caption} if caption else {}),
-            "language": "ja", "duration_scale": round(length * delivery.LENGTH, 3),
-        })
+        try:
+            self.send({
+                "type": "synthesize", "id": request, "text": f"[{tag}]{text}", "voice": pattern.voice,
+                **({"instructions": caption} if caption else {}),
+                "language": "ja", "duration_scale": round(length * delivery.LENGTH, 3),
+            })
+        except OSError as error:  # it ended while it waited for this line: nobody reads the pipe any more
+            self.current = None
+            raise WorkerEnded("speech.cpp stopped") from error
         tail = delivery.Tail(48000, "piece" if piece_of_sentence else "sentence")
         pcm = []
         first = None
