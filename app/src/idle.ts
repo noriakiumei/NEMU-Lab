@@ -1,6 +1,8 @@
 import { SETTINGS } from "./behavior-record";
 import type { IdleAct, IdleMotion } from "./character";
 import { smooth } from "./actor/curves";
+import { type GestureTake, takeOf } from "./characters/gesture/script";
+import { SCRIPTS } from "./characters/gesture/scripts";
 
 export const DYNAMIC_IDLE_KEY = "nemu.dynamicIdle";
 
@@ -127,6 +129,9 @@ export class IdleClock {
   idleFor = 0;
   /** 待機の動きが出る頻度（倍率。デバッグ用）。動きと動きのあいだの、ただ立っている時間をこれで割る */
   frequency: number = IDLE_FREQUENCY.normal;
+  /** 台本のある動きを、台本で動かす（試作。ふだんは切） */
+  scripted = false;
+  private lastTake: GestureTake | null = null;
   private current: IdleMotion | null = null;
 
   /** いま見せている（消えていく途中は含まない）待機の動き */
@@ -270,7 +275,13 @@ export class IdleClock {
   private start(act: IdleAct): IdleMotion {
     this.links = 0;
     this.linkTried = false;
-    return { act, t: 0, time: TIMES[act], w: 1, side: this.random() < 0.5 ? 1 : -1 };
+    const side = this.random() < 0.5 ? 1 : -1;
+    const script = this.scripted ? SCRIPTS[act] : undefined;
+    if (script) {
+      const take = (this.lastTake = takeOf(script, this.random, this.lastTake));
+      return { act, t: 0, time: take.total, w: 1, side, take };
+    }
+    return { act, t: 0, time: TIMES[act], w: 1, side };
   }
 
   private end() {

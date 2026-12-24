@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8" />
+<title>頭かきの見比べ</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: linear-gradient(160deg, #cfe3f5, #f3e9f4); font-family: "Yu Gothic UI", sans-serif; }
+  canvas { position: absolute; inset: 0; }
+  .label { position: absolute; top: 16px; padding: 8px 16px; border-radius: 8px; background: #1d2433; color: #fff; font-size: 20px; }
+  #count { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); padding: 6px 16px; border-radius: 8px; background: #1d2433; color: #fff; font-size: 18px; }
+  #mid { position: absolute; left: 50%; top: 0; bottom: 0; width: 2px; background: #1d2433; }
+</style>
+<canvas></canvas>
+<div id="mid"></div>
+<div class="label" style="left: 16px">いまの頭かき</div>
+<div class="label" style="left: calc(50% + 16px)">試作（毎回ずれる）</div>
+<div id="count"></div>
+<script type="module" src="./compare.ts"></script>
+</html>

@@ -13,6 +13,7 @@ import {
   tiptoe,
 } from "./motion";
 import { CLASP_OUT } from "../idle";
+import { gestureAt } from "./gesture/play";
 
 // 人型の待機の動き（何も指示がないあいだ）。どの動きをいつするかはアプリ（idle.ts）が決め、ここは骨の角度だけを決める。
 // 骨の決まりは motion.ts（右腕は T ポーズで -x、z をプラスに回すと下がる。x をマイナスに回すと前へ振れる。
@@ -927,6 +928,18 @@ export function poseIdle(pose: Pose, rig: Rig, m: Motion, armDown: number, hip: 
       break;
     }
     case "scratch": {
+      if (i.take) {
+        // 台本で動かすとき：腕は、骨に当てたあとで IK が動かす（humanoid.ts の reachScript）。ここは体と指だけ
+        const g = gestureAt(i.take, i.t);
+        const { tilt, nod, turn, lean, weight } = i.take;
+        hang[R] = Math.min(hang[R], 1 - g.hand);
+        addRotation(pose, `${R}Shoulder`, 0, 0, -0.12 * s * g.hand * i.w);
+        addRotation(pose, "spine", 0, 0, -lean * s * g.body * i.w);
+        addRotation(pose, "head", nod * g.head * i.w, turn * s * g.head * headFree * i.w, -tilt * s * g.head * i.w);
+        relaxFingers(R, (0.55 + 0.2 * g.finger) * g.hand * i.w);
+        stand(weight < 0 ? -s : s, Math.abs(weight) * g.body * i.w);
+        break;
+      }
       // 片手を頭へ持っていき、ぽりぽりかく
       const g = keys(k, [
         [0, 0],
