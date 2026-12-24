@@ -120,7 +120,7 @@
               <label class="row">
                 <span class="row-text">
                   <span class="row-title">動的待機アニメーション</span>
-                  <span class="row-note">オフにすると、待機中の散歩や足を踏み替える動きを止めます。あくびなど、その場でできる動きは続きます。</span>
+                  <span class="row-note">オフにすると、待機中の散歩や、自分から座る・立つ動き、足を踏み替える動きを止めます。あくびなど、その場でできる動きは続きます。</span>
                 </span>
                 <input id="dynamic-idle" class="switch" type="checkbox" role="switch" />
               </label>
@@ -322,6 +322,66 @@
                 <button id="dials-reset" class="button is-text" type="button">ぜんぶ「ふだん」に戻す</button>
               </div>
               <p id="dials-status" class="row-note" role="status"></p>
+            </section>
+
+            <section class="card" data-ui="dances" aria-labelledby="dances-title">
+              <h3 id="dances-title" class="card-title">ネムの踊り</h3>
+              <p class="card-note">踊っている人の動画（MP4・WebM）・MMD のモーション（VMD）・動きの記録（BVH）を選ぶと、ネムがその踊りを覚えます。踊る曲を選ぶと、その曲の拍に合わせて踊ります。動画は、1 人だけが全身で映っているものを選んでください（はじめの 60 秒まで）。配布されているものは、利用条件（MMD の外で使ってよいかなど）を確かめてください。覚えるのはこの PC の中だけで、動画は残さず、どこにも送りません。踊りはドキュメントの NEMU フォルダの dances にあります。</p>
+              <div class="button-row">
+                <button id="dance-learn" class="button is-tonal" type="button">踊りを覚えさせる</button>
+                <button id="dance-stop" class="button is-text" type="button" hidden>やめる</button>
+                <label class="dance-bpm">テンポ（分かれば）<input id="dance-bpm" class="input is-small" type="number" min="40" max="240" step="0.1" inputmode="decimal" placeholder="自動" /></label>
+                <label class="dance-bpm dance-from">出どころ・利用条件（任意）<input id="dance-from" class="input is-small" type="text" maxlength="160" autocomplete="off" /></label>
+                <input id="dance-file" type="file" accept="video/mp4,video/webm,.bvh,.vmd" hidden />
+              </div>
+              <p id="dance-status" class="row-note" role="status"></p>
+              <label class="row">
+                <span class="row-text"><span class="row-title">自分から覚える</span><span id="dance-level-note" class="row-note"></span></span>
+                <select id="dance-level" class="select">
+                  <option value="0">しない</option>
+                  <option value="1">たまに</option>
+                  <option value="2">ときどき</option>
+                  <option value="3">よく</option>
+                  <option value="4">どんどん</option>
+                </select>
+              </label>
+              <p class="row-note">PC を 5 分使っていないあいだに、よく聞く曲に合う踊りを自分で選んで覚えます。練習のフォルダに動画・VMD・BVH を入れておくと、それも覚えます。PC を使い始めたら、途中でもやめます。</p>
+              <div class="button-row">
+                <button id="dance-folder" class="button is-text" type="button">練習のフォルダを開く</button>
+                <span id="dance-last" class="row-note"></span>
+              </div>
+              <details class="more stack">
+                <summary>配布されている踊りを探す</summary>
+                <p class="card-note">聞いた曲を選ぶか曲名を書いて「探す」を押すと、欄の曲名だけをニコニコ動画の検索へ送り、MMD のモーションなどの配布先と利用条件を並べます。押すまでは何も送りません。ダウンロードはしないので、条件を確かめて自分で手に入れ、練習のフォルダに入れてください。</p>
+                <div class="button-row">
+                  <select id="dance-find-song" class="select" aria-label="踊りを探す曲"></select>
+                  <input id="dance-find-name" class="input" type="text" maxlength="80" autocomplete="off" aria-label="探す曲名" placeholder="曲名" />
+                  <button id="dance-find-go" class="button is-tonal" type="button" disabled>探す</button>
+                </div>
+                <p id="dance-find-status" class="row-note" role="status"></p>
+                <div id="dance-find-list" class="stack"></div>
+              </details>
+              <div id="dances" class="stack"></div>
+            </section>
+
+            <section class="card" data-ui="song-feel" aria-labelledby="song-feel-title">
+              <h3 id="song-feel-title" class="card-title">曲の雰囲気</h3>
+              <p class="card-note">曲についてのコメントや感想を貼ると、「リズムが好き」「しっとり」「激しい」などのことばから雰囲気を読んで、曲へのノリ方（体の揺らし方）を変えます。「1:12 のリズムが好き」のように時刻があれば、その場面だけ変えます。読むのはこの PC の中だけで、貼った文は残しません。</p>
+              <label class="field"><span class="field-label">曲</span><select id="song-feel-song" class="select"></select></label>
+              <label class="field"><span class="field-label">コメント・感想</span><textarea id="song-feel-text" class="input" rows="4" placeholder="1:12 からのリズム好きなんだよね"></textarea></label>
+              <div class="button-row">
+                <button id="song-feel-add" class="button is-tonal" type="button">雰囲気を読む</button>
+                <button id="song-feel-clear" class="button is-text" type="button">この曲の雰囲気を消す</button>
+              </div>
+              <p id="song-feel-now" class="row-note"></p>
+              <p id="song-feel-status" class="row-note" role="status"></p>
+              <label class="row">
+                <span class="row-text">
+                  <span class="row-title">曲のテンポをネットで調べる</span>
+                  <span class="row-note">入れると、45 秒以上聞いた曲の曲名とアーティスト名を MusicBrainz（musicbrainz.org）へ送り、見つかった曲の番号を AcousticBrainz（acousticbrainz.org）へ送ります。一度調べ終えた曲は、もう送りません（つながらなかったときは、次に流れたときに調べ直します）。切っていれば、送りません。</span>
+                </span>
+                <input id="song-look-up" class="switch" type="checkbox" role="switch" />
+              </label>
             </section>
 
             <section class="card" data-ui="persona" aria-labelledby="persona-title">
@@ -575,6 +635,19 @@
               <div id="motions" class="actions"></div>
             </section>
 
+            <section class="card" data-ui="music-motions" aria-labelledby="music-motions-title">
+              <h3 id="music-motions-title" class="card-title">音楽の動き</h3>
+              <p class="card-note">「曲にノル」は、拍に合わせて体を揺らす動き。「踊る」は、覚えた振り付けを踊る動きです。ボタンを押すと、曲が流れているふりをして試せます。</p>
+              <div id="music-motions" class="actions"></div>
+              <details id="dance-book" class="more stack">
+                <summary>曲に合わせて踊る</summary>
+                <p class="card-note">踊るのは、ここにある曲だけです。覚えていない曲では、曲にノルだけにします。「サビだけ」は、曲が盛り上がってきたところで見分けます。踊らないところでは、曲にノリます。</p>
+                <div id="dance-motions" class="actions"></div>
+                <p id="dance-songs-status" class="row-note" role="status"></p>
+                <div id="dance-songs" class="stack"></div>
+              </details>
+            </section>
+
             <section class="card" data-ui="effects" aria-labelledby="effects-title">
               <h3 id="effects-title" class="card-title">リアクションのエフェクト</h3>
               <p class="card-note">押すと、家のネムとデスクトップの NEMU. の頭の上にエフェクトが出ます。</p>
@@ -678,6 +751,8 @@
 
           <p class="font-credit">文字：LINE Seed JP（© LY Corporation、SIL Open Font License 1.1）</p>
           <p class="font-credit">歩く動き：Bandai-Namco-Research-Motiondataset（© Bandai Namco Research Inc.、CC BY-NC 4.0 https://creativecommons.org/licenses/by-nc/4.0/）を NEMU. の骨に合わせて変換</p>
+          <p class="font-credit">踊る動き：CMU Graphics Lab Motion Capture Database（mocap.cs.cmu.edu。The database was created with funding from NSF EIA-0196217）から取り出した数値を、NEMU. の骨に合わせて変換</p>
+          <p class="font-credit">動画から踊りを読む部品：MediaPipe（© The MediaPipe Authors、Apache License 2.0）</p>
         </div>
       </div>
       <p id="motion-status" class="toast" role="status"></p>

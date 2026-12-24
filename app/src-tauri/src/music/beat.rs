@@ -64,6 +64,17 @@ pub struct Beat {
     pub confidence: f64,
 }
 
+/// 測れる範囲に入るよう、倍・半分にする
+pub fn fit(bpm: f64) -> f64 {
+    if bpm > MAX_BPM {
+        bpm / 2.0
+    } else if bpm < MIN_BPM {
+        bpm * 2.0
+    } else {
+        bpm
+    }
+}
+
 #[derive(Default)]
 pub struct BeatTracker {
     /// 最初に測った時刻（音量の箱 0 の始まり）

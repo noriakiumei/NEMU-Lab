@@ -58,14 +58,29 @@ export function editedFiles(tool, input = {}) {
   if (tool !== "apply_patch") return [];
   return [...String(input.command ?? input.input ?? input.patch ?? "").matchAll(/^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$/gm)].map((m) => m[1]);
 }
+const OPEN = Symbol("("), CLOSE = Symbol(")");
+/** ヒアドキュメントの中身（文章）を捨てる */
+const noHeredoc = (text) => text
+    .replace(/<<-?\s*(['"]?)([\w-]+)\1([^\n]*)\n[\s\S]*?\n[ \t]*\2(?=\s|$)/g, "$3\n")
+    .replace(/@(['"])\r?\n[\s\S]*?\r?\n\1@/g, " TEXT ");
+/**
+ * かっこの中の cd を、外に効かないものとして見てよいか。見てよいと分かるときだけで、少しでも怪しければ分けない（止める側）
+ * - Claude Code の Bash だけ。Codex は Windows で中身が PowerShell でも Bash と名乗るかもしれず、PowerShell ではかっこの中の移動が外にも効く
+ * - かっこの終わりを読み違えうる書き方（残ったヒアドキュメント・case・$'…'・${…} の式・バッククォート・行の続き）がない
+ * - cd の行き先を $(…) で作っていない（中の行き先が、外の行き先になる）
+ */
+export function scoped(tool, ai, command) {
+  if (tool !== "Bash" || ai !== "claude") return false;
+  const text = noHeredoc(command).replace(/\$\{\w+\}/g, "");
+  return !/<<|\bcase\b|\besac\b|\$'|\$\{|`|\\\r?\n|\b(set|push|pop)-location\b|\$null\b|\$env:/i.test(text) && !/\b(cd|pushd)\b[^;&|\n]*\$\(/.test(text);
+}
 /**
  * コマンドを、引用符・コメント・"$(…)" を考えて分ける。ヒアドキュメントの中身は文章なので捨てる。
  * esc：逃がす文字。Bash は \、PowerShell は `。どちらのシェルか分からないので、judge は両方で見る
+ * marks：かっこ・$(…) の始まりと終わりに OPEN・CLOSE を入れる（中の cd は、外には効かない）
  */
-export function commands(text, esc = "\\") {
-  const src = text
-    .replace(/<<-?\s*(['"]?)([\w-]+)\1([^\n]*)\n[\s\S]*?\n[ \t]*\2(?=\s|$)/g, "$3\n")
-    .replace(/@(['"])\r?\n[\s\S]*?\r?\n\1@/g, " TEXT ")
+export function commands(text, esc = "\\", marks = false) {
+  const src = noHeredoc(text)
     .replace(/\$\{(\w+)\}/g, (_, n) => "$" + n); // 波かっこ付きの変数も同じに見る
   const list = [];
   /** 逃がす文字のところを読む。行の続きなら "" 、逃がさないなら null */
@@ -76,6 +91,8 @@ export function commands(text, esc = "\\") {
     if (esc === "\\" && !/["'\s$;&|()<>#`\\]/.test(src[at + 1] ?? "")) return null; // C:\a のような区切り
     return { text: src[at + 1] === "\\" ? "\\\\" : src[at + 1] ?? "", next: at + 1 };
   };
+  /** かっこの中を読む */
+  const nest = (at, stop) => { if (marks) list.push(OPEN); const end = scan(at, stop); if (marks) list.push(CLOSE); return end; };
   /** at から stop まで（なければ終わりまで）を読み、止まった場所を返す */
   const scan = (at, stop) => {
     let words = [], word = "", some = false, k = at;
@@ -91,14 +108,14 @@ export function commands(text, esc = "\\") {
         for (k++; k < src.length && src[k] !== '"'; k++) {
           const x = escaped(k), from = k;
           if (x) { word += x.text; k = x.next; }
-          else if (src.startsWith("$(", k)) { k = scan(k + 2, ")"); word += src.slice(from, k + 1); } // 文字列の中の $(…) も、実際に動く
-          else if (src[k] === "`") { k = scan(k + 1, "`"); word += src.slice(from, k + 1); }
+          else if (src.startsWith("$(", k)) { k = nest(k + 2, ")"); word += src.slice(from, k + 1); } // 文字列の中の $(…) も、実際に動く
+          else if (src[k] === "`") { k = nest(k + 1, "`"); word += src.slice(from, k + 1); }
           else word += src[k];
         }
       }
       else if (c === "#" && !some) { while (k + 1 < src.length && src[k + 1] !== "\n") k++; } // コメント
-      else if (c === "(") { endCommand(); k = scan(k + 1, ")"); }
-      else if (c === "`") { endCommand(); k = scan(k + 1, "`"); }
+      else if (c === "(") { endCommand(); k = nest(k + 1, ")"); }
+      else if (c === "`") { endCommand(); k = nest(k + 1, "`"); }
       else if (c === ">" || c === "<") { // リダイレクトは、くっつけて書いても 1 語にする（2>&1 は捨てる）
         if (/^\d$/.test(word)) { word = ""; some = false; }
         endWord();
@@ -114,20 +131,21 @@ export function commands(text, esc = "\\") {
   };
   scan(0);
   return list.map((w) => {
-    for (;;) {
+    for (; typeof w !== "symbol";) {
       if (/^(\w+=.*|if|then|elif|else|while|until|do|!|time|env|nohup|sudo|command|exec)$/s.test(w[0] ?? "")) w.shift();
       else if (w[0] === "timeout") { w.shift(); while (/^-|^\d+(\.\d+)?[smhd]?$/.test(w[0] ?? "")) w.splice(0, /^(-k|-s)$/.test(w[0]) ? 2 : 1); }
       else return w;
     }
-  }).filter((w) => w.length);
+    return w;
+  }).filter((w) => typeof w === "symbol" || w.length);
 }
 
 /**
- * input：道具に渡す中身。edits：書こうとしているファイル [{ path, main }]（main：main のままの元のフォルダの中か。hook.mjs が調べる）
+ * ai：claude か codex（分からなければ空。守りをゆるめる見方をしない）。input：道具に渡す中身。edits：書こうとしているファイル [{ path, main }]（main：main のままの元のフォルダの中か。hook.mjs が調べる）
  * direct：main に直接入れてよいファイル（local.mjs の DIRECT）だけの、決まった形の push か（hooks.mjs の directPush が調べる）
  * branchOf：フォルダ → そこのブランチ（cd・git -C の行き先を見る）。isRef：(フォルダ, 名前) → ブランチ・タグ・コミットの名前か（分からなければ null）
  */
-export function judge({ tool = "", command = "", branch = "", input = {}, edits = [], direct = false, branchOf = () => "", isRef = () => null }) {
+export function judge({ tool = "", ai = "", command = "", branch = "", input = {}, edits = [], direct = false, branchOf = () => "", isRef = () => null }) {
   if (tool.startsWith("mcp__")) {
     if (NOTIFY.test(tool)) return "NEMU.ボットの道具は使わない（チームの Discord に届く）";
     if (MCP_MERGE.test(tool)) return "マージ・自動マージは、道具からしない。dev.mjs ci が出したコマンドで入れる";
@@ -140,19 +158,30 @@ export function judge({ tool = "", command = "", branch = "", input = {}, edits 
     if (e.main) return "元のフォルダ（main）のファイルは直さない。dev.mjs start で専用の作業場所を作り、そちらのファイルを直す";
   }
   if (tool === "apply_patch") return null; // 中身はコマンドではなく、直す文章
-  const at = { command, own: branch, direct, branchOf, isRef };
+  const at = { command, nested: scoped(tool, ai, command), own: branch, direct, branchOf, isRef };
   return judgeShell({ ...at, esc: "\\" }) ?? judgeShell({ ...at, esc: "`" });
 }
 
+/** npm の引数が、本番へのデプロイを動かすか。テストの「--」のあとの deploy は、テストの名前（絞り込み）なので数えない */
+function npmDeploys(args) {
+  const cut = args.indexOf("--"), head = cut < 0 ? args : args.slice(0, cut);
+  const run = head.findIndex((a) => /^(run(-script)?|rum|urn)$/.test(a)), script = head[run + 1] ?? ""; // run がなければ、はじめの語（npm test）
+  const testing = cut >= 0 && !head.some((a) => /^(exec|x)$/.test(a)) && /^(test|t|tst)(:[\w:-]+)?$/.test(script) && !/deploy/.test(script);
+  return (testing ? head : args).some((a, i, l) => a === "deploy" || (/^deploy/.test(a) && /^(run(-script)?|rum|urn)$/.test(l[i - 1] ?? "")));
+}
+
 /** シェルのコマンドを見る。止める理由か null */
-function judgeShell({ command, own, direct, branchOf, isRef, esc }) {
+function judgeShell({ command, nested, own, direct, branchOf, isRef, esc }) {
   let dir = ""; // cd の行き先
-  const stack = [];
+  let stack = [];
+  const scopes = [];
   const into = (d) => (!dir || /^([A-Za-z]:|~|\$[\w:{}]+)?([\\/]|$)/.test(d) ? d : `${dir}/${d}`);
   // 同じコマンドの中で R=… と書いた変数は、中身に置き換えて見る
   const vars = new Map([...command.matchAll(/(?:^|[;&|\s])([A-Za-z_]\w*)=("[^"\n]*"|'[^'\n]*'|[^\s;&|"'()]+)/g)].map((m) => [m[1], m[2].replace(/^(["'])(.*)\1$/, "$2")]));
   const fill = (w) => w.replace(/\$(\w+|\{\w+\})/g, (all, n) => vars.get(n.replace(/[{}]/g, "")) ?? all);
-  for (const raw of commands(command, esc)) {
+  for (const raw of commands(command, esc, nested)) {
+    if (raw === OPEN) { scopes.push([dir, [...stack]]); continue; }
+    if (raw === CLOSE) { [dir, stack] = scopes.pop(); continue; }
     const words = raw.map((w) => fill(fill(w)));
     const files = words.filter((w, i) => /^[<>]$/.test(words[i - 1] ?? "")); // リダイレクトの先・元
     if (files.some(secretArg)) return "認証情報の入るファイルを、読まない・写さない・コミットしない";
@@ -226,7 +255,7 @@ function judgeShell({ command, own, direct, branchOf, isRef, esc }) {
       if (group === "release" && !reads.test(action ?? "")) return "Releases には公開しない。インストーラーは Artifacts に置く";
       if (group === "repo" && action === "edit" && args.some((a) => a.startsWith("--visibility"))) return "リポジトリの公開の設定は、本人が変える";
       if (group === "repo" && /^(delete|transfer|archive|rename)$/.test(action ?? "")) return `${config.repo} そのものの削除・移動は、本人がする`;
-    } else if ((name === "wrangler" && args[0] === "deploy") || (name === "npx" && args.includes("wrangler") && args.includes("deploy")) || (name === "npm" && (args.includes("deploy") || /^deploy/.test(args[args.findIndex((a) => /^run(-script)?$/.test(a)) + 1 || args.length] ?? "")))) {
+    } else if ((name === "wrangler" && args[0] === "deploy") || (name === "npx" && args.includes("wrangler") && args.includes("deploy")) || (name === "npm" && npmDeploys(args))) {
       return "本番へのデプロイはしない";
     }
   }

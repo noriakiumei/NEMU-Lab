@@ -1,6 +1,7 @@
 import { SETTINGS } from "./behavior-record";
 import type { IdleAct, IdleMotion } from "./character";
 import { smooth } from "./actor/curves";
+import type { Scene } from "./actor/scene";
 
 export const DYNAMIC_IDLE_KEY = "nemu.dynamicIdle";
 
@@ -66,6 +67,8 @@ const TIMES: Record<IdleAct, number> = {
  * 段階が上がる待ち時間（秒）。1：あくび・のびなど、2：スマホ、3：居眠り
  */
 const STAGES = [20, 90, 180];
+/** 使う人がそばで PC を使っている・かまっているあいだ、待ち時間をこれより進めない（秒。居眠りの手前） */
+const AWAKE_MAX = STAGES[2] - 1;
 /** ほかの動きが来たとき、待機の動きを消すまでの時間（秒） */
 const FADE_OUT = 0.25;
 /**
@@ -92,8 +95,19 @@ const QUIET_MAX = 10;
 const GAP_MIN = 1.5;
 const GAP_MAX = 4.5;
 
+/**
+ * 使う人がかまっているあいだに選ぶ動きと、選ばれやすさ。使う人のほうを向いたままできるものだけ
+ * （あくび・溜息・スマホ・居眠り・よそを見上げる動きは、つまらなそうに見えるので出さない）
+ */
+const TOGETHER: [IdleAct, number][] = [
+  ["shift", 2], ["peekDown", 2], ["claspBehind", 1.5], ["toeTap", 1.2], ["fingerPlay", 0.8],
+  // 腰かけているとき
+  ["swing", 3], ["sitSwingBack", 1.5], ["handsBack", 1],
+];
+
 /** 段階ごとに選ぶ動きと、選ばれやすさ */
-function choices(stage: number): [IdleAct, number][] {
+function choices(stage: number, scene: Scene): [IdleAct, number][] {
+  if (scene === "together") return TOGETHER;
   // swing（足ぶらぶら）は、腰かけているときだけ選ばれる（立っているときは、体が見せられる動きから外す）
   const list: [IdleAct, number][] = [
     ["look", 3],
@@ -127,6 +141,8 @@ export class IdleClock {
   idleFor = 0;
   /** 待機の動きが出る頻度（倍率。デバッグ用）。動きと動きのあいだの、ただ立っている時間をこれで割る */
   frequency: number = IDLE_FREQUENCY.normal;
+  /** いまの場面（actor/scene.ts）。使う人が PC を使っている・かまっているあいだは、眠くならない */
+  scene: Scene = "alone";
   private current: IdleMotion | null = null;
 
   /** いま見せている（消えていく途中は含まない）待機の動き */
@@ -217,6 +233,7 @@ export class IdleClock {
       this.idleFor += dt;
       if (busy && this.current && this.current.act !== "startle") this.fading = true;
     }
+    if (this.scene !== "alone") this.idleFor = Math.min(this.idleFor, AWAKE_MAX);
     if (quiet) {
       if (this.current && this.current.act !== "startle") this.fading = true;
       // 考え中・作業中が長く続いても、終わってすぐ居眠りしないよう、待ち時間はここで止める（立って待つ体重の乗せかえは続く）。
@@ -301,7 +318,7 @@ export class IdleClock {
 
   /** いまの段階で選べる動きから、選ばれやすさに合わせて 1 つ選ぶ。not は選ばない動き、only があれば、その中からだけ選ぶ */
   private pickFrom(acts: readonly IdleAct[], not: IdleAct | null, only?: readonly IdleAct[]): IdleAct | null {
-    const list = choices(this.stage).filter(([a, w]) => acts.includes(a) && a !== not && w > 0 && (!only || only.includes(a)));
+    const list = choices(this.stage, this.scene).filter(([a, w]) => acts.includes(a) && a !== not && w > 0 && (!only || only.includes(a)));
     const total = list.reduce((sum, [, w]) => sum + w, 0);
     let r = this.random() * total;
     for (const [a, w] of list) {

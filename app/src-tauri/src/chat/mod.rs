@@ -245,11 +245,13 @@ pub struct Answer {
     photo: Option<String>,
     /// 兄妹が家で顔を合わせて話した会話の 1 行目に付ける、何があったか（画面は LINE のお知らせのように、発言の上に出す）
     scene: Option<String>,
+    /// 読み上げた返事の番号（`begin_speech`）。声を出せなかったとき、画面がどの返事かを見分ける（NEMU-Lab #75）
+    speech: Option<u64>,
 }
 
 impl Answer {
     fn new(room: Room, owner: Owner, text: String, stopped: bool, failed: bool) -> Answer {
-        Answer { text, stopped, failed, room, speaker: speaker_id(owner), reaction: None, photo: None, scene: None }
+        Answer { text, stopped, failed, room, speaker: speaker_id(owner), reaction: None, photo: None, scene: None, speech: None }
     }
 }
 
@@ -579,9 +581,7 @@ fn answer(
     };
     *SPEAKING.lock().unwrap_or_else(|e| e.into_inner()) = Some((room, owner, may_pass));
     let aloud = !QUIET.load(Ordering::SeqCst);
-    if aloud {
-        begin_speech(app, owner, room);
-    }
+    let speech = aloud.then(|| begin_speech(app, owner, room));
     let result = speak(app, slot, room, &prompt, &said, request);
     *SPEAKING.lock().unwrap_or_else(|e| e.into_inner()) = None;
     drop(agents);
@@ -621,7 +621,7 @@ fn answer(
                 let parts = if reply.stopped { vec![reply.text.as_str()] } else { room::split_burst(&reply.text) };
                 let (first, rest) = parts.split_first().map_or(("", &[][..]), |(f, r)| (*f, r));
                 let answer = Answer::new(room, owner, first.to_string(), reply.stopped, false);
-                inbox.done.push(Answer { reaction: reply.reaction.clone(), ..answer });
+                inbox.done.push(Answer { reaction: reply.reaction.clone(), speech, ..answer });
                 burst = rest.iter().map(|p| p.to_string()).collect();
                 crate::notify::reply(app, room, owner, first);
             }
@@ -633,7 +633,7 @@ fn answer(
             std::thread::sleep(burst_pause(&part));
             crate::notify::reply(app, room, owner, &part);
             if let Ok(mut inbox) = INBOX.lock() {
-                inbox.done.push(Answer::new(room, owner, part, false, false));
+                inbox.done.push(Answer { speech, ..Answer::new(room, owner, part, false, false) });
             }
             let _ = app.emit_to("settings", "chat-done", ());
         }
@@ -858,7 +858,7 @@ pub fn follow_up(app: &AppHandle, origin: Origin, brain: Brain, setup: Setup, ta
         *SPEAKING.lock().unwrap_or_else(|e| e.into_inner()) = Some((origin.room, owner, false));
         // チャットの画面に「考え中」を出してもらう（chat_status の busy が true になる）
         let _ = app.emit_to("settings", "chat-done", ());
-        begin_speech(&app, owner, origin.room);
+        let speech = begin_speech(&app, owner, origin.room);
         let answer = speak(&app, &mut agents[index], origin.room, &text, &said, None);
         *SPEAKING.lock().unwrap_or_else(|e| e.into_inner()) = None;
         drop(agents);
@@ -886,7 +886,7 @@ pub fn follow_up(app: &AppHandle, origin: Origin, brain: Brain, setup: Setup, ta
         crate::talk::said(origin.room, owner, &line, crate::talk::Source::Notice);
         if let Ok(mut inbox) = INBOX.lock() {
             inbox.partial.clear();
-            inbox.done.push(Answer::new(origin.room, owner, line.clone(), false, failed));
+            inbox.done.push(Answer { speech: Some(speech), ..Answer::new(origin.room, owner, line.clone(), false, failed) });
         }
         BUSY.store(false, Ordering::SeqCst);
         let _ = app.emit_to("settings", "chat-done", ());
@@ -1089,6 +1089,7 @@ pub fn chat_forget(app: AppHandle) -> Result<(), String> {
     }
     crate::talk::clear();
     crate::music::clear();
+    crate::dances::clear(&app);
     crate::tasks::drop_chat(&app);
     memory::clear()
 }
@@ -1126,6 +1127,7 @@ pub fn forgot(app: &AppHandle, words: Vec<String>) {
     crate::life::forget(&words);
     crate::talk::forget(&words);
     crate::music::forget(&words);
+    crate::dances::forget(app, &words);
     crate::tasks::refresh(app);
     if let Ok(mut forgot) = FORGOT.lock() {
         forgot.get_or_insert_with(Vec::new).extend(words);
@@ -1374,8 +1376,12 @@ fn emit_delta(app: Option<&AppHandle>, text: &str) {
 /// いま読み上げている返事の、ここまでの文と、声のワーカーに送った長さ
 static SPEECH: Mutex<(String, usize)> = Mutex::new((String::new(), 0));
 
-/// `owner` の返事の読み上げを始める
-fn begin_speech(app: &AppHandle, owner: Owner, room: Room) {
+/// 次に読み上げる返事の番号（アプリを起動してからの通し番号）
+static NEXT_SPEECH: AtomicU64 = AtomicU64::new(1);
+
+/// `owner` の返事の読み上げを始める。返すのは、その返事の番号
+fn begin_speech(app: &AppHandle, owner: Owner, room: Room) -> u64 {
+    let number = NEXT_SPEECH.fetch_add(1, Ordering::SeqCst);
     *SPEECH.lock().unwrap_or_else(|e| e.into_inner()) = (String::new(), 0);
     // NEMU. のいまの気分と眠さを、声に渡す（声のパターンによっては、話し方に出る。docs/voice.md）
     let (mood, activation) = crate::persona::feeling(room).unwrap_or(("平常", 0.0));
@@ -1383,7 +1389,8 @@ fn begin_speech(app: &AppHandle, owner: Owner, room: Room) {
     let activation = if owner == Owner::Nemu { crate::dials::lift(activation, crate::dials::tension(app)) } else { activation };
     let sleepiness = voice::sleepiness_at(chrono::Timelike::hour(&chrono::Local::now()), activation);
     let mood = voice::feeling_of(mood).map(String::from);
-    voice::chat(app, owner, VoiceRequest::ChatNext { nelka: false, mood, sleepiness: Some(sleepiness) });
+    voice::chat(app, owner, VoiceRequest::ChatNext { nelka: false, mood, sleepiness: Some(sleepiness), answer: Some(number) });
+    number
 }
 
 /// 返事の本文を渡して、残りを読み上げる。止めた・失敗したときは、読み上げもやめる

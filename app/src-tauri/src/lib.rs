@@ -13,6 +13,7 @@ mod cue;
 mod cursor;
 mod demo;
 mod desk;
+mod dances;
 mod dials;
 #[cfg(test)]
 mod eval;
@@ -161,6 +162,23 @@ pub fn run() {
             notify::set_notify_level,
             dials::dials_get,
             dials::dial_set,
+            dances::dances_list,
+            dances::dance_save,
+            dances::dance_remove,
+            dances::dance_songs,
+            dances::dance_try,
+            dances::find::dance_find,
+            dances::find::dance_find_name,
+            dances::find::dance_find_open,
+            dances::practice::dance_learning,
+            dances::practice::dance_learning_set,
+            dances::practice::dance_practice_open,
+            dances::practice::dance_practice_read,
+            dances::practice::dance_practice_done,
+            music::song_feels,
+            music::song_look_up,
+            music::song_feel_add,
+            music::song_feel_clear,
             notify::notify_try,
             care::care_settings,
             care::care_switch,
@@ -216,6 +234,8 @@ pub fn run() {
             routine::start(app.handle().clone());
             // ビルドの片づけをオンにしていれば、古いビルドを消す
             care::start(app.handle().clone());
+            // 使っていないあいだに、自分から踊りを覚える（はじめは「しない」）
+            dances::practice::start(app.handle().clone());
             // クラウドにつないでいれば同期を始める。箱庭を進める PC かどうかを、箱庭より前に決める
             sync::init(app.handle());
             life::start(app.handle().clone());
