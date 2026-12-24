@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "withoutIdOrStyle": { "type": "pressAt", "x": 120.5, "y": 64.25, "adaptive": false },
+    "adaptive": { "type": "pressAt", "id": 17, "x": 120.5, "y": 64.25, "adaptive": true },
+    "stretch": { "type": "pressAt", "id": 17, "x": 120.5, "y": 64.25, "style": "stretch", "adaptive": false },
+    "leap": { "type": "pressAt", "id": 17, "x": 120.5, "y": 64.25, "style": "leap", "adaptive": false },
+    "release": { "type": "release", "id": 17 },
+    "cancel": { "type": "cancelPress", "id": 17 }
+  },
+  "events": {
+    "contact": { "type": "touched", "id": 17 },
+    "completed": { "type": "done", "id": 17, "interrupted": false },
+    "interrupted": { "type": "done", "id": 17, "interrupted": true }
+  },
+  "invalidEvents": {
+    "missingId": { "type": "touched" },
+    "missingDoneId": { "type": "done", "interrupted": true },
+    "missingInterrupted": { "type": "done", "id": 17 },
+    "wrongInterruptedType": { "type": "done", "id": 17, "interrupted": "false" }
+  }
+}

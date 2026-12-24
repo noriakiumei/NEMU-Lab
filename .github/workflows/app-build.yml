@@ -1,0 +1,205 @@
+# アプリと同期サーバーのテスト・ビルド（個人開発版 NEMU-Lab）。変わったファイルから、要るものだけを動かす。
+# - 選び方は tools/dev/ci-plan.mjs（手元の `node tools/dev/dev.mjs test` と同じ）。決まりは docs/development/QUALITY.md
+# - どの PR でも「動かすものを選ぶ」（Linux、1 分）は動く。前は paths で絞っていたが、絞り方と選び方がずれると、要る検査が黙って動かなかった
+# - 選ぶときは、main の ci-plan.mjs でも選んで和を取る。PR の側で選び方を弱めても、main の選び方より少なくはならない
+# - 外から取るもの（sherpa-onnx）とモデル（Git LFS）は、tools/dev/supply.json と LFS のポインターの値に合わなければ止める（INF-006）
+# - 画面だけの変更は Linux で確かめる。Rust・依存の版・Rust が読む画面のファイルが変わるときだけ、Windows でインストーラーまで作る
+# - 下書きの PR では Windows を動かさない。画面だけの変更でインストーラーが欲しいときは、手で動かす（Actions の Run workflow でブランチを選ぶ）
+# - ラベルでは動かさない。関係のないラベルでも「スキップ」の結果が重なり、ビルド中なのに済んだように見えるため
+# - main では、Rust の依存（Cargo.lock）が変わったときだけ動かす。PR で作ったキャッシュはほかの PR から読めず、main のものは読めるため
+# - できたインストーラーは、実行のページの Artifacts に 7 日置く（GitHub へのログインが要る。zip で落ちてくる）
+# - 自動のリリース・外への通知はしない（docs/personal-development.md）。試し方は docs/setup.md の「PR のビルドを試す」
+# インストーラーの形（NSIS だけ）は app/src-tauri/tauri.conf.json の bundle。決めた理由は docs/decisions/006。
+# ジョブの name は、GitHub のルール「main を守る」の必須の検査の名前と同じにする（動かすものを選ぶ・フロントエンド・同期サーバー・Windows のインストーラー）。
+# 変える・足すときは、本人にルールの名前も合わせてもらい、tools/dev/local.mjs の CHECK_NAMES も直す。合わないと、PR が結果を永久に待つ。
+# PR のコードをそのままビルドするので、シークレットと書き込みの権限を足さないこと（pull_request_target にも変えない）。
+
+name: アプリのビルド
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+    paths:
+      - app/src-tauri/**/Cargo.lock
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 同じ PR に続けて push したら、前のビルドは止める
+concurrency:
+  group: app-build-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    name: 動かすものを選ぶ
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      frontend: ${{ steps.plan.outputs.frontend }}
+      server: ${{ steps.plan.outputs.server }}
+      core: ${{ steps.plan.outputs.core }}
+      windows: ${{ steps.plan.outputs.windows }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      # PR では、main の先頭に PR を合わせたコミットが出る。その 1 つ目の親（main の先頭）と比べる。
+      # 1 つ目の親の ci-plan.mjs（main の選び方）でも選んで、和を取る。比べる元を読めなければ、ci-plan.mjs が全部を選ぶ
+      - id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = workflow_dispatch ]; then
+            node tools/dev/ci-plan.mjs --all
+          else
+            git worktree add --detach "$RUNNER_TEMP/base" HEAD^1 > /dev/null 2>&1 || echo "main の側を取り出せなかった（ci-plan.mjs が全部を選ぶ）"
+            node tools/dev/ci-plan.mjs --base HEAD^1 --also "$RUNNER_TEMP/base/tools/dev/ci-plan.mjs" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+  frontend:
+    name: フロントエンド
+    needs: plan
+    if: needs.plan.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v7 # モデル（Git LFS）は取らない。テストと型チェックには要らない
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+
+  server:
+    name: 同期サーバー
+    needs: plan
+    if: needs.plan.outputs.server == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+
+  windows:
+    name: Windows のインストーラー
+    needs: plan
+    if: needs.plan.outputs.windows == 'true' && !github.event.pull_request.draft
+    runs-on: windows-latest # Rust と C++ ビルドツールは、最初から入っている
+    timeout-minutes: 60 # キャッシュがないときは 36 分かかった（2026-12-17）
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/* # docs/setup.md で入れるもの（OpenJS.NodeJS.LTS）と同じ
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      # NEMU. のモデル（Git LFS）を取る。LFS のダウンロードは無料枠が月 10 GiB までなので、
+      # 取ったものをキャッシュに残し、モデルが変わったときだけ LFS から取る（checkout の lfs: true は毎回取るので使わない）
+      - name: LFS のファイルの一覧を作る（キャッシュの名前に使う）
+        id: lfs
+        shell: bash
+        working-directory: .
+        run: echo "key=$(git lfs ls-files --long | cut -d' ' -f1 | sort | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          path: .git/lfs
+          key: lfs-${{ steps.lfs.outputs.key }}
+      - name: モデルを取り出す
+        shell: bash
+        working-directory: .
+        run: |
+          git lfs install --local
+          git lfs pull
+          git lfs ls-files --size
+      # キャッシュから戻したものも含め、2 つのモデルの実体が Git のポインター（OID・大きさ）と VRM の形に合うかを、ビルドの前に見る。
+      # どちらかがポインターのまま・欠けている・壊れているなら止める
+      - name: モデルが LFS のポインターと合うか確かめる
+        working-directory: .
+        run: node tools/dev/supply.mjs models
+      # Rust の依存のビルド結果を残す。2回目からは、アプリ本体のビルドだけになる
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: app/src-tauri
+      # sherpa-onnx（声で話しかける。#569）のライブラリ。sherpa-onnx-sys は target の中にダウンロードするが、
+      # rust-cache はそれを残さないのに、ビルドの結果（その場所を見に行く）は残すので、2 回目からリンクに失敗する。ここで取って場所を渡す。
+      # 期待の大きさと SHA-256（tools/dev/supply.json）に合わなければ、展開しないで止める。
+      # DLL は build.rs が使う置き場所（sherpa-dlls）にも置くので、build.rs と sherpa-onnx-sys は確かめていないものを取りに行かない
+      - name: sherpa-onnx のライブラリを取り、期待の SHA-256 と合うか確かめる
+        working-directory: .
+        run: node tools/dev/supply.mjs fetch sherpa-onnx --to "${{ runner.temp }}/sherpa" --dlls app/src-tauri/sherpa-dlls --env
+      # 前のビルドで埋め込んだモデルがキャッシュに残っていると、今回入らなくても「入った」と数えてしまう。先に消す
+      - name: 前のビルドの、埋め込んだモデルを消す
+        working-directory: .
+        run: node tools/dev/supply.mjs clear-embedded --target app/src-tauri/target/release
+      - run: npm ci
+      - run: npm run tauri build
+      # 画面の出力（dist）のモデルが本物か、アプリ本体に 2 つとも埋め込まれ、インストーラーに入ったかを見る
+      - name: 2 つのモデルがアプリに入ったか確かめる
+        working-directory: .
+        run: |
+          node tools/dev/supply.mjs models --dir app/dist/models
+          node tools/dev/supply.mjs embedded --target app/src-tauri/target/release --installer app/src-tauri/target/release/bundle/nsis
+      # Rust のテストと clippy。インストーラーを作ったあとに回す（dist ができていないと tauri::generate_context! が通らない）
+      # テストの偽の CLI は chat/models.rs の tests::fake_cli（Claude Code・Codex を入れなくても、話し方を確かめられる）
+      - name: Rust のテスト
+        working-directory: app/src-tauri
+        run: cargo test --locked
+      - name: Rust の clippy
+        working-directory: app/src-tauri
+        run: cargo clippy --locked --all-targets -- -D warnings
+      # 記憶・人格 V2 の中核（別のクレートなので、上のテストには入らない）
+      - name: 記憶・人格の中核のテストと clippy
+        if: needs.plan.outputs.core == 'true'
+        working-directory: app/src-tauri/experience
+        env:
+          CARGO_TARGET_DIR: ../target/experience
+        run: |
+          cargo fmt --check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked --features mock-sync,codex-mock
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo clippy --locked --all-targets --features mock-sync,codex-mock -- -D warnings
+      - id: upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ github.event_name == 'pull_request' && format('NEMU-pr{0}', github.event.pull_request.number) || format('NEMU-{0}', github.run_number) }}
+          path: app/src-tauri/target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+          retention-days: 7 # 1 個 80 MB ほど。無料の置き場所は 500 MB
+      - name: 試し方を実行のページに書く
+        shell: bash
+        env:
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+          SETUP_URL: ${{ github.server_url }}/${{ github.repository }}/blob/main/docs/setup.md
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ### NEMU. を試す
+
+          1. [インストーラーをダウンロードする]($ARTIFACT_URL)（GitHub にログインしておく。zip で落ちてくる）
+          2. zip を開いて、中の \`NEMU_…_x64-setup.exe\` を実行する
+          3. 「Windows によって PC が保護されました」と出たら、「詳細情報」→「実行」を押す
+
+          くわしい手順と消し方は、[docs/setup.md]($SETUP_URL) の「PR のビルドを試す」。
+          EOF
