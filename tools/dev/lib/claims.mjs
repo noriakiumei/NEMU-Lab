@@ -11,6 +11,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { REASONS, explain } from "./model.mjs";
 import { Stop, api, git } from "./sh.mjs";
 
 export const SCHEMA_VERSION = 2;
@@ -50,6 +51,13 @@ export const githubIo = {
   now: () => new Date().toISOString(),
   newId: () => randomUUID(),
 };
+
+/** 続けられない理由（自分の予約のほかに、着手を止めるもの）。i は判定を済ませた Issue。続けてよければ空 */
+export function standing(i) {
+  if (!i) return ["Issue が見つからない"];
+  const codes = i.reasonCodes.filter((c) => !["claimed", "paused"].includes(c));
+  return codes.some((c) => REASONS[c]?.[0] === "block") ? explain({ ...i, reasonCodes: codes }, { only: "block" }) : [];
+}
 
 export function claimsWith(io = githubIo) {
   function read(n) {
@@ -136,11 +144,43 @@ export function claimsWith(io = githubIo) {
     }
   }
 
-  return { read, held, write, take, update, takeover, end, begin };
+  /**
+   * 続ける・引き取る（resume）。中断のあいだに前提が変わっていないかを、書く前と書いたあとに確かめる。
+   * look()：今の Issue（判定を済ませたもの）を読む。prepare()：作業場所の用意。keep(予約)：控えを残す。drop(予約)：その予約の控えを消す（同じ場所に、ほかの担当の控えがあれば触らない）。
+   * 書く前に止まれば、予約は変わらない。書いたあとに変わっていれば、自分が書いたままの予約だけを、読んだときの状態に戻す
+   */
+  async function renew(claim, { mine = false, ai, reason = "", look, prepare = () => {}, keep = () => {}, drop = () => {} }) {
+    const n = claim.issue, before = standing(await look());
+    if (before.length) throw new Stop(`#${n} は続けられない：${before.join("。")}。予約は変えていない`);
+    await prepare();
+    const after = mine ? update(claim, {}) : takeover(claim, { ai, reason });
+    let why;
+    try {
+      keep(after);
+      const i = await look();
+      why = standing(i);
+      if (!why.length && i.claim?.ownerId !== after.ownerId) why = ["予約をほかの誰かが書き換えた"];
+    } catch (e) { why = [`確かめ直せなかった（${e.message.slice(0, 200)}）`]; }
+    if (!why.length) return after;
+    let note;
+    try {
+      const now = read(n);
+      if (now?.sha !== after.sha) { drop(after); note = "予約はほかの誰かが書き換えていたので、触っていない"; }
+      else {
+        // 世代は戻さない（前の担当の控えは、もう使えないまま）。自分の予約だったときだけ、控えを持ち続ける
+        const back = write(n, after.sha, { ...after, ai: claim.ai, state: claim.state, next: claim.next, reason: claim.reason, since: claim.since, at: claim.at });
+        if (mine) keep(back); else drop(after);
+        note = `予約は「${claim.state === "paused" ? "中断" : "作業中"}」（${claim.ai}）に戻した${mine ? "" : `。前の担当の控えは、もう使えない：${claim.ai} が続けるには resume ${n}${claim.state === "paused" ? "" : " --take --reason 理由"} で取り直す`}`;
+      }
+    } catch (e) { note = `予約を戻せなかった（${e.message.slice(0, 120)}）。status で確かめる`; }
+    throw new Stop(`#${n} は、予約を書くあいだに状態が変わった：${why.join("。")}\n${note}`);
+  }
+
+  return { read, held, write, take, update, takeover, end, begin, renew };
 }
 
 const io = claimsWith();
-export const { read, held, take, update, takeover, end, begin } = io;
+export const { read, held, take, update, takeover, end, begin, renew } = io;
 
 /**
  * 自分の予約か。理由を返す。token はその作業の worktree の控え（loadToken）
@@ -171,4 +211,6 @@ export function loadToken(gitDir, n) {
   if (!existsSync(file)) return null;
   try { return JSON.parse(readFileSync(file, "utf8")); } catch { return null; }
 }
+/** その予約を書いた控えのままのときだけ消す（同じ PC・同じ作業場所で、ほかの担当が引き取って置いた控えを消さない） */
+export const dropOwnToken = (gitDir, claim) => { const t = loadToken(gitDir, claim.issue); if (t?.ownerId === claim.ownerId && t.sha === claim.sha) dropToken(gitDir, claim.issue); };
 export const dropToken = (gitDir, n) => gitDir && rmSync(tokenFile(gitDir, n), { force: true });

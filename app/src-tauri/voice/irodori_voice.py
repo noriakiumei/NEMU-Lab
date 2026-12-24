@@ -280,6 +280,19 @@ def stage(name):
     print(json.dumps({"stage": name}, ensure_ascii=False), flush=True)
 
 
+def sounding(on):
+    """Tell the app that a clip is about to sound (True) or has ended (False). While it is True the app's
+    hands-free listening drops the microphone, so that it does not answer this voice (hear.rs)."""
+    print(json.dumps({"sounding": on}), flush=True)
+
+
+def voicing(on):
+    """Tell the app whether anything is being made, waits or sounds. The app does not answer a voice it hears
+    meanwhile, so that an answer is not stopped between its sentences (hear.rs). Unlike the stages, which are for
+    the screen, this always goes back to False: when the line is stopped, fails or is dropped too."""
+    print(json.dumps({"voicing": on}), flush=True)
+
+
 def making(on):
     """Tell the app that a line is being made on the GPU (or is no longer). The built-in GPU is shared with the
     drawing of the character: while it draws 75 times a second the voice takes about twice as long (#80), so the
@@ -667,6 +680,8 @@ class Reader:
         self.finishing = False
         self.output = None
         self.rendering = None
+        self.playing = False  # a clip was taken to play and has not ended
+        self.voicing = False  # what the app was last told (tell_voicing)
         self.cloud = None
         self.cloud_config = None  # the (key, voice, nelka) last sent by the app
         self.cloud_paused_until = 0.0
@@ -692,6 +707,14 @@ class Reader:
         """What a clip is kept under: Nelka's are not NEMU.'s, so no voice of hers is in them."""
         return (text, style) if style == NELKA else (pattern or self.pattern).key(text, style)
 
+    def tell_voicing(self):
+        """Called with the lock held, wherever a line is added, dropped or done."""
+        making_now = self.rendering is not None and self.rendering.turn == self.turn
+        on = bool(self.jobs or self.clips or self.playing or making_now)
+        if on != self.voicing:
+            self.voicing = on
+            voicing(on)
+
     def tell(self, pattern, state, reason=None):
         if self.told != (pattern.id, state):
             self.told = (pattern.id, state)
@@ -714,6 +737,7 @@ class Reader:
             self.cache_bytes = 0
         if self.output:
             self.output.stop()
+        self.tell_voicing()
         # speech.cpp stops the line it is making; Irodori cannot, and its late result is dropped by its turn.
         engine = self.engine
         if self.rendering is not None and hasattr(engine, "cancel"):
@@ -755,6 +779,7 @@ class Reader:
                 note("queued", id=job.name, chars=len(piece), style=said, source=data[1] if data else "make",
                      head="yes" if index < len(pieces) - 1 else None,
                      pattern=pattern.id if pattern.id != patterns.DEFAULT else None)
+        self.tell_voicing()
 
     def aside(self, text, style):
         """A recorded line asked for while an answer is being prepared and nothing sounds (#74): the "listen" button
@@ -767,6 +792,7 @@ class Reader:
         job = Job(self.turn, self.key(text, style), time.monotonic(), time.monotonic() + 15, f"{self.turn}.{self.numbered}", False)
         self.clips.append((job, *clip))
         note("queued", id=job.name, chars=len(text), style=style, source="recorded", aside="yes")
+        self.tell_voicing()
         return True
 
     def handle(self, message):
@@ -1022,6 +1048,11 @@ class Reader:
             if preload or (job and not clip and job.key[1] != NELKA):
                 name = "speech.cpp" if self.speech else "Irodori"
                 try:
+                    if engine and getattr(engine, "gone", lambda: False)():
+                        # it ended while it waited (#96): loaded again now, beside the AI's thinking, not at the first line
+                        note("engine", state="reloading", reason="ended")
+                        engine.close()
+                        engine = self.engine = None
                     if engine and wanted.voice not in getattr(engine, "voices", (wanted.voice,)):
                         # the model was loaded before this voice's file was there: it starts again with it (a few seconds)
                         note("engine", state="reloading", reason="voice", pattern=wanted.id)
@@ -1046,6 +1077,7 @@ class Reader:
                         with self.changed:
                             if job.turn != self.turn:
                                 self.rendering = None
+                                self.tell_voicing()
                                 continue
                         started = time.monotonic()
                         shared = getattr(engine, "device", "") == "gpu"
@@ -1074,16 +1106,20 @@ class Reader:
                     note("failed", id=job.name if job else None, engine=name, error=type(error).__name__,
                          seconds=round(time.monotonic() - started, 1))
                     stuck = isinstance(error, TimeoutError)
-                    if stuck and getattr(engine, "device", "") == "gpu":
+                    # The worker had ended, while it waited or during this line (#96). One that cannot even start
+                    # (no engine) is not tried again here.
+                    ended = engine is not None and isinstance(error, WorkerEnded)
+                    if (stuck or ended and error.making) and getattr(engine, "device", "") == "gpu":
                         self.gpu_stalls += 1
                         if self.gpu_stalls >= GPU_STALLS and self.speech["device"] != "cpu":
-                            # the voice never needs the GPU: slower lines are better than lost ones
+                            # the voice never needs the GPU: slower lines are better than lost ones. A driver that
+                            # ends the worker at every line counts too.
                             self.speech["device"] = "cpu"
-                            note("failed", step="gpu", error="stalled", count=self.gpu_stalls)
+                            note("failed", step="gpu", error="stalled" if stuck else "ended", count=self.gpu_stalls)
                     if engine:
                         engine.close()
                         engine = self.engine = None
-                    if stuck and job and not streamed and self.retried != job.name:
+                    if (stuck or ended) and job and not streamed and self.retried != job.name:
                         # nothing of the line was heard yet: it is made again once the worker is back, not lost
                         self.retried = job.name
                         with self.changed:
@@ -1105,6 +1141,7 @@ class Reader:
                     if job.turn != self.turn:
                         if clip:
                             note("dropped", id=job.name, lines=1, reason="newer_while_made")
+                        self.tell_voicing()
                         continue
                     if clip:
                         if clip[1] in ("live", "cloud"):
@@ -1117,6 +1154,7 @@ class Reader:
                             note("dropped", id=job.name, lines=1, reason="no_voice_for_nelka")
                         self.played += 1
                         self.maybe_end()
+                    self.tell_voicing()
                     self.changed.notify_all()
                 if clip and ahead:
                     self.lip_for(job.key, clip[0])  # made here, while the clip before still plays
@@ -1186,12 +1224,15 @@ class Reader:
                 self.changed.notify_all()
                 if job.turn != self.turn:
                     note("dropped", id=job.name, lines=1, reason="newer_before_play")
+                    self.tell_voicing()
                     continue
                 if job.expiry and time.monotonic() > job.expiry:
                     timing("expired", source=source)
                     note("dropped", id=job.name, lines=1, reason="too_late",
                          waited=round(time.monotonic() - job.queued, 1))
+                    self.tell_voicing()
                     continue
+                self.playing = True
             output = None
             stream, fed = (wave, 1) if isinstance(wave, Stream) else (None, 0)
             if stream:
@@ -1204,6 +1245,7 @@ class Reader:
             started = heard = None
             whole = False
             try:
+                sounding(True)  # before the output opens; the finally below always tells the end
                 output = WindowsOutput(wave, self.volume)
                 facts = self.play_facts(wave, output)  # read before the lock: Windows is asked for its volume
                 with self.changed:
@@ -1269,6 +1311,9 @@ class Reader:
                     self.output = None
                     if output:
                         output.close()
+                    sounding(False)
+                    self.playing = False
+                    self.tell_voicing()
                     self.maybe_end()
                     if not self.clips and not self.jobs and not self.rendering:
                         stage("終わり")
@@ -1398,6 +1443,14 @@ class Cancelled(Exception):
     """The line being made was stopped (a newer answer, or the app said stop). The engine stays loaded."""
 
 
+class WorkerEnded(RuntimeError):
+    """speech.cpp's process is gone (it crashed or was ended from outside): while `making` a line, or while it waited."""
+
+    def __init__(self, making):
+        super().__init__("speech.cpp stopped")
+        self.making = making
+
+
 # speech.cpp (#12, docs/architecture-v2/VOICE.md): Irodori-TTS v5 Small PDD (2 or 4 steps) in C++, kept loaded.
 # The app chooses the model file (voice.rs, SPEECH_MODELS) and the device (this PC's GPU if any, else the CPU, #78).
 SPEECH_MODEL = "Irodori-TTS-1.3B-PDD-4step-v5-Q8_0.gguf"
@@ -1501,7 +1554,7 @@ class SpeechCppProcess:
                 raise TimeoutError("speech.cpp did not answer")
             message = self.lines.popleft()
         if message is None:
-            raise RuntimeError("speech.cpp stopped")
+            raise WorkerEnded(making=True)
         return message
 
     def send(self, message):
@@ -1522,11 +1575,15 @@ class SpeechCppProcess:
         stream = None
         self.current = request
         started = time.monotonic()
-        self.send({
-            "type": "synthesize", "id": request, "text": f"[{tag}]{text}", "voice": pattern.voice,
-            **({"instructions": caption} if caption else {}),
-            "language": "ja", "duration_scale": round(length * delivery.LENGTH, 3),
-        })
+        try:
+            self.send({
+                "type": "synthesize", "id": request, "text": f"[{tag}]{text}", "voice": pattern.voice,
+                **({"instructions": caption} if caption else {}),
+                "language": "ja", "duration_scale": round(length * delivery.LENGTH, 3),
+            })
+        except OSError as error:  # it ended while it waited for this line: nobody reads the pipe any more
+            self.current = None
+            raise WorkerEnded(making=False) from error
         tail = delivery.Tail(48000, "piece" if piece_of_sentence else "sentence")
         pcm = []
         first = None
@@ -1572,6 +1629,10 @@ class SpeechCppProcess:
         if tail.cut:
             note("cut_end", style=style, chars=len(text))  # the model gave the line too little room (#82)
         return wave
+
+    def gone(self):
+        """Whether the process has ended by itself or from outside."""
+        return self.child.poll() is not None
 
     def cancel(self):
         """Stop the line being made (it ends with "cancelled" at the next sampler step)."""

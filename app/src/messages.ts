@@ -101,6 +101,7 @@ export type BodyCommand =
    * pat：マウスで頭を撫でられる（撫でる → わしゃわしゃ → 撫でつづける → 手が離れる）。
    * groove：曲が流れているふりをして、曲に合わせて揺れる（鳴り始め → 乗ったり休んだり → 曲が止まる。#204）。
    * grooveSlow：groove のゆっくりの曲（74 BPM）。体を横にゆったり揺らす乗り方が多くなる
+   * grooveTwist・grooveSwing・grooveMarch：人の動きから取った乗り方だけを見せる（腰をひねる・両腕を振る・足踏み）
    */
   | { type: "sample"; motion: SampleMotion }
   /** pressAt で押したまま待っている体を、着地させる（バックエンドがクリックを送り終えたとき） */
@@ -110,12 +111,17 @@ export type BodyCommand =
   /** 見本（デバッグ）：音楽に乗りながら進む（指示書 G） */
   | { type: "gait"; kind: "beat" }
   | { type: "headphones"; action: "on" | "off" | "press" | "full" }
+  /** 使う人がチャットで話しかけた。ヘッドホンで曲を聞いている途中なら、外して聞き返す（ほかのときは何もしない） */
+  | { type: "spokenTo" }
   /** デバッグ：待たずに今すぐ散歩して、気になるものを眺める（指示書 D） */
   | { type: "strollNow" }
   /** 吹き出しにセリフを出し、そのあいだ表情を変える */
   | { type: "say"; id?: number; text: string; emotion?: Emotion }
-  /** チャットの返事を吹き出しに出す（読み上げはチャットの側でするので、体は声を出さない） */
-  | { type: "chatReply"; text: string }
+  /**
+   * チャットの返事を吹き出しに出す（読み上げはチャットの側でするので、体は声を出さない）。
+   * 顔は、文ごとのことばの気持ちに合わせる。said は吹き出しと同じところまでの本文（改行つき）、mood は NEMU. のいまの気分（声の感情の名前。characters/feelings.ts）で、平常なら省く
+   */
+  | { type: "chatReply"; text: string; said: string; mood?: string }
   /** 吹き出しにセリフを 1 つずつ続けて出す（「！」にたまった知らせを全部話す、#418）。途中でほかのセリフが来たら、残りは出さない */
   | { type: "sayLines"; lines: string[]; emotion?: Emotion; silent?: boolean }
   /**
@@ -176,7 +182,7 @@ export type Reaction = "success" | "failure" | "waiting" | "search";
 export type PressStyle = "stretch" | "leap";
 
 /** 見本（sample）で見せる動き */
-export type SampleMotion = "hop" | "grab" | "headBump" | "spin" | "enter" | "exit" | "pat" | "groove" | "grooveSlow";
+export type SampleMotion = "hop" | "grab" | "headBump" | "spin" | "enter" | "exit" | "pat" | "groove" | "grooveSlow" | "grooveTwist" | "grooveSwing" | "grooveMarch";
 
 /** NEMU. の状態（#163）。idle：何もしていない、thinking：考え中、working：作業中、waiting：使う人の確認待ち、done：できた、trouble：困った */
 export type AgentState = "idle" | "thinking" | "working" | "waiting" | "done" | "trouble";

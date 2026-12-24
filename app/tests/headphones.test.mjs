@@ -64,3 +64,65 @@ test("曲に乗っていると着け、曲が止まると外す", () => {
   for (let t = 0; t < 12; t += DT) c.update(DT, true, false, false);
   assert.equal(c.worn, false);
 });
+
+// ---- 話しかけられたら外す（takeOff） ----
+const groove = (c, seconds, each) => {
+  let h = null;
+  for (let t = 0; t < seconds; t += DT) {
+    h = c.update(DT, true, true, true);
+    each?.(h);
+  }
+  return h;
+};
+test("着けていないときに話しかけられても、何もしない", () => {
+  const c = new HeadphoneClock(() => 0.9);
+  assert.equal(c.takeOff(), false);
+  assert.equal(c.active, false);
+  assert.equal(run(c, 1), null);
+});
+test("着けているときに話しかけられたら、跳ばずに外す", () => {
+  const c = new HeadphoneClock(() => 0.9);
+  c.put(true);
+  run(c, 4);
+  assert.equal(c.worn, true);
+  assert.equal(c.takeOff(), true);
+  let last = 1;
+  run(c, 3, true, (h) => {
+    const k = h?.k ?? 0;
+    assert.ok(Math.abs(k - last) < 0.05);
+    last = k;
+  });
+  assert.equal(c.worn, false);
+  assert.equal(run(c, 1), null);
+});
+test("着けている途中で話しかけられたら、跳ばずに首へ戻る（耳に近ければ、着け終えてすぐ外す）", () => {
+  for (const at of [1.1, 1.9]) {
+    const c = new HeadphoneClock(() => 0.9);
+    c.put(true);
+    let last = 0;
+    const smoothly = (h) => {
+      const k = h?.k ?? 0;
+      assert.ok(Math.abs(k - last) < 0.09, `${at}: ${last} → ${k}`);
+      last = k;
+    };
+    run(c, at, true, smoothly);
+    assert.equal(c.takeOff(), true);
+    run(c, 6, true, smoothly);
+    assert.equal(c.worn, false);
+    assert.equal(c.active, false);
+    assert.equal(run(c, 1), null);
+  }
+});
+test("話しかけられて外したあとは、曲がしばらくつづくまで着け直さない", () => {
+  // random が 0.1 なら、着けたい曲（60% の側）
+  const c = new HeadphoneClock(() => 0.1);
+  groove(c, 12);
+  assert.equal(c.worn, true, "曲に乗っていたら、自分で着ける");
+  assert.equal(c.takeOff(), true);
+  groove(c, 3);
+  assert.equal(c.worn, false);
+  groove(c, 20);
+  assert.equal(c.worn || c.active, false, "外してすぐは着け直さない");
+  groove(c, 20);
+  assert.equal(c.worn, true, "曲がつづけば、また着ける");
+});

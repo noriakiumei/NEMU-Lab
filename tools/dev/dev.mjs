@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { COMMANDS, GUIDE } from "./local.mjs";
 import { allLabels, areasOf, config } from "./lib/config.mjs";
 import { Stop, api, assertRepo, changedFiles, gh, git, mainCheckout, python, root, stateDir, worktrees } from "./lib/sh.mjs";
-import { changedWithRenames, cleanupPlan, merged, unsaved, worktreeOf } from "./lib/workspace.mjs";
+import { changedWithRenames, merged, removeWorktree, unsaved, worktreeOf } from "./lib/workspace.mjs";
 import { brief, docsFor } from "./lib/report.mjs";
 import { STATUS, explain, judge } from "./lib/model.mjs";
 import * as records from "./lib/records.mjs";
@@ -188,18 +188,22 @@ const run = {
     const mine = claims.owns(claim, claims.loadToken(worktreeOf(claim.branch)?.gitDir, n)).ok && claim.state === "active";
     if (!mine && claim.state === "active" && !opt.take) throw new Stop(`#${n} は ${claim.ai} が作業中（最後の更新 ${claim.at}）。止まっていると確かめたときだけ --take --reason 理由 で引き取る（時間がたっただけでは引き取らない）`);
     if (!mine && claim.state === "active" && !opt.reason) throw new Stop("引き取る理由を --reason に書く");
-    // 先に作業場所を用意する（失敗しても予約は変わらない）。そのあとで、読んだときの SHA から書く
-    const path = place(claim.branch);
-    const after = mine ? claims.update(claim, {}) : claims.takeover(claim, { ai, reason: opt.reason ?? "" });
-    claims.saveToken(worktreeOf(claim.branch).gitDir, after);
+    // 前提を確かめる → 作業場所を用意する → 読んだときの SHA から書く → もう一度確かめる。どこで止まっても、予約は読んだときの状態のまま
+    let path, i;
+    const after = await claims.renew(claim, {
+      mine, ai, reason: opt.reason ?? "",
+      look: async () => (i = (await loadIssues()).issues.find((x) => x.n === n)),
+      prepare: () => { path = place(claim.branch); },
+      keep: (c) => claims.saveToken(worktreeOf(claim.branch).gitDir, c),
+      drop: (c) => claims.dropOwnToken(worktreeOf(claim.branch)?.gitDir, c),
+    });
     if (!mine) comment(n, `再開：${claim.ai} → ${ai}、ブランチ \`${claim.branch}\`（世代 ${after.generation}）${opt.reason ? `\n\n- 理由：${opt.reason}` : ""}`);
-    const i = (await loadIssues()).issues.find((x) => x.n === n);
-    say(`#${n} ${i?.title ?? ""} を続ける（${claim.branch}、世代 ${after.generation}${mine ? "、自分の予約" : ""}）`);
+    say(`#${n} ${i.title} を続ける（${claim.branch}、世代 ${after.generation}${mine ? "、自分の予約" : ""}）`);
     if (claim.next) say(`次にすること：${claim.next}`);
     say(`最後のコミット：\n${git(["log", "--oneline", "-5", "origin/main..HEAD"], { cwd: path }) || "まだない"}`);
     // この作業の記録・下書き・最後の試験。ほかの作業の記録は案内しない
     say(resumeBrief({ cwd: path, ai, limit: 2500 }));
-    guide(path, i?.areas);
+    guide(path, i.areas);
   },
 
   async finish() {
@@ -220,11 +224,11 @@ const run = {
       claims.dropToken(w?.gitDir, n);
       say(`#${n} の着手の予約を「終了」にした（世代 ${after.generation}。ref は消さない）`);
     } else say(`#${n} の予約は、もう終わっている`);
-    // 2. 手元を片づける条件：最新の origin/main に入り、残っている変更がなく、今いる場所でも元のフォルダでもない
+    // 2. 手元を片づける条件：最新の origin/main に入り、残っている変更も、作り直せない無視ファイルもなく、今いる場所でも元のフォルダでもない
     git(["fetch", "--quiet", "--prune", "origin"]);
-    const plan = cleanupPlan({ worktree: w?.path, main: mainCheckout(), here: root(), isMerged: merged(claim.branch), left: unsaved(claim.branch) });
-    if (!plan.remove) { if (w) say(`worktree は残した：${w.path}（${plan.why}）`); return; }
-    git(["worktree", "remove", w.path]); // --force は付けない。消せないものは残す
+    if (!w) return;
+    const { removed, why } = removeWorktree({ branch: claim.branch, path: w.path, main: mainCheckout(), here: root() });
+    if (!removed) return say(`片づけなかった：${w.path}（${why || "worktree が、もうないか、別のブランチに変わっている"}）`);
     say(`${w.path} を片づけた（中身は main に入っている）`);
     git(["branch", "-D", claim.branch], { cwd: mainCheckout() }); // 最新の origin/main に入ったと確かめたもの（手元の main は古いことがあるので -d は使わない）
     // GitHub の側は、マージのときに自動で消えている（残っていて、中身が main に入っていれば消す）
@@ -423,16 +427,32 @@ ${f.issue ? `Issue #${f.issue} の` : ""}変更のレビュー。差分は ${sho
   },
 
   async ci() {
-    const n = number(), { verdict } = await import("./lib/ci-gate.mjs");
+    const n = number(), { advanced, linkedIssues, linkedNumbers, stepJobs, verdict } = await import("./lib/ci-gate.mjs");
     // 読めないものは null のまま渡し、合格にしない
     const read = (args) => { try { return gh(args); } catch { return null; } };
-    const view = read(["pr", "view", String(n), "-R", config.repo, "--json", "headRefOid,isDraft,state,changedFiles"]);
+    const view = read(["pr", "view", String(n), "-R", config.repo, "--json", "headRefOid,headRefName,baseRefName,isDraft,state,changedFiles,closingIssuesReferences"]);
     const p = view && JSON.parse(view);
     const files = p && read(["api", "--paginate", `repos/${config.repo}/pulls/${n}/files`, "--jq", ".[] | [.filename, .previous_filename // empty] | @json"]);
     const rows = files?.split("\n").filter(Boolean).map((l) => JSON.parse(l)) ?? null;
-    const runs = p && read(["api", "--paginate", `repos/${config.repo}/commits/${p.headRefOid}/check-runs`, "--jq", ".check_runs[] | {id, name, status, conclusion, head_sha, html_url, app: {slug: .app.slug}} | @json"]);
+    const runs = p && read(["api", "--paginate", `repos/${config.repo}/commits/${p.headRefOid}/check-runs`, "--jq", ".check_runs[] | {id, name, status, conclusion, head_sha, html_url, app: {slug: .app.slug}, suite: .check_suite.id} | @json"]);
+    const lines = (t) => (t === null || t === undefined ? null : t.split("\n").filter(Boolean).map((l) => JSON.parse(l)));
+    const checks = lines(runs), workflows = p && lines(read(["api", "--paginate", `repos/${config.repo}/actions/runs?head_sha=${p.headRefOid}&per_page=100`, "--jq", ".workflow_runs[] | {suite: .check_suite_id, path, event, createdAt: .created_at, prs: [.pull_requests[].number]} | @json"]));
+    // GitHub Actions の check run の番号は、ジョブの番号と同じ
+    const steps = {}, deep = stepJobs();
+    for (const r of checks ?? []) if (deep.has(r.name) && r.app.slug === "github-actions") steps[r.id] = lines(read(["api", `repos/${config.repo}/actions/jobs/${r.id}`, "--jq", ".steps[] | {name, conclusion} | @json"]));
+    /** CI のあとに、入れる先（ふつうは main）へ入ったもの。いつ入ったかは、コミットの日時ではなく GitHub の push・マージの記録で見る */
+    const moved = (at) => {
+      const activity = lines(read(["api", `repos/${config.repo}/activity?ref=refs/heads/${encodeURIComponent(p.baseRefName)}&per_page=100`, "--jq", ".[] | {at: .timestamp, before, after} | @json"]));
+      if (!activity || git(["fetch", "--quiet", "origin", p.baseRefName], { quiet: true }) === null) return null;
+      return advanced({ at, activity, to: `origin/${p.baseRefName}` });
+    };
+    let issues = [];
+    if (p) try {
+      const numbers = linkedNumbers({ branch: p.headRefName, repo: config.repo, closing: p.closingIssuesReferences.map((c) => ({ number: c.number, repo: `${c.repository.owner.login}/${c.repository.name}` })) });
+      if (numbers.length) issues = linkedIssues(numbers, await loadIssues());
+    } catch { issues = null; }
     const head = git(["rev-parse", "HEAD"], { quiet: true }), branchHead = opt.local ? head : null;
-    const v = verdict({ pr: p && { number: n, headSha: p.headRefOid, isDraft: p.isDraft, files: rows && [...new Set(rows.flat())], count: rows?.length, changedFiles: p.changedFiles }, runs: runs === null ? null : runs.split("\n").filter(Boolean).map((l) => JSON.parse(l)), localHead: branchHead });
+    const v = verdict({ pr: p && { number: n, headSha: p.headRefOid, isDraft: p.isDraft, files: rows && [...new Set(rows.flat())], count: rows?.length, changedFiles: p.changedFiles }, runs: checks, workflows, steps, moved, issues, localHead: branchHead });
     if (p && p.state !== "OPEN") v.problems.push(`PR が開いていない（${p.state}）`), (v.ok = false);
     if (opt.json) say(JSON.stringify(v, null, 2));
     else {
