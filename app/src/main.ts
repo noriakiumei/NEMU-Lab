@@ -33,6 +33,7 @@ import { Panel } from "./panel";
 import { PocketView } from "./pocket-view";
 import type { Ledge } from "./actor/sit";
 import { newcomer } from "./actor/links";
+import { type BodySpan, type Box, clearWay, StepAside, WorkPlace } from "./keep-clear";
 import { deskWindows, setDesk, type DeskWindow } from "./desk";
 import { GroundView } from "./ground-view";
 import { Shadow } from "./shadow";
@@ -41,6 +42,7 @@ import { configureVoice, VOICE_KEYS } from "./voice";
 import { lipSpeakerFits, type LipReport } from "./lip-sync";
 import { placeVoiceLabel, setupVoiceLabel } from "./voice-label";
 import { readStrollLevel, STROLL_KEY, StrollDirector } from "./stroll";
+import { READ_AFTER, UserWork } from "./user-work";
 
 declare global {
   interface Window {
@@ -88,15 +90,49 @@ let strollLevel = readStrollLevel(localStorage.getItem(STROLL_KEY));
 window.addEventListener("storage", (event) => {
   if (event.key === STROLL_KEY) strollLevel = readStrollLevel(event.newValue);
 });
+// 使う人がほかのアプリで文字を打っているか。打っているあいだは描く回数を減らし、ウィンドウの中も読まない（user-work.ts）
+const work = new UserWork();
+if (backend.name === "tauri") void listen<boolean>("typing", (event) => {
+  work.setTyping(event.payload, performance.now());
+  workPlace.typed(performance.now()); // 打ち始めと打ち終わり
+});
+// 使う人が作業している場所。自分から歩くときは避け、打っているところに立っていたらよける（keep-clear.ts）
+const workPlace = new WorkPlace();
+const stepAside = new StepAside();
+if (backend.name === "tauri") void listen<Box>("caret", (event) => workPlace.setCaret(event.payload));
+function bodySpan(): BodySpan {
+  const { left, right } = nemu.room();
+  return { half: 0.3 * PX_PER_METER, top: nemu.headY, bottom: nemu.feetY, lo: left, hi: right };
+}
+function workZones() {
+  const now = performance.now();
+  if (work.typing) workPlace.typed(now);
+  return workPlace.zones(now, bodySpan(), SIZE);
+}
+nemu.clearWay = (x) => {
+  const body = bodySpan();
+  return clearWay(nemu.x, Math.min(Math.max(x, body.lo), body.hi), body.half, workZones());
+};
+function keepClear(dt: number) {
+  const working = work.typing || workPlace.clickedNear(performance.now(), nemu.x, bodySpan(), SIZE);
+  const may = working && !inRoom && !clickThrough.hit && !bubble.shown && script === null && nemu.onFloor && nemu.canStroll;
+  const to = stepAside.tick(dt, may, nemu.x, bodySpan(), workZones);
+  if (to === null) return;
+  stroll.cancel("作業の場所からよける");
+  nemu.walkTo(to, undefined, "free");
+}
+const mayRead = () => !work.typedWithin(READ_AFTER, performance.now());
 const stroll = new StrollDirector(
   nemu,
-  () => backend.findFrames(),
+  // 眺めている途中で打ち始めたら、何も見つからなかったことにする（眺めるのをやめて離れる）
+  async () => (mayRead() ? backend.findFrames() : []),
   () => stage.width,
   () => SIZE,
-  () => strollLevel,
+  () => (mayRead() ? strollLevel : "off"),
   Math.random,
   {
-    neighbors: () => backend.neighbors(),
+    // 使う人がとなりの画面で作業しているとき（カーソルか、いちばん前のウィンドウがこの画面にない）は、そこへ行かない
+    neighbors: async () => (workPlace.elsewhere(performance.now(), stage.width) ? [false, false] : backend.neighbors()),
     async over(dir) {
       const resized = nextResize();
       if (!(await backend.walkOver(dir))) return false;
@@ -1432,6 +1468,7 @@ void backend.onDesk((map) => {
   // 新しく開いたウィンドウ・ページに気づく（最初の知らせは、もともと開いていたもの）
   const opened = deskKey === "" ? null : newcomer(deskWindows(), map.windows);
   setDesk(map.windows);
+  workPlace.setWindows(map.windows);
   if (opened) nemu.noticeWindow(opened);
   edgeLedges = map.ledges;
   const key = JSON.stringify(map.windows);
@@ -1523,7 +1560,9 @@ window.addEventListener("storage", (event) => {
 function pollGrounds(dt: number) {
   if (!groundMode) return;
   groundWait -= dt;
-  if (groundWait <= 0 && !groundAsking) {
+  // 打っているあいだにウィンドウが動いたら、中は読まずに、ふちと、いっしょに動かした前の地面で足場を決める（宙に残さない）
+  if (groundWait <= 0 && !groundAsking && !mayRead()) nemu.groundReady = true;
+  if (groundWait <= 0 && !groundAsking && mayRead()) {
     groundWait = GROUND_EVERY.idle;
     groundAsking = true;
     const asked = deskChanges;
@@ -1574,7 +1613,9 @@ function frame(now: number) {
     last = now;
     return;
   }
-  if (now - last < 1000 / frameRate() - FRAME_SLACK) return;
+  // 台本・話しているあいだは、見せる動きなので減らさない（AI に任せて自分は打つことが多いので、作業中は減らす）
+  const showing = script !== null || bubble.shown || quitting || entering();
+  if (now - last < 1000 / (showing ? frameRate() : work.fps(frameRate(), CALM_FPS)) - FRAME_SLACK) return;
   const dt = Math.min((now - last) / 1000, 0.1);
   last = now;
   stepScript(dt);
@@ -1585,6 +1626,7 @@ function frame(now: number) {
     opening.currentTime = Number(opening.currentTime) + dt * 1000;
   }
   const cuePose = cue.pose(now);
+  if (!quitting && !entering()) keepClear(dt);
   if (!quitting) stroll.tick(dt);
   nemu.update(dt, cuePose);
   if (nemu.typedThisFrame) {
@@ -1637,6 +1679,7 @@ await backend.onCursor((x, y, inside, button) => {
   // 家にいるあいだは、カーソルを体に渡さない（隠れた体が、カーソルを見たりよけたりしないように）
   if (!fakeCursor) nemu.setCursor(inside && !inRoom ? { x, y } : null);
   if (!quitting && backend.name === "tauri") cue.desktopPointer(x, y, inside, button);
+  if (!inRoom) workPlace.pointer(x, y, inside, button, clickThrough.hit || nemu.holding, performance.now());
   watchOutsideDrag(x, y, button);
   // つかんだままウィンドウの外へ出たら、WebView に pointermove が届かなくても位置を覚えておく（別のモニターへ運ぶため）
   if (pointerDrag && button) lastDragPoint = { x, y };
@@ -1647,4 +1690,4 @@ playOpening();
 requestAnimationFrame(frame);
 await backend.send({ type: "ready" });
 // npm run dev のときだけ、コマ撮りの道具（ブラウザで動きを撮って比べる）から NEMU. を動かせるように、描いた回数・三角形の数（stage.renderer.info）を読めるようにする
-if (import.meta.env.DEV) Object.assign(window, { __actor: nemu, __stage: stage });
+if (import.meta.env.DEV) Object.assign(window, { __actor: nemu, __stage: stage, __work: work, __workPlace: workPlace });
