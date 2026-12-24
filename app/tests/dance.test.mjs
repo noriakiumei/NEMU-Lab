@@ -421,7 +421,8 @@ function danceFor(seconds, music, energy = () => 1) {
     actor.setMusic({ playing: true, song: 7, bpm, phase: ((t * bpm) / 60) % 1, confidence: 0.6, energy: energy(t), ...music });
     actor.update(DT);
     const names = actor.motionNames;
-    assert.equal(names.includes("ani_曲に合わせてフルで踊る"), actor.grooveClock.inDance && !music.part);
+    const name = { hype: "ani_曲に合わせてサビだけ踊る", some: "ani_曲に合わせて一部だけ踊る" }[music.part] ?? "ani_曲に合わせてフルで踊る";
+    assert.deepEqual(names.filter((n) => n.endsWith("踊る")), actor.grooveClock.inDance ? [name] : []);
     if (actor.grooveClock.inDance) {
       assert.ok(!names.includes("ani_曲に乗る"), "踊っているあいだは「曲にノル」ではない");
       danced.push(t);
@@ -455,6 +456,22 @@ test("フル・サビだけ・一部だけ：踊るところが変わる", () =>
   // 一部だけ：踊るところと、踊らないところがある
   const some = share(danceFor(400, { dance, part: "some" }), 400);
   assert.ok(some > 0.02 && some < 0.75, `${some.toFixed(2)}`);
+});
+
+test("サビだけ・一部だけの見本は、踊るところと曲に乗るところの両方を見せ、終わるとふつうに戻る", () => {
+  for (const [part, name] of [["hype", "ani_曲に合わせてサビだけ踊る"], ["some", "ani_曲に合わせて一部だけ踊る"]]) {
+    for (const raw of first) {
+      const actor = stand();
+      actor.sampleDancePart(parseDance(raw), part);
+      const seen = { [name]: 0, "ani_曲に乗る": 0 };
+      for (let t = 0; t < 40; t += DT) {
+        actor.update(DT);
+        for (const n of actor.motionNames) if (n in seen) seen[n] += DT;
+      }
+      for (const [n, time] of Object.entries(seen)) assert.ok(time > 4, `${raw.id} ${part}：${n} が ${time.toFixed(1)} 秒`);
+      assert.equal(actor.grooveClock.trial, null);
+    }
+  }
 });
 
 test("踊るところ・テンポがはっきり読めなかったしるしは、読み直しても残る。知らない値は捨てる", () => {

@@ -63,7 +63,7 @@ import { linkNumber, SETTINGS } from "./behavior-record";
 import type { DeskWindow } from "./desk";
 import { HeadphoneClock } from "./actor/headphones";
 import type { Music } from "./backend";
-import type { Dance } from "./dance/dance";
+import type { Dance, DancePart } from "./dance/dance";
 import type { PatEvent } from "./actor/pat";
 import { type Scene, SceneClock } from "./actor/scene";
 import { AIR_LEDGE, FLOOR_LEDGE, type Ledge, SeatTurns } from "./actor/sit";
@@ -183,6 +183,8 @@ const CLICK_AFTER = 0.2;
 const STROLL_MIN = 0.12;
 /** 頭をぶつけた反応の時間割（秒） */
 const HEAD_BUMP = { flinch: 0.06, reach: 0.32, release: 1.25, end: 2.05 };
+/** 踊るところごとの名前 */
+const DANCE_NAMES: Record<DancePart, string> = { full: "ani_曲に合わせてフルで踊る", hype: "ani_曲に合わせてサビだけ踊る", some: "ani_曲に合わせて一部だけ踊る" };
 /** 状態ごとの体のゆれ。できたは ani_はねる で見せるので、ここには入れない */
 const STATE_NAMES: Partial<Record<AgentState, string>> = {
   thinking: "ani_考え中",
@@ -1004,26 +1006,34 @@ export class Actor extends FollowActor {
 
   /** 本物の曲の、最後に届いた様子 */
   private liveMusic: Music | null = null;
-  private grooveSample: { t: number; time: number; bpm: number } | null = null;
+  private grooveSample: { t: number; time: number; bpm: number; part?: "hype" | "some" } | null = null;
   /** 乗り方 1 つの見本：曲が流れているふりをして、その乗り方だけをする（「動きを見る」・検証画面） */
   sampleGroove(kind: GrooveKind | GroovePart | "parts", bpm = 120, time = 14) {
     this.grooveClock.only = kind;
+    this.grooveClock.trial = null;
     this.grooveSample = { t: 0, time, bpm };
   }
   /** 覚えた踊りの見本：元のテンポの曲が流れているふりをして、1 回り踊る（設定の「踊ってみる」・検証画面） */
   sampleDance(dance: Dance) {
     this.grooveClock.only = dance;
+    this.grooveClock.trial = null;
     this.grooveSample = { t: 0, time: ((dance.beats + 6) * 60) / dance.bpm, bpm: dance.bpm };
+  }
+  /** サビだけ・一部だけで踊る見本：静か → サビ → 静か、の曲が流れているふりをする */
+  sampleDancePart(dance: Dance, part: "hype" | "some") {
+    this.grooveClock.only = null;
+    this.grooveClock.trial = dance;
+    this.grooveSample = { t: 0, time: 40, bpm: dance.bpm, part };
   }
   private feedGrooveSample(dt: number) {
     const s = this.grooveSample;
     if (!s) return;
     s.t += dt;
     const playing = s.t < s.time;
-    this.grooveClock.setMusic({ playing, song: -1000, bpm: playing ? s.bpm : 0, phase: ((s.t * s.bpm) / 60) % 1, confidence: playing ? 0.6 : 0, energy: playing ? 1 : 0 });
+    this.grooveClock.setMusic({ playing, song: -1000, bpm: playing ? s.bpm : 0, phase: ((s.t * s.bpm) / 60) % 1, confidence: playing ? 0.6 : 0, energy: !playing ? 0 : !s.part ? 1 : s.t > 12 && s.t < 28 ? 1.3 : 0.95, ...(s.part && { part: s.part }) });
     if (playing) return;
     this.grooveSample = null;
-    this.grooveClock.only = null;
+    this.grooveClock.only = this.grooveClock.trial = null;
     if (this.liveMusic) this.grooveClock.setMusic(this.liveMusic);
   }
 
@@ -1624,8 +1634,8 @@ export class Actor extends FollowActor {
     const sitName = this.sitClock.motionName;
     if (sitName) names.add(sitName === "standUp" ? "ani_立ち上がる" : "ani_座る");
     if (this.patClock.motion) names.add("ani_撫でられる");
-    // 「踊る」は「曲にノル」とは別のもの（用語辞書）。曲の一部だけで踊るときの名前は、まだない
-    if (this.grooveClock.inFullDance) names.add("ani_曲に合わせてフルで踊る");
+    // 「踊る」は「曲にノル」とは別のもの（用語辞書）
+    if (this.grooveClock.dancePart) names.add(DANCE_NAMES[this.grooveClock.dancePart]);
     if (this.grooveClock.moving && !this.grooveClock.inDance) names.add("ani_曲に乗る");
     // 考え中は、体のゆれではなく考えるポーズ（thinkClock）で見せる
     const state = STATE_NAMES[this.state];

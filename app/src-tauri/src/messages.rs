@@ -349,6 +349,8 @@ pub enum SampleMotion {
     GrooveParts,
     /// はじめから入っている踊りを 1 回り踊る
     Dance,
+    DanceHype,
+    DanceSome,
     /// 起動したときの、下から出てくる動き
     Enter,
     /// 終了のセリフを出して消え、また出てくる（アプリは終わらない）

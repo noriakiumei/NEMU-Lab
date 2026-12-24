@@ -24,6 +24,8 @@
   {"id": "groove-twist", "group": "motion", "set": "music", "label": "曲に乗る（腰をひねる）", "symbol": "♫", "ani": "ani_曲に乗る"},
   {"id": "groove-swing", "group": "motion", "set": "music", "label": "曲に乗る（両腕を振る）", "symbol": "♫", "ani": "ani_曲に乗る"},
   {"id": "groove-dance", "group": "motion", "set": "dance", "label": "曲に合わせてフルで踊る", "symbol": "♫", "ani": "ani_曲に合わせてフルで踊る"},
+  {"id": "groove-dance-hype", "group": "motion", "set": "dance", "label": "曲に合わせてサビだけ踊る", "symbol": "♫", "ani": "ani_曲に合わせてサビだけ踊る"},
+  {"id": "groove-dance-some", "group": "motion", "set": "dance", "label": "曲に合わせて一部だけ踊る", "symbol": "♫", "ani": "ani_曲に合わせて一部だけ踊る"},
   {"id": "groove-march", "group": "motion", "set": "music", "label": "曲に乗る（足踏み）", "symbol": "♫", "ani": "ani_曲に乗る"},
   {"id": "groove-clap", "group": "motion", "set": "music", "label": "曲に乗る（手拍子）", "symbol": "♫", "ani": "ani_曲に乗る"},
   {"id": "groove-jump", "group": "motion", "set": "music", "label": "曲に乗る（ジャンプ）", "symbol": "♫", "ani": "ani_曲に乗る"},

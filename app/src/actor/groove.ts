@@ -1,6 +1,6 @@
 import type { Groove } from "../character";
 import type { Music, SongFeel } from "../backend";
-import { type Dance, danceRate } from "../dance/dance";
+import { type Dance, type DancePart, danceRate } from "../dance/dance";
 import { type GroovePart, PARTS } from "./groove-parts";
 import { clamp } from "../stage";
 
@@ -156,6 +156,8 @@ export type GrooveKind = "twist" | "swing" | "march" | "clap" | "jump" | "point"
 export class GrooveClock {
   /** 見本（「動きを見る」・検証画面）：鳴り始めを短くして、この乗り方だけをする。parts は、踊りから切り出した乗り方を順に全部 */
   only: GrooveKind | Dance | GroovePart | "parts" | null = null;
+  /** サビだけ・一部だけで踊る見本のとき、その踊り（曲に決めてある踊りの代わり） */
+  trial: Dance | null = null;
   /** 曲が鳴り始めた（待機の動きをやめるのに使う） */
   onSongStart?: () => void;
 
@@ -232,14 +234,16 @@ export class GrooveClock {
     return this.danceK > 0.02;
   }
 
-  /** 曲の始まりから終わりまで踊ると決めてある踊り（試すときの踊りも）を踊っているか */
-  get inFullDance(): boolean {
+  /** 曲のどこで踊る踊り方か（フル・サビだけ・一部だけ。試すときの踊りはフル）。踊っていなければ null */
+  get dancePart(): DancePart | null {
     const now = this.dancing?.dance;
-    return this.inDance && now !== undefined && (now === this.full || now === this.only);
+    if (!this.inDance || !now) return null;
+    return now === this.full || now === this.only ? "full" : (this.music?.part ?? null);
   }
 
   /** この曲で踊ると決めてある踊り */
   private get assigned(): Dance | null {
+    if (this.trial) return this.trial;
     const id = this.music?.dance;
     return (id && this.dances.find((d) => d.id === id)) || null;
   }
@@ -505,7 +509,7 @@ export class GrooveClock {
   private pickDance(): Dance | null {
     if (this.only) return null;
     if (this.music?.part === "hype") return this.energy > (this.style.dance ? CHORUS_KEEP : CHORUS) ? this.assigned : null;
-    if (this.music?.part === "some") return !this.style.dance && Math.random() < DANCE_CHANCE ? this.assigned : null;
+    if (this.music?.part === "some") return !this.style.dance && (this.trial || Math.random() < DANCE_CHANCE) ? this.assigned : null;
     return this.full;
   }
 
