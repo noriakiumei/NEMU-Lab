@@ -9,6 +9,10 @@
 //!
 //! 起動したとき（と、インストーラーがあとからデスクトップのショートカットを作る分を拾うため少しあと）と、
 //! 設定でアイコンを選んだときに動く。ショートカットが NEMU. の exe を指していないものは触らない。
+//!
+//! ショートカットのアプリ ID（AppUserModelID）も、NEMU. のもの（tauri.conf.json の identifier）にそろえる。
+//! 前の版は 1 つの ShellLink を使い回して全部のショートカットを読んでいたので、直前に読んだほかのアプリの ID が
+//! NEMU. のショートカットに保存され、Windows が NEMU. をそのアプリ（Arduino IDE など）として扱っていた。
 
 use std::path::{Path, PathBuf};
 
@@ -56,15 +60,23 @@ mod platform {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use std::path::{Path, PathBuf};
 
-    use windows::core::{Interface, GUID, PCWSTR};
+    use std::mem::ManuallyDrop;
+
+    use windows::core::{Interface, GUID, HSTRING, PCWSTR};
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+    use windows::Win32::System::Com::StructuredStorage::{
+        PropVariantToStringAlloc, PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
+    };
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile,
         CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, STGM_READWRITE,
     };
+    use windows::Win32::System::Variant::VT_LPWSTR;
+    use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
     use windows::Win32::UI::Shell::{
         FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_RoamingAppData, IShellLinkW, SHChangeNotify,
-        SHGetKnownFolderPath, ShellLink, KF_FLAG_DEFAULT, SHCNE_UPDATEITEM, SHCNF_PATHW,
+        SHGetKnownFolderPath, SHStrDupW, ShellLink, KF_FLAG_DEFAULT, SHCNE_UPDATEITEM, SHCNF_PATHW,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         GetSystemMetrics, LoadImageW, SendMessageW, HICON, ICON_BIG, ICON_SMALL, IMAGE_ICON,
@@ -135,14 +147,48 @@ mod platform {
             .eq_ignore_ascii_case(&b.to_string_lossy())
     }
 
-    /// ショートカットが exe を指していて、アイコンが ico でなければ、ico に向け直す。向け直したら true
+    /// ショートカットに付いているアプリ ID。付いていなければ空
+    unsafe fn app_id_of(link: &IShellLinkW) -> windows::core::Result<String> {
+        let store: IPropertyStore = link.cast()?;
+        let value = store.GetValue(&PKEY_AppUserModel_ID)?;
+        let raw = PropVariantToStringAlloc(&value)?;
+        let id = raw.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(raw.0 as _));
+        Ok(id)
+    }
+
+    /// ショートカットにアプリ ID を付ける（保存は呼ぶ側）
+    unsafe fn set_app_id(link: &IShellLinkW, app_id: &str) -> windows::core::Result<()> {
+        // 文字列は PROPVARIANT が消えるときに PropVariantClear が解放する
+        let value = PROPVARIANT {
+            Anonymous: PROPVARIANT_0 {
+                Anonymous: ManuallyDrop::new(PROPVARIANT_0_0 {
+                    vt: VT_LPWSTR,
+                    wReserved1: 0,
+                    wReserved2: 0,
+                    wReserved3: 0,
+                    Anonymous: PROPVARIANT_0_0_0 {
+                        pwszVal: SHStrDupW(&HSTRING::from(app_id))?,
+                    },
+                }),
+            },
+        };
+        let store: IPropertyStore = link.cast()?;
+        store.SetValue(&PKEY_AppUserModel_ID, &value)?;
+        store.Commit()
+    }
+
+    /// ショートカットが exe を指していて、アイコンが ico でないか、アプリ ID が app_id でなければ、直す。直したら true。
+    /// ShellLink はショートカットごとに新しく作る。使い回すと、前に読んだショートカットのアプリ ID が残り、
+    /// 次のショートカットに保存されてしまう
     unsafe fn retarget(
-        link: &IShellLinkW,
-        file: &IPersistFile,
         path: &Path,
         exe: &Path,
         ico: &Path,
+        app_id: &str,
     ) -> windows::core::Result<bool> {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        let file: IPersistFile = link.cast()?;
         let wide_path = wide(path);
         file.Load(PCWSTR(wide_path.as_ptr()), STGM_READWRITE)?;
         let mut target = [0u16; 1024];
@@ -153,11 +199,18 @@ mod platform {
         let mut icon = [0u16; 1024];
         let mut index = 0;
         link.GetIconLocation(&mut icon, &mut index)?;
-        if same_path(&from_wide(&icon), ico) && index == 0 {
+        let icon_ok = same_path(&from_wide(&icon), ico) && index == 0;
+        let id_ok = app_id_of(&link).is_ok_and(|id| id == app_id);
+        if icon_ok && id_ok {
             return Ok(false);
         }
-        let wide_ico = wide(ico);
-        link.SetIconLocation(PCWSTR(wide_ico.as_ptr()), 0)?;
+        if !icon_ok {
+            let wide_ico = wide(ico);
+            link.SetIconLocation(PCWSTR(wide_ico.as_ptr()), 0)?;
+        }
+        if !id_ok {
+            set_app_id(&link, app_id)?;
+        }
         file.Save(PCWSTR(wide_path.as_ptr()), true)?;
         // このショートカットだけ「変わった」とエクスプローラーに知らせる（PC 全体のアイコンは読み直さない）
         SHChangeNotify(
@@ -169,32 +222,25 @@ mod platform {
         Ok(true)
     }
 
-    /// NEMU. を指すショートカットのアイコンを ico にそろえる。COM を使うので、専用のスレッドで呼ぶ
-    pub fn sync_shortcuts(exe: &Path, ico: &Path) {
+    /// NEMU. を指すショートカットのアイコンとアプリ ID をそろえる。COM を使うので、専用のスレッドで呼ぶ
+    pub fn sync_shortcuts(exe: &Path, ico: &Path, app_id: &str) {
+        sync_links(&candidate_links(), exe, ico, app_id);
+    }
+
+    fn sync_links(links: &[PathBuf], exe: &Path, ico: &Path, app_id: &str) {
         unsafe {
             if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
                 return;
             }
-            match CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER) {
-                Ok(link) => match link.cast::<IPersistFile>() {
-                    Ok(file) => {
-                        for path in candidate_links() {
-                            match retarget(&link, &file, &path, exe, ico) {
-                                Ok(true) => eprintln!(
-                                    "ショートカットのアイコンを替えた: {}",
-                                    path.display()
-                                ),
-                                Ok(false) => {}
-                                Err(error) => eprintln!(
-                                    "ショートカットのアイコンを替えられなかった（{}）: {error}",
-                                    path.display()
-                                ),
-                            }
-                        }
-                    }
-                    Err(error) => eprintln!("ショートカットを開けなかった: {error}"),
-                },
-                Err(error) => eprintln!("ショートカットを開けなかった: {error}"),
+            for path in links {
+                match retarget(path, exe, ico, app_id) {
+                    Ok(true) => eprintln!("ショートカットを直した: {}", path.display()),
+                    Ok(false) => {}
+                    Err(error) => eprintln!(
+                        "ショートカットを直せなかった（{}）: {error}",
+                        path.display()
+                    ),
+                }
             }
             CoUninitialize();
         }
@@ -228,20 +274,93 @@ mod platform {
             }
         }
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        const OURS: &str = "dev.example.nemu-test";
+        const OTHER: &str = "cc.example.other-app";
+
+        unsafe fn make(path: &Path, target: &Path, id: Option<&str>) {
+            let link: IShellLinkW =
+                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+            link.SetPath(PCWSTR(wide(target).as_ptr())).unwrap();
+            if let Some(id) = id {
+                set_app_id(&link, id).unwrap();
+            }
+            let file: IPersistFile = link.cast().unwrap();
+            file.Save(PCWSTR(wide(path).as_ptr()), true).unwrap();
+        }
+
+        unsafe fn read(path: &Path) -> (String, PathBuf) {
+            let link: IShellLinkW =
+                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+            let file: IPersistFile = link.cast().unwrap();
+            file.Load(PCWSTR(wide(path).as_ptr()), STGM_READWRITE)
+                .unwrap();
+            let mut icon = [0u16; 1024];
+            let mut index = 0;
+            link.GetIconLocation(&mut icon, &mut index).unwrap();
+            (app_id_of(&link).unwrap(), from_wide(&icon))
+        }
+
+        /// 先に読んだほかのアプリの ID が混ざらず、前の版で混ざった ID も直る。ほかのアプリのものは変えない
+        #[test]
+        fn shortcuts_keep_their_own_app_id() {
+            let dir =
+                std::env::temp_dir().join(format!("nemu-shortcut-test-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let exe = dir.join("nemu.exe");
+            let other_exe = dir.join("other.exe");
+            let ico = dir.join("nemu-a.ico");
+            for file in [&exe, &other_exe, &ico] {
+                std::fs::write(file, b"x").unwrap();
+            }
+            let other = dir.join("a-other.lnk");
+            let ours = [
+                (dir.join("b-correct.lnk"), Some(OURS)),
+                (dir.join("c-none.lnk"), None),
+                (dir.join("d-broken.lnk"), Some(OTHER)),
+            ];
+            unsafe {
+                CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+                make(&other, &other_exe, Some(OTHER));
+                for (path, id) in &ours {
+                    make(path, &exe, *id);
+                }
+                let before = std::fs::read(&other).unwrap();
+                let mut links = vec![other.clone()];
+                links.extend(ours.iter().map(|(path, _)| path.clone()));
+                sync_links(&links, &exe, &ico, OURS);
+                assert_eq!(std::fs::read(&other).unwrap(), before);
+                for (path, _) in &ours {
+                    let (id, icon) = read(path);
+                    assert_eq!(id, OURS, "{}", path.display());
+                    assert!(same_path(&icon, &ico), "{}", path.display());
+                    // 2 回目は、もうそろっているので書き直さない
+                    assert!(!retarget(path, &exe, &ico, OURS).unwrap());
+                }
+                CoUninitialize();
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
 }
 
-/// ショートカットのアイコンをそろえる（裏のスレッドで。Windows 以外では何もしない）
-pub fn sync_shortcuts(ico: &Path) {
+/// ショートカットのアイコンとアプリ ID をそろえる（裏のスレッドで。Windows 以外では何もしない）
+pub fn sync_shortcuts(app: &AppHandle, ico: &Path) {
     #[cfg(windows)]
     {
         let Ok(exe) = std::env::current_exe() else {
             return;
         };
         let ico = ico.to_path_buf();
-        std::thread::spawn(move || platform::sync_shortcuts(&exe, &ico));
+        let app_id = app.config().identifier.clone();
+        std::thread::spawn(move || platform::sync_shortcuts(&exe, &ico, &app_id));
     }
     #[cfg(not(windows))]
-    let _ = ico;
+    let _ = (app, ico);
 }
 
 /// ウィンドウのタスクバーのボタンとタイトルバーのアイコンを ico にする（Windows 以外では何もしない）
