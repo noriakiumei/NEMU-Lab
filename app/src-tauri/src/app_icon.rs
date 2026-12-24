@@ -94,10 +94,11 @@ pub fn setup(app: &AppHandle) {
     let Some(ico) = ico_path(app, &current(app)) else {
         return;
     };
-    crate::shortcut_icon::sync_shortcuts(&ico);
+    crate::shortcut_icon::sync_shortcuts(app, &ico);
+    let app = app.clone();
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_secs(20));
-        crate::shortcut_icon::sync_shortcuts(&ico);
+        crate::shortcut_icon::sync_shortcuts(&app, &ico);
     });
 }
 
@@ -123,7 +124,7 @@ fn apply(app: &AppHandle, id: &str) -> tauri::Result<()> {
         }
     }
     if let Some(ico) = &ico {
-        crate::shortcut_icon::sync_shortcuts(ico);
+        crate::shortcut_icon::sync_shortcuts(app, ico);
     }
     Ok(())
 }
