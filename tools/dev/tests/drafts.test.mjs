@@ -312,14 +312,15 @@ test("始まりの要約は、下書きを保存できなくても出る（NEMU-
 });
 
 test("読むだけの指定では、.git の中も作業場所も変えない（始まり・区切りのフック、CLI。NEMU-Lab#63）", () => {
-  const r = repo(), w = r.wt[0], env = { ...process.env, NEMU_READONLY: "1" };
+  const r = repo(), w = r.wt[0], env = { ...process.env, NEMU_READONLY: "1", GH_TOKEN: "", GITHUB_TOKEN: "", GH_CONFIG_DIR: mkdtempSync(join(tmpdir(), "nemu-gh-")) }; // GitHub にはつながない
   r.put(w, "app/src/a.ts", "x\n");
   const snap = (d) => readdirSync(d, { recursive: true }).map(String).sort().map((f) => { const s = statSync(join(d, f)); return `${f} ${s.isDirectory() ? "" : `${s.size} ${s.mtimeMs}`}`; });
   const before = [snap(r.main), snap(w)];
   // フックは、このリポジトリの作業場所でだけ動くので、中身の関数を一時的なリポジトリの中で動かす
-  const hooks = new URL("../lib/hooks.mjs", import.meta.url).href, code = `import("${hooks}").then(async (h) => { const i = { cwd: process.cwd(), session_id: "ro" }; const b = (await import("${new URL("../lib/resume.mjs", import.meta.url).href}")).brief({ session: "ro" }); await h.stop(i, process.cwd()); console.log(b.slice(0, 20)); })`;
+  const hooks = new URL("../lib/hooks.mjs", import.meta.url).href, code = `import("${hooks}").then(async (h) => { const i = { cwd: process.cwd(), session_id: "ro" }; await h.start(i, process.cwd()); await h.stop(i, process.cwd()); })`;
   const hook = spawnSync(process.execPath, ["-e", code], { cwd: w, encoding: "utf8", env });
   assert.equal(hook.status, 0, hook.stderr);
+  assert.match(hook.stdout, /この作業（issue-1/);
   const run = (...a) => spawnSync(process.execPath, [DEV, ...a], { cwd: w, encoding: "utf8", env: { ...process.env, NEMU_AI: "codex" } });
   assert.equal(run("brief", "--read-only").status, 0);
   const refused = run("record", "x", "--read-only");
