@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread, Timer
 import time
 import unittest
 from unittest import mock
@@ -307,7 +307,7 @@ class SoundingTests(unittest.TestCase):
         (root / "presets.json").write_text("[]", encoding="utf-8")
         reader = voice.Reader(root, root / "reference.pt")
         reader.lip_for = lambda *_: None
-        told = []
+        told = self.told = []
         with mock.patch.object(voice, "WindowsOutput", output), \
                 mock.patch.object(voice, "sounding", told.append), \
                 redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
@@ -322,13 +322,71 @@ class SoundingTests(unittest.TestCase):
 
     def test_the_end_is_told_after_a_clip(self):
         output = mock.Mock()
-        output.return_value.header.flags = 1  # WHDR_DONE
-        output.return_value.seconds.return_value = 0.1
+        device = output.return_value
+        device.header.flags = 0
+        device.seconds.return_value = 0.1
+        device.volume, device.rate = 1.0, 48000
+        device.app_volume.return_value = 1.0
+        order = []
+        device.start.side_effect = lambda: Timer(0.2, finish).start()
+
+        def finish():
+            order.append(list(self.told))
+            device.header.flags = 1  # WHDR_DONE
+
         self.assertEqual(self.play(output), [True, False])
-        output.return_value.close.assert_called_once()
+        self.assertEqual(order, [[True]])  # not told before the sound is over
+        device.start.assert_called_once()
+        device.close.assert_called_once()
 
     def test_the_end_is_told_when_the_output_cannot_open(self):
         self.assertEqual(self.play(mock.Mock(side_effect=OSError("no device"))), [True, False])
+
+    def reader(self):
+        assets = TemporaryDirectory()
+        self.addCleanup(assets.cleanup)
+        root = Path(assets.name)
+        (root / "presets.json").write_text("[]", encoding="utf-8")
+        return voice.Reader(root, root / "reference.pt"), root
+
+    def test_a_line_that_is_stopped_fails_or_is_late_does_not_leave_the_app_deaf(self):
+        def wait(condition):
+            until = time.monotonic() + 5
+            while not condition() and time.monotonic() < until:
+                time.sleep(0.01)
+            self.assertTrue(condition())
+
+        for ending in ("stopped", "failed", "late"):
+            with self.subTest(ending):
+                reader, root = self.reader()
+                told = []
+                making, go = Event(), Event()
+
+                def render(*_, **__):
+                    making.set()
+                    go.wait(5)
+                    if ending == "failed":
+                        raise RuntimeError("broken")
+                    return (Path(voice.__file__).parent / "happy-2.wav").read_bytes()
+
+                engine = mock.Mock(spec=["render", "close"], render=render)
+                reader.load_engine = lambda _root: engine
+                with mock.patch.object(voice, "voicing", told.append), \
+                        redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    Thread(target=reader.render_loop, args=(root,), daemon=True).start()
+                    if ending == "late":
+                        Thread(target=reader.play_loop, daemon=True).start()
+                    with reader.changed:
+                        reader.add(["あのね"], "neutral", time.monotonic() - 1 if ending == "late" else None)
+                        reader.changed.notify_all()
+                    wait(making.is_set)
+                    self.assertEqual(told, [True])  # while it is made
+                    if ending == "stopped":
+                        with reader.changed:
+                            reader.reset()
+                        self.assertEqual(told, [True, False])
+                    go.set()
+                    wait(lambda: told == [True, False] and reader.rendering is None)
 
     def test_the_report_is_one_line_of_json(self):
         out = io.StringIO()

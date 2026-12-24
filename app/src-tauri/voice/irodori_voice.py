@@ -286,6 +286,13 @@ def sounding(on):
     print(json.dumps({"sounding": on}), flush=True)
 
 
+def voicing(on):
+    """Tell the app whether anything is being made, waits or sounds. The app does not answer a voice it hears
+    meanwhile, so that an answer is not stopped between its sentences (hear.rs). Unlike the stages, which are for
+    the screen, this always goes back to False: when the line is stopped, fails or is dropped too."""
+    print(json.dumps({"voicing": on}), flush=True)
+
+
 def making(on):
     """Tell the app that a line is being made on the GPU (or is no longer). The built-in GPU is shared with the
     drawing of the character: while it draws 75 times a second the voice takes about twice as long (#80), so the
@@ -673,6 +680,8 @@ class Reader:
         self.finishing = False
         self.output = None
         self.rendering = None
+        self.playing = False  # a clip was taken to play and has not ended
+        self.voicing = False  # what the app was last told (tell_voicing)
         self.cloud = None
         self.cloud_config = None  # the (key, voice, nelka) last sent by the app
         self.cloud_paused_until = 0.0
@@ -698,6 +707,14 @@ class Reader:
         """What a clip is kept under: Nelka's are not NEMU.'s, so no voice of hers is in them."""
         return (text, style) if style == NELKA else (pattern or self.pattern).key(text, style)
 
+    def tell_voicing(self):
+        """Called with the lock held, wherever a line is added, dropped or done."""
+        making_now = self.rendering is not None and self.rendering.turn == self.turn
+        on = bool(self.jobs or self.clips or self.playing or making_now)
+        if on != self.voicing:
+            self.voicing = on
+            voicing(on)
+
     def tell(self, pattern, state, reason=None):
         if self.told != (pattern.id, state):
             self.told = (pattern.id, state)
@@ -720,6 +737,7 @@ class Reader:
             self.cache_bytes = 0
         if self.output:
             self.output.stop()
+        self.tell_voicing()
         # speech.cpp stops the line it is making; Irodori cannot, and its late result is dropped by its turn.
         engine = self.engine
         if self.rendering is not None and hasattr(engine, "cancel"):
@@ -761,6 +779,7 @@ class Reader:
                 note("queued", id=job.name, chars=len(piece), style=said, source=data[1] if data else "make",
                      head="yes" if index < len(pieces) - 1 else None,
                      pattern=pattern.id if pattern.id != patterns.DEFAULT else None)
+        self.tell_voicing()
 
     def aside(self, text, style):
         """A recorded line asked for while an answer is being prepared and nothing sounds (#74): the "listen" button
@@ -773,6 +792,7 @@ class Reader:
         job = Job(self.turn, self.key(text, style), time.monotonic(), time.monotonic() + 15, f"{self.turn}.{self.numbered}", False)
         self.clips.append((job, *clip))
         note("queued", id=job.name, chars=len(text), style=style, source="recorded", aside="yes")
+        self.tell_voicing()
         return True
 
     def handle(self, message):
@@ -1052,6 +1072,7 @@ class Reader:
                         with self.changed:
                             if job.turn != self.turn:
                                 self.rendering = None
+                                self.tell_voicing()
                                 continue
                         started = time.monotonic()
                         shared = getattr(engine, "device", "") == "gpu"
@@ -1111,6 +1132,7 @@ class Reader:
                     if job.turn != self.turn:
                         if clip:
                             note("dropped", id=job.name, lines=1, reason="newer_while_made")
+                        self.tell_voicing()
                         continue
                     if clip:
                         if clip[1] in ("live", "cloud"):
@@ -1123,6 +1145,7 @@ class Reader:
                             note("dropped", id=job.name, lines=1, reason="no_voice_for_nelka")
                         self.played += 1
                         self.maybe_end()
+                    self.tell_voicing()
                     self.changed.notify_all()
                 if clip and ahead:
                     self.lip_for(job.key, clip[0])  # made here, while the clip before still plays
@@ -1192,12 +1215,15 @@ class Reader:
                 self.changed.notify_all()
                 if job.turn != self.turn:
                     note("dropped", id=job.name, lines=1, reason="newer_before_play")
+                    self.tell_voicing()
                     continue
                 if job.expiry and time.monotonic() > job.expiry:
                     timing("expired", source=source)
                     note("dropped", id=job.name, lines=1, reason="too_late",
                          waited=round(time.monotonic() - job.queued, 1))
+                    self.tell_voicing()
                     continue
+                self.playing = True
             output = None
             stream, fed = (wave, 1) if isinstance(wave, Stream) else (None, 0)
             if stream:
@@ -1277,6 +1303,8 @@ class Reader:
                     if output:
                         output.close()
                     sounding(False)
+                    self.playing = False
+                    self.tell_voicing()
                     self.maybe_end()
                     if not self.clips and not self.jobs and not self.rendering:
                         stage("終わり")
