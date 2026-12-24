@@ -1553,7 +1553,7 @@ def log_stream():
 
 
 SECONDS_A_CHARACTER = 0.2  # how long a line sounds, about (0.18 to 0.2 in the lines measured for #69 and #75)
-START_MARGIN = 1.5  # the pieces may come this much slower than they did so far
+START_MARGIN = 1.25  # the pieces may come this much slower than they did so far (docs/voice.md: 1.5 waited too long)
 START_PIECES = 3  # fewer tell little about how fast they come
 
 
