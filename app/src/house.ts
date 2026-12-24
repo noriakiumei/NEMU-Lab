@@ -581,7 +581,14 @@ export async function setupHouse(container: HTMLElement, options: HouseOptions):
     else if (view.nelka === "学校") parts.push("ネルカは学校");
     else if (view.nelka === "出かけてる") parts.push("ネルカは出かけてる");
     if (view.waiting) parts.push(`${view.waiting} を Uber で待ってる`);
-    status.textContent = parts.join("　");
+    // 1 つずつ分けて置く。家の幅に入りきらないときは、切れ目で次の行に折り返す（右端で切れない）
+    status.replaceChildren(
+      ...parts.map((part) => {
+        const item = document.createElement("span");
+        item.textContent = part;
+        return item;
+      }),
+    );
   }
 
   // ---- 表示範囲：ホイールを回した場所に寄る。引くと家全体に戻る ----
