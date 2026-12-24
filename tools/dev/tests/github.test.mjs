@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { config } from "../lib/config.mjs";
 import { errorKind, load } from "../lib/github.mjs";
+import { brief } from "../lib/report.mjs";
 import { failWith, fakeGitHub } from "./fake-github.mjs";
 
 const REPO = config.repo, NOW = Date.parse("2026-12-20T00:00:00Z");
@@ -194,6 +195,32 @@ test("控え：本文・担当者を残さない。壊れたら・古すぎた�
   read(fake, { cacheDir });
   assert.ok(fake.calls.some((q) => /states:CLOSED/.test(q) && !/since/.test(q)), "全部を読み直す");
   rmSync(cacheDir, { recursive: true, force: true });
+});
+
+test("手元の控えを書けなくても、GitHub の結果は出し、手元の失敗として別に知らせる（NEMU-Lab#63）", () => {
+  for (const code of ["EPERM", "ENOSPC"]) {
+    const d = load({ client: fakeGitHub({ issues: [{ number: 1 }, { number: 2, ...done }] }), cacheDir: dir(), now: NOW, migrated: {}, write: () => { throw Object.assign(new Error(code), { code }); } });
+    assert.equal(d.quality.status, "complete");
+    assert.equal(d.issues.length, 2);
+    assert.match(d.notices[0], new RegExp(`手元の控え.*${code}.*GitHub からは読めている`));
+    assert.match(brief(d), /注意：手元の控え/);
+  }
+  // 本物の書き込みの失敗（置き場所がファイル）でも同じ
+  const file = join(dir(), "x");
+  writeFileSync(file, "");
+  assert.equal(load({ client: fakeGitHub({ issues: [{ number: 1 }] }), cacheDir: file, now: NOW, migrated: {} }).notices.length, 1);
+});
+
+test("読むだけの指定では、控えを書かず・消さない（NEMU-Lab#63）", () => {
+  const cacheDir = dir(), file = join(cacheDir, "closed.json");
+  process.env.NEMU_READONLY = "1";
+  try {
+    assert.equal(read(fakeGitHub({ issues: [{ number: 1 }] }), { cacheDir }).notices.length, 0);
+    assert.ok(!existsSync(file));
+    writeFileSync(file, "{壊れている");
+    read(fakeGitHub({ issues: [{ number: 1 }] }), { cacheDir });
+    assert.equal(readFileSync(file, "utf8"), "{壊れている");
+  } finally { delete process.env.NEMU_READONLY; }
 });
 
 test("控えが古いまま開き直された Issue は、開いている一覧の新しいほうを使う", () => {

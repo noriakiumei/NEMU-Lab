@@ -11,7 +11,9 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { sessionTag } from "./drafts.mjs";
 import { REASONS, explain } from "./model.mjs";
+import { issueOfBranch } from "./records.mjs";
 import { Stop, api, git } from "./sh.mjs";
 
 export const SCHEMA_VERSION = 2;
@@ -29,12 +31,13 @@ export class Conflict extends Stop {
 /**
  * コミットのメッセージを予約にする。
  * - 世代がない前の形（schemaVersion なし）は legacy: true、generation 0、ownerId null
- * - 読めないものは unreadable: true、state "active"（重ねて始めないように）
+ * - 読めないもの・中の番号やブランチが ref の番号（n）と合わないものは unreadable: true、state "active"（重ねて始めないように。違うブランチを片づけないように）
  */
 export function parseClaim(message, n) {
   let c = null;
   try { c = JSON.parse(message); } catch {}
   if (!c || typeof c !== "object" || !c.issue) return n ? { issue: n, ai: "不明", branch: "不明", state: "active", unreadable: true } : null;
+  if (n && (c.issue !== n || issueOfBranch(c.branch) !== n)) return { issue: n, ai: c.ai ?? "不明", branch: c.branch ?? "不明", state: "active", unreadable: true };
   if (!c.schemaVersion) return { ...c, schemaVersion: 1, generation: 0, ownerId: null, state: STATES.includes(c.state) ? c.state : "active", legacy: true };
   if (c.schemaVersion > SCHEMA_VERSION || !STATES.includes(c.state) || !Number.isInteger(c.generation) || !c.ownerId) return { issue: c.issue ?? n, ai: c.ai ?? "不明", branch: c.branch ?? "不明", state: "active", unreadable: true };
   return c;
@@ -123,6 +126,12 @@ export function claimsWith(io = githubIo) {
     return write(claim.issue, claim.sha, { ...claim, schemaVersion: SCHEMA_VERSION, generation: (claim.generation ?? 0) + 1, ownerId: io.newId(), ai, state, reason, since: now, at: now, ...(state === "done" ? { ended: now } : {}) });
   }
 
+  /** 中断を書き、控えを残す。控えだけを保存できなければ、予約は中断のまま lost に理由を返す（中断は、控えがなくても続けられる） */
+  function pause(claim, changes, keep) {
+    const after = update(claim, { ...changes, state: "paused" });
+    try { keep(after); return { claim: after, lost: "" }; } catch (e) { return { claim: after, lost: e.message.slice(0, 120) }; }
+  }
+
   /** 終える。ref は消さずに「終了」を書く */
   const end = (claim, { reason = "" } = {}) => { const now = io.now(); return write(claim.issue, claim.sha, { ...claim, state: "done", reason, at: now, ended: now }); };
 
@@ -169,24 +178,37 @@ export function claimsWith(io = githubIo) {
       else {
         // 世代は戻さない（前の担当の控えは、もう使えないまま）。自分の予約だったときだけ、控えを持ち続ける
         const back = write(n, after.sha, { ...after, ai: claim.ai, state: claim.state, next: claim.next, reason: claim.reason, since: claim.since, at: claim.at });
-        if (mine) keep(back); else drop(after);
-        note = `予約は「${claim.state === "paused" ? "中断" : "作業中"}」（${claim.ai}）に戻した${mine ? "" : `。前の担当の控えは、もう使えない：${claim.ai} が続けるには resume ${n}${claim.state === "paused" ? "" : " --take --reason 理由"} で取り直す`}`;
+        let lost = "";
+        if (mine) try { keep(back); } catch (e) { lost = `。控えを保存できなかった（${e.message.slice(0, 120)}）。${retake(n)}`; } else drop(after);
+        note = `予約は「${claim.state === "paused" ? "中断" : "作業中"}」（${claim.ai}）に戻した${mine ? "" : `。前の担当の控えは、もう使えない：${claim.ai} が続けるには resume ${n}${claim.state === "paused" ? "" : " --take --reason 理由"} で取り直す`}${lost}`;
       }
-    } catch (e) { note = `予約を戻せなかった（${e.message.slice(0, 120)}）。status で確かめる`; }
+    } catch (e) { note = `予約を戻せなかった（${e.message.slice(0, 120)}）。status で確かめ、作業中のままなら、${retake(n)}`; }
     throw new Stop(`#${n} は、予約を書くあいだに状態が変わった：${why.join("。")}\n${note}`);
   }
 
-  return { read, held, write, take, update, takeover, end, begin, renew };
+  return { read, held, write, take, update, takeover, pause, end, begin, renew };
 }
 
 const io = claimsWith();
-export const { read, held, take, update, takeover, end, begin, renew } = io;
+export const { read, held, take, update, takeover, pause, end, begin, renew } = io;
+
+/** 控えを失ったときの戻し方 */
+export const retake = (n) => `空き容量などを直してから resume ${n} --take --reason "控えの取り直し" で取り直す`;
+
+/** start の控えを残す。保存できなければ、予約を終えさせる（begin）ために止める */
+export function keepOrStop(keep, claim) {
+  try { keep(claim); } catch (e) { throw new Stop(`予約の控えを保存できなかった（${e.message.slice(0, 120)}）。空き容量などを直してから start ${claim.issue} をやり直す`); }
+}
+
+/** 今のセッションの印（ID そのものは残さない）。AI の道具が ID を渡していなければ null */
+export const currentSession = (env = process.env) => { const id = env.CLAUDE_CODE_SESSION_ID || env.CODEX_THREAD_ID; return id ? sessionTag(id) : null; };
 
 /**
- * 自分の予約か。理由を返す。token はその作業の worktree の控え（loadToken）
+ * 自分の予約か。理由を返す。持ち主の単位は worktree（同じ clone なら、どこから打っても、続きの別のセッションでもよい）。
+ * ただし、同じ worktree の中で引き取られた前のセッション（token.replaced）は、控えが新しくなっていても通さない。token はその作業の worktree の控え（loadToken）
  * 名前（ai）は見ない。ownerId・世代・自分が最後に書いた SHA がすべて合うときだけ自分のもの
  */
-export function owns(claim, token) {
+export function owns(claim, token, session = currentSession()) {
   if (!claim) return { ok: false, why: "予約がない" };
   if (claim.unreadable) return { ok: false, why: "予約の中身が読めない" };
   if (claim.legacy) return { ok: false, why: "前の形の予約（世代と所有者がない）。resume --take --reason で今の形にしてから" };
@@ -194,23 +216,41 @@ export function owns(claim, token) {
   if (!token) return { ok: false, why: "この PC のこの作業場所には、予約の控えがない（別の PC か、ほかの AI が取った予約）" };
   if (token.ownerId !== claim.ownerId || token.generation !== claim.generation) return { ok: false, why: `予約は引き取られている（今：${claim.ai}、世代 ${claim.generation}。控え：世代 ${token.generation}）` };
   if (token.sha !== claim.sha) return { ok: false, why: "自分が最後に書いたあとに、ほかの誰かが予約を書いた（前の版の道具かもしれない）" };
+  if (session && token.replaced?.includes(session)) return { ok: false, why: `この予約は、同じ作業場所の別のセッションに引き取られている（今：${claim.ai}、世代 ${claim.generation}）` };
   return { ok: true, why: "" };
+}
+
+/** 作業中の自分の予約の続きか（世代を進めない）。別のセッションが --take と書いたときは、同じ worktree でも引き取り（世代を進め、前のセッションを止める） */
+export function continues(claim, token, { take = false, session = currentSession() } = {}) {
+  return claim.state === "active" && owns(claim, token, session).ok && !(take && !(session && token.sessions?.includes(session)));
 }
 
 // ---- 控え（トークン）。worktree ごとの .git の中に置き、コミットされない ----
 const tokenFile = (gitDir, n) => join(gitDir, "nemu-claims", `issue-${n}.json`);
-export function saveToken(gitDir, claim) {
-  const file = tokenFile(gitDir, claim.issue);
+export function saveToken(gitDir, claim, session = currentSession()) {
+  const file = tokenFile(gitDir, claim.issue), old = readToken(gitDir, claim.issue), taken = old && old.ownerId !== claim.ownerId;
+  // sessions：この世代の控えを書いたセッション。引き取られたら、全員を replaced に移す。取り直した本人は外す
+  const now = session ? [session] : [], sessions = [...new Set([...(taken ? [] : old?.sessions ?? []), ...now])].slice(-20);
+  const replaced = [...new Set([...(old?.replaced ?? []), ...(taken ? old.sessions ?? [] : [])])].filter((s) => s !== session).slice(-50);
   mkdirSync(join(file, ".."), { recursive: true });
-  writeFileSync(`${file}.${process.pid}`, JSON.stringify({ issue: claim.issue, generation: claim.generation, ownerId: claim.ownerId, sha: claim.sha, branch: claim.branch }));
+  writeFileSync(`${file}.${process.pid}`, JSON.stringify({ issue: claim.issue, generation: claim.generation, ownerId: claim.ownerId, sha: claim.sha, branch: claim.branch, sessions, replaced }));
   renameSync(`${file}.${process.pid}`, file);
 }
-export function loadToken(gitDir, n) {
+function readToken(gitDir, n) {
   if (!gitDir) return null;
   const file = tokenFile(gitDir, n);
   if (!existsSync(file)) return null;
   try { return JSON.parse(readFileSync(file, "utf8")); } catch { return null; }
 }
+/** 控え。消したあとに残る「引き取られたセッション」だけのものは、控えではない */
+export const loadToken = (gitDir, n) => { const t = readToken(gitDir, n); return t?.ownerId ? t : null; };
 /** その予約を書いた控えのままのときだけ消す（同じ PC・同じ作業場所で、ほかの担当が引き取って置いた控えを消さない） */
 export const dropOwnToken = (gitDir, claim) => { const t = loadToken(gitDir, claim.issue); if (t?.ownerId === claim.ownerId && t.sha === claim.sha) dropToken(gitDir, claim.issue); };
-export const dropToken = (gitDir, n) => gitDir && rmSync(tokenFile(gitDir, n), { force: true });
+/** 控えを消す。書いたセッションは、次に別のセッションが取ったあとで遅れて動かないように、引き取られた側として覚えておく */
+export function dropToken(gitDir, n) {
+  const t = readToken(gitDir, n);
+  if (!t) return gitDir && rmSync(tokenFile(gitDir, n), { force: true });
+  const replaced = [...new Set([...(t.replaced ?? []), ...(t.sessions ?? [])])].slice(-50);
+  // 上書きできなければ、控えを残すより消す
+  try { if (!replaced.length) throw new Error("覚えておくものがない"); writeFileSync(tokenFile(gitDir, n), JSON.stringify({ issue: n, replaced })); } catch { rmSync(tokenFile(gitDir, n), { force: true }); }
+}

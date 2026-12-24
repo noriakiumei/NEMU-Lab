@@ -64,7 +64,8 @@ Claude Code・Codex・そのほかの AI に共通。道具は Node.js と `gh` 
 
 | 操作 | 読む | 手元に書く | 遠隔（NEMU-Lab）に書く | 区分 |
 | --- | --- | --- | --- | --- |
-| `status`・`check`・`ci`・`map`・`zukan` | GitHub | `.git/nemu-dev/` の控え（閉じた Issue の本文・担当者を含む） | — | 自律 |
+| `status`・`check`・`map` | GitHub | `.git/nemu-dev/` の控え（閉じた Issue の題・ラベル・依存など。本文・担当者は入れない）。`--read-only` なら書かない | — | 自律 |
+| `ci`・`zukan` | Git・GitHub | 上の控え・`git fetch`（`ci`）・図鑑の画面（`zukan`、`.git/nemu-dev/zukan/`）。`--read-only` では動かない | — | 自律 |
 | `overlap`・`trace`・`test`・`record`・`record --save`・`record --check`・`brief` | Git・GitHub | 記録（この作業のもの）・`node_modules`・`.git` の中の記録の下書き | — | 自律 |
 | `backup` | GitHub | Issue・PR・コメントの JSON（Git に入れない） | — | 自律 |
 | `gh … view`・`list`・`api`（GET） | GitHub | — | — | 自律 |
@@ -104,11 +105,11 @@ Claude Code・Codex・そのほかの AI に共通。道具は Node.js と `gh` 
 | 前回の続き | `status` の「中断」と新しい記録の再開地点を見る。中断が 1 件なら `resume`、2 件以上か、どれか分からなければ候補を出して聞く | 推測で別の Issue を始める |
 | 不具合を直して | 再現 → 原因 → 落ちるテスト → 直す（下の「不具合を直すとき」）。Issue があれば `start <番号>`、その場で終わるなら `start --slug`。再現しない・1 回で終わらないなら Issue にして止まる | 原因が推測のまま「直った」と書く |
 | 機能を追加して | 1 回の作業で終わる大きさなら作って PR。体験が大きく変わるなら、作る前に案を見せる。大きければ親と子の Issue の案を見せ、本人が選んだ分だけ作る | 承認のない大きな計画を、一度に Issue にする |
-| 現在の状況を教えて | `status`（要れば `check`・`overlap`）を読んで答える | `start`・Issue の作成・コメント・push・ファイルの変更 |
+| 現在の状況を教えて | `status`（要れば `check`・`overlap`）を読んで答える。「何も変更しないで」と言われたら `status --read-only`・`check --read-only`（`.git` の中の控えも書かない。セッションごと読むだけにするなら、始める前に環境変数 `NEMU_READONLY=1` を置く。フックも書かない） | `start`・Issue の作成・コメント・push・ファイルの変更 |
 | 改善点を調べて | 読む・手元でテストを動かす・結果を返事に書く。Issue にするのは、本人が選んだものだけ | 実装・Issue の作成・PR |
 | 作業を中断して | 作りかけをコミットして push → 記録 → `pause <番号> --next …` | push していない変更を残して止める |
 | 別AIへ渡して | 「作業を中断して」と同じ。記録の「次の再開地点」を、会話を読まなくても続けられるように書く。相手は `resume <番号> --ai …` で続ける | 会話の中にだけ引き継ぎを書く |
-| 実装せずレビューして | 差分と関係するコードを読み、手元のテストを動かし、指摘を返事に書く | ファイルの変更・コミット・push。PR へのコメントは頼まれたときだけ |
+| 実装せずレビューして | 差分と関係するコードを読み、手元のテストを動かし、指摘を返事に書く。状態は `status --read-only` で見る（`NEMU_READONLY=1` のセッションでは `test`・`overlap`・`ci` が止まる。テストが要るなら `node --test` で直接動かす） | ファイルの変更・コミット・push。PR へのコメントは頼まれたときだけ |
 
 決まりのとおりに進めて止まったところ（本人の承認が要る、待ちの依存先がある）は、何が要るかを 1 行で伝え、ほかにできることがあれば進める。
 
