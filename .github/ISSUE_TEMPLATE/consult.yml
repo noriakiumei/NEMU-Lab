@@ -1,0 +1,21 @@
+name: 要相談
+description: 本人に決めてほしいことを書く。合わない欄は空けてよい
+title: "【要相談】"
+labels: ["要相談"]
+body:
+  - type: textarea
+    id: background
+    attributes:
+      label: 背景
+      description: 3 行以内
+  - type: textarea
+    id: options
+    attributes:
+      label: 選択肢とおすすめ
+      description: 2〜3 個。どれがよいかと、その理由
+    validations:
+      required: true
+  - type: markdown
+    attributes:
+      value: |
+        この決定を待つ Issue には、この Issue を「Blocked by」で付ける。

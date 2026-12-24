@@ -1,0 +1,192 @@
+import * as THREE from "three";
+import type { Groove } from "../character";
+import { type Dance, danceAt, type DancePose } from "../dance/dance";
+import type { GrooveResult } from "./groove-pose";
+import { addRotation, type BoneName, FINGER_CHAINS, moveFoot, plantFeet, type Pose, type Rig, soleOf } from "./motion";
+
+// 覚えた踊り（dance/dance.ts）を、ネムの体に当てはめる。骨の決まりは motion.ts。
+//
+// 人の動きをそのまま当てると、腕が短く・コートが厚く・頭が大きいネムでは、手が体に埋まったり、足が届かなかったりする。
+// - 体と足：大きさをそろえて（AMP）、上限（MAX）でなめらかに止める。足は、腰の動きと合わせて置き場所を計算し直す
+// - 腕：向きをそのまま使い、下ろした腕は体から離し、手がコートの中に入るときは外へ押し出す
+// - 頭：腰と胸が回っても、顔はだいたい前を向いたまま
+// k（踊っている度合い）が 0 から 1 へ動くあいだに、立っている形から踊りの形へなめらかに移る
+
+const AMP = { shift: 1.1, turn: 1, lean: 1, head: 0.9, foot: 1, lift: 1.1, down: 1 };
+const MAX = { shift: 0.18, yaw: 0.6, pitch: 0.36, roll: 0.32, twist: 0.45, head: 0.32, foot: 0.3, lift: 0.34, down: 0.28 };
+/** 顔を前に残す度合い */
+const FACE_FRONT = 0.75;
+/** 下ろした腕が、体から離れている最小の度合い（上腕の向きの、外向きの成分）。手が前へ出ていれば、離さなくてよい */
+const ARM_OUT = 0.36;
+/** 上げた足のつま先を下げる角度の上限（ラジアン） */
+const TOE = 0.45;
+/** 手を入れない、コートの太さ（肩幅の半分との比。横・前後）と、その高さの上の端（腕の長さとの比。肩から下へ） */
+const COAT = { side: 1.15, depth: 0.95, top: 0.3 };
+
+/** 上限に近づくほど、なめらかに止める */
+const soft = (v: number, max: number) => max * Math.tanh(v / max);
+
+export interface DanceBody {
+  /** 骨盤の真ん中から脚のつけ根までの横の長さ・足もとの真ん中から骨盤までの前後の長さ（メートル） */
+  half: number;
+  front: number;
+  /** 体の真ん中から肩までと、腕の長さ（メートル） */
+  shoulder: number;
+  arm: number;
+}
+
+const euler = new THREE.Euler();
+const from = new THREE.Quaternion();
+const to = new THREE.Quaternion();
+const rest = new THREE.Vector3();
+
+/** 骨の角度を、いまの形から q へ k だけ近づける */
+export function turnBone(pose: Pose, bone: BoneName, q: THREE.Quaternion, k: number) {
+  const r = pose[bone] ?? (pose[bone] = new THREE.Vector3());
+  from.setFromEuler(euler.set(r.x, r.y, r.z, "XYZ")).slerp(q, k);
+  euler.setFromQuaternion(from, "XYZ");
+  r.set(euler.x, euler.y, euler.z);
+}
+
+/** 上腕と前腕の向き（胸から見て）を、体に埋まらないように直す。side は体の左が 1、右が -1 */
+export function fitArm(upper: THREE.Vector3, fore: THREE.Vector3, side: 1 | -1, body: DanceBody) {
+  upper.normalize();
+  fore.normalize();
+  // 下ろした腕を、体から離す。前へ出した腕・上げた腕は、内側へも行ける
+  const hanging = THREE.MathUtils.smoothstep(-upper.y, 0, 0.7) * (1 - THREE.MathUtils.smoothstep(upper.z, 0.3, 0.8));
+  const least = -0.35 + (ARM_OUT + 0.35) * hanging;
+  const out = side * upper.x;
+  if (out < least) {
+    const keep = Math.sqrt((1 - least * least) / Math.max(1e-6, 1 - out * out));
+    upper.set(side * least, upper.y * keep, upper.z * keep);
+  }
+  // 手が、コートの太さの中に入っていたら、中心から外へ押し出す
+  const half = body.arm / 2;
+  const elbow = { x: side * body.shoulder + upper.x * half, y: upper.y * half, z: upper.z * half };
+  const rx = body.shoulder * COAT.side;
+  const rz = body.shoulder * COAT.depth;
+  // 前腕の長さは変えられないので、押し出しては長さを合わせるのを、何回かくり返す
+  for (let i = 0; i < 4; i++) {
+    const x = elbow.x + fore.x * half;
+    const y = elbow.y + fore.y * half;
+    const z = elbow.z + fore.z * half;
+    // 体の真ん中を通るときに向きが飛ばないよう、押し出す向きは、少し自分の側の前へ寄せる
+    const px = x / rx + side * 0.15;
+    const pz = z / rz + 0.25;
+    const r = Math.hypot(px, pz);
+    const low = THREE.MathUtils.smoothstep(-y / body.arm, COAT.top - 0.2, COAT.top);
+    if (r >= 1 || low <= 0) return;
+    const push = ((1 - r) / Math.max(r, 0.2)) * low;
+    fore.set(x + px * push * rx - elbow.x, y - elbow.y, z + pz * push * rz - elbow.z).normalize();
+  }
+}
+
+const upper = new THREE.Vector3();
+const fore = new THREE.Vector3();
+
+function poseArms(pose: Pose, d: DancePose, k: number, body: DanceBody) {
+  for (const [name, side] of [["left", 1], ["right", -1]] as const) {
+    upper.set(d[`${name}ArmX`], d[`${name}ArmY`], d[`${name}ArmZ`]);
+    fore.set(d[`${name}ForeX`], d[`${name}ForeY`], d[`${name}ForeZ`]);
+    // 覚えたファイルが壊れていても、向きのない腕にしない
+    if (upper.lengthSq() < 0.01 || fore.lengthSq() < 0.01) continue;
+    fitArm(upper, fore, side, body);
+    rest.set(side, 0, 0);
+    to.setFromUnitVectors(rest, upper);
+    const local = fore.clone().applyQuaternion(to.clone().invert());
+    turnBone(pose, `${name}UpperArm`, to, k);
+    turnBone(pose, `${name}LowerArm`, to.setFromUnitVectors(rest, local), k);
+    turnBone(pose, `${name}Hand`, to.identity(), k);
+  }
+}
+
+/** 手の形。親指は手のひらへ寄せ、ほかの指は付け根・中・先の関節で曲げる（ラジアン） */
+const CURL = { point: [0, 1.35, 1.45, 1.5], grip: [0.8, 0.85, 0.9, 0.95] } as const;
+function poseFingers(pose: Pose, hands: Dance["hands"], k: number) {
+  if (!hands) return;
+  for (const [name, side] of [["left", 1], ["right", -1]] as const) {
+    const [thumb, ...fingers] = FINGER_CHAINS;
+    addRotation(pose, `${name}${thumb[1]}`, 0, -side * 0.5 * k, 0);
+    fingers.forEach((chain, i) => chain.forEach((joint) => addRotation(pose, `${name}${joint}`, 0, 0, -side * CURL[hands][i]! * k)));
+  }
+}
+
+/** 足と腰。体の動く量（メートル）を返す */
+function poseLegs(pose: Pose, rig: Rig, d: DancePose, k: number, body: DanceBody): GrooveResult {
+  const leg = rig.thigh + rig.shin;
+  const x = soft(d.x * AMP.shift, MAX.shift) * k;
+  const z = soft(d.z * AMP.shift, MAX.shift) * k;
+  const feet = (["left", "right"] as const).map((side) => ({
+    side,
+    x: soft(d[`${side}FootX`] * AMP.foot, MAX.foot) * k - x,
+    z: soft(d[`${side}FootZ`] * AMP.foot, MAX.foot) * k - z,
+    up: soft(Math.max(0, d[`${side}FootY`]) * AMP.lift, MAX.lift) * k,
+  }));
+  // 両足が浮いていれば、跳んでいる
+  const rise = Math.min(feet[0]!.up, feet[1]!.up);
+  let down = Math.max(0, soft(d.down * AMP.down, MAX.down) * k + rise);
+  for (const f of feet) {
+    f.up -= rise;
+    // 腰が高すぎて足が届かないときは、届くまで下げる
+    down = Math.max(down, 1 - Math.sqrt(Math.max(0, 1 - f.x * f.x - f.z * f.z)) - f.up);
+  }
+  const sole = soleOf(rig);
+  for (const f of feet) {
+    const tilt = Math.asin(THREE.MathUtils.clamp(f.x, -0.7, 0.7));
+    addRotation(pose, `${f.side}UpperLeg`, 0, 0, tilt);
+    addRotation(pose, `${f.side}Foot`, 0, 0, -tilt);
+    // 横へ傾けた脚は、その分だけ長く使う
+    const up = 1 - (1 - f.up - down) / Math.cos(tilt);
+    const toe = Math.min(TOE, Math.asin(Math.min(1, (f.up * leg * 0.8) / sole.toe)));
+    moveFoot(pose, rig, f.side, f.z * leg, up * leg, toe);
+  }
+  const yaw = soft(d.yaw * AMP.turn, MAX.yaw) * k;
+  addRotation(pose, "hips", 0, yaw, 0);
+  // 腰が回っても、足は置いた場所に残す
+  const more = plantFeet(pose, rig, body.half, body.front, 0, yaw);
+  return { drop: down * leg + more, rise: rise * leg, shift: x * leg, slide: z * leg };
+}
+
+/** 踊りから切り出した乗り方（stay）の、腰の動く量（メートル）とひねり。足は床につけたままにするので、脚の形は groove-pose.ts がほかの乗り方と一緒に決める */
+export function partHips(groove: Groove, leg: number): { down: number; x: number; z: number; yaw: number } {
+  const now = groove.dance;
+  if (!now?.stay) return { down: 0, x: 0, z: 0, yaw: 0 };
+  const d = danceAt(now.dance, now.at);
+  const k = now.k * leg;
+  return {
+    down: Math.max(0, soft(d.down * AMP.down, MAX.down)) * k,
+    x: soft(d.x * AMP.shift, MAX.shift) * k,
+    z: soft(d.z * AMP.shift, MAX.shift) * k,
+    yaw: soft(d.yaw * AMP.turn, MAX.yaw) * now.k,
+  };
+}
+
+/** 踊りの形を、ポーズに足す。腰かけているとき（legs が 0）は、上半身を揺らすだけ（手はふちについたまま） */
+export function poseDance(pose: Pose, rig: Rig, groove: Groove, body: DanceBody): GrooveResult {
+  const out: GrooveResult = { drop: 0, rise: 0, shift: 0, slide: 0 };
+  const now = groove.dance;
+  if (!now || now.k <= 0) return out;
+  const { k } = now;
+  const d = danceAt(now.dance, now.at);
+  const legs = groove.legs > 0;
+  if (legs && !now.stay) Object.assign(out, poseLegs(pose, rig, d, k, body));
+  const small = legs ? 1 : 0.6;
+  const yaw = legs ? soft(d.yaw * AMP.turn, MAX.yaw) : 0;
+  const twist = soft(d.twist * AMP.turn, MAX.twist) * small;
+  const pitch = soft(d.pitch * AMP.lean, MAX.pitch) * small;
+  const roll = soft(d.roll * AMP.lean, MAX.roll) * small;
+  addRotation(pose, "spine", pitch * 0.5 * k, twist * 0.5 * k, -roll * 0.5 * k);
+  addRotation(pose, "chest", pitch * 0.5 * k, twist * 0.5 * k, -roll * 0.5 * k);
+  addRotation(
+    pose,
+    "head",
+    (soft(d.headPitch * AMP.head, MAX.head) - pitch * 0.4) * k,
+    -(yaw + twist) * FACE_FRONT * k,
+    (-soft(d.headRoll * AMP.head, MAX.head) + roll * 0.3) * k,
+  );
+  if (legs) {
+    poseArms(pose, d, k, body);
+    poseFingers(pose, now.dance.hands, k);
+  }
+  return out;
+}
