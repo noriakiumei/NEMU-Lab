@@ -157,6 +157,8 @@ pub enum BodyCommand {
     Gait { kind: String },
     /// ヘッドホン（指示書 G）：on・off・press・full（着けてから外すまで通し）
     Headphones { action: String },
+    /// 使う人がチャットで話しかけた。ヘッドホンで曲を聞いている途中なら、外して聞き返す（ほかのときは何もしない）
+    SpokenTo,
     /// 吹き出しにセリフを出し、そのあいだ表情を変える
     Say {
         #[serde(skip_serializing_if = "Option::is_none")]

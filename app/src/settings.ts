@@ -24,6 +24,7 @@ import { setupDanceSettings } from "./dance-settings";
 import { setupDialSettings } from "./dial-settings";
 import { setupScreenSettings } from "./screen-settings";
 import { setupConsent } from "./consent";
+import { setupPcCare } from "./pc-care";
 
 setupTheme();
 hydrateIcons();
@@ -370,6 +371,7 @@ idleFrequencyReset.addEventListener("click", () => {
 
 void setupVoiceSettings();
 void setupNotifySettings();
+void setupPcCare();
 void setupDialSettings();
 void setupDanceSettings();
 void setupScreenSettings();

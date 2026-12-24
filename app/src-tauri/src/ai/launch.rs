@@ -32,6 +32,7 @@ pub(super) fn prompt(task: &str) -> String {
          - 探しているものが一覧にないときは、スクロールする前に read_screen で1回だけ読み直す（読み込みが遅れて、一覧にまだ出ていないことがある）。\n\
          - ふだんの Chrome のタブを閉じるときは close_tab を使う（タブの並びは画面に写らないので、× を探さない）。新しいタブは、一覧の「新しいタブを開く」を read_screen で選ぶ。\n\
          - ふだんの Chrome でファイル（講義資料の PDF など）を手に入れるときは、download で落とす（リンクを押したり Ctrl+S を押したりしない。後ろのタブでは保存の画面が出ない）。ファイルのリンク（PDF・zip・jar など）にだけ使い、ページへのリンクには使わない。答えの保存した場所を使って続ける。\n\
+         - 使っていないバックグラウンドのアプリやプロセスを閉じる頼みは、list_idle_processes で調べ、頼みに合うものだけを close_processes で閉じる。タスクマネージャーやシェル（taskkill・Stop-Process）では閉じない。どれを閉じるか頼みから決まらないときは、起動したアプリがもう終わっているものを選び、ほかは名前を答えに書く。設定でオフと返ってきたら、閉じずに、設定の「PC の手入れ」でオンにできると答える。\n\
          - 確かめるために起動したアプリ・画面・サーバー（java の画面など）は、答える前に閉じる（開いたままだと作業が終わらない）。\n\
          - Chrome で検索するときや URL を開くときは、アドレスバー（textbox）に type_text で言葉か URL を入れて submit を true にする。\n\
          - 操作の say に、いまやることを短く（20 文字くらいで）入れると、NEMU. が使う人に言う。\n\
@@ -113,7 +114,7 @@ pub(super) fn launch(brain: Brain, setup: &Setup, url: &str, input: &str, work: 
                 command.args(["--permission-prompt-tool", "mcp__nemu__approve"]);
                 command.args([
                     "--allowedTools",
-                    "mcp__nemu__task_checkpoint,mcp__nemu__list_windows,mcp__nemu__click_start,mcp__nemu__open_app,mcp__nemu__read_screen,mcp__nemu__click,mcp__nemu__type_text,mcp__nemu__press_key,mcp__nemu__scroll,mcp__nemu__find_files,mcp__nemu__open_files,mcp__nemu__download,mcp__nemu__close_tab,mcp__nemu__see,mcp__nemu__click_at,mcp__nemu__type_here,Read,Glob,Grep,WebSearch,WebFetch",
+                    "mcp__nemu__task_checkpoint,mcp__nemu__list_windows,mcp__nemu__click_start,mcp__nemu__open_app,mcp__nemu__read_screen,mcp__nemu__click,mcp__nemu__type_text,mcp__nemu__press_key,mcp__nemu__scroll,mcp__nemu__find_files,mcp__nemu__open_files,mcp__nemu__download,mcp__nemu__close_tab,mcp__nemu__see,mcp__nemu__click_at,mcp__nemu__type_here,mcp__nemu__list_idle_processes,mcp__nemu__close_processes,Read,Glob,Grep,WebSearch,WebFetch",
                 ]);
             }
             command

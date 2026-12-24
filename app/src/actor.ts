@@ -142,6 +142,10 @@ const WALL_NEAR = 0.36;
 const EMOTION_LINGER = 4;
 /** チャットの返事のあと、その気分が顔に残る長さ（秒） */
 const MOOD_LINGER = 40;
+/** 曲の途中で話しかけられて、返事を待って聞いている長さの上限（秒）。返事が来なくても、ここで曲に戻る */
+const LISTEN_LIMIT = 45;
+/** 返事を話し終えてから、曲に戻るまで（秒） */
+const LISTEN_AFTER = 3;
 /** 束の端をそろえ始めるとき（たたむ版の時刻）と、その長さ（秒） */
 const ALIGN_AT = 0.8;
 const ALIGN_TIME = 0.6;
@@ -932,6 +936,30 @@ export class Actor extends FollowActor {
     if (action === "press") this.headphoneClock.press(6);
     else this.headphoneClock.put(action === "on");
   }
+  /**
+   * 曲を聞いている途中で話しかけられた：ヘッドホンを外して、返事をし終えるまで曲に乗るのをやめる。
+   * ヘッドホンを着けても着けかけてもいなければ、何もせず false（聞き返さない）
+   */
+  askBack(): boolean {
+    if (!this.headphoneClock.takeOff()) return false;
+    this.idleClock.wake(true);
+    this.listening = LISTEN_LIMIT;
+    this.listenReplied = false;
+    return true;
+  }
+  /** 話しかけられて、曲に乗るのをやめて聞いている残りの秒数（0 なら、ふだんどおり） */
+  private listening = 0;
+  /** 聞いているあいだに、返事を話しはじめた（話し終えたら、少しして曲に戻る） */
+  private listenReplied = false;
+  private updateListening(dt: number) {
+    if (this.listening <= 0) return;
+    this.listening = Math.max(0, this.listening - dt);
+    if (this.listenReplied && !this.talking) {
+      this.listening = Math.min(this.listening, LISTEN_AFTER);
+      this.listenReplied = false;
+    }
+  }
+
   /** もう着けた状態にして、外す（検証画面） */
   wearHeadphones() {
     this.headphoneClock.worn = true;
@@ -1013,6 +1041,7 @@ export class Actor extends FollowActor {
     const last = this.lines.filter((line) => line.feeling !== "neutral").pop()?.feeling;
     this.mood = mood ?? last ?? null;
     this.moodLeft = MOOD_LINGER;
+    if (this.listening > 0) this.listenReplied = true;
     this.showLine();
   }
 
@@ -1679,7 +1708,10 @@ export class Actor extends FollowActor {
     // 待機の動き（座っているときの足ぶらぶらも）をしているときは、終わるのを待ってから揺れ始める
     const grooveOk =
       patOk && !pat && !this.busy && !this.dodge && this.hopT < 0 && this.crouchAmount <= 0.01 &&
-      (this.state === "idle" || this.state === "done") && !this.idle && !sitMoving;
+      (this.state === "idle" || this.state === "done") && !this.idle && !sitMoving &&
+      // 話しかけられて聞いているあいだ（askBack）は、曲に乗らない
+      this.listening <= 0;
+    this.updateListening(dt);
     this.feedGrooveSample(dt);
     const groove = this.grooveClock.update(dt, grooveOk, !this.talking);
     // 腰かけきっているときは、脚を使わずに上半身だけで揺れる（腰かける・立つ途中は揺れない）
@@ -1717,7 +1749,8 @@ export class Actor extends FollowActor {
       // 気になるものを見ているあいだは、新しい待機の動きを始めない
       !this.links.attending);
     // 考え中・作業中は、待機の動き（あくび・スマホなど）をしない。立って待つ体重の乗せかえだけは続ける
-    const quiet = !reacting && (this.state === "thinking" || this.state === "working" || think !== null);
+    // 話しかけられて聞いているあいだも、待機の動きをしないで聞く
+    const quiet = !reacting && (this.state === "thinking" || this.state === "working" || think !== null || this.listening > 0);
     // 指示なしで歩いているだけなら、待ち時間は数えつづける
     const own = ownWalk && !this.commandActive && !this.dragging && pat === null && !this.talking;
     const idlePose = this.idleClock.update(dt, idleBusy, idleActs, quiet, own);
@@ -1756,7 +1789,9 @@ export class Actor extends FollowActor {
     this.fadeEmotion(dt);
     this.updateLines(dt);
     this.maybeBeatWalk(dt, groove !== null);
-    const headphones = this.headphoneClock.update(dt, (grooveOk || this.walk?.gait === "beat") && !this.talking, groove !== null, this.grooveClock.wants);
+    // 話しかけられて外すあいだは、聞き返すひとことを話していても、手を止めない
+    const takingOff = this.listening > 0 && patOk && !pat && !this.busy && !this.dodge && !sitMoving;
+    const headphones = this.headphoneClock.update(dt, ((grooveOk || this.walk?.gait === "beat") && !this.talking) || takingOff, groove !== null, this.grooveClock.wants);
     const calmState = this.state === "idle" || this.state === "done";
     const canLook =
       !this.commandActive && !this.dragging && !this.spinDrag && !this.follow && !this.gaze && !think && !pat && activeCue === null &&

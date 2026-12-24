@@ -2,6 +2,7 @@ mod ai;
 mod app_icon;
 mod blocked;
 mod brain;
+mod care;
 mod cdp;
 mod chat;
 mod chrome;
@@ -163,7 +164,18 @@ pub fn run() {
             dances::dance_remove,
             dances::dance_songs,
             dances::dance_try,
-            notify::notify_try
+            notify::notify_try,
+            care::care_settings,
+            care::care_switch,
+            care::care_keep_days,
+            care::care_processes,
+            care::care_close,
+            care::care_drives,
+            care::care_storage,
+            care::care_storage_progress,
+            care::care_storage_stop,
+            care::care_builds,
+            care::care_builds_remove
         ])
         .setup(|app| {
             let window = app
@@ -205,6 +217,8 @@ pub fn run() {
             app_icon::setup(app.handle());
             tasks::start(app.handle());
             routine::start(app.handle().clone());
+            // ビルドの片づけをオンにしていれば、古いビルドを消す
+            care::start(app.handle().clone());
             // クラウドにつないでいれば同期を始める。箱庭を進める PC かどうかを、箱庭より前に決める
             sync::init(app.handle());
             life::start(app.handle().clone());
