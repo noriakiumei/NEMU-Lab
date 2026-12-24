@@ -700,6 +700,9 @@ class Reader:
         self.speech = speech  # speech.cpp's program and model (speech_settings()), or None for Irodori
         self.engine = None  # the loaded engine, so that a stop reaches the line it is making
         self.prepare = False  # make speech.cpp's voice file now, before the first answer needs it (#74)
+        # How long a quiet time lets speech.cpp's model go (None: kept while the app runs). The settings change it.
+        self.rest_seconds = SPEECH_IDLE_SECONDS
+        self.rest_changed = False
         self.numbered = 0  # lines numbered so far, for the log
         self.deltas = 0  # pieces of the answer that arrived, for the log
         self.pattern = patterns.PATTERNS[patterns.DEFAULT]  # the voice NEMU. speaks in (the app says which)
@@ -851,6 +854,11 @@ class Reader:
                     self.preload = self.prepare = True  # its voice joins the model now, not inside the next answer
             elif kind == "volume":
                 self.volume = min(1.0, max(0.0, float(message["volume"])))
+            elif kind == "rest":
+                # The settings' "let the voice go while quiet" (NEMU-Lab #155): seconds, or nothing to keep it.
+                seconds = message.get("seconds")
+                self.rest_seconds = float(seconds) if seconds else SPEECH_IDLE_SECONDS
+                self.rest_changed = True
             elif kind == "warm":
                 # speech.cpp loads here too (#78): on this PC's own GPU it takes 2-9 s to load, which the first
                 # answer must not wait for. It stays loaded while the app runs (SPEECH_IDLE_SECONDS). Not when
@@ -1014,9 +1022,12 @@ class Reader:
             with self.changed:
                 # While a clip plays, allow one more to be generated and buffered.
                 available = self.changed.wait_for(
-                    lambda: self.preload or self.prepare or (self.jobs and not self.clips),
-                    (SPEECH_IDLE_SECONDS if self.speech else IDLE_SECONDS) if engine else None,  # None: kept
+                    lambda: self.rest_changed or self.preload or self.prepare or (self.jobs and not self.clips),
+                    (self.rest_seconds if self.speech else IDLE_SECONDS) if engine else None,  # None: kept
                 )
+                if self.rest_changed:  # the settings changed how long it is kept: wait again, from now
+                    self.rest_changed = False
+                    continue
                 if not available:
                     engine.close()
                     engine = self.engine = None

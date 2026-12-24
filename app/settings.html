@@ -210,6 +210,16 @@
                 </span>
                 <input id="voice-local-only" class="switch" type="checkbox" role="switch" />
               </label>
+              <label class="field">
+                <span class="field-label">話さないあいだ、声のモデルを手放す</span>
+                <select id="voice-rest" class="select">
+                  <option value="">手放さない</option>
+                  <option value="10">10 分話さなかったら</option>
+                  <option value="30">30 分話さなかったら</option>
+                  <option value="60">60 分話さなかったら</option>
+                </select>
+                <span class="card-note">この PC の声は、すぐ話せるようにメモリを約 2 GB 使いつづけます。手放すと PC が軽くなりますが、そのあとの最初の一言が、読みこみ直すぶん遅れます。</span>
+              </label>
             </section>
             <section class="card" data-ui="hear" aria-labelledby="hear-title">
               <h3 id="hear-title" class="card-title">声で話しかける</h3>

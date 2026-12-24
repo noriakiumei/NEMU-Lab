@@ -17,7 +17,7 @@ const vite = await createServer({
   appType: "custom",
 });
 after(() => vite.close());
-const { engineNote, voiceConfig, patternTime, VOICE_ENGINE_KEY, VOICE_LOCAL_ONLY_KEY, VOICE_KEYS, VOICE_PATTERN_KEY, VOICE_PATTERNS, patternNote, voicePattern } =
+const { VOICE_REST_KEY, voiceRestMinutes, engineNote, voiceConfig, patternTime, VOICE_ENGINE_KEY, VOICE_LOCAL_ONLY_KEY, VOICE_KEYS, VOICE_PATTERN_KEY, VOICE_PATTERNS, patternNote, voicePattern } =
   await vite.ssrLoadModule("/src/voice.ts");
 
 // The second voice (NEMU._voice_2) is the one the switching is checked with.
@@ -85,4 +85,14 @@ test("each voice has a name, its character and a time that is only written when 
   for (const pattern of VOICE_PATTERNS) assert.ok(pattern.note.length > 10, pattern.id);
   assert.equal(patternTime({ time: "" }), "応答時間の目安：まだ測っていません");
   assert.match(patternTime({ time: "話しはじめるまで 約 0.6 秒" }), /^応答時間の目安：話しはじめるまで 約 0\.6 秒$/);
+});
+
+test("the voice model is kept until a quiet time is chosen, and only the listed minutes are taken", () => {
+  saved.clear();
+  assert.equal(voiceRestMinutes(), null);
+  assert.equal("restMinutes" in voiceConfig(), false); // the same message as before for those who never chose
+  localStorage.setItem(VOICE_REST_KEY, "10");
+  assert.equal(voiceConfig().restMinutes, 10);
+  for (const text of ["", "0", "7", "abc", "-10"]) assert.equal(voiceRestMinutes(text), null);
+  assert.ok(VOICE_KEYS.includes(VOICE_REST_KEY));
 });

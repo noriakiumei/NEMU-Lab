@@ -254,6 +254,28 @@ class SilenceTests(unittest.TestCase):
         self.assertEqual(loaded, [[("speech.exe", "m.gguf", "c")]])
         self.assertIsNone(voice.SPEECH_IDLE_SECONDS)
 
+    def test_rest_lets_the_speech_cpp_model_go_after_a_quiet_time_and_loads_it_again(self):
+        """NEMU-Lab #155: the settings choose how long a quiet time lets the model (about 2 GB) go. Not chosen: kept."""
+        self.addCleanup(setattr, voice, "speech_voice_file", voice.speech_voice_file)
+        voice.speech_voice_file = lambda exe, model, recording, cache, name=None: recording
+        reader = self.reader({"exe": "speech.exe", "model": "m.gguf", "device": "cpu", "cache": "c"}, loops=("render",))
+        loads = []
+        reader.load_engine = lambda _root: loads.append(1) or self.engine
+        reader.handle({"type": "warm"})
+        self.assertTrue(wait_until(lambda: reader.engine is self.engine))
+        time.sleep(0.3)
+        self.assertIs(reader.engine, self.engine)  # kept while nothing was chosen
+        reader.handle({"type": "rest", "seconds": 0.2})
+        self.assertTrue(wait_until(lambda: reader.engine is None))
+        self.assertIn("reason=idle", self.lines("engine")[-1])
+        # the next start loads it again
+        reader.handle({"type": "rest", "seconds": None})
+        reader.handle({"type": "warm"})
+        self.assertTrue(wait_until(lambda: reader.engine is self.engine))
+        self.assertEqual(len(loads), 2)
+        time.sleep(0.3)
+        self.assertIs(reader.engine, self.engine)  # "do not let it go" again
+
     def test_warm_prepares_nothing_for_irodori(self):
         reader = self.reader(loops=())
         voice.GPU = False
