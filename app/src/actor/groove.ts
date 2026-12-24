@@ -6,9 +6,10 @@ import { clamp } from "../stage";
 // ここで決めるのは「いつ乗るか・どう乗るか・どれだけ乗るか」だけ。見せ方（骨の角度）はキャラの体に任せる。
 //
 // - 曲が鳴り始めたら、必ず乗る：一瞬「お？」と気づいてから、まず頭でうなずき、ひざ、左右の揺れの順に加わる
-// - そのあとは、乗ったり休んだりをくり返す。乗り方（うなずくだけ・左右に揺れる・全身で・体を横にゆったり揺らす）も毎回変える。
+// - そのあとは、曲が終わるまで乗り続ける（途中で止まらない）。乗り方（うなずくだけ・左右に揺れる・全身で・体を横にゆったり揺らす・
+//   腰をひねる・両腕を振る・足踏み）は、8 拍の区切りで、止まらずに次の乗り方へ移る。
 //   ゆっくりの曲（BPM 低め）では、体を横にゆったり揺らす乗り方が多くなる
-//   サビのように盛り上がると乗りやすく、静かになると休みやすい
+// - 曲が静かになったときだけ、しばらく控えめにうなずくだけにする（止まりはしない）。盛り上がったら、また大きく乗る
 // - 乗り始めは拍の少し前から（タメ）、やめるときは揺れが少しずつ小さくなって収まる（フォロースルー）
 // - 拍に合わせられないとき（テンポが分からない・拍がはっきりしない）は、うなずきとひざを控えめにして、体を横にゆったり揺らす
 // 時間の単位は、書いていなければ秒。拍は、体を揺らすテンポでの拍の数
@@ -37,47 +38,57 @@ const AHEAD = 0.04;
 const NOTICE: [number, number] = [0.5, 0.8];
 /** 鳴り始めに必ず乗る長さ（拍） */
 const INTRO_BEATS: [number, number] = [16, 28];
-/** 乗る長さ（拍）と、休む長さ */
-const GROOVE_BEATS: [number, number] = [12, 40];
-const REST: [number, number] = [3.5, 14];
+/** 1 つの乗り方を続ける長さ（拍。8 拍の区切りにそろえる）と、曲が静かなときに控えめにうなずくだけにする長さ */
+const GROOVE_BEATS: [number, number] = [16, 48];
+const BAR = 8;
+const QUIET: [number, number] = [4, 10];
 /** 盛り上がっている・静かとみなす大きさ（ここ十数秒の平均の何倍か） */
 const HYPE = 1.15;
 const CALM = 0.8;
-/** 盛り上がったときに休みをやめる・静かなときに乗るのをやめる、1 秒あたりの見込み */
+/** 盛り上がったときに大きく乗り直す・静かなときに控えめにする、1 秒あたりの見込み */
 const HYPE_CHANCE = 0.35;
 const CALM_CHANCE = 0.12;
-/** 休みのうち、かすかにうなずき続ける割合 */
-const FAINT_CHANCE = 0.4;
 /** 乗り始め・やめるときに、大きさが変わる速さ（1 拍あたり）。ほかの動きが始まったときは、すぐやめる */
 const EASE_IN = 0.9;
 const EASE_OUT = 0.55;
 const EASE_AWAY = 6;
 
-type Phase = "off" | "notice" | "intro" | "groove" | "rest";
+type Phase = "off" | "notice" | "intro" | "groove" | "quiet";
 
-/** 乗り方。うなずき・ひざ・左右の揺れ・横にゆったり揺れる度合い（0〜1）と、目を細めるか */
+/**
+ * 乗り方。うなずき・ひざ・左右の揺れ・横にゆったり揺れる・腰をひねる・両腕を振る・足踏みの度合い（0〜1）と、目を細めるか。
+ * 腰をひねる・両腕を振る・足踏みは、人の動きの記録から周期と振れ幅を取った（characters/groove-pose.ts）
+ */
 interface Style {
   nod: number;
   bounce: number;
   sway: number;
   drift: number;
+  twist: number;
+  swing: number;
+  march: number;
   bliss: boolean;
 }
+const style = (parts: Partial<Style>): Style => ({ nod: 0, bounce: 0, sway: 0, drift: 0, twist: 0, swing: 0, march: 0, bliss: false, ...parts });
 
 /** 乗り方の候補と、選ばれやすさ（ふつうの曲・ゆっくりの曲） */
 const STYLES: [Style, number, number][] = [
-  [{ nod: 1, bounce: 0.25, sway: 0.15, drift: 0, bliss: false }, 3, 1], // うなずくだけ
-  [{ nod: 0.55, bounce: 0.35, sway: 1, drift: 0, bliss: false }, 3, 0.5], // 左右に揺れる
-  [{ nod: 0.85, bounce: 1, sway: 0.6, drift: 0, bliss: false }, 2, 0], // 全身で
-  [{ nod: 0.7, bounce: 0.5, sway: 0.9, drift: 0, bliss: true }, 2, 0.5], // 目を細めて、拍で揺れる
-  [{ nod: 0.35, bounce: 0.1, sway: 0, drift: 1, bliss: false }, 1, 4], // 体を横にゆったり揺らす
-  [{ nod: 0.25, bounce: 0, sway: 0, drift: 1, bliss: true }, 1, 3], // 目を細めて、横にゆったり
+  [style({ nod: 1, bounce: 0.25, sway: 0.15 }), 3, 1], // うなずくだけ
+  [style({ nod: 0.55, bounce: 0.35, sway: 1 }), 3, 0.5], // 左右に揺れる
+  [style({ nod: 0.85, bounce: 1, sway: 0.6 }), 2, 0], // 全身で
+  [style({ nod: 0.7, bounce: 0.5, sway: 0.9, bliss: true }), 2, 0.5], // 目を細めて、拍で揺れる
+  [style({ nod: 0.35, bounce: 0.1, drift: 1 }), 1, 4], // 体を横にゆったり揺らす
+  [style({ nod: 0.25, drift: 1, bliss: true }), 1, 3], // 目を細めて、横にゆったり
+  [style({ nod: 0.4, bounce: 0.45, twist: 1 }), 2, 0], // 腰をひねる
+  [style({ nod: 0.5, bounce: 0.4, swing: 1 }), 2, 1], // 腰を左右に出して、両腕を振る
+  [style({ nod: 0.6, bounce: 0.3, march: 1 }), 2, 0.5], // その場で足踏み
 ];
-const INTRO: Style = { nod: 0.9, bounce: 0.75, sway: 0.7, drift: 0, bliss: false };
+const INTRO = style({ nod: 0.9, bounce: 0.75, sway: 0.7 });
 /** ゆっくりの曲の鳴り始めと、テンポがまだ分からないとき */
-const INTRO_SLOW: Style = { nod: 0.4, bounce: 0.15, sway: 0, drift: 1, bliss: false };
-const FAINT: Style = { nod: 0.25, bounce: 0, sway: 0, drift: 0, bliss: false };
-const STILL: Style = { nod: 0, bounce: 0, sway: 0, drift: 0, bliss: false };
+const INTRO_SLOW = style({ nod: 0.4, bounce: 0.15, drift: 1 });
+/** 曲が静かなとき：控えめにうなずく */
+const FAINT = style({ nod: 0.3, bounce: 0.1 });
+const STILL = style({});
 
 const between = ([a, b]: [number, number]) => a + Math.random() * (b - a);
 const smooth = (x: number) => {
@@ -110,6 +121,9 @@ export class GrooveClock {
   private bounce = 0;
   private sway = 0;
   private drift = 0;
+  private twist = 0;
+  private swing = 0;
+  private march = 0;
   private bliss = 0;
   private noticeT = -1;
 
@@ -118,9 +132,19 @@ export class GrooveClock {
     return this.phase === "notice" || this.phase === "intro" || this.phase === "groove";
   }
 
+  /** 控えめにうなずいているだけで、待機の動きに場所をゆずれる（曲が静かなとき） */
+  get yields(): boolean {
+    return this.phase === "quiet";
+  }
+
+  /** いまの拍の数（体を揺らすテンポで。整数のところで拍ちょうど） */
+  get beatNow(): number {
+    return this.beat;
+  }
+
   /** いま体が揺れているか */
   get moving(): boolean {
-    return Math.max(this.nod, this.bounce, this.sway, this.drift) > 0.02 || this.noticeT >= 0;
+    return Math.max(this.nod, this.bounce, this.sway, this.drift, this.twist, this.swing, this.march) > 0.02 || this.noticeT >= 0;
   }
 
   /** ゆっくりの曲か。テンポが分からないあいだは、体を揺らすテンポで見る */
@@ -192,13 +216,15 @@ export class GrooveClock {
           this.into += beats;
           this.left -= beats;
         }
-        if (this.phase === "groove" && this.energy < CALM && Math.random() < dt * CALM_CHANCE) this.left = 0;
-        if (this.left <= 0) this.rest();
+        // 曲が静かになったら、しばらく控えめにうなずくだけにする
+        if (this.phase === "groove" && this.energy < CALM && Math.random() < dt * CALM_CHANCE) this.quiet();
+        // 止まらずに、次の乗り方へ移る
+        else if (this.left <= 0) this.next(false);
         break;
-      case "rest":
+      case "quiet":
         this.left -= dt;
         if (this.energy > HYPE && Math.random() < dt * HYPE_CHANCE) this.left = 0;
-        if (this.left <= 0) this.begin("groove", pick(this.slow), between(GROOVE_BEATS));
+        if (this.left <= 0) this.next(false);
         break;
       case "off":
         break;
@@ -217,12 +243,16 @@ export class GrooveClock {
     const layer = this.phase === "intro" ? this.into : Infinity;
     // 拍に合わせられないときは、拍で揺れる代わりに、横にゆったり揺れる
     const sway = locked ? s.sway : 0;
-    const drift = locked ? s.drift : Math.max(s.drift, s.sway);
+    const drift = locked ? s.drift : Math.max(s.drift, s.sway, s.twist, s.swing, s.march);
+    const whole = locked ? loud * smooth((layer - 3) / 3) : 0;
     const want = {
       nod: s.nod * loud * (locked ? 1 : 0.6),
       bounce: s.bounce * loud * sure * smooth((layer - 1.5) / 2),
       sway: sway * loud * smooth((layer - 3) / 3),
       drift: drift * loud * smooth((layer - 1) / 3),
+      twist: s.twist * whole,
+      swing: s.swing * whole,
+      march: s.march * whole,
     };
     const perBeat = (this.tempo / 60) * dt;
     const ease = (now: number, target: number, speed = 1) =>
@@ -232,6 +262,9 @@ export class GrooveClock {
     this.nod = ease(this.nod, want.nod);
     this.bounce = ease(this.bounce, want.bounce);
     this.sway = ease(this.sway, want.sway);
+    this.twist = ease(this.twist, want.twist);
+    this.swing = ease(this.swing, want.swing);
+    this.march = ease(this.march, want.march);
     // 横にゆったり揺れるのは、入りも収まりもゆっくり
     this.drift = ease(this.drift, want.drift, 0.6);
     this.bliss += ((on && s.bliss ? 1 : 0) - this.bliss) * Math.min(1, dt * 1.5);
@@ -247,36 +280,48 @@ export class GrooveClock {
       bounce: this.bounce,
       sway: this.sway,
       drift: this.drift,
+      twist: this.twist,
+      swing: this.swing,
+      march: this.march,
       notice,
       bliss: this.bliss,
       legs: 1,
     };
   }
 
-  private begin(phase: "intro" | "groove", style: Style, beats: number) {
+  /** wait は、拍の始まりを待ってから乗り始めるか（鳴り始め）。乗り方を変えるだけのときは、待たずに少しずつ移る */
+  private begin(phase: "intro" | "groove", style: Style, beats: number, wait = true) {
     this.phase = phase;
     this.style = style;
     this.left = beats;
     this.into = 0;
-    this.waitBeat = true;
+    this.waitBeat = wait;
   }
 
-  private rest() {
-    this.phase = "rest";
-    this.left = between(REST);
-    this.style = Math.random() < FAINT_CHANCE ? FAINT : STILL;
+  /** 次の乗り方へ。いまと違う乗り方を選び、8 拍の区切りで変わるように長さを決める */
+  private next(wait: boolean) {
+    const beats = BAR * Math.max(2, Math.round(between(GROOVE_BEATS) / BAR));
+    // 区切りまでの残りを足して、次に変わるのも区切りのところにする
+    const toBar = BAR - (((this.beat % BAR) + BAR) % BAR);
+    this.begin("groove", pick(this.slow, this.style), beats + (toBar < BAR / 2 ? toBar : toBar - BAR), wait);
+  }
+
+  private quiet() {
+    this.phase = "quiet";
+    this.left = between(QUIET);
+    this.style = FAINT;
     this.waitBeat = false;
   }
 }
 
-/** 次の乗り方を選ぶ。ゆっくりの曲では、横にゆったり揺れる乗り方が選ばれやすい */
-function pick(slow: boolean): Style {
-  const weight = (entry: (typeof STYLES)[number]) => (slow ? entry[2] : entry[1]);
+/** 次の乗り方を選ぶ。ゆっくりの曲では、横にゆったり揺れる乗り方が選ばれやすい。いまの乗り方（not）は選ばない */
+function pick(slow: boolean, not?: Style): Style {
+  const weight = (entry: (typeof STYLES)[number]) => (entry[0] === not ? 0 : slow ? entry[2] : entry[1]);
   const total = STYLES.reduce((sum, e) => sum + weight(e), 0);
   let r = Math.random() * total;
   for (const e of STYLES) {
     r -= weight(e);
-    if (r <= 0) return e[0];
+    if (r <= 0 && weight(e) > 0) return e[0];
   }
   return STYLES[0][0];
 }

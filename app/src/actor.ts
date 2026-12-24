@@ -34,6 +34,7 @@ import {
   POINT_STAGES,
   POINT_TURN,
   POINT_WALK_LEAD,
+  WALK_LEAD,
   POINT_WINDUP,
   POINT_WITHDRAW,
   POKE,
@@ -928,7 +929,11 @@ export class Actor extends FollowActor {
     if (!grooving || !this.headphoneClock.worn || this.headphoneClock.active || !this.canStroll) return;
     this.beatWalkIn -= dt;
     if (this.beatWalkIn > 0) return;
-    this.beatSeconds = 60 / this.grooveClock.bpm;
+    // 足が拍ちょうどで着くよう、拍と拍の真ん中で進み始める（planBeatWalk。歩き出す前に、行き先を見る時間がある）
+    const beat = 60 / this.grooveClock.bpm;
+    const at = this.grooveClock.beatNow + WALK_LEAD / beat - 0.5;
+    if (at - Math.floor(at) > (dt / beat) * 1.5) return;
+    this.beatSeconds = beat;
     this.beatWalkIn = 20 + this.random() * 25;
     const dir = this.x > this.stage.width / 2 ? -1 : 1;
     this.walkTo(this.x + dir * (0.7 + this.random() * 0.6) * PX_PER_METER, undefined, "free", "beat");
@@ -1609,7 +1614,8 @@ export class Actor extends FollowActor {
       this.headBumpTime !== null ||
       pat !== null ||
       // 揺れているあいだと、揺れ始めるのを待っているあいだは、待機の動きを始めない
-      this.grooveClock.moving ||
+      // （曲が静かで、控えめにうなずいているだけのときは、待機の動きにゆずる）
+      (this.grooveClock.moving && !this.grooveClock.yields) ||
       (this.grooveClock.wants && !this.idle) ||
       (this.talking && !reacting) ||
       this.hopT >= 0 ||
