@@ -734,8 +734,10 @@ pub fn watch(window: tauri::WebviewWindow) {
                 if !danced {
                     kept.extend(chorus.tune(payload.song, None, "", "", |_| None));
                 }
-                for found in kept {
-                    crate::dances::heard_chorus(window.app_handle(), &found);
+                // ファイルに書いて体に知らせるあいだ、測るのを止めないように、別のスレッドで
+                if !kept.is_empty() {
+                    let app = window.app_handle().clone();
+                    std::thread::spawn(move || kept.iter().for_each(|found| crate::dances::heard_chorus(&app, found)));
                 }
                 if window.emit_to(window.label(), "music", payload).is_err() {
                     break; // ウィンドウが閉じられた

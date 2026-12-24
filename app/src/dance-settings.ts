@@ -88,7 +88,7 @@ export async function setupDanceSettings() {
     at.placeholder = "サビの始まり（例 1:02、2:45）";
     at.title = "曲の何分何秒でサビが始まるか。書くと、サビの頭から踊ります。動画から覚えた踊りは、空でも、音を聞き分けて踊り、分かった時刻をここに書き足します。ほかは、音の大きさでサビを見分けます";
     at.setAttribute("aria-label", `「${songName(song)}」のサビの始まり`);
-    at.value = writeStarts(song.at ?? []);
+    at.value = at.defaultValue = writeStarts(song.at ?? []);
     at.addEventListener("change", () => {
       const starts = readStarts(at.value);
       at.setAttribute("aria-invalid", String(starts === null));
@@ -280,12 +280,17 @@ export async function setupDanceSettings() {
   // NEMU. が自分から覚えたとき・「忘れて」と言われたときも、古い一覧のまま直して上書きしないように、読み直す
   if (isTauri()) {
     // 欄に書いている途中なら、書きかけを消さないように、欄を離れてから読み直す（サビを聞き分けたときにも届くので、曲を聞きながら書いていることがある）
+    // 待つのは、サビの始まりの欄（踊りの一覧と、曲ごとの一覧の両方にある）に、描いたときと違う文字が入っているあいだだけ
     let waiting = false;
+    const writing = () => {
+      const at = document.activeElement;
+      return at instanceof HTMLInputElement && at.classList.contains("dance-starts") && at.value !== at.defaultValue;
+    };
     const reload = () => {
-      waiting = list.contains(document.activeElement);
+      waiting = writing();
       if (!waiting) void load();
     };
-    list.addEventListener("focusout", () => setTimeout(() => waiting && reload()));
+    for (const part of [list, book]) part.addEventListener("focusout", () => setTimeout(() => waiting && reload()));
     await listen("dances-changed", () => {
       reload();
       void loadLevel().catch(console.error);
