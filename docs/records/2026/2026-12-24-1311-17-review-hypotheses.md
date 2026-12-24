@@ -51,6 +51,7 @@
 
 ## 確かめたこと
 
+- 受け入れ条件：1/1（13 件すべてに、再現した・しない・保留のどれかを付けた）
 - 手元（Windows、デバッグビルド）：`cargo test --locked --features mock-sync,codex-mock` の既存 76 本と、`--test review` の 9 本が通った。RV-06 は `RV06_ROWS=36500` でも 1 回動かした。`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings` も通った。
 - 模擬だけ。実機のアプリと実際の AI は動かしていない。
 
