@@ -179,9 +179,6 @@ pub enum BodyCommand {
     /// 前のセリフが消えたら次を出す。途中でほかのセリフが来たら、残りは出さない
     SayLines {
         lines: Vec<String>,
-        /// もう声で伝えたので、声は出さない（#343）
-        #[serde(skip_serializing_if = "std::ops::Not::not")]
-        silent: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         emotion: Option<Emotion>,
     },
