@@ -494,11 +494,11 @@ test("フル・サビだけ・一部だけ：踊るところが変わる", () =>
   assert.ok(some > 0.02 && some < 0.75, `${some.toFixed(2)}`);
 });
 
+// 体ごと動かすと、たまたま腰かけていて、立つのを待つあいだ踊りが遅れる。ここは、拍と踊りの時計だけで確かめる
 test("サビの始まりが分かっている曲：サビの頭が踊りのはじめの拍になり、1 回り踊ったら曲に乗るへ戻る", () => {
   for (const raw of [first[0], stock[0]]) {
-    const actor = stand();
-    actor.setDances([parseDance({ ...raw, id: "a" })]);
-    const g = actor.grooveClock;
+    const g = new GrooveClock();
+    g.setDances([parseDance({ ...raw, id: "a" })]);
     const { bpm, beats } = raw;
     const long = (beats * 60) / bpm;
     // 2 回目のサビは、1 回目のすぐあとに続く。3 回目は離れている
@@ -509,8 +509,8 @@ test("サビの始まりが分かっている曲：サビの頭が踊りのは�
     const end = starts[2] + long;
     let worst = 0;
     for (let t = 0; t < end + 12; t += DT) {
-      actor.setMusic({ playing: true, song: 7, bpm, phase: ((beat(t) % 1) + 1) % 1, confidence: 0.6, energy: 1, dance: "a", part: "hype", chorus: at(t) });
-      actor.update(DT);
+      g.setMusic({ playing: true, song: 7, bpm, phase: ((beat(t) % 1) + 1) % 1, confidence: 0.6, energy: 1, dance: "a", part: "hype", chorus: at(t) });
+      g.update(DT, true);
       const inside = starts.some((s) => t > s + 1.5 && t < s + long - 1.5);
       const outside = t < starts[0] - 1.2 || (t > starts[1] + long + 2 && t < starts[2] - 1.2) || t > end + 2;
       if (inside) {
@@ -525,14 +525,13 @@ test("サビの始まりが分かっている曲：サビの頭が踊りのは�
 });
 
 test("サビの途中へ早送りしても、その場所の振り付けから踊る", () => {
-  const actor = stand();
-  actor.setDances([parseDance({ ...first[0], id: "a" })]);
+  const g = new GrooveClock();
+  g.setDances([parseDance({ ...first[0], id: "a" })]);
   const { bpm, beats } = first[0];
-  const g = actor.grooveClock;
   const run = (seconds, from) => {
     for (let t = 0; t < seconds; t += DT) {
-      actor.setMusic({ playing: true, song: 7, bpm, phase: ((((from + t) * bpm) / 60) % 1 + 1) % 1, confidence: 0.6, energy: 1, dance: "a", part: "hype", chorus: from + t });
-      actor.update(DT);
+      g.setMusic({ playing: true, song: 7, bpm, phase: ((((from + t) * bpm) / 60) % 1 + 1) % 1, confidence: 0.6, energy: 1, dance: "a", part: "hype", chorus: from + t });
+      g.update(DT, true);
     }
     return ((from + seconds) * bpm) / 60;
   };

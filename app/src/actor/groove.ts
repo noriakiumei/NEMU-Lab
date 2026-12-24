@@ -489,6 +489,7 @@ export class GrooveClock {
     if (!this.moving && this.bliss < 0.01) return null;
     return {
       beat: this.beat,
+      bpm: this.tempo,
       nod: this.nod,
       bounce: this.bounce,
       sway: this.sway,

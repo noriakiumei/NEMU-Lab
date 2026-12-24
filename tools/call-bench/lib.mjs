@@ -89,3 +89,30 @@ export async function launch(exe, devRoot, port, { fakeClaude = false } = {}) {
   }
   return { child, stop, pages };
 }
+
+/** root とその子孫のプロセス：{ pid, kind, cpu（秒の累計）, privateMb } */
+export function processes(root) {
+  const text = execFileSync(
+    "powershell",
+    ["-NoProfile", "-NonInteractive", "-Command", "Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine,KernelModeTime,UserModeTime,PrivatePageCount | ForEach-Object { '{0}|{1}|{2}|{3}|{4}|{5}' -f $_.ProcessId,$_.ParentProcessId,$_.Name,(([double]$_.KernelModeTime+[double]$_.UserModeTime)/1e7),[int]($_.PrivatePageCount/1MB),$_.CommandLine }"],
+    { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+  );
+  const all = text
+    .split(/\r?\n/)
+    .map((l) => l.split("|"))
+    .filter((c) => c.length >= 6)
+    .map(([pid, parent, name, cpu, priv, ...cmd]) => ({ pid: +pid, parent: +parent, name, cpu: +cpu, privateMb: +priv, cmd: cmd.join("|") }));
+  const pids = new Set([root]);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const p of all) if (pids.has(p.parent) && !pids.has(p.pid)) (pids.add(p.pid), (grew = true));
+  }
+  return all
+    .filter((p) => pids.has(p.pid))
+    .map((p) => {
+      const type = /--type=([\w-]+)/.exec(p.cmd)?.[1];
+      const sub = /--utility-sub-type=([\w.]+)/.exec(p.cmd)?.[1];
+      const kind = p.name.toLowerCase() !== "msedgewebview2.exe" ? p.name : type === "utility" ? `webview:${sub?.split(".").at(-1) ?? "utility"}` : `webview:${type ?? "browser"}`;
+      return { pid: p.pid, kind, cpu: p.cpu, privateMb: p.privateMb };
+    });
+}

@@ -3,6 +3,7 @@ import type { Groove } from "../character";
 import { type Dance, danceAt, type DancePose, SHOULDER } from "../dance/dance";
 import { type BodyShape, pushOut } from "./body-shape";
 import type { GrooveResult } from "./groove-pose";
+import { wander } from "./human-beat";
 import { addRotation, type BoneName, FINGER_CHAINS, moveFoot, plantFeet, type Pose, type Rig, soleOf } from "./motion";
 
 // 覚えた踊り（dance/dance.ts）を、ネムの体に当てはめる。骨の決まりは motion.ts。
@@ -21,6 +22,8 @@ const AMP = { shift: 1.1, turn: 1, lean: 1, head: 0.9, foot: 1, lift: 1.1, down:
 const TURN = 1.3;
 /** ひざを曲げた脚で、ひざの向きに合わせてももをひねる上限（ラジアン） */
 const KNEE_TWIST = 1.2;
+/** 腰の左右の傾きの上限（ラジアン） */
+const TILT = 0.3;
 const MAX = { shift: 0.18, yaw: 0.6, pitch: 0.36, roll: 0.32, twist: 0.45, head: 0.32, foot: 0.3, lift: 0.34, down: 0.28 };
 /** 顔を前に残す度合い */
 const FACE_FRONT = 0.75;
@@ -49,6 +52,7 @@ const euler = new THREE.Euler();
 const from = new THREE.Quaternion();
 const to = new THREE.Quaternion();
 const rest = new THREE.Vector3();
+const back = new THREE.Quaternion();
 
 /** 骨の角度を、いまの形から q へ k だけ近づける */
 export function turnBone(pose: Pose, bone: BoneName, q: THREE.Quaternion, k: number) {
@@ -156,20 +160,61 @@ export function fitArmToBody(upper: THREE.Vector3, fore: THREE.Vector3, side: 1 
 const upper = new THREE.Vector3();
 const fore = new THREE.Vector3();
 
-function poseArms(pose: Pose, d: DancePose, k: number, body: DanceBody, from?: number) {
+/**
+ * 踊りから切り出した乗り方（stay）の、腕の形。元の振り付けは形と形のあいだで 1 回ずつ止まるので、前後の形をまぜて止まらずに通り抜け、
+ * 前腕は上腕より、手首は前腕より遅れてついてくる。左右の腕も、少しだけずれる。体（腰・胸・頭）は元のまま
+ */
+function looseArms(dance: Dance, at: number): { d: DancePose; wrist: DancePose } {
+  const mixed = (t: number) => {
+    const out = {} as DancePose;
+    for (const [off, w] of LOOSE) {
+      const p = danceAt(dance, t + off);
+      for (const key of Object.keys(p) as (keyof DancePose)[]) out[key] = (out[key] ?? 0) + p[key]! * w;
+    }
+    return out;
+  };
+  const d = {} as DancePose;
+  const wrist = {} as DancePose;
+  for (const [side, off] of [["left", SIDE_OFF], ["right", -SIDE_OFF]] as const) {
+    const [now, late, later] = [mixed(at - off), mixed(at - off - FORE_LAG), mixed(at - off - FORE_LAG - HAND_LAG)];
+    for (const axis of ["X", "Y", "Z"] as const) {
+      d[`${side}Arm${axis}`] = now[`${side}Arm${axis}`];
+      d[`${side}Fore${axis}`] = late[`${side}Fore${axis}`];
+      wrist[`${side}Fore${axis}`] = later[`${side}Fore${axis}`];
+    }
+  }
+  return { d, wrist };
+}
+/** まぜる形の時刻のずれ（踊りの拍）と重み */
+const LOOSE = [[-0.2, 0.2], [0, 0.6], [0.2, 0.2]] as const;
+const FORE_LAG = 0.06;
+const HAND_LAG = 0.12;
+/** 左右の腕のずれ（踊りの拍）。右が少し先 */
+const SIDE_OFF = 0.04;
+
+/** wrist は、手首の向きに使う少し前の形（なければ、手はまっすぐ） */
+function poseArms(pose: Pose, d: DancePose, k: number, body: DanceBody, wrist?: DancePose, shoulder?: number) {
   for (const [name, side] of [["left", 1], ["right", -1]] as const) {
     upper.set(d[`${name}ArmX`], d[`${name}ArmY`], d[`${name}ArmZ`]);
     fore.set(d[`${name}ForeX`], d[`${name}ForeY`], d[`${name}ForeZ`]);
     // 覚えたファイルが壊れていても、向きのない腕にしない
     if (upper.lengthSq() < 0.01 || fore.lengthSq() < 0.01) continue;
-    if (body.shape) fitArmToBody(upper, fore, side, body, body.shape, from);
+    if (body.shape) fitArmToBody(upper, fore, side, body, body.shape, shoulder);
     else fitArm(upper, fore, side, body);
     rest.set(side, 0, 0);
     to.setFromUnitVectors(rest, upper);
     const local = fore.clone().applyQuaternion(to.clone().invert());
     turnBone(pose, `${name}UpperArm`, to, k);
     turnBone(pose, `${name}LowerArm`, to.setFromUnitVectors(rest, local), k);
-    turnBone(pose, `${name}Hand`, to.identity(), k);
+    to.identity();
+    if (wrist) {
+      // 前腕の少し前の向きのほうへ、手を残す
+      const before = new THREE.Vector3(wrist[`${name}ForeX`], wrist[`${name}ForeY`], wrist[`${name}ForeZ`]).normalize();
+      to.setFromUnitVectors(fore, before).slerp(back.identity(), 0.3);
+      const world = new THREE.Quaternion().setFromUnitVectors(rest, upper).multiply(from.setFromUnitVectors(rest, local));
+      to.premultiply(world.clone().invert()).multiply(world);
+    }
+    turnBone(pose, `${name}Hand`, to, k);
   }
 }
 
@@ -228,17 +273,20 @@ const twist = new THREE.Quaternion();
 const whole = new THREE.Quaternion();
 const DOWN = new THREE.Vector3(0, -1, 0);
 const UP = new THREE.Vector3(0, 1, 0);
+const FRONT = new THREE.Vector3(0, 0, 1);
 
 /**
  * もも・すねの向きを覚えた踊りの、足と腰。向きをそのまま骨に写すので、横へのけり上げ・ひざを曲げて後ろへ上げる形が出る。
  * 腰の高さは、低いほうの足首が立っているときの高さに来るように決め、両足が浮いているぶんは跳ぶ
  */
-function poseLegsByBones(pose: Pose, rig: Rig, d: DancePose, k: number): GrooveResult {
+function poseLegsByBones(pose: Pose, rig: Rig, d: DancePose, k: number, body: DanceBody): GrooveResult {
   const leg = rig.thigh + rig.shin;
   const front = rig.thighFront ?? 0;
   const back = rig.shinBack ?? 0;
   // 腰の向きを控えめにしたぶんは、脚を回して、見ている人から見た脚の向きを変えない
   const yaw = d.yaw - soft(d.yaw * AMP.turn, TURN);
+  // 腰の左右の傾き：上げた脚の側の腰が上がる。脚と胴の向きは、傾けたぶんを戻して、見え方を変えない
+  const tilt = soft(d.hipTilt ?? 0, TILT) * k;
   /** 立っているときの、脚のつけ根から足首までの深さ */
   const stand = rig.thigh * Math.cos(front) + rig.shin * Math.cos(back);
   const feet = (["left", "right"] as const).map((side) => {
@@ -249,7 +297,9 @@ function poseLegsByBones(pose: Pose, rig: Rig, d: DancePose, k: number): GrooveR
     if (shin.lengthSq() < 0.01) shin.copy(DOWN);
     thigh.normalize().applyAxisAngle(UP, yaw);
     shin.normalize().applyAxisAngle(UP, yaw);
-    const deep = -(rig.thigh * thigh.y + rig.shin * shin.y);
+    const deep = -(rig.thigh * thigh.y + rig.shin * shin.y) - (side === "left" ? 1 : -1) * body.half * Math.sin(tilt);
+    thigh.applyAxisAngle(FRONT, -tilt);
+    shin.applyAxisAngle(FRONT, -tilt);
     // もも：立っているときの向きから、覚えた向きへ。ひざを曲げているときは、すねが後ろへ折れる向きに、ももをひねる
     rest.set(0, -Math.cos(front), Math.sin(front));
     swing.setFromUnitVectors(rest, thigh);
@@ -275,7 +325,9 @@ function poseLegsByBones(pose: Pose, rig: Rig, d: DancePose, k: number): GrooveR
   const x = soft(d.x * AMP.shift, MAX.shift) * k;
   const z = soft(d.z * AMP.shift, MAX.shift) * k;
   const rise = soft(Math.max(0, Math.min(d.leftFootY, d.rightFootY)) * AMP.lift, MAX.lift) * k;
-  addRotation(pose, "hips", 0, soft(d.yaw * AMP.turn, TURN) * k, 0);
+  addRotation(pose, "hips", 0, soft(d.yaw * AMP.turn, TURN) * k, tilt);
+  addRotation(pose, "spine", 0, 0, -tilt / 2);
+  addRotation(pose, "chest", 0, 0, -tilt / 2);
   return { drop: Math.max(0, stand - low) * k, rise: rise * leg, shift: x * leg, slide: z * leg };
 }
 
@@ -305,7 +357,7 @@ export function poseDance(pose: Pose, rig: Rig, groove: Groove, body: DanceBody)
   const d = danceAt(now.dance, now.at);
   const legs = groove.legs > 0;
   const bones = hasLegs(d) && !now.stay;
-  if (legs && !now.stay) Object.assign(out, bones ? poseLegsByBones(pose, rig, d, k) : poseLegs(pose, rig, d, k, body));
+  if (legs && !now.stay) Object.assign(out, bones ? poseLegsByBones(pose, rig, d, k, body) : poseLegs(pose, rig, d, k, body));
   const small = legs ? 1 : 0.6;
   const yaw = legs ? soft(d.yaw * AMP.turn, bones ? TURN : MAX.yaw) : 0;
   const twist = soft(d.twist * AMP.turn, MAX.twist) * small;
@@ -321,7 +373,8 @@ export function poseDance(pose: Pose, rig: Rig, groove: Groove, body: DanceBody)
     (-soft(d.headRoll * AMP.head, MAX.head) + roll * 0.3) * k,
   );
   if (legs) {
-    poseArms(pose, d, k, body, now.dance.shoulder);
+    const loose = now.stay ? looseArms(now.dance, now.at + 0.03 * wander(groove.beat, 23, 2)) : null;
+    poseArms(pose, loose?.d ?? d, k, body, loose?.wrist, now.dance.shoulder);
     poseFingers(pose, now.dance.hands, k);
   }
   return out;

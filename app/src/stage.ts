@@ -128,6 +128,33 @@ export class Stage {
     this.renderer.render(this.scene, this.camera);
   }
 
+  /**
+   * モデルの絵を GPU に送り、ページの側に残る控えを手放す（NEMU-Lab #166）。
+   * three.js は、送ったあとも元の絵（ImageBitmap）を持ちつづける。NEMU. では約 150 MB あり、描くのには使わない。
+   * 使うのは、GPU の中身が失われて送り直すときだけなので、そのときはページを読み直す（下の webglcontextlost）
+   */
+  releaseImages(object: THREE.Object3D) {
+    const textures = new Set<THREE.Texture>();
+    object.traverse((o) => {
+      const material = (o as THREE.Mesh).material;
+      for (const m of Array.isArray(material) ? material : material ? [material] : []) {
+        const uniforms = (m as THREE.ShaderMaterial).uniforms ?? {};
+        for (const v of [...Object.values(m), ...Object.values(uniforms).map((u) => u.value)]) {
+          if (v instanceof THREE.Texture && v.source.data instanceof ImageBitmap) textures.add(v);
+        }
+      }
+    });
+    if (textures.size === 0) return;
+    // 見えていない部品の絵も、いま送っておく（あとで送ろうとすると、手放した絵は送れない）
+    for (const texture of textures) this.renderer.initTexture(texture);
+    for (const texture of textures) (texture.source.data as ImageBitmap).close();
+    if (!this.reloadsOnLoss) {
+      this.reloadsOnLoss = true;
+      this.renderer.domElement.addEventListener("webglcontextlost", () => location.reload());
+    }
+  }
+  private reloadsOnLoss = false;
+
   /** 描いた絵を消す（透明にする）。隠れているあいだ描くのをやめる前に呼ぶ */
   clear() {
     this.renderer.clear();
