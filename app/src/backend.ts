@@ -33,6 +33,8 @@ export interface Music {
   confidence: number;
   /** いまの大きさが、ここ十数秒の平均の何倍か（サビで 1 を超える） */
   energy: number;
+  /** この曲で踊ると決めてある踊りの id（設定の「ネムの踊り」）。決めていなければ null。曲名は届かない */
+  dance?: string | null;
 }
 
 /**
@@ -90,6 +92,8 @@ export interface Backend {
   findGrounds(): Promise<Ledge[]>;
   /** 使う人が聞いている曲の様子を受け取る（#204）。曲を聞いているあいだは 0.1 秒ごと、止まったときに 1 回届く */
   onMusic(handler: (music: Music) => void): Promise<void>;
+  /** 覚えた踊り。はじめに 1 回と、覚えた・忘れた・選んだ曲を変えたときに届く（中身は dance/dance.ts の parseDance で確かめる） */
+  onDances(handler: (dances: unknown[]) => void): Promise<void>;
   /** true でクリックを下のアプリに通し、false で NEMU. が受け取る */
   setClickThrough(through: boolean): Promise<void>;
   /**

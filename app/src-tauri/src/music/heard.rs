@@ -50,7 +50,7 @@ pub struct Heard {
 }
 
 /// 曲名は、再生しているページやアプリが決める文字。1 行にして、渡す文の区切りに使う括弧を外す（指示文のふりをさせない）
-fn clip(text: &str) -> String {
+pub fn clip(text: &str) -> String {
     let plain: String = text.chars().map(|c| if "（）()「」『』[]【】<>".contains(c) || c.is_control() { ' ' } else { c }).collect();
     let line = plain.split_whitespace().collect::<Vec<_>>().join(" ");
     line.chars().take(NAME_CHARS).collect()
@@ -86,6 +86,13 @@ impl Heard {
         }
     }
 
+    /// 聞いた曲を、最後に聞いたのが新しい順に
+    pub fn recent(&self) -> Vec<&Song> {
+        let mut songs: Vec<&Song> = self.songs.iter().collect();
+        songs.sort_by(|a, b| b.last.cmp(&a.last));
+        songs
+    }
+
     /// 前に聞いたときのテンポ
     pub fn bpm_of(&self, title: &str, artist: &str) -> Option<f64> {
         let (title, artist) = (clip(title), clip(artist));
@@ -111,13 +118,12 @@ impl Heard {
             let tempo = if *bpm > 0.0 { format!("、テンポは {} BPM くらい", bpm.round()) } else { String::new() };
             lines.push(format!("- いま使う人が聞いている曲：{}（{times}{tempo}）", name(title, artist)));
         }
-        let mut recent: Vec<&Song> = self
-            .songs
-            .iter()
+        let recent = self
+            .recent()
+            .into_iter()
             .filter(|s| playing.as_ref().is_none_or(|(t, a, _)| &s.title != t || &s.artist != a))
-            .collect();
-        recent.sort_by(|a, b| b.last.cmp(&a.last));
-        for s in recent.into_iter().take(RECENT) {
+            .take(RECENT);
+        for s in recent {
             lines.push(format!("- 最近聞いた曲：{}（{} 回、最後は {}）", name(&s.title, &s.artist), s.plays, s.last));
         }
         lines.join("\n")
