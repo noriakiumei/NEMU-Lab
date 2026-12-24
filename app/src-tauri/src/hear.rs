@@ -257,8 +257,8 @@ pub fn hear_key_set(app: AppHandle, key: String) -> Result<HearSettings, String>
 /// 待ち受け（キーを押さずに聞く）がオンか
 static ALWAYS: AtomicBool = AtomicBool::new(false);
 
-/// NEMU. が黙ってから、これより早く始まった声は、NEMU. の声の残りとして捨てる（秒）
-const ECHO_TAIL: f32 = 0.8;
+/// NEMU. の声が鳴り終えてからも、このあいだのマイクの音は、NEMU. の声の残り（部屋の響き・スピーカーの遅れ）として捨てる
+const ECHO_TAIL: std::time::Duration = std::time::Duration::from_millis(800);
 
 fn always_file(app: &AppHandle) -> Option<std::path::PathBuf> {
     use tauri::Manager;
@@ -313,7 +313,7 @@ fn start_listening(app: &AppHandle) {
             let app = app.clone();
             move |talking: bool| {
                 // NEMU. が話しているあいだは、段階の表示を読み上げのほうに任せる
-                if ALWAYS.load(Ordering::SeqCst) && crate::voice::quiet_for().is_some() {
+                if ALWAYS.load(Ordering::SeqCst) && !crate::voice::speaking() {
                     crate::voice::stage(&app, if talking { "聞いている" } else { "待ち受け中" });
                 }
             }
@@ -321,9 +321,9 @@ fn start_listening(app: &AppHandle) {
         let on_segment = {
             let app = app.clone();
             move |audio: engine::Audio| {
-                // NEMU. が話している・話し終えた直後に始まった声は、NEMU. 自身の声なので送らない
-                let quiet = crate::voice::quiet_for().map_or(0.0, |d| d.as_secs_f32());
-                if !ALWAYS.load(Ordering::SeqCst) || quiet < audio.seconds() + ECHO_TAIL {
+                // NEMU. 自身の声は、区切りを見つける前に捨ててある（engine::listen の own_voice）。
+                // ここでは、返事の声を作っているあいだに届いた声を送らない（言い足しで返事を止めない）
+                if !ALWAYS.load(Ordering::SeqCst) || crate::voice::speaking() {
                     return;
                 }
                 crate::voice::send(&app, crate::voice::VoiceRequest::Stop);
@@ -331,7 +331,7 @@ fn start_listening(app: &AppHandle) {
                 heard_audio(&app, audio, false);
             }
         };
-        if let Err(e) = engine::listen(&app, on_voice, on_segment) {
+        if let Err(e) = engine::listen(&app, |from| crate::voice::sounded_since(from, ECHO_TAIL), on_voice, on_segment) {
             eprintln!("待ち受けを始められなかった: {e}");
             say(&app, "マイクが見つからなかった…", Emotion::Sad);
             listening_failed(&app);
@@ -353,6 +353,35 @@ fn listening_failed(app: &AppHandle) {
 /// 「準備をしているよ」のまま固まり、ダウンロードのロックも放さない
 #[cfg_attr(not(windows), allow(dead_code))]
 const CURL_LIMITS: [&str; 6] = ["--connect-timeout", "20", "--speed-limit", "1024", "--speed-time", "60"];
+
+/// 待ち受けで、いま取り出したマイクの音をどうするか
+#[derive(Debug, PartialEq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+enum Heard {
+    Use,
+    /// 捨てる
+    Drop,
+    /// 捨てて、聞いている途中だった声も忘れる（NEMU. の声が混ざる）
+    Forget,
+}
+
+/// 待ち受けの耳。NEMU. 自身の声が入っている音は、使う人の声の区切りを見つける前に捨てる
+#[derive(Default)]
+#[cfg_attr(not(windows), allow(dead_code))]
+struct Ears {
+    muted: bool,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl Ears {
+    fn hear(&mut self, own_voice: bool) -> Heard {
+        match (std::mem::replace(&mut self.muted, own_voice), own_voice) {
+            (_, false) => Heard::Use,
+            (false, true) => Heard::Forget,
+            (true, true) => Heard::Drop,
+        }
+    }
+}
 
 /// これより短い押し方は、話しかけずにチャットの入力欄を開く（秒）
 const SHORTEST: f32 = 0.3;
@@ -619,8 +648,10 @@ mod engine {
     }
 
     /// 止めるまで、マイクを開いたままにして、話した区切りごとに on_segment を呼ぶ（このスレッドで動く）。
+    /// own_voice（渡した時刻からいままでに NEMU. の声が鳴ったか）が true のあいだの音は、区切りを見つけるところに渡さずに捨てる。
+    /// 区切りができてから長さと時刻で見分ける形では、話し終わりを待つ 2 秒のあいだに「黙ってからの時間」が過ぎ、短い声がすり抜けた。
     /// on_voice は、声が始まった（true）・終わった（false）とき
-    pub fn listen(app: &AppHandle, on_voice: impl Fn(bool), on_segment: impl Fn(Audio)) -> Result<(), String> {
+    pub fn listen(app: &AppHandle, own_voice: impl Fn(std::time::Instant) -> bool, on_voice: impl Fn(bool), on_segment: impl Fn(Audio)) -> Result<(), String> {
         use sherpa_onnx::{LinearResampler, SileroVadModelConfig, VadModelConfig, VoiceActivityDetector};
         prepare_runtime(app)?;
         let stop = Arc::new(AtomicBool::new(false));
@@ -650,9 +681,25 @@ mod engine {
         on_voice(false);
         let mut pending: Vec<f32> = Vec::new();
         let mut talking = false;
+        let mut ears = super::Ears::default();
+        // 前にマイクの音を取り出した時刻。文字にしているあいだ（on_segment）は取り出せないので、間があくことがある
+        let mut taken = std::time::Instant::now();
         while !stop.load(Ordering::SeqCst) && !crate::tray::is_quitting() {
             std::thread::sleep(Duration::from_millis(30));
             let fresh = std::mem::take(&mut *buffer.lock().unwrap_or_else(|e| e.into_inner()));
+            let own = own_voice(std::mem::replace(&mut taken, std::time::Instant::now()));
+            match ears.hear(own) {
+                super::Heard::Use => {}
+                super::Heard::Drop => continue,
+                super::Heard::Forget => {
+                    pending.clear();
+                    vad.reset();
+                    if std::mem::take(&mut talking) {
+                        on_voice(false);
+                    }
+                    continue;
+                }
+            }
             match &resampler {
                 Some(resampler) => pending.extend(resampler.resample(&fresh, false)),
                 None => pending.extend(fresh),
@@ -905,7 +952,7 @@ mod engine {
         false
     }
     pub fn stop_listening() {}
-    pub fn listen(_: &AppHandle, _on_voice: impl Fn(bool), _on_segment: impl Fn(Audio)) -> Result<(), String> {
+    pub fn listen(_: &AppHandle, _own_voice: impl Fn(std::time::Instant) -> bool, _on_voice: impl Fn(bool), _on_segment: impl Fn(Audio)) -> Result<(), String> {
         Err("声で話しかけるのは Windows だけ".into())
     }
     pub fn download(_: &AppHandle) -> Result<(), String> {
@@ -1140,5 +1187,18 @@ mod copilot {
     }
     pub fn start(_handler: impl Fn(Event) + Send + 'static) -> Result<(), String> {
         Err("Copilot キーは Windows だけ".into())
+    }
+}
+
+#[cfg(test)]
+mod ears_tests {
+    use super::*;
+
+    #[test]
+    fn own_voice_is_dropped_and_listening_comes_back() {
+        let mut ears = Ears::default();
+        let heard: Vec<Heard> = [false, true, true, false, true].map(|own| ears.hear(own)).into();
+        // 鳴りはじめたら、途中まで聞いた声も忘れる。鳴り終えたら、また聞く
+        assert_eq!(heard, [Heard::Use, Heard::Forget, Heard::Drop, Heard::Use, Heard::Forget]);
     }
 }
