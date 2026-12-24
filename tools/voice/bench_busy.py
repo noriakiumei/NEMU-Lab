@@ -4,7 +4,7 @@
                                         [--priority normal] [--times 5] [--model FILE]
 
 One model is loaded, then every line is made `--times` times. `--busy N` starts N loops at the normal priority just
-for the lines (not for the load) and always ends them. Nothing is played and nothing leaves this PC. For each line:
+for the lines (not for the load) and always ends them. `--limit` is how long the lines may take in all. Nothing is played and nothing leaves this PC. For each line:
 seconds to its first piece, to its end, the length of its sound, and `lead`: how long the sound must be held back
 from its first piece so that it never runs dry (0: the pieces come faster than they play)."""
 import argparse
@@ -26,6 +26,10 @@ LINES = {
 }
 
 
+# ends by itself too, in case this tool is killed
+LOOP = "import sys, time\nend = time.time() + float(sys.argv[1])\nwhile time.time() < end: pass"
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("home", type=Path)
@@ -36,6 +40,7 @@ def main():
     parser.add_argument("--busy", type=int, default=0)
     parser.add_argument("--priority", default="above", choices=("above", "normal"))
     parser.add_argument("--times", type=int, default=5)
+    parser.add_argument("--limit", type=float, default=60)
     parser.add_argument("--lines", default="short,normal,long")
     args = parser.parse_args()
     os.environ["NEMU_SPEECH_PRIORITY"] = args.priority
@@ -59,14 +64,18 @@ def main():
     loops = []
     try:
         engine.render("うん。", "neutral")  # the first line after the load is slower than the rest
-        loops += [subprocess.Popen([sys.executable, "-I", "-c", "while True: pass"],
+        loops += [subprocess.Popen([sys.executable, "-I", "-c", LOOP, str(args.limit + 5)],
                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) for _ in range(args.busy)]
         time.sleep(1)
+        until = time.monotonic() + args.limit
         for name in args.lines.split(","):
             rows = result["lines"][name] = []
             for _ in range(args.times):
                 del arrived[:]
                 before, started = voice.cpu_times(), time.monotonic()
+                engine.line_seconds = max(1, until - started)
+                if started >= until:
+                    raise TimeoutError
                 try:
                     engine.render(LINES[name], "neutral")
                 except TimeoutError:
