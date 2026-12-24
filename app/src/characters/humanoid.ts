@@ -2200,9 +2200,10 @@ export class HumanoidBody implements CharacterBody {
       }
       if (deep < TOUCH_DEEP) hand.addScaledVector(skin, TOUCH_DEEP - deep);
     }
+    // 手を上げる途中で腕が伸びきると、曲げ始めるときに、ひじがかくんと動く。伸びきる手前で止める（soft）。
     // ひじの向きが少しずつ変わるので、いつも近い側へ回せばよい（前のコマの回り方は引き継がない）
     delete this.reached[arm];
-    this.reachArm(arm, bend(from.clone().lerp(hand, w)), pole, THREE.MathUtils.smoothstep(w, 0, 0.8), finder.up, wrist);
+    this.reachArm(arm, bend(from.clone().lerp(hand, w)), pole, THREE.MathUtils.smoothstep(w, 0, 0.8), finder.up, wrist, Math.sqrt(bulge));
     this.scriptTurn = this.turnScriptHand(arm, wrist, root_.clone().multiply(turn), along.clone().applyQuaternion(root_), THREE.MathUtils.smoothstep(w, 0, 0.9), m.time);
   }
 
