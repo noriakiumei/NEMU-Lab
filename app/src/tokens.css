@@ -1,0 +1,97 @@
+/* DESIGN.md の YAML から作ったファイル。手で書きかえない。値を変えるときは DESIGN.md を変えて、app/ で npm run design */
+:root {
+  --color-primary: #b9a4ff;
+  --color-on-primary: #1f1552;
+  --color-attention: #ffcf7a;
+  --color-on-attention: #3d2800;
+  --color-nelka: #8fa8ff;
+  --color-bubble: #fffafc;
+  --color-on-bubble: #30273b;
+  --radius-xs: 6px;
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --radius-xl: 28px;
+  --radius-full: 9999px;
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 12px;
+  --space-lg: 16px;
+  --space-xl: 24px;
+  --space-xxl: 32px;
+  --space-sheet-inset: 12px;
+  --space-control: 40px;
+  --space-row: 56px;
+  --space-nav: 232px;
+  --space-content: 720px;
+  --type-headline-lg: 800 24px/1.35 var(--font-ui);
+  --type-headline-md: 700 18px/1.4 var(--font-ui);
+  --type-title-md: 700 15px/1.45 var(--font-ui);
+  --type-body-lg: 400 15px/1.7 var(--font-ui);
+  --type-body-md: 400 14px/1.6 var(--font-ui);
+  --type-body-sm: 400 13px/1.55 var(--font-ui);
+  --type-label-md: 700 13px/1.3 var(--font-ui);
+  --type-label-sm: 700 12px/1.3 var(--font-ui);
+  --type-caption: 400 12px/1.3 var(--font-ui);
+  --type-bubble: 700 21px/1.5 var(--font-ui);
+  --shadow-float: 0 8px 28px rgb(10 8 30 / 28%);
+  --motion-state-change: 120ms cubic-bezier(0.2, 0, 0, 1);
+  --motion-state-change-duration: 120ms;
+  --motion-pop: 280ms cubic-bezier(0.34, 1.4, 0.64, 1);
+  --motion-pop-duration: 280ms;
+  --motion-surface-enter: 260ms cubic-bezier(0.2, 0, 0, 1);
+  --motion-surface-enter-duration: 260ms;
+  --motion-surface-exit: 160ms cubic-bezier(0.3, 0, 1, 1);
+  --motion-surface-exit-duration: 160ms;
+  --motion-scheme-change: 600ms ease-in-out;
+  --motion-scheme-change-duration: 600ms;
+}
+
+/* 夜（暗いシート）。昼か夜かは theme.ts が <html data-scheme> に書く。書く前は夜 */
+:root,
+:root[data-scheme="dark"] {
+  color-scheme: dark;
+  --color-sky-top: #0f1330;
+  --color-sky-bottom: #272a55;
+  --color-surface: #1a1a38;
+  --color-surface-container: #24244a;
+  --color-surface-container-high: #2f305e;
+  --color-on-surface: #f1eeff;
+  --color-on-surface-variant: #b9b6dc;
+  --color-outline: #6f6fa3;
+  --color-outline-variant: #3a3a6b;
+  --color-primary: #b9a4ff;
+  --color-on-primary: #1f1552;
+  --color-primary-container: #3f3486;
+  --color-on-primary-container: #e6deff;
+  --color-attention-container: #4a3716;
+  --color-on-attention-container: #ffdfa6;
+  --color-success: #7fd6a4;
+  --color-danger: #ff9aa8;
+  --color-danger-container: #4a2030;
+  --color-on-danger-container: #ffd3da;
+}
+
+/* 昼（明るいシート） */
+:root[data-scheme="light"] {
+  color-scheme: light;
+  --color-sky-top: #78bef5;
+  --color-sky-bottom: #cde9ff;
+  --color-surface: #fcfaff;
+  --color-surface-container: #f3eef9;
+  --color-surface-container-high: #e8e0f3;
+  --color-on-surface: #231b3d;
+  --color-on-surface-variant: #5e5679;
+  --color-outline: #8c829f;
+  --color-outline-variant: #ddd4ea;
+  --color-primary: #6246c9;
+  --color-on-primary: #ffffff;
+  --color-primary-container: #e6deff;
+  --color-on-primary-container: #2a1a6e;
+  --color-attention-container: #fff0cf;
+  --color-on-attention-container: #4d3300;
+  --color-success: #1f7a4d;
+  --color-danger: #b42a45;
+  --color-danger-container: #ffe1e6;
+  --color-on-danger-container: #5c0f20;
+}

@@ -1,0 +1,12 @@
+/* アプリ全体で使う文字。LINE Seed JP が読めないときだけ、Windows の文字にする */
+:root {
+  --font-ui: "LINE Seed JP", "Yu Gothic UI", Meiryo, system-ui, sans-serif;
+  font-family: var(--font-ui);
+  /* LINE Seed JP は行の高さ（line-height: normal）が Yu Gothic UI より狭く、2行の説明がくっつくので広げる */
+  line-height: 1.4;
+}
+
+/* 入力欄とボタンは、ブラウザが決める文字にならないようにそろえる */
+button, input, textarea, select {
+  font-family: inherit;
+}
