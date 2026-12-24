@@ -114,8 +114,10 @@ function share(feel, seconds = 1800, bpm = 120) {
     }
     const g = c.update(DT, true);
     if (!g || t < 20) continue;
-    sum.drift += g.drift > 0.4 ? 1 : 0;
-    sum.human += KINDS.some((k) => k !== "rock" && g[k] > 0.4) || g.dance?.k > 0.4 ? 1 : 0;
+    // 踊りから切り出した乗り方は、合う雰囲気のほうに数える
+    const part = g.dance?.k > 0.4 ? PARTS.find((p) => p.dance === g.dance.dance) : null;
+    sum.drift += g.drift > 0.4 || part?.feels.includes("gentle") ? 1 : 0;
+    sum.human += KINDS.some((k) => k !== "rock" && g[k] > 0.4) || part?.feels.includes("bouncy") ? 1 : 0;
     sum.nod = Math.max(sum.nod, g.nod);
   }
   const all = (seconds - 20) / DT;
