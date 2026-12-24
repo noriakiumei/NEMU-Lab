@@ -84,6 +84,8 @@ interface Interest {
   t: number;
   phase: "look" | "walk" | "watch";
   link: Link;
+  /** その場から見るだけで、近づかない */
+  stay: boolean;
 }
 
 /** ウィンドウの、見るところ（上のほうの真ん中） */
@@ -149,7 +151,7 @@ export class Links {
    * GUI の中の (x, y)（CSS ピクセル）に、新しく開いたものがある。気づいて、そちらを見る（指示なしで目的あり）。
    * link を省くと、行動記録ファイルから、向きの差と距離に合うつなぎ方を選ぶ。気づけなかったら false
    */
-  notice(at: { x: number; y: number }, link?: Link | null): boolean {
+  notice(at: { x: number; y: number }, link?: Link | null, stay = false): boolean {
     const facing = this.body.facing;
     if (facing === undefined || this.interest || this.sinceNotice < NOTICE_GAP) return false;
     const dx = (at.x - this.body.x) / PX_PER_METER;
@@ -157,7 +159,7 @@ export class Links {
     const turn = Math.abs(wrap(Math.atan2(dx, -GAZE_DEPTH) - facing));
     const chosen = link ?? this.body.record.pick("purpose", turn, Math.abs(dx), this.random);
     if (!chosen) return false;
-    this.interest = { x: at.x, y: at.y, age: 0, t: 0, phase: "look", link: chosen };
+    this.interest = { x: at.x, y: at.y, age: 0, t: 0, phase: "look", link: chosen, stay };
     this.sinceNotice = 0;
     this.glance = 0;
     return true;
@@ -210,7 +212,7 @@ export class Links {
     i.t += dt;
     const head = linkNumber(i.link, "head", 0.12);
     const watch = linkNumber(i.link, "watch", 2.5);
-    const walking = i.link.id === "look-turn-walk";
+    const walking = i.link.id === "look-turn-walk" && !i.stay;
     if (i.phase === "look" && i.t >= (walking ? linkNumber(i.link, "walk", 1) : watch)) {
       if (!walking) return this.endInterest();
       // 体を向けてから、歩いて近づく。近づけない（腰かけている・歩く場所がない）なら、その場で眺める
@@ -311,9 +313,12 @@ export class Links {
     }
   }
 
-  /** 新しく開いたウィンドウに気づく（main.ts が、画面の地図が変わったときに呼ぶ） */
+  /**
+   * 新しく開いたウィンドウ・ページに気づく（main.ts が、画面の地図が変わったときに呼ぶ）。
+   * 使う人がこれから使う場所なので、その場から見るだけにして、近づかない（docs/decisions/049）
+   */
   noticeWindow(w: DeskWindow): boolean {
-    return this.notice(spot(w));
+    return this.notice(spot(w), null, true);
   }
 }
 

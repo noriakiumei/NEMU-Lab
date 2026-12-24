@@ -34,6 +34,18 @@ struct CursorPayload {
     button: bool,
 }
 
+/// 文字を入れている場所（ウィンドウの左上からの論理ピクセル）
+#[derive(Clone, PartialEq, serde::Serialize)]
+struct CaretPayload {
+    left: f64,
+    top: f64,
+    right: f64,
+    bottom: f64,
+}
+
+/// 打っているあいだ、文字を入れている場所を見る間隔（`INTERVAL` の何回に1回か）。約 0.5 秒
+const CARET_EVERY: u32 = 30;
+
 /// ウィンドウの場所（物理ピクセル）と拡大率
 #[derive(Clone, Copy)]
 struct Frame {
@@ -64,6 +76,8 @@ pub fn watch(window: WebviewWindow) {
         let mut last: Option<(i64, i64, bool)> = None;
         let mut tick: u32 = 0;
         let mut typing = crate::typing::Typing::default();
+        let mut is_typing = false;
+        let mut caret: Option<CaretPayload> = None;
         loop {
             std::thread::sleep(INTERVAL);
             // マウスの位置より先に読む（あとに読むと、そのあいだに動いたマウスを、キーボードの入力と取り違える）
@@ -83,7 +97,21 @@ pub fn watch(window: WebviewWindow) {
             let button = primary_button_down();
             let key = (lx.round() as i64, ly.round() as i64, button);
             if let Some(on) = input.and_then(|at| typing.sample(at, key, crate::typing::own_window_in_front(), std::time::Instant::now())) {
+                is_typing = on;
                 let _ = window.emit_to(window.label(), "typing", on);
+            }
+            if !is_typing || tick.is_multiple_of(CARET_EVERY) {
+                let at = if is_typing { crate::typing::caret() } else { None };
+                let at = at.map(|[left, top, right, bottom]| CaretPayload {
+                    left: (f64::from(left) - f.x) / f.scale,
+                    top: (f64::from(top) - f.y) / f.scale,
+                    right: (f64::from(right) - f.x) / f.scale,
+                    bottom: (f64::from(bottom) - f.y) / f.scale,
+                });
+                if at != caret {
+                    let _ = window.emit_to(window.label(), "caret", at.clone());
+                    caret = at;
+                }
             }
             if last == Some(key) {
                 continue;

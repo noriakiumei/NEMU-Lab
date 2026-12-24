@@ -168,3 +168,25 @@ test("眺めているあいだに対象が消えたら、眺めるのをやめ�
   await settle();
   assert.equal(director.phase, "leave");
 });
+
+test("使う人が作業している場所にあるものは、見に行かない。離れる先もふさがっていれば、その場で終わる", async () => {
+  const body = fakeBody();
+  body.clearWay = (x) => x < 800;
+  const director = new StrollDirector(body, async () => [frame(1000, 300)], () => 1920, () => 1, () => "high", () => 0);
+  body.canStroll = true;
+  body.idleSeconds = 100;
+  director.tick(1);
+  await settle();
+  assert.equal(director.phase, "off");
+  assert.equal(body.walks.length, 0);
+
+  director.startNow(); // デバッグの「今すぐ」は、作業の場所でも試せる
+  await settle();
+  director.tick(1);
+  body.arrive();
+  assert.equal(director.phase, "watch");
+  body.clearWay = () => false;
+  director.tick(10);
+  assert.equal(director.phase, "off");
+  assert.equal(body.walks.length, 1);
+});
