@@ -44,18 +44,20 @@ export const push = (cwd) => git(cwd, "push", "-q", "-u", "origin", "HEAD");
 let state;
 const save = () => writeFileSync(stateFile, JSON.stringify(state));
 export const issue = (number, o = {}) => ({ number, title: `試験 ${number}`, body: "## 完了条件\n\n- [ ] 動く", labels: ["機能", "領域:画面"], ...o });
-export const setIssues = (...issues) => { state = { issues, openPrs: [], prs: {}, pulls: {}, checks: {} }; save(); };
+export const setIssues = (...issues) => { state = { issues, openPrs: [], prs: {}, pulls: {}, checks: {}, flows: {}, steps: {} }; save(); };
 export const change = (n, o) => { Object.assign(state.issues.find((i) => i.number === n), o); save(); };
 export const on = (...ns) => ns.map((number) => ({ number }));
 export const refs = () => git(bare, "for-each-ref", "--format=%(refname)").split("\n");
 export const claim = (n) => { try { return JSON.parse(git(bare, "log", "-1", "--format=%B", `refs/claims/issue-${n}`)); } catch { return null; } };
 export const comments = () => (existsSync(`${stateFile}.comments`) ? readFileSync(`${stateFile}.comments`, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
 export const judge = (pc, n) => JSON.parse(cli(pc, ["check", String(n), "--json"]).text);
-/** PR と、その先頭の SHA の CI の結果。ran は結果の付いた SHA（古い SHA の合格を試すとき） */
-export function pull(n, files, runs = {}, { sha = "a".repeat(40), ran = sha } = {}) {
-  state.pulls[n] = { sha, files };
+/** PR と、その先頭の SHA の CI の結果。ran は結果の付いた SHA（古い SHA の合格を試すとき）、event は CI を動かしたもの、core は Windows のジョブの中の中核の検査の結論 */
+export function pull(n, files, runs = {}, { sha = "a".repeat(40), ran = sha, event = "pull_request", core = "success" } = {}) {
+  state.pulls[n] = { sha, files, branch: `chore/pr${n}` };
   const all = { 動かすものを選ぶ: "success", check: "success", ...runs };
-  state.checks[sha] = Object.entries(all).filter(([, c]) => c).map(([name, conclusion], id) => ({ id, name, status: "completed", conclusion, head_sha: ran, app: { slug: "github-actions" } }));
+  state.checks[sha] = Object.entries(all).filter(([, c]) => c).map(([name, conclusion], k) => ({ id: n * 100 + k, suite: name === "check" ? 1 : 2, name, status: "completed", conclusion, head_sha: ran, app: { slug: "github-actions" } }));
+  state.flows[sha] = [[1, "check.yml"], [2, "app-build.yml"]].map(([suite, file]) => ({ suite, path: `.github/workflows/${file}`, event, createdAt: "2026-01-02T00:00:00Z", prs: [n] }));
+  for (const r of state.checks[sha]) state.steps[r.id] = [{ name: "記憶・人格の中核のテストと clippy", conclusion: core }];
   save();
 }
 export const tree = (pc, branch) => join(dirname(pc), "NEMU-Lab.worktrees", branch.replace("/", "-"));

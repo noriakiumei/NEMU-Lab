@@ -18,6 +18,7 @@ export function brief(data, limit = 8) {
   const open = data.issues.filter((i) => i.open);
   const of = (...s) => open.filter((i) => s.includes(i.status)).sort(byTurn);
   const out = [];
+  if (data.notices?.length) out.push(data.notices.map((x) => `注意：${x}`).join("\n"));
   const gaps = data.quality?.gaps ?? [];
   if (gaps.length) out.push(`## 取得が不完全（${data.quality.status}）\n${gaps.map((g) => `- ${g.what}（${g.kind}）${g.blocksAll ? "：着手できるとは言わない" : ""}`).join("\n")}`);
   const list = (title, items, text = line) => {

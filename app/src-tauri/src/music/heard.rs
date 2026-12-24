@@ -50,7 +50,7 @@ pub struct Heard {
 }
 
 /// 曲名は、再生しているページやアプリが決める文字。1 行にして、渡す文の区切りに使う括弧を外す（指示文のふりをさせない）
-fn clip(text: &str) -> String {
+pub fn clip(text: &str) -> String {
     let plain: String = text.chars().map(|c| if "（）()「」『』[]【】<>".contains(c) || c.is_control() { ' ' } else { c }).collect();
     let line = plain.split_whitespace().collect::<Vec<_>>().join(" ");
     line.chars().take(NAME_CHARS).collect()
@@ -86,6 +86,13 @@ impl Heard {
         }
     }
 
+    /// 聞いた曲を、最後に聞いたのが新しい順に
+    pub fn recent(&self) -> Vec<&Song> {
+        let mut songs: Vec<&Song> = self.songs.iter().collect();
+        songs.sort_by(|a, b| b.last.cmp(&a.last));
+        songs
+    }
+
     /// 前に聞いたときのテンポ
     pub fn bpm_of(&self, title: &str, artist: &str) -> Option<f64> {
         let (title, artist) = (clip(title), clip(artist));
@@ -95,8 +102,8 @@ impl Heard {
     /// `words` のどれかを曲名かアーティスト名にふくむ曲を忘れる。忘れたものがあれば true
     pub fn forget(&mut self, words: &[String]) -> bool {
         let before = self.songs.len();
-        let words: Vec<&str> = words.iter().map(|w| w.trim()).filter(|w| !w.is_empty()).collect();
-        self.songs.retain(|s| !words.iter().any(|w| s.title.contains(w) || s.artist.contains(w)));
+        let words: Vec<String> = words.iter().map(|w| w.trim().to_lowercase()).filter(|w| !w.is_empty()).collect();
+        self.songs.retain(|s| !words.iter().any(|w| s.title.to_lowercase().contains(w) || s.artist.to_lowercase().contains(w)));
         self.songs.len() != before
     }
 
@@ -111,13 +118,12 @@ impl Heard {
             let tempo = if *bpm > 0.0 { format!("、テンポは {} BPM くらい", bpm.round()) } else { String::new() };
             lines.push(format!("- いま使う人が聞いている曲：{}（{times}{tempo}）", name(title, artist)));
         }
-        let mut recent: Vec<&Song> = self
-            .songs
-            .iter()
+        let recent = self
+            .recent()
+            .into_iter()
             .filter(|s| playing.as_ref().is_none_or(|(t, a, _)| &s.title != t || &s.artist != a))
-            .collect();
-        recent.sort_by(|a, b| b.last.cmp(&a.last));
-        for s in recent.into_iter().take(RECENT) {
+            .take(RECENT);
+        for s in recent {
             lines.push(format!("- 最近聞いた曲：{}（{} 回、最後は {}）", name(&s.title, &s.artist), s.plays, s.last));
         }
         lines.join("\n")
@@ -159,6 +165,8 @@ mod tests {
         }
         assert_eq!(h.songs.len(), MAX_SONGS);
         assert!(h.songs.iter().all(|s| s.title != "曲0000"), "いちばん古い曲から忘れる");
+        h.add(&listen("Night Song", "", 100.0), "2026-12-30 10:00");
+        assert!(h.forget(&["night".to_string()]), "大文字と小文字は区別しない");
         assert!(h.forget(&["曲0499".to_string()]));
         assert!(!h.forget(&["曲0499".to_string(), " ".to_string()]), "空のことばでは何も忘れない");
     }
