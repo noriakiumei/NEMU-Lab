@@ -3,7 +3,7 @@
 // ブラウザで開いたとき（npm run dev）は、画面を閉じるまで覚えているだけ。
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { allDances, type Dance, type DancePart, type DanceSong } from "./dance/dance";
+import { allDances, type Dance, type DancePart, type DanceSong, readStarts, writeStarts } from "./dance/dance";
 import { builtInDances } from "./dance/built-in";
 import { asDance, learnFile } from "./dance/learn-file";
 
@@ -71,8 +71,8 @@ export async function setupDanceSettings() {
     return b;
   };
 
-  /** 踊るところ（フル・サビだけ・一部だけ）を選ぶ */
-  function partSelect(dance: Dance, song: DanceSong): HTMLSelectElement {
+  /** 踊るところ（フル・サビだけ・一部だけ）を選ぶ。サビだけなら、サビの始まりも書ける */
+  function partFields(dance: Dance, song: DanceSong): HTMLElement[] {
     const select = document.createElement("select");
     select.className = "select is-small";
     select.setAttribute("aria-label", `「${songName(song)}」の踊るところ`);
@@ -82,7 +82,25 @@ export async function setupDanceSettings() {
       const next: DanceSong = select.value === "full" ? rest : { ...rest, part: select.value as "hype" | "some" };
       void change(save({ ...dance, songs: dance.songs.map((s) => (same(s, song) ? next : s)) }), "踊るところを変えられませんでした");
     });
-    return select;
+    if (song.part !== "hype") return [select];
+    const at = document.createElement("input");
+    at.className = "input is-small dance-starts";
+    at.placeholder = "サビの始まり（例 1:02、2:45）";
+    at.title = "曲の何分何秒でサビが始まるか。書くと、サビの頭から踊ります。空なら、音の大きさでサビを見分けます";
+    at.setAttribute("aria-label", `「${songName(song)}」のサビの始まり`);
+    at.value = writeStarts(song.at ?? []);
+    at.addEventListener("change", () => {
+      const starts = readStarts(at.value);
+      at.setAttribute("aria-invalid", String(starts === null));
+      if (!starts) {
+        status.textContent = bookStatus.textContent = "サビの始まりは「1:02、2:45」のように書いてください";
+        return;
+      }
+      const { at: _, ...rest } = song;
+      const next: DanceSong = starts.length > 0 ? { ...rest, at: starts } : rest;
+      void change(save({ ...dance, songs: dance.songs.map((s) => (same(s, song) ? next : s)) }), "サビの始まりを変えられませんでした");
+    });
+    return [select, at];
   }
 
   function item(dance: Dance): HTMLElement {
@@ -119,7 +137,7 @@ export async function setupDanceSettings() {
       line.className = "dance-song";
       const name = document.createElement("span");
       name.textContent = songName(song) + (song.own ? "・ネムが選んだ" : "");
-      line.append(name, partSelect(dance, song), button("外す", `「${songName(song)}」では踊らないようにする`, () => keep({ songs: dance.songs.filter((s) => !same(s, song)) })));
+      line.append(name, ...partFields(dance, song), button("外す", `「${songName(song)}」では踊らないようにする`, () => keep({ songs: dance.songs.filter((s) => !same(s, song)) })));
       chosen.append(line);
     }
     const rest = songs.filter((song) => !dance.songs.some((s) => same(s, song)));
@@ -163,7 +181,7 @@ export async function setupDanceSettings() {
       const { own: _, ...chosen } = song;
       if (next) void change(save({ ...next, songs: [...next.songs.filter((s) => !same(s, song)), chosen] }), "踊りを変えられませんでした");
     });
-    acts.append(which, partSelect(dance, song));
+    acts.append(which, ...partFields(dance, song));
     if (isTauri()) acts.append(button("踊ってみる", `「${songName(song)}」の踊りを踊ってみる`, () => void invoke("dance_try", { id: dance.id }).catch(console.error)));
     acts.append(button("外す", `「${songName(song)}」では踊らないようにする`, () => void change(save({ ...dance, songs: dance.songs.filter((s) => !same(s, song)) }), "曲を外せませんでした")));
     box.append(words, acts);

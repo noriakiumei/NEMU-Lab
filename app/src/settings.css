@@ -214,6 +214,7 @@ html,
 .dance-songs { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); padding-bottom: var(--space-md); }
 .dance-song { display: inline-flex; align-items: center; min-width: 0; font: var(--type-body-sm); }
 .dance-songs .select { max-width: 100%; }
+.dance-starts { width: 230px; max-width: 100%; margin-left: var(--space-xs); }
 
 /* ---- PC の手入れ（pc-care.ts） ---- */
 .care-body { display: grid; gap: var(--space-md); padding-top: var(--space-md); }

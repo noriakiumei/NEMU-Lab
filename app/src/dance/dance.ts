@@ -39,6 +39,8 @@ export interface DanceSong {
   own?: true;
   /** 踊るところ。書いていなければフル */
   part?: Exclude<DancePart, "full">;
+  /** サビの始まり（曲の何秒目か）。書いていなければ、音の大きさでサビを見分ける */
+  at?: number[];
 }
 
 export interface Dance {
@@ -63,6 +65,20 @@ export interface Dance {
 
 const text = (v: unknown, max: number) => (typeof v === "string" ? v.slice(0, max) : "");
 
+/** サビの始まりを読む。数でないものは捨て、早い順に並べる */
+const starts = (v: unknown): number[] => (Array.isArray(v) ? v.filter((n) => Number.isFinite(n) && n >= 0).slice(0, 20).sort((a, b) => a - b) : []);
+
+/** 「1:02、2:45」のように書いたサビの始まりを、秒にする。読めないものがあれば null */
+export function readStarts(written: string): number[] | null {
+  const words = written.normalize("NFKC").split(/[、,\s]+/).filter(Boolean);
+  const found = words.map((w) => /^(?:(\d{1,3}):)?(\d{1,4}(?:\.\d+)?)$/.exec(w));
+  return found.every((m) => m !== null) ? starts(found.map((m) => Number(m![1] ?? 0) * 60 + Number(m![2]))) : null;
+}
+
+/** 秒を「1:02」のように書く */
+export const writeStarts = (at: readonly number[]): string =>
+  at.map((s) => { const n = Math.round(s * 10) / 10; const rest = Math.round((n % 60) * 10) / 10; return `${Math.floor(n / 60)}:${rest < 10 ? "0" : ""}${rest}`; }).join("、");
+
 /** 保存されたものを読む。踊りとして使えなければ null */
 export function parseDance(raw: unknown): Dance | null {
   if (!raw || typeof raw !== "object") return null;
@@ -75,7 +91,7 @@ export function parseDance(raw: unknown): Dance | null {
   for (const frame of frames) {
     if (!Array.isArray(frame) || frame.length !== CHANNELS.length || !frame.every((v) => Number.isFinite(v) && Math.abs(v) <= LIMIT)) return null;
   }
-  const songs = (Array.isArray(d.songs) ? d.songs : []).map((s) => ({ title: text(s?.title, 200), artist: text(s?.artist, 200), ...(s?.own === true ? { own: true as const } : {}), ...(s?.part === "hype" || s?.part === "some" ? { part: s.part } : {}) })).filter((s) => s.title);
+  const songs = (Array.isArray(d.songs) ? d.songs : []).map((s) => ({ title: text(s?.title, 200), artist: text(s?.artist, 200), ...(s?.own === true ? { own: true as const } : {}), ...(s?.part === "hype" || s?.part === "some" ? { part: s.part } : {}), ...(starts(s?.at).length > 0 ? { at: starts(s?.at) } : {}) })).filter((s) => s.title);
   return { version: 1, id: d.id, name: text(d.name, 60) || d.id, ...(d.unsure === true ? { unsure: true as const } : {}), ...(d.hands === "point" || d.hands === "grip" ? { hands: d.hands } : {}), songs, bpm, beats, source: text(d.source, 300), frames };
 }
 
