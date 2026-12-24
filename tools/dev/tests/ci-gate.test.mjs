@@ -113,6 +113,11 @@ test("検査ごとのワークフローとステップの名前は、本物の�
   assert.equal(real({ ...o, steps: steps("success") }).ok, true, real({ ...o, steps: steps("success") }).problems.join());
   assert.match(real({ ...o, steps: steps("skipped") }).problems.join(), /中核のテストと clippy」：飛ばされた/);
   assert.match(real(o).problems.join(), /結果を読めない/);
+  // 声のワーカーのテストも同じ（フロントエンドのジョブの中のステップ。#72）
+  assert.equal(CHECK_NAMES.voice, CHECK_NAMES.frontend);
+  const f = run(CHECK_NAMES.frontend), v = (conclusion) => real({ pr: pr(["app/tests/speech_cpp_test.py"]), runs: [...green("動かすものを選ぶ", "check"), f], steps: { [f.id]: [{ name: CHECK_STEPS.voice, conclusion }] } });
+  assert.equal(v("success").ok, true, v("success").problems.join());
+  assert.match(v("skipped").problems.join(), /声のワーカーのテスト」：飛ばされた/);
   // 同じ名前でも、check.yml の実行にある「Windows のインストーラー」は採らない
   assert.match(real({ ...o, steps: steps("success"), workflows: [flow(), flow({ suite: 2 })] }).problems.join(), /決まったワークフローのものではない/);
 });

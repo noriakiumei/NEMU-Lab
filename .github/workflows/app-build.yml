@@ -40,6 +40,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       frontend: ${{ steps.plan.outputs.frontend }}
+      voice: ${{ steps.plan.outputs.voice }}
       server: ${{ steps.plan.outputs.server }}
       core: ${{ steps.plan.outputs.core }}
       windows: ${{ steps.plan.outputs.windows }}
@@ -63,7 +64,7 @@ jobs:
   frontend:
     name: フロントエンド
     needs: plan
-    if: needs.plan.outputs.frontend == 'true'
+    if: needs.plan.outputs.frontend == 'true' || needs.plan.outputs.voice == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -79,6 +80,12 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+      # 声のワーカー（Python）のテスト。モデルも音の出口も使わない。飛ばしたテストがあれば落ちる。
+      # ジョブを分けないのは、必須の検査の名前を増やさないため（中核の Rust が Windows のジョブに入っているのと同じ）
+      - name: 声のワーカーのテスト
+        if: ${{ !cancelled() && needs.plan.outputs.voice == 'true' }}
+        working-directory: .
+        run: python3 app/tests/run_voice.py
 
   server:
     name: 同期サーバー
