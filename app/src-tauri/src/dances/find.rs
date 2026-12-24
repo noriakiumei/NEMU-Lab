@@ -2,6 +2,7 @@
 //!
 //! - ニコニコ動画の「スナップショット検索 API v2」（登録は要らない。営利に使わないことが条件）に聞き、説明文から配布先と利用条件を抜き出す
 //! - BowlRoll は機械で集めることを規約で禁じ、BOOTH も公開の API がない。検索のページをブラウザで開くだけにする
+//! - 人が踊っている動画（踊ってみた）も、YouTube とニコニコ動画の検索のページを開くだけにする。動画サイトからの保存はしない
 //! - ダウンロードはしない。使う人が利用条件を見て落とし、練習のフォルダに入れると覚える（`practice.rs`）
 
 use std::sync::{Mutex, TryLockError};
@@ -23,7 +24,7 @@ const TERM_CHARS: usize = 120;
 /// 曲名のうしろに付けて探すことば
 const WORDS: [&str; 3] = ["モーション配布", "MMD モーション", "振り付け 配布"];
 /// 配布先として見せる場所。ここにない場所のリンクは、見せも開きもしない
-const PLACES: [(&str, &str); 7] = [
+const PLACES: [(&str, &str); 8] = [
     ("bowlroll.net", "BowlRoll"),
     ("3d.nicovideo.jp", "ニコニ立体"),
     ("seiga.nicovideo.jp", "ニコニコ静画"),
@@ -31,6 +32,7 @@ const PLACES: [(&str, &str); 7] = [
     ("www.nicovideo.jp", "ニコニコ動画"),
     ("nico.ms", "ニコニコ"),
     ("www.deviantart.com", "DeviantArt"),
+    ("www.youtube.com", "YouTube"),
 ];
 
 /// 混んでいる（503）と言われたあとに待つ長さ（API の決まりは 5 分以上）
@@ -61,6 +63,8 @@ pub struct Answer {
     pub found: Vec<Found>,
     /// 自分で探すページ
     pub pages: Vec<Link>,
+    /// 人が踊っている動画を、自分で探すページ
+    pub people: Vec<Link>,
     /// 途中でやめたときの、その理由。それまでに見つけた分は `found` に入っている
     pub stopped: Option<String>,
 }
@@ -100,7 +104,7 @@ pub fn dance_find(name: String) -> Result<Answer, String> {
     // 題名で「モーション配布」と言っているもの、配布先が書いてあるものを先に
     found.sort_by_key(|f| (!gives_motion(&f.title), f.links.is_empty()));
     found.truncate(SHOWN);
-    Ok(Answer { found, pages: pages(&name), stopped })
+    Ok(Answer { found, pages: pages(&name), people: people(&name), stopped })
 }
 
 /// 聞けなかった理由
@@ -262,9 +266,9 @@ fn links(lines: &[String]) -> Vec<Link> {
     sure
 }
 
-/// ニコニコ動画の動画のページか（元の動画や、借りたものの紹介なので、配布先には出さない）
+/// 動画のページか（元の動画や、借りたものの紹介なので、配布先には出さない）
 fn video(url: &str) -> bool {
-    url.starts_with("https://www.nicovideo.jp/") || ["sm", "nm", "so"].iter().any(|id| url.starts_with(&format!("https://nico.ms/{id}")))
+    ["https://www.nicovideo.jp/", "https://www.youtube.com/"].iter().any(|site| url.starts_with(site)) || ["sm", "nm", "so"].iter().any(|id| url.starts_with(&format!("https://nico.ms/{id}")))
 }
 
 /// 行の中のアドレスと、番号だけで書いたニコニ立体（td1234）
@@ -298,6 +302,14 @@ fn pages(name: &str) -> Vec<Link> {
     vec![
         link("BowlRoll", format!("https://bowlroll.net/file/keyword/{}", encode(name))),
         link("BOOTH", format!("https://booth.pm/ja/search/{}", encode(&format!("{name} モーション")))),
+    ]
+}
+
+fn people(name: &str) -> Vec<Link> {
+    let words = encode(&format!("{name} 踊ってみた"));
+    vec![
+        Link { place: "YouTube".into(), url: format!("https://www.youtube.com/results?search_query={words}") },
+        Link { place: "ニコニコ動画".into(), url: format!("https://www.nicovideo.jp/search/{words}") },
     ]
 }
 
@@ -362,6 +374,7 @@ mod tests {
         assert_eq!(urls("ステージ：https://bowlroll.net/file/1\nカメラ配布 https://bowlroll.net/file/2\nhttps://bowlroll.net/file/3\nモーション配布\nhttps://bowlroll.net/file/4,"), [page(4), page(3)]);
         assert_eq!(urls("モーション・カメラ配布 https://bowlroll.net/file/5\nお借りしたもの\nhttps://bowlroll.net/file/6\nモーション：td123"), [page(5)]);
         assert_eq!(urls("https://nico.ms/sm9 https://nico.ms/td77"), ["https://nico.ms/td77"]);
+        assert!(urls("モーション配布 https://www.youtube.com/watch?v=abc").is_empty());
     }
 
     #[test]
@@ -372,7 +385,7 @@ mod tests {
         for bad in ["http://bowlroll.net/file/1", "https://bowlroll.net.example.com/", "https://evil@bowlroll.net/", "file:///C:/x", "calc.exe", "https://notbooth.pm/", "https://bowlroll.net/ /x\""] {
             assert!(place(bad).is_none(), "{bad}");
         }
-        assert!(pages("夜の歌 / だれか").iter().all(|l| place(&l.url).is_some()));
+        assert!(pages("夜の歌 / だれか").iter().chain(&people("夜の歌 / だれか")).all(|l| place(&l.url).is_some()));
     }
 
     /// 本物のサイトに聞く。`cargo test -- --ignored` のときだけ

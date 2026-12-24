@@ -1,4 +1,4 @@
-// 設定の「配布されている踊りを探す」：聞いた曲を選んで押すと、踊りのモーションの配布情報（題名・配布先・利用条件）を並べる（決定 056）。
+// 設定の「踊りを探す」：聞いた曲を選んで押すと、踊りのモーションの配布情報（題名・配布先・利用条件）を並べる（決定 056）。
 // 探すのも、ページを開くのもバックエンド（src-tauri/src/dances/find.rs）。ダウンロードはしない。
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import type { DanceSong } from "./dance/dance";
@@ -16,6 +16,7 @@ interface Found {
 interface Answer {
   found: Found[];
   pages: Link[];
+  people: Link[];
   /** 途中でやめた理由 */
   stopped: string | null;
 }
@@ -23,6 +24,7 @@ interface Answer {
 const SAMPLE: Answer = {
   found: [{ title: "【MMD】見本の曲【モーション配布】", url: "https://www.nicovideo.jp/watch/sm9", links: [{ place: "BowlRoll", url: "https://bowlroll.net/file/1" }], terms: ["改変は自由です。商用利用は禁止です"] }],
   pages: [{ place: "BowlRoll", url: "https://bowlroll.net/" }, { place: "BOOTH", url: "https://booth.pm/ja" }],
+  people: [{ place: "YouTube", url: "https://www.youtube.com/" }, { place: "ニコニコ動画", url: "https://www.nicovideo.jp/" }],
   stopped: null,
 };
 
@@ -94,13 +96,18 @@ export function setupDanceFind() {
     box.append(words, acts);
     return box;
   };
-  const show = ({ found, pages }: Answer) => {
+  const show = ({ found, pages, people }: Answer) => {
     list.replaceChildren(
       ...found.map((f) =>
         row(f.title, f.terms.length > 0 ? f.terms : ["利用条件は、説明文から見つけられませんでした。ページで確かめてください"], [
           open("動画のページ", `「${f.title}」の動画のページを開く`, f.url),
           ...f.links.map((l) => open(l.place, `「${f.title}」の ${l.place} を開く`, l.url)),
         ]),
+      ),
+      row(
+        "人が踊っている動画を探す",
+        ["「踊ってみた」の検索のページを、ふだんのブラウザで開きます。踊りを覚えられるのは、手元にある動画ファイルです。動画サイトの動画を保存してよいかは、そのサイトと作った人の決まりを確かめてください"],
+        people.map((p) => open(p.place, `${p.place} で「踊ってみた」を探すページを開く`, p.url)),
       ),
       row("ほかの場所でも探す", ["検索のページを、ふだんのブラウザで開きます"], pages.map((p) => open(p.place, `${p.place} の検索のページを開く`, p.url))),
     );
