@@ -446,7 +446,11 @@ pub async fn chat_send(
                 .iter()
                 .rev()
                 .find(|(o, r)| *o == here && !r.stopped && !r.text.trim().is_empty())
-                .map(|(_, r)| BodyCommand::ChatReply { text: clip(&r.text, BUBBLE_CHARS) }),
+                .map(|(o, r)| BodyCommand::ChatReply {
+                    text: clip(&r.text, BUBBLE_CHARS),
+                    said: r.text.trim().chars().take(BUBBLE_CHARS).collect(),
+                    mood: face_mood(room, *o),
+                }),
             Err((o, _)) if *o == here => Some(BodyCommand::Say {
                 id: None,
                 text: "うーん、うまく考えられなかった…".to_string(),
@@ -459,6 +463,19 @@ pub async fn chat_send(
         }
     }
     Ok(())
+}
+
+/// 返事を話す顔の、もとになる気分（声の感情の名前）。声と同じく、眠い時間は眠気、そうでなければ人格の気分。ネルカには使わない
+fn face_mood(room: Room, owner: Owner) -> Option<&'static str> {
+    if owner == Owner::Nelka {
+        return None;
+    }
+    let (mood, activation) = crate::persona::feeling(room).unwrap_or(("平常", 0.0));
+    let hour = chrono::Timelike::hour(&chrono::Local::now());
+    if voice::sleepiness_at(hour, activation) >= voice::SLEEPY {
+        return Some("drowsy");
+    }
+    voice::feeling_of(mood)
 }
 
 /// 話しかけたときに、声のワーカーへ「返事が始まる」（ChatStart）を送る部屋か。ネルカとの個チャでは送らない

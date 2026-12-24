@@ -164,7 +164,13 @@ pub enum BodyCommand {
         emotion: Option<Emotion>,
     },
     /// チャットの返事を吹き出しに出す（読み上げはチャットの側でするので、体は声を出さない）
-    ChatReply { text: String },
+    /// `said` は同じところまでの本文（改行つき。文ごとの気持ちを読む）、`mood` は NEMU. のいまの気分（声の感情の名前。`voice::feeling_of`）。平常なら省く
+    ChatReply {
+        text: String,
+        said: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        mood: Option<&'static str>,
+    },
     /// 吹き出しにセリフを 1 つずつ続けて出す（「！」にたまった知らせを 1 回のクリックで全部話す、#418）。
     /// 前のセリフが消えたら次を出す。途中でほかのセリフが来たら、残りは出さない
     SayLines {

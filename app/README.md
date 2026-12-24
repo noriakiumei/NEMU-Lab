@@ -336,6 +336,8 @@ nemu.send({ type: "setShadow", on: false }); // 影を消す（true でつける
 | `src/characters/idle-pose.ts` | 人型の待機の動き（体重の乗せかえ、きょろきょろ、あくび、のび、スマホ、居眠りなど）の骨の角度と顔 |
 | `src/characters/pat-pose.ts` | 人型の、頭を撫でられる動きの骨の角度と顔 |
 | `src/characters/think-pose.ts` | 人型の、考え中（ani_考え中）の骨の角度と顔。上半身だけ動かす |
+| `src/characters/face.ts` | NEMU.・ネルカが、どの場面でどの表情をするか（先に使う順番、話している気持ち、動き、目が回る、話のあとに残る気分、夜ふけ） |
+| `src/characters/feelings.ts` | 返事のことばから、文ごとの気持ちを読む。ことばの決まりは声（`src-tauri/voice/delivery.py`）と同じで、違えばテスト（`tests/face.test.mjs`）が落ちる |
 | `src/characters/vrm.ts` | VRM のキャラ。読み込み、背の高さをそろえる、表情・まばたき、髪や服のゆれ |
 | `src/characters/coat.ts` | NEMU. のコートの形を、腕の上げ方に合わせて変える |
 | `src/characters/placeholder.ts` | 仮の体（VRM と同じ骨を持つ）。VRM を読めないときも、これが出る |
