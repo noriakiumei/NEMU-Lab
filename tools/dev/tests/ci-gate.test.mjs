@@ -12,6 +12,7 @@ import { fakeGitHub } from "./fake-github.mjs";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import "./tmp.mjs";
 
 const HEAD = "a".repeat(40), OLD = "b".repeat(40);
 let id = 1;

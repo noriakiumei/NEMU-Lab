@@ -12,6 +12,7 @@ import { atomicWrite, createExclusive, draftDir, facts, lock, readDraft, scrub, 
 import { check, collect, sections, warnings } from "../lib/records.mjs";
 import { autoBlock, brief, fit, saveFacts, syncRecord } from "../lib/resume.mjs";
 import { git } from "../lib/sh.mjs";
+import "./tmp.mjs";
 
 Object.assign(process.env, { GIT_AUTHOR_NAME: "test", GIT_AUTHOR_EMAIL: "test@example.invalid", GIT_COMMITTER_NAME: "test", GIT_COMMITTER_EMAIL: "test@example.invalid", GIT_CONFIG_NOSYSTEM: "1" });
 const DEV = join(dirname(fileURLToPath(import.meta.url)), "..", "dev.mjs");

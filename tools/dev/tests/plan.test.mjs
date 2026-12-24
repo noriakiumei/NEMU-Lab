@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { CI_ONLY, classify, jobs, parseOutput, plan, union } from "../ci-plan.mjs";
 import { changedFiles, git } from "../lib/sh.mjs";
+import "./tmp.mjs";
 
 const on = (...files) => Object.entries(plan(files)).filter(([, v]) => v).map(([k]) => k).join(" ");
 test("変わったものに合うテストだけを選ぶ", () => {
