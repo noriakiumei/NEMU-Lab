@@ -848,6 +848,9 @@ pub fn feeling_of(mood: &str) -> Option<&'static str> {
     })
 }
 
+/// 眠さがこれ以上なら、ふつうの文を眠そうに話す（voice/delivery.py の SLEEPY と同じ値）
+pub const SLEEPY: f32 = 0.6;
+
 /// 返事を読むときの眠さ（0〜1）。時刻（夜ふけと昼すぎは眠い）から決め、気持ちが高ぶっていれば下げ、沈んでいれば上げる。
 /// activation は人格（V2）の気分の高ぶり（-1〜1）
 pub fn sleepiness_at(hour: u32, activation: f64) -> f32 {
