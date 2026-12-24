@@ -9,15 +9,15 @@
 <!-- 自動：ここから（dev.mjs record が書き直す。手で直さない） -->
 - ブランチ：`chore/keep-clear-of-work`
 - 基準：`e17a579`（origin/main との分かれ目）
-- 変わった場所：app（1）、app/src-tauri（4）、app/src（6）、app/tests（4）、docs/decisions（2）、docs（1）
+- 変わった場所：app（1）、app/src-tauri（4）、app/src（6）、app/tests（4）、docs/decisions（3）、docs（1）、docs/records（1）
 - 変えた共通の境目：音声の入出力、Tauri の IPC
 - 領域の仕様：docs/voice.md、docs/motions.md、app/src/behavior-record/README.md、DESIGN.md、docs/ui.md
 - 試験（`dev.mjs test` が残したもの。動かしていないものは通ったことにしない）：
-  - 軽いチェック：落ちた（`a2c8d65`、2026-12-24 10:52 JST）
-  - フロントエンド：通った（`a2c8d65`、2026-12-24 10:52 JST）
+  - 軽いチェック：落ちた（`d80a0f8`、2026-12-24 11:13 JST）
+  - フロントエンド：通った（`d80a0f8`、2026-12-24 11:08 JST）
   - 選ばれたが動かしていない：アプリ全体（Windows・インストーラー）
-- 状態：作業中（最終保存 2026-12-24 10:53 JST）
-<!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"a2c8d650f47152360c10b1669ac563cabab69df4","result":"failed","dirty":false},{"job":"frontend","name":"フロントエンド","sha":"a2c8d650f47152360c10b1669ac563cabab69df4","result":"passed","dirty":false}] -->
+- 状態：作業中（最終保存 2026-12-24 11:14 JST）
+<!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"d80a0f822dff7f337a69f34b840e474719bc1a57","result":"failed","dirty":false},{"job":"frontend","name":"フロントエンド","sha":"d80a0f822dff7f337a69f34b840e474719bc1a57","result":"passed","dirty":false}] -->
 <!-- 自動：ここまで -->
 
 ## 目的
