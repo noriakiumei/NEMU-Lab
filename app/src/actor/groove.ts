@@ -16,7 +16,7 @@ import { clamp } from "../stage";
 // - 拍に合わせられないとき（テンポが分からない・拍がはっきりしない）は、うなずきとひざを控えめにして、体を横にゆったり揺らす
 // - 覚えた踊り（dance/dance.ts）は、その曲で踊ると決めてあるときだけ踊る（フルなら鳴り始めから曲の終わりまで。サビだけ・一部だけにもできる）。
 //   決めていない曲では踊らず、曲に乗るだけにする（本人の指定、2026-12-24）。
-//   踊りは拍ちょうどから始め、立っている形からなめらかに移る。話しているあいだは、踊りと手拍子・ジャンプ・人差し指・片腕を振るのをやめて、軽くうなずくだけにする
+//   踊りは拍ちょうどから始め、立っている形からなめらかに移る。話しているあいだは、踊り（切り出した乗り方も）と手拍子・ジャンプ・人差し指・片腕を振るのをやめて、軽くうなずくだけにする
 // - 曲やその場面の雰囲気（使う人が貼ったコメントから読んだもの。決定 053）が分かっていれば、合う乗り方を選びやすくし、大きさも少し変える。
 //   場面が変わったら、次の 8 拍の区切りで乗り方を選び直す
 // 時間の単位は、書いていなければ秒。拍は、体を揺らすテンポでの拍の数
@@ -102,6 +102,8 @@ const style = (parts: Partial<Style>): Style => ({ nod: 0, bounce: 0, sway: 0, d
 
 /** 踊りから切り出した乗り方に足す、うなずき */
 const PART_NOD = 0.35;
+/** 踊りから切り出した乗り方を、元のテンポの何倍まで速くしてよいか */
+const PART_HURRY = 1.15;
 /** 乗り方の候補と、選ばれやすさ（ふつうの曲・ゆっくりの曲） */
 const STYLES: [Style, number, number][] = [
   [style({ nod: 1, bounce: 0.25, sway: 0.15 }), 3, 1], // うなずくだけ
@@ -455,7 +457,10 @@ export class GrooveClock {
     const sure = this.time - this.lockedAt < DANCE_HOLD;
     if (want && sure && this.dancing?.dance !== want && !this.danceShown) {
       // 拍ちょうどが、踊りのはじめの拍になるように始める
-      this.dancing = { dance: want, from: Math.round(this.beat), rate: danceRate(want, this.tempo), part };
+      let rate = danceRate(want, this.tempo);
+      // 「曲にノル」はどのテンポの曲でも出るので、元の振り付けより急がせない（半分の速さで乗る）
+      if (part && this.tempo * rate > want.bpm * PART_HURRY) rate /= 2;
+      this.dancing = { dance: want, from: Math.round(this.beat), rate, part };
     }
     const on = want !== null && sure && this.dancing?.dance === want;
     const step = on ? perBeat * DANCE_IN : allowed ? perBeat * DANCE_OUT : dt * EASE_AWAY * 0.6;

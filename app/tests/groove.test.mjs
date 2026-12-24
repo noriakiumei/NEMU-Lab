@@ -286,3 +286,24 @@ for (const [name, act] of [["クリック", (a) => a.tap()], ["スクロール",
     assert.ok(hips < 0.035, `1 コマで ${(hips * 100).toFixed(1)} cm`);
   });
 }
+
+for (const part of PARTS) {
+  test(`踊りから切り出した乗り方は、どのテンポの曲でも急ぎすぎない（${part.dance.name}）`, () => {
+    for (const bpm of [70, 85, 100, 110, 115, 128, 150]) {
+      const actor = stand();
+      actor.sampleGroove(part, bpm);
+      const bones = Object.values(actor.body.rig.bones);
+      let last = null;
+      let most = 0;
+      for (let t = 0; t < 12; t += DT) {
+        actor.update(DT);
+        actor.root.updateWorldMatrix(true, true);
+        const now = bones.map((b) => b.getWorldPosition(new Vector3()));
+        if (last) most = Math.max(most, ...now.map((p, i) => p.distanceTo(last[i])));
+        last = now;
+      }
+      assert.ok(most < 0.12, `${bpm} BPM で、1 コマに ${most.toFixed(3)} m`);
+      actor.dispose?.();
+    }
+  });
+}
