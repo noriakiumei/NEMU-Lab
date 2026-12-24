@@ -37,6 +37,8 @@ export interface Music {
   energy: number;
   /** この曲で踊ると決めてある踊りの id（設定の「ネムの踊り」）。決めていなければ null。曲名は届かない */
   dance?: string | null;
+  /** その踊りを踊るところ（dance/dance.ts の DancePart）。フルなら null */
+  part?: "hype" | "some" | null;
   /** いまの場面の雰囲気（はねる・ゆったり・激しい。設定の「曲の雰囲気」）。分からなければ null */
   feel?: SongFeel | null;
 }
