@@ -1,0 +1,114 @@
+import type { Ledge } from "./actor/sit";
+import type { DeskMap } from "./desk";
+import type { BodyCommand, BodyEvent } from "./messages";
+
+/** 舞台の情報 */
+export interface StageInfo {
+  /** 床（タスクバーの上の端）の高さ。ウィンドウの上からの CSS ピクセル。null ならウィンドウの下の端 */
+  floorY: number | null;
+}
+
+/** 枠のあるもの（ウィンドウの左上からの CSS ピクセル）と種類（icon・button・label など） */
+export interface FrameRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  kind: string;
+  /** 名前（ボタンの文字・アイコンの名前など）。ないときは空か、なし */
+  name?: string;
+}
+
+/** 使う人が聞いている曲の様子（src-tauri/src/music/ の MusicPayload と同じ形） */
+export interface Music {
+  /** 曲を聞いているか */
+  playing: boolean;
+  /** 曲の番号。曲が鳴り始めるたびに 1 増える */
+  song: number;
+  /** テンポ。まだ分からなければ 0 */
+  bpm: number;
+  /** 送ったときに、拍のどこか（0 で拍ちょうど、0.5 で拍と拍のまん中） */
+  phase: number;
+  /** 拍がどれくらいはっきりしているか（0〜1） */
+  confidence: number;
+  /** いまの大きさが、ここ十数秒の平均の何倍か（サビで 1 を超える） */
+  energy: number;
+  /** この曲で踊ると決めてある踊りの id（設定の「ネムの踊り」）。決めていなければ null。曲名は届かない */
+  dance?: string | null;
+}
+
+/**
+ * 体から見たバックエンド。Tauri の中では Rust（backend-tauri.ts）、
+ * ブラウザだけで開いたときはダミー（backend-mock.ts）につながる。
+ */
+export interface Backend {
+  readonly name: "tauri" | "browser";
+  stageInfo(): Promise<StageInfo>;
+  /**
+   * マウスが別のモニターにあれば、NEMU. のウィンドウをそのモニターへ移し、移った先でのマウスの位置（CSS ピクセル）を返す。
+   * 移らなかった（同じモニター・モニターが1枚・ブラウザ）ときは null（#33）
+   */
+  followCursor(): Promise<{ x: number; y: number } | null>;
+  /** 歩いて行けるとなりのモニターがあるか（[左, 右]。要望33） */
+  neighbors(): Promise<[boolean, boolean]>;
+  /** 画面の端から、となりのモニターへ移る。移したら true */
+  walkOver(dir: 1 | -1): Promise<boolean>;
+  /** ふだんいる別の画面へ戻る（設定の「ふだんいる画面」）。移ったら true */
+  goHome(): Promise<boolean>;
+  /** 別の画面へ戻ってよくなった（頼まれた作業が終わった・別の画面がつながった・設定を替えた）ときに true、取り消す（次の作業が始まった）ときに false で呼ばれる */
+  onGoHome(handler: (go: boolean) => void): Promise<void>;
+  /** いま別の画面へ戻れるか（作業中・もう別の画面にいるなら false） */
+  mayGoHome(): Promise<boolean>;
+  /** モニターを外したなどで、ウィンドウが別のモニターへ移されたときに呼ばれる */
+  onStageMoved(handler: () => void): Promise<void>;
+  /**
+   * NEMU. が腰かけられるウィンドウの上のふち（ウィンドウの左上からの CSS ピクセル）。前にあるウィンドウから順に。
+   * 調べられないとき（Windows でない・バックエンドがまだ知らない）は空
+   */
+  ledges(): Promise<Ledge[]>;
+  /**
+   * 画面の地図（ウィンドウの見えている枠と重なりの順、腰かけられるふち）を受け取る。ウィンドウが動いた・前に出た・閉じたなどのたびに届く。
+   * 届かないあいだ（古い版のバックエンド）は ledges() で聞き直す
+   */
+  onDesk(handler: (map: DeskMap) => void): Promise<void>;
+  /** バックエンドからの指示を受け取る */
+  onCommand(handler: (command: BodyCommand) => void): Promise<void>;
+  /** 体で起きたことをバックエンドに知らせる */
+  send(event: BodyEvent): Promise<void>;
+  /**
+   * マウスの位置（ウィンドウの左上からの CSS ピクセル）を受け取る。inside はウィンドウの中にあるか。
+   * button はマウスのボタンを押しているか（ほかのアプリの上でも。何かをドラッグしているか見るのに使う）
+   */
+  onCursor(handler: (x: number, y: number, inside: boolean, button: boolean) => void): Promise<void>;
+  /**
+   * 画面に見えている枠のあるもの（デスクトップのアイコン、アプリや Web の中のボタン・アイコン・ラベルなど）。
+   * ウィンドウの左上からの CSS ピクセル。よじ上る先を選ぶのに使う
+   */
+  findFrames(): Promise<FrameRect[]>;
+  /**
+   * 地面認識モード（#332）の、ウィンドウの中の地面（タイトルバー・タブの列・ツールバーなどの上の端）。腰かけるふちと同じ形で、kind と name がある。
+   * 調べられないときは空
+   */
+  findGrounds(): Promise<Ledge[]>;
+  /** 使う人が聞いている曲の様子を受け取る（#204）。曲を聞いているあいだは 0.1 秒ごと、止まったときに 1 回届く */
+  onMusic(handler: (music: Music) => void): Promise<void>;
+  /** 覚えた踊り。はじめに 1 回と、覚えた・忘れた・選んだ曲を変えたときに届く（中身は dance/dance.ts の parseDance で確かめる） */
+  onDances(handler: (dances: unknown[]) => void): Promise<void>;
+  /** true でクリックを下のアプリに通し、false で NEMU. が受け取る */
+  setClickThrough(through: boolean): Promise<void>;
+  /**
+   * ネムがいるところ（家の中か、デスクトップか。src-tauri/src/place.rs）を受け取る。つないだときに 1 回と、変わるたびに届く。
+   * 家にいるあいだは体のウィンドウが隠れているので、体を動かさない・描かない（main.ts）
+   */
+  onPlace(handler: (place: Place) => void): Promise<void>;
+}
+
+/** ネムがいるところ（src-tauri/src/place.rs の Place と同じ） */
+export type Place = "room" | "desktop";
+
+export async function connectBackend(): Promise<Backend> {
+  if ("__TAURI_INTERNALS__" in window) {
+    return (await import("./backend-tauri")).connect();
+  }
+  return (await import("./backend-mock")).connect();
+}

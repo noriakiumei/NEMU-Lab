@@ -1,0 +1,208 @@
+//! Windows で、スピーカーに出ている音の大きさ（WASAPI の音量メーター）と、再生コントロール（SMTC）を読む
+
+use std::time::{Duration, Instant};
+
+use windows::Media::Control::{
+    GlobalSystemMediaTransportControlsSessionManager as Manager,
+    GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
+};
+use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
+use windows::Win32::Media::Audio::{
+    eMultimedia, eRender, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_SHAREMODE_SHARED,
+    AUDCLNT_STREAMFLAGS_LOOPBACK, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
+};
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED};
+
+use super::Media;
+
+/// 出力先（スピーカー・ヘッドホン）を変えたときに追いつくよう、ときどき測り直す
+const REOPEN: Duration = Duration::from_secs(5);
+
+/// いまの出力先の音量メーター。全部のアプリの音を混ぜたあとの大きさを測る
+pub struct Meter {
+    meter: Option<IAudioMeterInformation>,
+    opened: Option<Instant>,
+}
+
+impl Meter {
+    pub fn new() -> Self {
+        init_com();
+        Self { meter: None, opened: None }
+    }
+
+    /// いちばん大きいところ（0〜1）。測れなければ 0
+    pub fn peak(&mut self) -> f64 {
+        if self.opened.is_none_or(|at| at.elapsed() > REOPEN) {
+            self.meter = open_meter();
+            self.opened = Some(Instant::now());
+        }
+        let Some(meter) = &self.meter else { return 0.0 };
+        // SAFETY: 値を読むだけ
+        unsafe { meter.GetPeakValue() }.map_or(0.0, f64::from)
+    }
+}
+
+fn open_meter() -> Option<IAudioMeterInformation> {
+    // SAFETY: COM はこのスレッドで初期化してある
+    unsafe {
+        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        let device = devices.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?;
+        device.Activate(CLSCTX_ALL, None).ok()
+    }
+}
+
+/// 波形の形式の番号：整数（PCM）・小数（IEEE float）・くわしい形式が後ろに続く（EXTENSIBLE）
+const FORMAT_PCM: u16 = 1;
+const FORMAT_FLOAT: u16 = 3;
+const FORMAT_EXTENSIBLE: u16 = 0xFFFE;
+/// 読むまでに貯めておける長さ（100 ナノ秒の単位）。0.2 秒
+const BUFFER: i64 = 2_000_000;
+/// バッファーの中身は無音、の印
+const SILENT: u32 = 2;
+
+/// サンプルの入れ方
+#[derive(Clone, Copy, PartialEq)]
+enum Sample {
+    Float32,
+    Int16,
+    Int32,
+}
+
+/// いまの出力先に出ている音の波形（WASAPI のループバック）。録音の許可は要らない。全部のアプリの音を混ぜたあとのもの。
+/// 読んだ波形は、呼び出し側が音の鳴り始めの強さを出すのに使うだけで、どこにも残さない
+pub struct Loopback {
+    client: IAudioClient,
+    capture: IAudioCaptureClient,
+    rate: f64,
+    channels: usize,
+    sample: Sample,
+}
+
+impl Loopback {
+    /// 開けなければ None（出力先がない・知らない形式）
+    pub fn open() -> Option<Self> {
+        // SAFETY: COM はこのスレッドで初期化してある。`format` は GetMixFormat が確保したもので、読んだあと CoTaskMemFree で返す。
+        // 形式が EXTENSIBLE のとき、後ろに続く分（cbSize）があることを確かめてから、その形で読む
+        unsafe {
+            let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+            let device = devices.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?;
+            let client: IAudioClient = device.Activate(CLSCTX_ALL, None).ok()?;
+            let format = client.GetMixFormat().ok()?;
+            let WAVEFORMATEX { wFormatTag: tag, nChannels: channels, nSamplesPerSec: rate, wBitsPerSample: bits, cbSize: extra, .. } = format.read_unaligned();
+            let tag = if tag == FORMAT_EXTENSIBLE && extra >= 22 {
+                // SubFormat の先頭が、形式の番号
+                (format as *const WAVEFORMATEXTENSIBLE).read_unaligned().SubFormat.data1 as u16
+            } else {
+                tag
+            };
+            let sample = match (tag, bits) {
+                (FORMAT_FLOAT, 32) => Some(Sample::Float32),
+                (FORMAT_PCM, 16) => Some(Sample::Int16),
+                (FORMAT_PCM, 32) => Some(Sample::Int32),
+                _ => None,
+            };
+            let started = sample.filter(|_| channels > 0 && rate > 0).and_then(|sample| {
+                client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, BUFFER, 0, format, None).ok()?;
+                let capture: IAudioCaptureClient = client.GetService().ok()?;
+                client.Start().ok()?;
+                Some((capture, sample))
+            });
+            CoTaskMemFree(Some(format as *const _));
+            let (capture, sample) = started?;
+            Some(Self { client, capture, rate: f64::from(rate), channels: usize::from(channels), sample })
+        }
+    }
+
+    /// 1 秒あたりのサンプルの数
+    pub fn rate(&self) -> f64 {
+        self.rate
+    }
+
+    /// 前に読んでから貯まった波形を、左右を混ぜた 1 サンプルずつ `each` に渡す。読めなくなったら false（出力先が替わったなど）
+    pub fn read(&mut self, mut each: impl FnMut(f64)) -> bool {
+        loop {
+            // SAFETY: GetBuffer が返した `data` は、ReleaseBuffer まで `frames` フレーム分（フレームは channels 個のサンプル）読める
+            unsafe {
+                match self.capture.GetNextPacketSize() {
+                    Ok(0) => return true,
+                    Ok(_) => {}
+                    Err(_) => return false,
+                }
+                let mut data = std::ptr::null_mut::<u8>();
+                let mut frames = 0u32;
+                let mut flags = 0u32;
+                if self.capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None).is_err() {
+                    return false;
+                }
+                let silent = flags & SILENT != 0 || data.is_null();
+                for frame in 0..frames as usize {
+                    let mut sum = 0.0;
+                    if !silent {
+                        for channel in 0..self.channels {
+                            let at = frame * self.channels + channel;
+                            sum += match self.sample {
+                                Sample::Float32 => f64::from((data as *const f32).add(at).read_unaligned()),
+                                Sample::Int16 => f64::from((data as *const i16).add(at).read_unaligned()) / 32768.0,
+                                Sample::Int32 => f64::from((data as *const i32).add(at).read_unaligned()) / 2_147_483_648.0,
+                            };
+                        }
+                    }
+                    each(sum / self.channels as f64);
+                }
+                if self.capture.ReleaseBuffer(frames).is_err() {
+                    return false;
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Loopback {
+    fn drop(&mut self) {
+        // SAFETY: 読むのをやめるだけ
+        let _ = unsafe { self.client.Stop() };
+    }
+}
+
+/// 再生コントロール（SMTC）
+pub struct Smtc {
+    manager: Option<Manager>,
+}
+
+impl Smtc {
+    pub fn new() -> Self {
+        init_com();
+        Self { manager: None }
+    }
+
+    /// 再生中のアプリがあるかと、その曲
+    pub fn read(&mut self) -> Media {
+        if self.manager.is_none() {
+            self.manager = Manager::RequestAsync().and_then(|a| a.join()).ok();
+        }
+        let Some(manager) = &self.manager else { return Media::default() };
+        let Ok(sessions) = manager.GetSessions() else { return Media::default() };
+        let playing = (0..sessions.Size().unwrap_or(0))
+            .filter_map(|i| sessions.GetAt(i).ok())
+            .find(|s| s.GetPlaybackInfo().and_then(|p| p.PlaybackStatus()).is_ok_and(|st| st == Status::Playing));
+        let Some(session) = playing else { return Media::default() };
+        let app = session.SourceAppUserModelId().map(|h| h.to_string()).unwrap_or_default();
+        let (title, artist) = session
+            .TryGetMediaPropertiesAsync()
+            .and_then(|a| a.join())
+            .map(|p| {
+                (
+                    p.Title().map(|h| h.to_string()).unwrap_or_default(),
+                    p.Artist().map(|h| h.to_string()).unwrap_or_default(),
+                )
+            })
+            .unwrap_or_default();
+        Media { playing: true, track: format!("{app}\n{title}\n{artist}"), title, artist }
+    }
+}
+
+/// このスレッドで COM を使えるようにする（スレッドが終わるまで片づけない）
+fn init_com() {
+    // SAFETY: 引数なしの初期化。2 回目以降・別の形で初期化済みでも、失敗が返るだけ
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+}
