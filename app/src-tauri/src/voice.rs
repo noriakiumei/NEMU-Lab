@@ -26,6 +26,29 @@ struct VoiceState {
     local_only: bool,
     /// 動いているワーカーが使っている、声を作るところ
     running: Option<Engine>,
+    /// 声のパターン（空は、はじめの声）。声そのものの決まりはワーカーにある（voice/patterns.py）
+    pattern: String,
+}
+
+/// はじめの声（パターン1）。この声だけが、録音済みのセリフと ElevenLabs を使う
+const FIRST_PATTERN: &str = "original";
+
+/// 声のパターンの名前として受け取れる形か（知らない名前は、ワーカーがはじめの声として扱う）
+fn pattern_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 32 && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// この声は、この PC だけで作る（はじめの声のほかは、設定がどうであっても外に出さない）
+fn local_pattern(pattern: &str) -> bool {
+    !pattern.is_empty() && pattern != FIRST_PATTERN
+}
+
+/// 選んである声に合わせた合図にする。はじめの声には、気分と眠さを渡さない（これまでと同じ合図。文のことばだけで話し方が決まる）
+fn for_voice(request: VoiceRequest, pattern: &str) -> VoiceRequest {
+    match request {
+        VoiceRequest::ChatNext { nelka, .. } if !local_pattern(pattern) => VoiceRequest::ChatNext { nelka, mood: None, sleepiness: None },
+        other => other,
+    }
 }
 
 /// この PC で声を作るところ
@@ -64,19 +87,35 @@ pub enum VoiceRequest {
         /// この PC だけで声を作る
         #[serde(default, rename = "localOnly")]
         local_only: bool,
+        /// 声のパターン（なければ、はじめの声）
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pattern: Option<String>,
     },
+    /// 声のパターン。バックエンドだけが送る。load は、その声をいま読み込んでおくか
+    Pattern { id: String, load: bool },
     /// セリフの音量（0〜1）。ワーカーにだけ送る（次に鳴らす音から効く）
     Volume { volume: f32 },
     /// モデルの用意を始める（GPU のある PC だけ。ワーカーが決める）
     Warm,
     /// 吹き出しのセリフ
-    Bubble { text: String, style: String },
+    /// pattern は、設定の「聞く」でその声を 1 回だけ聞くとき（選んである声は変えない）
+    Bubble {
+        text: String,
+        style: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pattern: Option<String>,
+    },
     /// 使う人がチャットで話しかけた（前の読み上げを止め、モデルの用意を始める）
     ChatStart,
     /// 次の返事が始まる（前の返事の読み上げは続ける）。ネルカの返事なら nelka が true
+    /// mood と sleepiness は、NEMU. のいまの気分（voice/delivery.py の感情の名前）と眠さ（0〜1）。バックエンドが入れる
     ChatNext {
         #[serde(default)]
         nelka: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mood: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sleepiness: Option<f32>,
     },
     ChatDelta { text: String },
     ChatFinish { text: String },
@@ -105,8 +144,10 @@ fn runtime_present(root: &Path) -> bool {
         && root.join("hf-cache/hub/models--Aratako--Semantic-DACVAE-Japanese-32dim").is_dir()
 }
 
-/// speech.cpp のモデル（Irodori-TTS v5 Small PDD4 の Q8_0。w384-48k のデコーダーも入っている）
-const SPEECH_MODEL: &str = "Irodori-TTS-1.3B-PDD-4step-v5-Q8_0.gguf";
+/// speech.cpp のモデル。`models\` にある最初のものを使う（どれも w384-48k のデコーダーが入っている）。
+/// 2 ステップ版を先にする：この PC（Core i5-1335U）の内蔵 GPU で、4 ステップ版の半分ほどの時間で作れる（NEMU-Lab #78）。
+/// 環境変数 NEMU_SPEECH_MODEL_FILE にファイル名を入れると、それを使う（4 ステップ版に戻すときなど）
+const SPEECH_MODELS: [&str; 2] = ["Irodori-TTS-1.3B-PDD-2step-v5-Q8_0.gguf", "Irodori-TTS-1.3B-PDD-4step-v5-Q8_0.gguf"];
 
 /// speech.cpp の環境（`bin\speech.exe` と `models\` のモデル）
 #[derive(Clone, Debug, PartialEq)]
@@ -117,9 +158,15 @@ struct Speech {
 }
 
 fn speech_present(home: &Path) -> Option<Speech> {
+    speech_present_with(home, std::env::var("NEMU_SPEECH_MODEL_FILE").ok().as_deref())
+}
+
+fn speech_present_with(home: &Path, chosen: Option<&str>) -> Option<Speech> {
     let exe = home.join("bin/speech.exe");
-    let model = home.join("models").join(SPEECH_MODEL);
-    (exe.is_file() && model.is_file()).then(|| Speech { home: home.to_path_buf(), exe, model })
+    // 選んだ名前はファイル名だけを使う（フォルダをまたがない）
+    let chosen = chosen.and_then(|name| Path::new(name).file_name()).and_then(|name| name.to_str());
+    let model = chosen.into_iter().chain(SPEECH_MODELS).map(|name| home.join("models").join(name)).find(|model| model.is_file())?;
+    exe.is_file().then(|| Speech { home: home.to_path_buf(), exe, model })
 }
 
 /// この PC で声を作れるもの。ワーカー（irodori_voice.py）を動かす Python は、Irodori の環境のものか、speech.cpp の環境の `python\python.exe`
@@ -285,6 +332,8 @@ fn start_worker(app: &AppHandle, runtime: &Runtime, engine: Engine) -> std::io::
     let assets = PathBuf::from(assets.to_string_lossy().trim_start_matches(r"\\?\"));
     let logs = app.path().app_cache_dir().map_err(std::io::Error::other)?;
     fs::create_dir_all(&logs)?;
+    // 前のワーカーのログを 1 つだけ残す（起動し直すたびに消えると、声が出なかった回のことが分からなくなる。NEMU-Lab #74）
+    let _ = fs::rename(logs.join("voice.log"), logs.join("voice.previous.log"));
     let log = File::create(logs.join("voice.log"))?;
     let mut command = Command::new(&runtime.python);
     command
@@ -337,6 +386,19 @@ fn start_worker(app: &AppHandle, runtime: &Runtime, engine: Engine) -> std::io::
                     cloud_failed(&app, report);
                     continue;
                 }
+                // 選んだ声の用意（用意している・使える・使えない）は、設定の画面へ
+                if let Some(report) = value.as_ref().and_then(pattern_report) {
+                    use tauri::Emitter;
+                    *PATTERN_STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(report.clone());
+                    let _ = app.emit_to("settings", "voice-pattern", report);
+                    continue;
+                }
+                // GPU で声を作っているあいだは、キャラの描画を減らす（app/src/main.ts。内蔵 GPU を分け合うため、#80）
+                if let Some(on) = value.as_ref().and_then(making_report) {
+                    use tauri::Emitter;
+                    let _ = app.emit_to("main", "voice-making", on);
+                    continue;
+                }
                 match value.and_then(|v| v.get("stage")?.as_str().map(String::from)) {
                     Some(name) => stage(&app, &name),
                     None => {
@@ -351,6 +413,38 @@ fn start_worker(app: &AppHandle, runtime: &Runtime, engine: Engine) -> std::io::
     Ok(child)
 }
 
+/// ワーカーの「GPU で声を作りはじめた・作り終えた」の知らせ（{"making": true か false}）
+/// ワーカーが最後に知らせた、選んだ声の用意
+static PATTERN_STATE: Mutex<Option<PatternState>> = Mutex::new(None);
+
+/// 声のパターンの用意。state は preparing（用意している）・ready（使える）・failed（使えない）
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PatternState {
+    id: String,
+    state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+}
+
+/// ワーカーの {"pattern": {"id", "state", "reason"}}
+fn pattern_report(value: &serde_json::Value) -> Option<PatternState> {
+    let report = value.get("pattern")?;
+    let id = report.get("id")?.as_str().filter(|id| pattern_id(id))?;
+    let state = report.get("state")?.as_str().filter(|state| ["preparing", "ready", "failed"].contains(state))?;
+    let reason = report.get("reason").and_then(|r| r.as_str()).filter(|r| ["engine", "start", "stalled"].contains(r));
+    Some(PatternState { id: id.into(), state: state.into(), reason: reason.map(String::from) })
+}
+
+/// 設定の画面から：選んだ声の用意（まだ何も知らされていなければ None）
+#[tauri::command]
+pub fn voice_pattern_state() -> Option<PatternState> {
+    PATTERN_STATE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn making_report(value: &serde_json::Value) -> Option<bool> {
+    value.get("making")?.as_bool()
+}
+
 /// ワーカーの口の形の知らせ（{"lip": {...}}・{"lip": null}・{"lipAt": 秒}）か
 fn is_lip_report(value: &serde_json::Value) -> bool {
     value.get("lip").is_some() || value.get("lipAt").is_some_and(serde_json::Value::is_number)
@@ -360,10 +454,13 @@ impl Voice {
     fn request(&self, app: &AppHandle, request: VoiceRequest) -> Result<(), String> {
         let mut state = self.0.lock().map_err(|error| error.to_string())?;
         let request = match request {
-            VoiceRequest::Configure { enabled, volume, engine, local_only } => {
+            VoiceRequest::Configure { enabled, volume, engine, local_only, pattern } => {
                 state.enabled = enabled;
                 state.engine = engine;
                 state.local_only = local_only;
+                state.pattern = pattern.filter(|id| pattern_id(id)).unwrap_or_default();
+                let local_only = local_only || local_pattern(&state.pattern);
+                let pattern = VoiceRequest::Pattern { id: state.pattern.clone(), load: enabled };
                 // 声を作るところを替えたら、動いているワーカーを終わらせる（次に話すときに、選んだほうで始める）
                 let wanted = runtime(app).map(|found| found.engine(engine));
                 if state.worker.is_some() && state.running != wanted {
@@ -374,6 +471,12 @@ impl Voice {
                 // 動いているワーカーには、すぐ音量を渡す（止まっていれば、起動したときに渡す）
                 if let Some(stdin) = state.worker.as_mut().and_then(|child| child.stdin.as_mut()) {
                     write_line(stdin, &VoiceRequest::Volume { volume })?;
+                    // 声のパターンを替えたら、その場で渡す（ワーカーは、前の声で作っていたものと鳴らしていたものを捨てる）
+                    write_line(stdin, &pattern)?;
+                    // 「この PC だけで声を作る」を替えたら、その場でキーを渡し直す（オンなら空）。次の返事まで待つと、
+                    // そのあいだの吹き出しが ElevenLabs に送られ、この PC の声の読み込みも次の返事まで始まらない（NEMU-Lab #78）
+                    let (key, voice, nelka) = cloud_in_use(local_only);
+                    write_line(stdin, &VoiceRequest::Cloud { key, voice, nelka })?;
                 }
                 if enabled {
                     VoiceRequest::Warm
@@ -381,14 +484,15 @@ impl Voice {
                     VoiceRequest::Stop
                 }
             }
-            other => other,
+            other => for_voice(other, &state.pattern),
         };
         let quiet = matches!(request, VoiceRequest::Stop | VoiceRequest::Forget | VoiceRequest::ChatStop);
         if !state.enabled && !quiet {
             return Ok(());
         }
         let volume = state.volume.unwrap_or(1.0);
-        let (chosen, local_only) = (state.engine, state.local_only);
+        let (chosen, local_only) = (state.engine, state.local_only || local_pattern(&state.pattern));
+        let pattern = VoiceRequest::Pattern { id: state.pattern.clone(), load: false };
         let state = &mut *state;
         let worker = &mut state.worker;
         if let Some(child) = worker.as_mut() {
@@ -404,6 +508,8 @@ impl Voice {
                 // 起動したワーカーには、まず ElevenLabs のキーと声を渡す
                 let (key, voice, nelka) = cloud_in_use(local_only);
                 if let Some(stdin) = child.stdin.as_mut() {
+                    // 声のパターンを先に渡す（はじめの声のほかは、ワーカーがキーを受け取っても ElevenLabs を使わない）
+                    write_line(stdin, &pattern)?;
                     write_line(stdin, &VoiceRequest::Cloud { key, voice, nelka })?;
                     write_line(stdin, &VoiceRequest::Volume { volume })?;
                 }
@@ -451,8 +557,21 @@ fn or_default(id: String, default: &str) -> String {
 /// ワーカーに渡すキーと声。声の ID を入れていなければ、既定の声にする。
 /// 「この PC だけで声を作る」がオンなら、キーを渡さない（ワーカーは、キーがなければ ElevenLabs に何も送らない。保存したキーは消さない）
 fn cloud_in_use(local_only: bool) -> (String, String, String) {
-    let (key, voice, nelka) = cloud::load().unwrap_or_default();
+    // この PC だけで作るあいだは、保存してあるキーを読みもしない
+    let (key, voice, nelka) = if local_only { Default::default() } else { saved_cloud() };
     cloud_for_worker(local_only, key, voice, nelka)
+}
+
+/// 保存してある ElevenLabs のキーと声。確認用の起動（`folder::isolated`）では、ないものとして扱う
+fn saved_cloud() -> (String, String, String) {
+    saved_cloud_when(crate::folder::isolated(), cloud::load)
+}
+
+fn saved_cloud_when(isolated: bool, load: impl FnOnce() -> Option<(String, String, String)>) -> (String, String, String) {
+    if isolated {
+        return Default::default();
+    }
+    load().unwrap_or_default()
 }
 
 fn cloud_for_worker(local_only: bool, key: String, voice: String, nelka: String) -> (String, String, String) {
@@ -543,7 +662,7 @@ impl CloudVoice {
 
 #[tauri::command]
 pub fn voice_cloud_get() -> CloudVoice {
-    let (key, voice, nelka) = cloud::load().unwrap_or_default();
+    let (key, voice, nelka) = saved_cloud();
     CloudVoice::new(&key, voice, nelka)
 }
 
@@ -563,17 +682,20 @@ pub fn voice_cloud_set(voice_state: State<'_, Voice>, key: Option<String>, voice
     let nelka = to_store(voice_id(nelka.as_deref().unwrap_or_default())?, DEFAULT_NELKA);
     let key = match key {
         Some(key) => key.trim().to_string(),
-        None => cloud::load().unwrap_or_default().0,
+        None => saved_cloud().0,
     };
     if key.len() > 256 || !key.chars().all(|c| c.is_ascii_graphic()) {
         return Err("API キーの形が正しくありません".into());
+    }
+    if crate::folder::isolated() {
+        return Err("確認用の起動では、ElevenLabs のキーを保存しません（ふだんのアプリのキーを変えないため）".into());
     }
     cloud::save(&key, &voice, &nelka)?;
     // 保存し直したら、前の失敗は忘れる（新しいキーで読めなければ、ワーカーがまた知らせる）
     *CLOUD_FAILURE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     KEY_TOLD.store(false, std::sync::atomic::Ordering::SeqCst);
     let mut state = voice_state.0.lock().map_err(|error| error.to_string())?;
-    let local_only = state.local_only;
+    let local_only = state.local_only || local_pattern(&state.pattern);
     if let Some(stdin) = state.worker.as_mut().and_then(|child| child.stdin.as_mut()) {
         // ワーカーが止まっていても、次に起動したときに読み直すので、ここの失敗は無視する
         let (key, voice, nelka) = cloud_in_use(local_only);
@@ -640,8 +762,11 @@ mod cloud {
 #[tauri::command]
 pub fn voice_request(app: AppHandle, voice: State<'_, Voice>, request: VoiceRequest) -> Result<(), String> {
     match &request {
-        VoiceRequest::Bubble { text, style } => {
-            if text.len() > 20_000 || !matches!(style.as_str(), "neutral" | "sleepy" | "happy" | "awkward") {
+        VoiceRequest::Bubble { text, style, pattern } => {
+            if text.len() > 20_000
+                || !matches!(style.as_str(), "neutral" | "sleepy" | "happy" | "awkward")
+                || pattern.as_deref().is_some_and(|id| !pattern_id(id))
+            {
                 return Err("読み上げの本文か話し方が無効です".into());
             }
         }
@@ -661,10 +786,38 @@ pub fn send(app: &AppHandle, request: VoiceRequest) {
 /// チャットの返事を声のワーカーに送る。ネルカの返事は、ネルカの声があるときだけワーカーが読む
 pub fn chat(app: &AppHandle, owner: Owner, request: VoiceRequest) {
     let request = match request {
-        VoiceRequest::ChatNext { .. } => VoiceRequest::ChatNext { nelka: owner == Owner::Nelka },
+        VoiceRequest::ChatNext { mood, sleepiness, .. } if owner != Owner::Nelka => VoiceRequest::ChatNext { nelka: false, mood, sleepiness },
+        VoiceRequest::ChatNext { .. } => VoiceRequest::ChatNext { nelka: true, mood: None, sleepiness: None },
         other => other,
     };
     send(app, request);
+}
+
+/// 人格（V2）の気分の名前を、声の感情の名前（voice/delivery.py の FEELINGS）にする。平常・知らない名前は None（文のことばで決める）
+pub fn feeling_of(mood: &str) -> Option<&'static str> {
+    Some(match mood {
+        "喜び" | "達成感" => "joy",
+        "悲しみ" => "sad",
+        "不安" => "worry",
+        "驚き" => "surprise",
+        "照れ" => "shy",
+        "怒り" => "pout",
+        "退屈" => "drowsy",
+        _ => return None,
+    })
+}
+
+/// 返事を読むときの眠さ（0〜1）。時刻（夜ふけと昼すぎは眠い）から決め、気持ちが高ぶっていれば下げ、沈んでいれば上げる。
+/// activation は人格（V2）の気分の高ぶり（-1〜1）
+pub fn sleepiness_at(hour: u32, activation: f64) -> f32 {
+    let base = match hour {
+        0..=4 => 0.75,
+        5..=6 | 23 => 0.6,
+        22 => 0.5,
+        13..=14 => 0.4,
+        _ => 0.25,
+    };
+    (base - 0.35 * activation).clamp(0.0, 1.0) as f32
 }
 
 #[cfg(test)]
@@ -703,6 +856,33 @@ mod tests {
     }
 
     #[test]
+    fn the_mood_and_the_hour_become_a_feeling_and_a_sleepiness_for_the_voice() {
+        assert_eq!(feeling_of("喜び"), Some("joy"));
+        assert_eq!(feeling_of("照れ"), Some("shy"));
+        assert_eq!(feeling_of("平常"), None);
+        assert_eq!(feeling_of("知らない気分"), None);
+        // 夜ふけは眠く、昼は眠くない。高ぶっていれば下がり、0〜1 に収まる
+        assert!(sleepiness_at(2, 0.0) >= 0.7);
+        assert!(sleepiness_at(10, 0.0) < 0.5);
+        assert!(sleepiness_at(2, 1.0) < sleepiness_at(2, 0.0));
+        assert_eq!(sleepiness_at(10, 1.0), 0.0);
+        assert_eq!(sleepiness_at(2, -1.0), 1.0);
+    }
+
+    #[test]
+    fn a_chat_says_the_mood_only_in_the_words_the_worker_reads() {
+        let plain = serde_json::to_value(VoiceRequest::ChatNext { nelka: false, mood: None, sleepiness: None }).unwrap();
+        assert_eq!(plain, json!({"type": "chatNext", "nelka": false})); // はじめの声には、これまでと同じ合図
+        let felt = || VoiceRequest::ChatNext { nelka: false, mood: Some("joy".into()), sleepiness: Some(0.5) };
+        // 選んでいない・はじめの声のときは、気分と眠さを落とす。ほかの声には、そのまま渡す
+        for first in ["", FIRST_PATTERN] {
+            assert_eq!(serde_json::to_value(for_voice(felt(), first)).unwrap(), plain);
+        }
+        let felt = serde_json::to_value(for_voice(felt(), "voice2")).unwrap();
+        assert_eq!(felt, json!({"type": "chatNext", "nelka": false, "mood": "joy", "sleepiness": 0.5}));
+    }
+
+    #[test]
     fn worker_reports_cloud_failures_and_recovery() {
         let failed = cloud_report(&json!({"cloud": {"failed": "key", "reason": "401 invalid_api_key"}}));
         assert_eq!(failed, Some(Some(CloudFailure { kind: "key".into(), reason: "401 invalid_api_key".into() })));
@@ -710,6 +890,15 @@ mod tests {
         // 段階の行や、知らない種類は、失敗として読まない
         assert_eq!(cloud_report(&json!({"stage": "読み上げ中"})), None);
         assert_eq!(cloud_report(&json!({"cloud": {"failed": "other"}})), None);
+    }
+
+    #[test]
+    fn an_isolated_start_never_reads_the_saved_key() {
+        let saved = || Some(("secret".to_string(), "voice".to_string(), String::new()));
+        assert_eq!(saved_cloud_when(false, saved).0, "secret");
+        // 確認用の起動では、読みにも行かない
+        assert_eq!(saved_cloud_when(true, || panic!("資格情報を読んだ")), Default::default());
+        assert_eq!(saved_cloud_when(false, || None), Default::default());
     }
 
     #[test]
@@ -743,9 +932,14 @@ mod tests {
         fs::create_dir_all(home.join("bin")).unwrap();
         fs::create_dir_all(home.join("models")).unwrap();
         fs::write(home.join("bin/speech.exe"), b"").unwrap();
-        assert_eq!(speech_present(&home), None);
-        fs::write(home.join("models").join(SPEECH_MODEL), b"").unwrap();
-        assert!(speech_present(&home).is_some());
+        assert_eq!(speech_present_with(&home, None), None);
+        fs::write(home.join("models").join(SPEECH_MODELS[1]), b"").unwrap();
+        assert_eq!(speech_present_with(&home, None).unwrap().model, home.join("models").join(SPEECH_MODELS[1]));
+        // 2 ステップ版があればそれを先に使い、名前を選べば（ファイル名だけ）それを使う
+        fs::write(home.join("models").join(SPEECH_MODELS[0]), b"").unwrap();
+        assert_eq!(speech_present_with(&home, None).unwrap().model, home.join("models").join(SPEECH_MODELS[0]));
+        assert_eq!(speech_present_with(&home, Some(SPEECH_MODELS[1])).unwrap().model, home.join("models").join(SPEECH_MODELS[1]));
+        assert_eq!(speech_present_with(&home, Some("../models/none.gguf")).unwrap().model, home.join("models").join(SPEECH_MODELS[0]));
         // 動かす Python がなければ、声は作れない
         assert_eq!(runtime_at(&home.join("none"), &home), None);
         fs::create_dir_all(home.join("python")).unwrap();
@@ -764,11 +958,45 @@ mod tests {
     }
 
     #[test]
+    fn configure_reads_the_voice_pattern() {
+        let request: VoiceRequest = serde_json::from_value(json!({"type": "configure", "enabled": true, "pattern": "presentation"})).unwrap();
+        assert!(matches!(request, VoiceRequest::Configure { pattern: Some(ref id), .. } if id == "presentation"));
+        // 前の版の設定（声のパターンがない）は、はじめの声
+        let request: VoiceRequest = serde_json::from_value(json!({"type": "configure", "enabled": true})).unwrap();
+        assert!(matches!(request, VoiceRequest::Configure { pattern: None, .. }));
+        assert!(pattern_id("presentation") && pattern_id("voice-3"));
+        assert!(!pattern_id("") && !pattern_id("../x") && !pattern_id("A") && !pattern_id(&"a".repeat(33)));
+    }
+
+    #[test]
+    fn only_the_first_voice_may_leave_this_pc() {
+        assert!(!local_pattern("") && !local_pattern(FIRST_PATTERN));
+        assert!(local_pattern("presentation"));
+        // ワーカーへは {"type":"pattern","id":…,"load":…}、聞くだけのときは吹き出しに pattern を付ける
+        let line = serde_json::to_value(VoiceRequest::Pattern { id: "presentation".into(), load: true }).unwrap();
+        assert_eq!(line, json!({"type": "pattern", "id": "presentation", "load": true}));
+        let line = serde_json::to_value(VoiceRequest::Bubble { text: "a".into(), style: "neutral".into(), pattern: None }).unwrap();
+        assert_eq!(line, json!({"type": "bubble", "text": "a", "style": "neutral"}));
+    }
+
+    #[test]
+    fn worker_reports_how_far_the_chosen_voice_is() {
+        let report = pattern_report(&json!({"pattern": {"id": "presentation", "state": "failed", "reason": "engine"}})).unwrap();
+        assert_eq!(report, PatternState { id: "presentation".into(), state: "failed".into(), reason: Some("engine".into()) });
+        assert_eq!(pattern_report(&json!({"pattern": {"id": "presentation", "state": "ready"}})).unwrap().reason, None);
+        assert_eq!(pattern_report(&json!({"pattern": {"id": "x", "state": "whatever"}})), None);
+        assert_eq!(pattern_report(&json!({"stage": "読み上げ中"})), None);
+    }
+
+    #[test]
     fn worker_reports_mouth_shapes() {
         assert!(is_lip_report(&json!({"lip": {"speaker": "nemu", "fps": 50, "frames": [[40, 90, 2, 2, 3, 3]]}})));
         assert!(is_lip_report(&json!({"lip": null})));
         assert!(is_lip_report(&json!({"lipAt": 0.42})));
         assert!(!is_lip_report(&json!({"lipAt": "0.42"})));
         assert!(!is_lip_report(&json!({"stage": "読み上げ中"})));
+        assert_eq!(making_report(&json!({"making": true})), Some(true));
+        assert_eq!(making_report(&json!({"making": false})), Some(false));
+        assert_eq!(making_report(&json!({"stage": "読み上げ中"})), None);
     }
 }

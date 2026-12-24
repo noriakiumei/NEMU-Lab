@@ -142,6 +142,10 @@ pub fn copilot_replace_set(app: &AppHandle, on: bool) -> Result<(), String> {
 static WINDOWS_ERROR: Mutex<Option<String>> = Mutex::new(None);
 
 fn sync_and_remember(app: &AppHandle, on: bool) {
+    // 確認用の起動では、Windows の設定（PC に 1 つ）に触らない：ふだんのアプリの置き換えを、確認用のアプリが戻してしまわないようにする（NEMU-Lab #81）
+    if crate::folder::isolated() {
+        return;
+    }
     let result = sync_windows_setting(app, on);
     if let Err(e) = &result {
         eprintln!("Copilot キーの Windows の設定をそろえられなかった: {e}");

@@ -8,6 +8,7 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 import time
+import types
 import unittest
 import wave as wav
 
@@ -53,7 +54,8 @@ class EngineTests(unittest.TestCase):
         data = engine.render(LINE, "neutral")
         with wav.open(io.BytesIO(data)) as clip:
             self.assertEqual((clip.getnchannels(), clip.getsampwidth(), clip.getframerate()), (1, 2, 48000))
-            self.assertEqual(clip.getnframes(), 24000)
+            # 0.5 s of sound that stops mid-word, and the breath put after it (#82)
+            self.assertAlmostEqual(clip.getnframes() / 48000, 0.5 + 0.25, places=2)
         command = seen[0]
         self.assertEqual(command[:3], ["speech.exe", "worker", "model.gguf"])
         self.assertIn("nemu=sample.wav", command)
@@ -62,6 +64,40 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(command[command.index("--threads") + 1], str(voice.speech_threads()))
         self.assertIn("--no-warmup", command)
         self.assertFalse(any("おかえり" in part for part in command))
+
+    def test_the_feeling_goes_to_the_worker_as_a_tag_a_way_and_a_length(self):
+        engine, _ = self.start()
+        sent = []
+        send = engine.send
+        engine.send = lambda message: sent.append(message) or send(message)
+        engine.render("もうちょっとだけ、寝ててもいい……？", "drowsy")
+        tag, how, length = voice.delivery.FEELINGS["drowsy"]
+        self.assertEqual(sent[0]["text"], f"[{tag}]もうちょっとだけ、寝ててもいい……？")
+        self.assertEqual(sent[0]["instructions"], how)
+        self.assertEqual(sent[0]["duration_scale"], round(length * voice.delivery.LENGTH, 3))
+
+    def test_a_line_can_start_at_its_first_piece(self):
+        """#78: the caller gets a Stream at the first sound; every piece goes into it, and the whole clip at the end."""
+        engine, _ = self.start()
+        self.assertFalse(engine.streams)  # the fake says it runs on the CPU: lines wait for the whole there
+        streams = []
+        data = engine.render(LINE, "neutral", early=lambda: streams.append(voice.Stream()) or streams[0])
+        parts, closed = streams[0].since(0)
+        self.assertTrue(closed)
+        self.assertEqual(len(parts), 6)  # the five pieces, and the last moments with the breath after them
+        self.assertEqual(b"".join(parts), data[44:])
+        self.assertEqual(streams[0].whole, data)
+        # a caller that does not want the line early gets it whole, as before
+        self.assertEqual(len(engine.render(LINE, "neutral", early=lambda: None)), len(data))
+
+    def test_a_stopped_line_closes_its_stream_without_a_whole_clip(self):
+        engine, _ = self.start(fake={"step": 0.3})
+        streams = []
+        Thread(target=lambda: (wait_until(lambda: streams), time.sleep(0.1), engine.cancel()), daemon=True).start()
+        with self.assertRaises(voice.Cancelled):
+            engine.render(LINE, "neutral", early=lambda: streams.append(voice.Stream()) or streams[0])
+        self.assertTrue(streams[0].since(0)[1])
+        self.assertIsNone(streams[0].whole)
 
     def test_the_model_stays_for_the_next_lines(self):
         engine, seen = self.start()
@@ -91,6 +127,16 @@ class EngineTests(unittest.TestCase):
             engine.render(LINE, "neutral")
         engine.close()
         self.assertIsNotNone(engine.child.poll())
+
+    def test_on_the_gpu_a_line_is_given_seconds_not_a_minute(self):
+        engine, _ = self.start()
+        self.assertEqual(engine.patience(20, False), 60)  # the CPU is slow, not stuck
+        engine.device = "gpu"
+        self.assertEqual(engine.patience(20, False), 7)  # to the first sound: 5 s and 0.1 s a character
+        self.assertEqual(engine.patience(200, False), 25)
+        self.assertEqual(engine.patience(200, True), 5)  # between the pieces
+        engine.line_seconds = 2
+        self.assertEqual(engine.patience(200, False), 2)
 
     def test_a_worker_that_dies_during_a_line_is_an_error(self):
         engine, _ = self.start(fake={"mode": "crash"})
@@ -175,9 +221,62 @@ class ReaderTests(unittest.TestCase):
         os.environ.pop("NEMU_VOICE_ENGINE", None)
         self.assertIsNone(voice.speech_settings())
         os.environ.update(NEMU_VOICE_ENGINE="speechcpp", NEMU_SPEECH_EXE="a.exe", NEMU_SPEECH_MODEL="m.gguf")
-        self.assertEqual(voice.speech_settings(), {"exe": "a.exe", "model": "m.gguf", "device": "cpu", "cache": ""})
+        self.assertEqual(voice.speech_settings(), {"exe": "a.exe", "model": "m.gguf", "device": "auto", "cache": ""})
+        os.environ["NEMU_SPEECH_DEVICE"] = "cpu"
+        self.assertEqual(voice.speech_settings()["device"], "cpu")
         os.environ["NEMU_VOICE_ENGINE"] = "irodori"
         self.assertIsNone(voice.speech_settings())
+
+
+class DeviceTests(unittest.TestCase):
+    """#78: this PC's own GPU when it has one, else the CPU. The voice never needs a GPU."""
+
+    def setUp(self):
+        self.addCleanup(setattr, voice, "note", voice.note)
+        self.notes = []
+        voice.note = lambda event, **fields: self.notes.append((event, fields))
+
+    def test_the_gpu_is_used_when_it_starts(self):
+        started = []
+        engine = voice.speech_engine("s.exe", "m.gguf", "v", "auto",
+                                     start=lambda *a, device: started.append(device) or types.SimpleNamespace(device="gpu"))
+        self.assertEqual(started, ["auto"])
+        self.assertEqual(engine.device, "gpu")
+        self.assertIn(("engine", {"state": "device", "device": "gpu"}), self.notes)
+
+    def test_the_cpu_takes_over_when_the_gpu_cannot_start(self):
+        started = []
+
+        def start(*_args, device):
+            started.append(device)
+            if device != "cpu":
+                raise RuntimeError("speech.cpp did not start: device")
+            return types.SimpleNamespace(device="cpu")
+
+        engine = voice.speech_engine("s.exe", "m.gguf", "v", "auto", start=start)
+        self.assertEqual(started, ["auto", "cpu"])
+        self.assertEqual(engine.device, "cpu")
+        self.assertIn(("failed", {"step": "gpu", "error": "RuntimeError"}), self.notes)
+
+    def test_a_cpu_failure_is_not_retried(self):
+        def start(*_args, device):
+            raise RuntimeError("model_file")
+
+        with self.assertRaises(RuntimeError):
+            voice.speech_engine("s.exe", "m.gguf", "v", "cpu", start=start)
+
+    def test_the_worker_is_told_the_device_and_never_warms_up(self):
+        commands = []
+
+        def popen(command, **_options):
+            commands.append(command)
+            raise OSError("not started")
+
+        for device in ("auto", "cpu"):
+            with self.assertRaises(OSError):
+                voice.SpeechCppProcess("s.exe", "m.gguf", "v", device=device, popen=popen)
+        self.assertEqual([c[c.index("--device") + 1] for c in commands], ["auto", "cpu"])
+        self.assertTrue(all("--no-warmup" in c for c in commands))
 
 
 class VoiceFileTests(unittest.TestCase):

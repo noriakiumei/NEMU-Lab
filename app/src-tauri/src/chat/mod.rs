@@ -375,7 +375,7 @@ pub async fn chat_send(
     }
     STOP.store(false, Ordering::SeqCst);
     *LAST_CHOICE.lock().unwrap_or_else(|e| e.into_inner()) = Some((brain, Setup { model: model.clone(), effort: effort.clone() }));
-    if room.partner() != Some(Owner::Nelka) {
+    if announces_answer(room) {
         voice::send(&app, VoiceRequest::ChatStart);
     }
     voice::stage(&app, "返事を考え中");
@@ -405,6 +405,12 @@ pub async fn chat_send(
     })
     .await
     .unwrap_or_else(|e| Err((Owner::Nemu, e.to_string())));
+    // 返事を読みはじめる前に失敗したとき（頭脳が見つからない・起動できない）は、上の ChatStart を取り消す。
+    // そのままだと、声のワーカーが「返事の途中」のまま残り、あとの「聞く」を鳴らさない（NEMU-Lab #74）。
+    // 読みはじめたあとの失敗は `end_speech` がもう止めているので、重ねて送っても何も起きない
+    if result.is_err() && announces_answer(room) {
+        voice::send(&app, VoiceRequest::ChatStop);
+    }
     // 声を出さないときは、ここで終わり（声を出すときは、声のワーカーが「読み上げ中」「終わり」を送る）
     if !voice::enabled(&app) {
         voice::stage(&app, "終わり");
@@ -453,6 +459,12 @@ pub async fn chat_send(
         }
     }
     Ok(())
+}
+
+/// 話しかけたときに、声のワーカーへ「返事が始まる」（ChatStart）を送る部屋か。ネルカとの個チャでは送らない
+/// （ネムの読み上げを止めないため）。送ったら、返事が来なかったときに ChatStop で取り消す
+fn announces_answer(room: Room) -> bool {
+    room.partner() != Some(Owner::Nelka)
 }
 
 /// グループチャット（#435）：最初に答える子を選び（`room::first_speaker`）、そのあと、もう 1 人・最初の子の順に、
@@ -549,7 +561,7 @@ fn answer(
     *SPEAKING.lock().unwrap_or_else(|e| e.into_inner()) = Some((room, owner, may_pass));
     let aloud = !QUIET.load(Ordering::SeqCst);
     if aloud {
-        begin_speech(app, owner);
+        begin_speech(app, owner, room);
     }
     let result = speak(app, slot, room, &prompt, &said, request);
     *SPEAKING.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -827,7 +839,7 @@ pub fn follow_up(app: &AppHandle, origin: Origin, brain: Brain, setup: Setup, ta
         *SPEAKING.lock().unwrap_or_else(|e| e.into_inner()) = Some((origin.room, owner, false));
         // チャットの画面に「考え中」を出してもらう（chat_status の busy が true になる）
         let _ = app.emit_to("settings", "chat-done", ());
-        begin_speech(&app, owner);
+        begin_speech(&app, owner, origin.room);
         let answer = speak(&app, &mut agents[index], origin.room, &text, &said, None);
         *SPEAKING.lock().unwrap_or_else(|e| e.into_inner()) = None;
         drop(agents);
@@ -1339,9 +1351,13 @@ fn emit_delta(app: Option<&AppHandle>, text: &str) {
 static SPEECH: Mutex<(String, usize)> = Mutex::new((String::new(), 0));
 
 /// `owner` の返事の読み上げを始める
-fn begin_speech(app: &AppHandle, owner: Owner) {
+fn begin_speech(app: &AppHandle, owner: Owner, room: Room) {
     *SPEECH.lock().unwrap_or_else(|e| e.into_inner()) = (String::new(), 0);
-    voice::chat(app, owner, VoiceRequest::ChatNext { nelka: false });
+    // NEMU. のいまの気分と眠さを、声に渡す（声のパターンによっては、話し方に出る。docs/voice.md）
+    let (mood, activation) = crate::persona::feeling(room).unwrap_or(("平常", 0.0));
+    let sleepiness = voice::sleepiness_at(chrono::Timelike::hour(&chrono::Local::now()), activation);
+    let mood = voice::feeling_of(mood).map(String::from);
+    voice::chat(app, owner, VoiceRequest::ChatNext { nelka: false, mood, sleepiness: Some(sleepiness) });
 }
 
 /// 返事の本文を渡して、残りを読み上げる。止めた・失敗したときは、読み上げもやめる
