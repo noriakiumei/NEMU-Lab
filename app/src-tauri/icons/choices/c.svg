@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- frameless hood head -->
+  <path d="M24 236 C16 160 24 104 48 74 L36 10 L100 46 C118 40 138 40 156 46 L220 10 L208 74 C232 104 240 160 232 236 Z" fill="#5A3C86" stroke="#2A1A40" stroke-width="10" stroke-linejoin="round"/>
+  <path d="M56 236 C52 170 70 112 128 112 C186 112 204 170 200 236 Z" fill="#C9AEE0"/>
+  <path d="M74 236 C74 186 92 150 128 150 C164 150 182 186 182 236 Z" fill="#F7E4E3"/>
+  <path d="M90 196 Q104 210 118 196" stroke="#2A1A40" stroke-width="10" fill="none" stroke-linecap="round"/>
+  <path d="M138 196 Q152 210 166 196" stroke="#2A1A40" stroke-width="10" fill="none" stroke-linecap="round"/>
+  <path d="M120 112 C112 84 136 70 152 84" stroke="#C9AEE0" stroke-width="12" fill="none" stroke-linecap="round"/>
+</svg>
