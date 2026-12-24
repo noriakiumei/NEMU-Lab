@@ -367,6 +367,7 @@ nemu.send({ type: "setShadow", on: false }); // 影を消す（true でつける
 | `src-tauri/src/cursor.rs` | マウスの位置をフロントエンドに送る |
 | `src-tauri/src/voice.rs`・`src-tauri/voice/`・`src/voice.ts` | NEMU. の声（#343）。吹き出しのセリフとチャットの返事を、この PC の Irodori-TTS で読み上げる。[`docs/voice.md`](../docs/voice.md) |
 | `src-tauri/src/music/` | 使う人が曲を聞いているか（SMTC と音量メーター）と、テンポ・拍の位置（曲が流れているあいだだけ、出力先の音の波形から測る。決定 050）、聞いた曲の記憶（`heard.rs`）をフロントエンドに送る（#204）。`beat.rs` にテンポと拍の推定、`windows.rs` に Windows の中身 |
+| `src-tauri/src/music/about.rs`・`search.rs` | 曲ごとの雰囲気（使う人が貼ったコメントから読む）と、ネットで調べたテンポ（使う人が入れたときだけ、MusicBrainz と AcousticBrainz に聞く。決定 053） |
 | `src-tauri/src/dances.rs` | 覚えた踊りの置き場所（`ドキュメント\NEMU\dances\`）と、いまの曲に決めた踊り（決定 052） |
 | `src-tauri/src/messages.rs` | メッセージの形（`src/messages.ts` と同じ） |
 | `src-tauri/src/brain.rs` | 頭。体で起きたことを受け取り、次の指示を決める |
