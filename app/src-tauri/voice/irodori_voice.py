@@ -682,6 +682,7 @@ class Reader:
         self.pattern = patterns.PATTERNS[patterns.DEFAULT]  # the voice NEMU. speaks in (the app says which)
         self.told = None  # the (pattern, state) last told to the app
         self.wanted = None  # the voice the engine is being loaded for
+        self.stands_in = False  # the first voice speaks in place of the chosen one (which this PC cannot make)
 
     def usable(self, pattern):
         """Whether the engine in use can make this voice."""
@@ -734,7 +735,8 @@ class Reader:
                 data = self.get_clip(self.key(text, said, pattern)) if direct and not self.jobs and not busy and said != style else None
             elif data is None and not pattern.recorded and style == "neutral":
                 # A line of the app's own in a voice that has no recordings: said as its words read too.
-                said = pattern.choose(text, delivery.Context(sleepiness=self.mood.sleepiness))
+                # (a bubble and the settings' "listen" are said awake: how sleepy she was at the last answer is old)
+                said = pattern.choose(text)
                 data = self.get_clip(self.key(text, said, pattern)) if direct and not self.jobs and not busy and said != style else None
             # The first words of an answer come sooner when a long first sentence is made in two (#78): its head
             # sounds while the rest is made. The head is not counted, so the answer ends after the rest.
@@ -800,7 +802,8 @@ class Reader:
                     note("dropped", turn=self.turn, lines=1, reason="answer_in_progress")
             elif kind == "pattern":
                 chosen = patterns.get(message.get("id"))
-                if not self.usable(chosen):
+                self.stands_in = not self.usable(chosen)
+                if self.stands_in:
                     # this voice needs speech.cpp: the first voice speaks, and the settings say why
                     self.tell(chosen, "failed", "engine")
                     chosen = patterns.PATTERNS[patterns.DEFAULT]
@@ -835,7 +838,9 @@ class Reader:
                     self.reset(why="chatNext")
                 self.chat_style = NELKA if message.get("nelka") else "neutral"
                 # The app may say how NEMU. feels (the persona and feeling system, V2); without it, the words decide.
-                self.mood = delivery.Context(str(message.get("mood") or ""), float(message.get("sleepiness") or 0))
+                # Not when the first voice stands in for one this PC cannot make: that mood was meant for the other.
+                felt = not self.stands_in
+                self.mood = delivery.Context(str(message.get("mood") or ""), float(message.get("sleepiness") or 0)) if felt else delivery.Context()
                 self.feelings = []
                 self.chat = True
                 # Irodori has no voice for Nelka, so her answers do not load it.

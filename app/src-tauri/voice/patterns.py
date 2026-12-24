@@ -40,12 +40,16 @@ class Pattern:
         """The feeling to say a sentence in (delivery.choose), in this voice's own way."""
         own = next((feeling for feeling, words in self.rules if words.search(text)), None)
         feeling = own or delivery.choose(text, context)
+        if self.returns and feeling in BRIGHT:
+            worded = own or delivery.from_words(text)
+            # 「心が動いた瞬間だけ」: one sentence leaps, and the next is the usual NEMU. again. A bright mood alone
+            # (no bright word in the sentence) colours one sentence of an answer, not every other one.
+            before = context.previous if worded not in BRIGHT else context.previous[-1:]
+            if any(said in BRIGHT for said in before):
+                feeling = "neutral"
         if feeling in ("neutral", "drowsy"):
             # a plain sentence follows how sleepy she is: the same voice, only slower and softer
             feeling = next((style for least, style in self.levels if context.sleepiness >= least), feeling)
-        if self.returns and feeling in BRIGHT and context.previous[-1:] and context.previous[-1] in BRIGHT:
-            # 「心が動いた瞬間だけ」: one sentence leaps, and the next is the usual NEMU. again
-            return "neutral"
         return feeling if feeling in self.styles else "neutral"
 
 

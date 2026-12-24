@@ -242,6 +242,26 @@ class PatternTests(unittest.TestCase):
         self.assertIsNone(reader.render_cloud(("おかえり。", "neutral", "presentation.1")))
         self.assertEqual(asked, [])
 
+    def test_the_mood_of_the_app_reaches_only_a_voice_with_its_own_way_of_speaking(self):
+        said = {}
+        for speech in (SPEECH, None):  # with speech.cpp the chosen voice speaks; without, the first one stands in
+            reader = self.reader(speech=speech)
+            reader.handle({"type": "pattern", "id": SECOND})
+            reader.handle({"type": "chatStart"})
+            reader.handle({"type": "chatNext", "nelka": False, "mood": "joy", "sleepiness": 0.9})
+            said[bool(speech)] = (reader.pattern.id, reader.mood.mood, reader.mood.sleepiness)
+        self.assertEqual(said[True], (SECOND, "joy", 0.9))
+        self.assertEqual(said[False], (patterns.DEFAULT, "", 0.0))  # the stand-in speaks as it always did
+
+    def test_a_bright_mood_colours_one_sentence_and_a_listen_is_said_awake(self):
+        second, said = patterns.get("voice2"), []
+        for text in ("おかえり。", "今日は何してたの。", "そっか。", "うん。"):
+            said.append(second.choose(text, delivery.Context(mood="joy", previous=tuple(said))))
+        self.assertEqual(said, ["joy", "neutral", "neutral", "neutral"])
+        # the sentence that comes back follows how sleepy she is, as every plain sentence does
+        self.assertEqual(second.choose("やった、できたね！", delivery.Context(sleepiness=0.55, previous=("excited",))), "drowsy")
+        self.assertEqual(second.choose("おかえり。"), "neutral")
+
     def test_nelka_never_speaks_in_a_voice_of_nemu(self):
         reader = self.reader(render=True)
         reader.handle({"type": "pattern", "id": SECOND})

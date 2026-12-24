@@ -27,7 +27,7 @@ export const VOICE_PATTERNS: { id: string; name: string; short: string; note: st
   },
   {
     id: "voice2", name: "NEMU._voice_2", short: "NEMU._voice_2",
-    note: "いつも少し眠そうな、やわらかい声です。気持ちが動いた文だけ声が変わり、またいつもの調子に戻ります。どの文もこの PC だけで作ります。",
+    note: "いつも少し眠そうな、やわらかい声です。気持ちが動いた文だけ声が変わり、またいつもの調子に戻ります。どの文もこの PC だけで作ります（この声のあいだ、ElevenLabs は使いません。ElevenLabs で読んでいるネルカの声も出ません）。",
     time: "声が出るまで 約 0.4〜0.6 秒（内蔵 GPU で測った中央値）。CPU だけの PC では 5 秒ほど",
   },
 ];
@@ -248,6 +248,8 @@ async function setupPatternSettings(available: boolean, on: HTMLInputElement) {
     const choose = document.createElement("button");
     choose.type = "button";
     choose.className = "button";
+    choose.textContent = "この声にする";
+    listen.disabled = choose.disabled = true; // この PC で使えるかが分かるまで（下の show）は押せない
     choose.addEventListener("click", () => {
       if (voicePattern() === pattern.id) return;
       localStorage.setItem(VOICE_PATTERN_KEY, pattern.id);

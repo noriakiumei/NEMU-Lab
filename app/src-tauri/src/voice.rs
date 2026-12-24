@@ -43,6 +43,14 @@ fn local_pattern(pattern: &str) -> bool {
     !pattern.is_empty() && pattern != FIRST_PATTERN
 }
 
+/// 選んである声に合わせた合図にする。はじめの声には、気分と眠さを渡さない（これまでと同じ合図。文のことばだけで話し方が決まる）
+fn for_voice(request: VoiceRequest, pattern: &str) -> VoiceRequest {
+    match request {
+        VoiceRequest::ChatNext { nelka, .. } if !local_pattern(pattern) => VoiceRequest::ChatNext { nelka, mood: None, sleepiness: None },
+        other => other,
+    }
+}
+
 /// この PC で声を作るところ
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -443,9 +451,7 @@ impl Voice {
                     VoiceRequest::Stop
                 }
             }
-            // はじめの声には、気分と眠さを渡さない（これまでと同じ合図にする。文のことばだけで話し方が決まる）
-            VoiceRequest::ChatNext { nelka, .. } if !local_pattern(&state.pattern) => VoiceRequest::ChatNext { nelka, mood: None, sleepiness: None },
-            other => other,
+            other => for_voice(other, &state.pattern),
         };
         let quiet = matches!(request, VoiceRequest::Stop | VoiceRequest::Forget | VoiceRequest::ChatStop);
         if !state.enabled && !quiet {
@@ -804,7 +810,12 @@ mod tests {
     fn a_chat_says_the_mood_only_in_the_words_the_worker_reads() {
         let plain = serde_json::to_value(VoiceRequest::ChatNext { nelka: false, mood: None, sleepiness: None }).unwrap();
         assert_eq!(plain, json!({"type": "chatNext", "nelka": false})); // はじめの声には、これまでと同じ合図
-        let felt = serde_json::to_value(VoiceRequest::ChatNext { nelka: false, mood: Some("joy".into()), sleepiness: Some(0.5) }).unwrap();
+        let felt = || VoiceRequest::ChatNext { nelka: false, mood: Some("joy".into()), sleepiness: Some(0.5) };
+        // 選んでいない・はじめの声のときは、気分と眠さを落とす。ほかの声には、そのまま渡す
+        for first in ["", FIRST_PATTERN] {
+            assert_eq!(serde_json::to_value(for_voice(felt(), first)).unwrap(), plain);
+        }
+        let felt = serde_json::to_value(for_voice(felt(), "voice2")).unwrap();
         assert_eq!(felt, json!({"type": "chatNext", "nelka": false, "mood": "joy", "sleepiness": 0.5}));
     }
 
