@@ -3,6 +3,7 @@
 // ブラウザで開くと（npx vite → /scripts/gesture/compare.html?play）、そのまま動く。
 import * as THREE from "three";
 import type { HumanoidBody } from "../../src/characters/humanoid";
+import { NELKA_ARM_FIT } from "../../src/characters";
 import { loadVrmCharacter } from "../../src/characters/vrm";
 import type { Actor } from "../../src/actor";
 import { previewActor } from "../../src/inspector/clips";
@@ -40,7 +41,7 @@ interface Side {
 }
 
 async function side(scripted: boolean): Promise<Side> {
-  const { body, vrm } = await loadVrmCharacter("/models/nemu.vrm", seeded(7));
+  const { body, vrm } = await loadVrmCharacter(`/models/${query.get("model") ?? "nemu"}.vrm`, seeded(7), query.get("model") === "nelka" ? NELKA_ARM_FIT : undefined);
   const scene = new THREE.Scene();
   scene.add(new THREE.AmbientLight(0xffffff, 1.2));
   const key = new THREE.DirectionalLight(0xffffff, 1.6);
@@ -152,7 +153,19 @@ function handShape(s: Side, arm: "left" | "right", surface: HeadSurface) {
 }
 
 /** 画面に描かずに、plays 回ずつ動かして測る */
-function measure(plays: number, only?: number, which: IdleAct = act) {
+function measure(plays: number, only?: number, which: IdleAct = act, mode: "stand" | "sit" | "cut" = "stand") {
+  if (mode === "sit") for (const s of sides) {
+    s.actor.sit(true);
+    for (let i = 0; i < 300; i++) s.actor.update(1 / 60);
+  }
+  // 割り込み：しぐさの途中で、考え始める・ほかのしぐさ・はねる・ジャンプ
+  const cuts = [
+    (s: Side) => s.actor.setState("working"),
+    (s: Side) => s.actor.playIdle("stretch"),
+    (s: Side) => s.actor.hop(),
+    (s: Side) => s.actor.jump(),
+  ];
+  const random = seeded(11);
   act = which;
   HOLD = which === "look" ? 0.27 : 0.5;
   return sides.filter((_, i) => only === undefined || i === only).map((s) => {
@@ -166,6 +179,8 @@ function measure(plays: number, only?: number, which: IdleAct = act) {
       const arm = right ? "right" : "left";
       s.clock.play(act, right === !SCRIPTS[act]?.other ? 1 : -1);
       const head = s.bone("head");
+      const cutAt = mode === "cut" ? 20 + Math.floor(random() * 170) : -1;
+      let after = 0;
       let before: THREE.Quaternion[] | null = null;
       let last: THREE.Vector3 | null = null;
       let touch: number[] | null = null;
@@ -173,13 +188,14 @@ function measure(plays: number, only?: number, which: IdleAct = act) {
       let frames = 0;
       let near = 1;
       const moves: number[] = [];
-      while (s.clock.playing === act && frames < 600) {
+      while ((s.clock.playing === act || (cutAt > 0 && after++ < 45)) && frames < 600) {
+        if (frames === cutAt) cuts[p % cuts.length]!(s);
         s.actor.update(1 / 60);
         frames++;
         const pose = names.map((n) => s.bone(n).quaternion.clone());
         if (before) pose.forEach((q, j) => {
           const a = q.angleTo(before![j]!);
-          if (a > worst.turn) { worst.turn = a; worst.turnAt = `${names[j]} ${(frames / 60).toFixed(2)}秒`; }
+          if (a > worst.turn) { worst.turn = a; worst.turnAt = `${names[j]} ${(frames / 60).toFixed(2)}秒 ${p}回目${cutAt > 0 ? ` 割り込み${p % 4}・${(cutAt / 60).toFixed(2)}秒` : ""}`; }
         });
         before = pose;
         head.updateWorldMatrix(true, false);
@@ -207,7 +223,8 @@ function measure(plays: number, only?: number, which: IdleAct = act) {
       const shape = shapeSeen; shapeSeen = null;
       const v = new THREE.Vector3().fromArray(touch ?? [0, 0, 0]).sub(surface.center);
       seen.push({ shape, moves: p < 1 ? moves.join(" ") : undefined, arm, seconds: +(frames / 60).toFixed(2), near: +(near * 100).toFixed(1), side: Math.round((Math.abs(Math.atan2(v.x, v.z)) * 180) / Math.PI), up: Math.round((Math.asin(v.y / v.length()) * 180) / Math.PI), at: touch?.map((n) => +(n * 100).toFixed(1)) });
-      for (let k = 0; k < 40; k++) s.actor.update(1 / 60);
+      if (cutAt > 0) s.actor.setState("idle");
+      for (let k = 0; k < (cutAt > 0 ? 240 : 40); k++) s.actor.update(1 / 60);
     }
     return { which: s.clock.scripted ? "試作" : "いま", worst, head: { center: surface.center.y, grid }, seen };
   });
@@ -244,11 +261,23 @@ function pose(sec: number, play = 1, which: IdleAct = act) {
   act = which;
   for (const s of sides) s.clock.play(act, SCRIPTS[act]?.other ? -play : play);
   for (let i = 0; i < sec * 60; i++) for (const s of sides) s.actor.update(1 / 60);
+  // 自分から座っていることがあるので、頭の高さに合わせ直す
+  sides.forEach((s, i) => {
+    frameCamera(s);
+    cameras[i] = { position: camera.position.clone(), quaternion: camera.quaternion.clone() };
+  });
   render();
 }
 render();
 document.querySelectorAll("[data-name]").forEach((e) => { e.textContent = { scratch: "頭かき", yawn: "あくび", cough: "せき", look: "きょろきょろ" }[act as string] ?? act; });
-Object.assign(window, { film: { step, encode }, measure, pose, scripts: SCRIPTS });
+/** 頭の形を測るのにかかる時間（ミリ秒）。最初のしぐさのときに 1 回だけ測る */
+function cost() {
+  const { body, bone } = sides[1]!;
+  const start = performance.now();
+  HeadSurface.measure(body.object, bone("head"), 0.3);
+  return Math.round(performance.now() - start);
+}
+Object.assign(window, { cost, sit: () => { for (const s of sides) { s.actor.sit(true); for (let i = 0; i < 300; i++) s.actor.update(1 / 60); frameCamera(s); cameras[sides.indexOf(s)] = { position: camera.position.clone(), quaternion: camera.quaternion.clone() }; } }, film: { step, encode }, measure, pose, scripts: SCRIPTS });
 
 if (new URLSearchParams(location.search).has("play")) {
   let last = performance.now();

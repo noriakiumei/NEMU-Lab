@@ -1,10 +1,21 @@
 // しぐさの台本（src/characters/gesture/）：幅の中から選ぶこと、毎回違うこと、進みが途切れないこと
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { test } from "node:test";
-import { coughAt, gestureAt, lookAt, yawnAt } from "../src/characters/gesture/play.ts";
-import { takeOf } from "../src/characters/gesture/script.ts";
-import { SCRIPTS } from "../src/characters/gesture/scripts.ts";
+import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { createServer } from "vite";
+
+const vite = await createServer({
+  root: fileURLToPath(new URL("../", import.meta.url)),
+  configFile: false,
+  server: { middlewareMode: true, ws: false },
+  appType: "custom",
+});
+after(() => vite.close());
+
+const { coughAt, gestureAt, lookAt, yawnAt } = await vite.ssrLoadModule("/src/characters/gesture/play.ts");
+const { IdleClock } = await vite.ssrLoadModule("/src/idle.ts");
+const { takeOf } = await vite.ssrLoadModule("/src/characters/gesture/script.ts");
+const { SCRIPTS } = await vite.ssrLoadModule("/src/characters/gesture/scripts.ts");
 
 function seeded(seed) {
   let s = seed >>> 0;
@@ -54,8 +65,19 @@ for (const [act, script] of Object.entries(SCRIPTS)) {
   });
 }
 
-test("the app keeps the motion it has now: scripts are off by default", () => {
-  assert.match(readFileSync(new URL("../src/idle.ts", import.meta.url), "utf8"), /scripted = false;/);
+test("a gesture plays for the length of its own take, and a new one starts at full weight", () => {
+  const clock = new IdleClock(seeded(7));
+  const lengths = new Set();
+  for (let i = 0; i < 5; i++) {
+    clock.play("yawn", 1);
+    const now = clock.update(1 / 60, false, []);
+    assert.equal(now.w, 1);
+    assert.equal(now.time, now.take.total);
+    lengths.add(now.time);
+    // 消えている途中で、次を始める
+    for (let k = 0; k < 10; k++) clock.update(1 / 60, true, []);
+  }
+  assert.equal(lengths.size, 5);
 });
 
 test("yawn, cough and look start and end at rest, and move smoothly", () => {

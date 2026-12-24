@@ -2,7 +2,7 @@
 //
 // 台本（GestureScript）は、骨の角度ではなく「どこへ・いつ・どんなふうに」を幅で書く。
 // 1 回の再生（GestureTake）は、始めるときに幅の中から値を選び、その回のあいだは変えない（コマごとに震わせない）。
-// 手を実際に届かせるのは play.ts と humanoid.ts（IK）。いまは試作で、台本は scripts.ts の 4 つだけ。
+// 手を実際に届かせるのは play.ts と humanoid.ts（IK）。台本は scripts.ts にある。
 
 /** [小さいほう, 大きいほう] */
 export type Range = readonly [number, number];
@@ -13,6 +13,8 @@ export interface GestureScript {
    * spread は、触る場所をずらしてよい半径（メートル。頭の表面に沿って）。gap は、表面から離しておく長さ（メートル）
    */
   touch: { side: number; up: number; spread: number; gap?: number };
+  /** 口をおさえる手：口からの、手の場所 [手の側, 上, 顔の前]（メートル）。口の場所がわからない体では、touch を使う */
+  mouth?: Direction;
   /** 触る場所に当てる指の骨（既定は中指の先）と、手の向き。[手の側, 上, 顔の前] で書く。既定は、頭に沿って指を上へ向ける */
   hand?: { part: "MiddleDistal" | "MiddleIntermediate" | "MiddleProximal"; fingers: Direction; back: Direction };
   /** 動く側と反対の手を使う */
@@ -46,6 +48,7 @@ export type Direction = readonly [number, number, number];
 export interface GestureTake {
   touch: { side: number; up: number };
   gap: number;
+  mouth?: Direction;
   hand: GestureScript["hand"];
   other: boolean;
   /** この回は手を使うか */
@@ -130,7 +133,7 @@ function pickTake(s: GestureScript, random: () => number): GestureTake {
   const stay = s.until ? Math.max(0.15, s.until(base) - take.lead - take.raise) : take.before + rub + take.after;
   const uses = random() < (s.chance ?? 1);
   const handEnd = uses ? take.lead + take.raise + stay + take.lower + 0.15 : 0;
-  return { ...base, gap: s.touch.gap ?? 0, hand: s.hand, other: !!s.other, uses, stay, total: Math.max(handEnd, s.end?.(base) ?? 0) };
+  return { ...base, gap: s.touch.gap ?? 0, mouth: s.mouth, hand: s.hand, other: !!s.other, uses, stay, total: Math.max(handEnd, s.end?.(base) ?? 0) };
 }
 
 /** 2 回の再生が、どれくらい違って見えるか（場所・長さ・回数・通り道） */

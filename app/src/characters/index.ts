@@ -20,7 +20,7 @@ export const GENERIC_PAT_LINES: PatLines = {
  * ネルカの腕の合わせ。ネムと同じ角度（T ポーズから 1.2）で下ろすと、体が細いぶん腕が浮いて見えるので、そでが体にふれるところまで寄せる。
  * 腰かけたときは、腕が長いぶん、手をふちに置くのにひじを張らなくていい
  */
-const NELKA_ARM_FIT: ArmFit = {
+export const NELKA_ARM_FIT: ArmFit = {
   tuck: 0.2,
   limit: 1.45,
   seatHands: { back: 0.22, open: 0.13, elbow: 0.06, wrist: 0.4 },

@@ -2131,7 +2131,7 @@ export class HumanoidBody implements CharacterBody {
   surface(): HeadSurface | null {
     const { head } = this.rig.bones;
     if (!head) return null;
-    this.headSurface ??= HeadSurface.measure(this.object, head, this.crownToHead);
+    this.headSurface ??= HeadSurface.measure(this.object, head, this.crownToHead, this.rig.mouth);
     return this.headSurface;
   }
 
@@ -2150,8 +2150,10 @@ export class HumanoidBody implements CharacterBody {
     if (!surface || !head || !wrist || !tipBone) return;
     const { take } = i;
     const g = gestureAt(take, i.t);
-    const w = g.hand * i.w;
-    if (w <= 0) return;
+    const w = g.hand;
+    if (w <= 0 || i.w <= 0) return;
+    const joints = [this.rig.bones[`${arm}UpperArm`], this.rig.bones[`${arm}LowerArm`], wrist].filter((o) => !!o);
+    const plain = joints.map((o) => o.quaternion.clone());
     const finder = this.boneFinder(m);
     const root = this.object.parent ?? this.object;
     const from = finder.at(`${arm}Hand`)!;
@@ -2160,12 +2162,18 @@ export class HumanoidBody implements CharacterBody {
     const near = surface.distance(sign * take.touch.side, take.touch.up);
     const yaw = sign * (take.touch.side + (take.off[0] + g.rub[0]) / (near * Math.cos(take.touch.up)));
     const pitch = take.touch.up + (take.off[1] + g.rub[1]) / near;
+    // 口をおさえる手は、その体の口から測った場所に置く（顔の作りが違っても、口に来るように）。口がわからない体では、touch の向きを使う
+    const lips = take.mouth && surface.mouth;
+    const spot = (lift: number) =>
+      lips
+        ? new THREE.Vector3(sign * (take.mouth![0] + take.off[0]), take.mouth![1] + take.off[1], take.mouth![2] + lift).add(lips)
+        : surface.point(yaw, pitch, lift + take.gap, new THREE.Vector3());
     const place = (lift: number) => {
-      const p = root.worldToLocal(HeadSurface.world(head, surface.point(yaw, pitch, lift, new THREE.Vector3())));
+      const p = root.worldToLocal(HeadSurface.world(head, spot(lift)));
       p.y += finder.up;
       return p;
     };
-    const tip = place(0.004 + take.gap + 0.05 * g.lift);
+    const tip = place(0.004 + 0.05 * g.lift);
     const skin = place(1).sub(place(0)).normalize();
     // 指は、頭の表面に沿って上へ向ける。手の甲は、頭の外側
     const front = new THREE.Vector3(Math.sin(this.yaw), 0, Math.cos(this.yaw));
@@ -2211,6 +2219,8 @@ export class HumanoidBody implements CharacterBody {
     delete this.reached[arm];
     this.reachArm(arm, bend(from.clone().lerp(hand, w)), pole, THREE.MathUtils.smoothstep(w, 0, 0.8), finder.up, wrist, Math.sqrt(bulge));
     this.scriptTurn = this.turnScriptHand(arm, wrist, root_.clone().multiply(turn), along.clone().applyQuaternion(root_), THREE.MathUtils.smoothstep(w, 0, 0.9), m.time);
+    // 途中でやめるとき（i.w が下がる）は、手を戻す道をたどらず、そのままの形から、ふだんの腕へなめらかに戻す
+    if (i.w < 1) joints.forEach((o, n) => o.quaternion.copy(plain[n]!.slerp(o.quaternion, i.w)));
   }
 
   /**

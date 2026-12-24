@@ -3,7 +3,7 @@ import type { GestureScript } from "./script";
 
 const deg = Math.PI / 180;
 
-/** 台本のある待機の動き。いまは試作で、この 4 つだけ */
+/** 台本のある待機の動き。いまはこの 4 つだけ */
 export const SCRIPTS: Partial<Record<IdleAct, GestureScript>> = {
   scratch: {
     touch: { side: 98 * deg, up: 22 * deg, spread: 0.022 },
@@ -16,8 +16,9 @@ export const SCRIPTS: Partial<Record<IdleAct, GestureScript>> = {
   // 息を吸いながら口が開き、少し遅れて手が口もとをおおう。吐き終わるころに離す
   yawn: {
     touch: { side: 6 * deg, up: -46 * deg, spread: 0.012, gap: 0.062 },
+    mouth: [0.014, 0.008, 0.06],
     hand: { part: "MiddleIntermediate", fingers: [-0.72, 0.64, 0.25], back: [0.55, 0.65, 0.5] },
-    time: { lead: [0.35, 0.8], raise: [0.85, 1.2], before: [0, 0], after: [0, 0], lower: [0.9, 1.3] },
+    time: { lead: [0.2, 0.55], raise: [1.15, 1.5], before: [0, 0], after: [0, 0], lower: [0.9, 1.3] },
     extra: { open: [1.7, 2.5], stay: [0.7, 1.4], out: [0.55, 0.85], depth: [0.75, 1.1], shake: [0.008, 0.018], fist: [0, 1] },
     until: ({ extra }) => extra.open! + extra.stay! + extra.out! * 0.6,
     end: ({ extra }) => extra.open! + extra.stay! + extra.out! + 0.6,
@@ -28,8 +29,9 @@ export const SCRIPTS: Partial<Record<IdleAct, GestureScript>> = {
   // 手で口もとをおおってから、1〜3 回せきこみ、息を整えて手を下ろす
   cough: {
     touch: { side: 6 * deg, up: -43 * deg, spread: 0.012, gap: 0.055 },
+    mouth: [0.014, 0.018, 0.056],
     hand: { part: "MiddleIntermediate", fingers: [-0.72, 0.64, 0.25], back: [0.55, 0.65, 0.5] },
-    time: { lead: [0.02, 0.1], raise: [0.7, 0.9], before: [0, 0], after: [0, 0], lower: [0.8, 1.15] },
+    time: { lead: [0.02, 0.1], raise: [0.8, 1], before: [0, 0], after: [0, 0], lower: [0.8, 1.15] },
     hits: { wait: [0.05, 0.3], count: [1, 3], gap: [0.4, 0.75], fade: [0.5, 0.95] },
     extra: { calm: [0.6, 1.1] },
     until: ({ hits, extra }) => hits.at(-1)!.at + 0.3 + extra.calm! * 0.6,
@@ -43,7 +45,7 @@ export const SCRIPTS: Partial<Record<IdleAct, GestureScript>> = {
     hand: { part: "MiddleDistal", fingers: [-0.9, 0.35, 0.2], back: [0.2, 0.85, 0.45] },
     other: true,
     chance: 0.6,
-    time: { lead: [0.1, 0.3], raise: [0.7, 0.95], before: [0, 0], after: [0, 0], lower: [0.8, 1.1] },
+    time: { lead: [0.1, 0.3], raise: [0.85, 1.05], before: [0, 0], after: [0, 0], lower: [0.8, 1.1] },
     extra: {
       go: [0.5, 0.75], stay: [0.6, 1.4], cross: [0.65, 0.95], stay2: [0.5, 1.4], home: [0.6, 0.9],
       first: [0.75, 1.1], second: [0.6, 1], lag: [0.06, 0.2], up: [-0.14, 0.02], up2: [-0.08, 0.1],
