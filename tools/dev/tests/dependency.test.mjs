@@ -241,6 +241,30 @@ test("前提が開き直されたり、依存が変わったら、逆依存も�
   assert.equal(r.at(1).impact, 0);
 });
 
+test("親・祖先の Blocked by が取り切れていなければ、子も着手できない（NEMU-Lab#57）", () => {
+  const r = make([issue(1, { partial: ["blockedBy"] }), issue(2, { parent: 1 }), issue(3, { parent: 2 }), issue(4), issue(5, { parent: 4 })]);
+  for (const n of [2, 3]) {
+    blocked(r.at(n));
+    assert.ok(r.at(n).reasonCodes.includes("parent-partial"));
+    assert.equal(r.at(n).dataQuality, "partial");
+  }
+  assert.equal(r.at(5).canStart, true, "関係のない親の子は続けられる");
+  // 判定に要らない欄（ラベルなど）だけなら、子は止めない
+  assert.equal(make([issue(1, { partial: ["labels"] }), issue(2, { parent: 1 })]).at(2).canStart, true);
+});
+
+test("完了で閉じた中間の親が取れない・取り切れていないなら、その先を待つ Issue は着手できない（NEMU-Lab#57）", () => {
+  for (const issues of [
+    [issue(2, { ...done, parent: 77 })],
+    [issue(1, { ...done, partial: ["blockedBy"] }), issue(2, { ...done, parent: 1 })],
+  ]) {
+    const r = make([...issues, issue(3, { blockedBy: on(2) })]);
+    blocked(r.at(3));
+    assert.ok(r.at(3).reasonCodes.includes("dependency-unknown"));
+  }
+  assert.equal(make([issue(1, done), issue(2, { ...done, parent: 1 }), issue(3, { blockedBy: on(2) })]).at(3).canStart, true);
+});
+
 test("マージ前の確認：前提がそろわなければマージできない。自分の予約では止めない", () => {
   const claim = { issue: 2, ai: "claude", branch: "fix/2", state: "active", at: "2026-12-19T00:00:00Z" };
   let r = make([issue(1, done), issue(2)], { claims: { 2: claim } });

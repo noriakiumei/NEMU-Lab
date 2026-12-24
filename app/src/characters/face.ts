@@ -102,7 +102,7 @@ function motionFace(m: Motion, heldFor: number): (Face & { linger?: boolean }) |
   if (m.jump?.phase === "air" || m.floating > 0.5) return face("cat");
   // 鳴り始めに「お？」、全身で乗っているときは目を輝かせる、片耳を押さえて聞き入る
   if (m.groove && m.groove.notice > 0.4) return FEELING_FACES.surprise;
-  if (m.groove && m.groove.bounce > 0.85) return face("sparkle");
+  if (m.groove && (m.groove.bounce > 0.85 || m.groove.jump > 0.85 || m.groove.point > 0.85 || (m.groove.dance && !m.groove.dance.stay && m.groove.dance.k > 0.85))) return face("sparkle");
   if (Math.abs(m.headphones?.press ?? 0) > 0.5) return FEELING_FACES.relief;
   return null;
 }

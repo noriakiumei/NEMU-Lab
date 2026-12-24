@@ -65,6 +65,11 @@ pub(super) fn shell_open(target: &std::ffi::OsStr) -> bool {
     shell_open_with(target, std::ffi::OsStr::new(""))
 }
 
+/// ウェブページを、ふだんのブラウザで開く。どのアドレスを開いてよいかは、呼ぶ側が確かめる
+pub(crate) fn open_page(url: &str) -> bool {
+    shell_open(std::ffi::OsStr::new(url))
+}
+
 /// `shell_open` に、渡すもの（コマンドの引数）をつけて開く
 pub(super) fn shell_open_with(target: &std::ffi::OsStr, params: &std::ffi::OsStr) -> bool {
     use std::os::windows::ffi::OsStrExt;

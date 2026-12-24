@@ -7,9 +7,9 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import * as nodeFs from "node:fs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
-import { git } from "./sh.mjs";
+import { Stop, git, readOnly } from "./sh.mjs";
 import { LOCAL_PATH, SECRET, issueOfBranch, needsRecord, workKey } from "./records.mjs";
 
 export const DRAFT_VERSION = 1;
@@ -17,10 +17,10 @@ const MAX_FILES = 200, MAX_TESTS = 20, MAX_SESSIONS = 10;
 
 /** 秘密の形・PC ごとの絶対パス・メールアドレスを伏せる */
 export function scrub(text, max = 600) {
-  const g = (re) => new RegExp(re.source, "g");
+  const g = (re) => new RegExp(re.source, `g${re.flags.replace("g", "")}`);
   return String(text ?? "").replace(g(SECRET), "［伏せた］").replace(g(LOCAL_PATH), "［パスを伏せた］").replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, "［伏せた］").slice(0, max);
 }
-const aiName = (ai) => String(ai ?? "").toLowerCase().replace(/[^a-z0-9-]/g, "").slice(0, 20) || "不明";
+export const aiName = (ai) => String(ai ?? "").toLowerCase().replace(/[^a-z0-9-]/g, "").slice(0, 20) || "不明";
 export const sessionTag = (id) => (id ? createHash("sha256").update(String(id)).digest("hex").slice(0, 12) : "cli");
 
 /** 途中で失敗しても、前の中身か新しい中身のどちらかが残る書き方。keep なら前の版を .prev に残す（下書きだけ。記録は Git が覚えている）。io は試験で差し替える */
@@ -52,6 +52,63 @@ export function createExclusive(file, text, io = nodeFs) {
   return true;
 }
 
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== "ESRCH"; } };
+const LOCK_OLD = 10 * 60e3, HOST = `${process.platform}:${hostname()}`, DENIED = ["EPERM", "EACCES", "EBUSY"];
+const held = new Set(); // この処理が今持っているロック
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+/** 残されたロックか：取った処理がもう動いていない、または古すぎる（同じ番号の別の処理かもしれない）。書きかけで読めないもの・別の PC（WSL・コンテナ）のものは、時間だけで決める */
+function abandoned(file, io) {
+  try {
+    const age = Date.now() - io.statSync(file).mtimeMs;
+    let by = null;
+    try { by = JSON.parse(io.readFileSync(file, "utf8")); } catch {}
+    if (age > LOCK_OLD) return true;
+    if (!Number.isInteger(by?.pid)) return age > 1e4;
+    if (by.host !== HOST) return false;
+    return by.pid === process.pid ? !held.has(by.token) : !alive(by.pid); // 自分の番号でも、持っていないなら、放すのに失敗した残り
+  } catch { return false; } // もう消えた
+}
+/** 残されたロックを消す。消す人を 1 人にし、その中でもう一度確かめる（新しいロックまで消さないように） */
+function reap(file, io) {
+  const guard = `${file}.reap`;
+  try { io.writeFileSync(guard, "", { flag: "wx" }); } catch (e) {
+    try { if (Date.now() - io.statSync(guard).mtimeMs > 1e4) io.rmSync(guard, { force: true }); } catch {} // 片づけの途中で落ちた残り
+    if (e.code === "EEXIST") return;
+    throw e;
+  }
+  try { if (abandoned(file, io)) io.rmSync(file, { force: true }); } finally { try { io.rmSync(guard, { force: true }); } catch {} }
+}
+/**
+ * 同じ作業場所・同じ作業キーの中で、1 つずつ動かすためのロック。取れたら、放す関数を返す。
+ * 途中で落ちた処理のロックは、次に取る人が片づける。wait ミリ秒待っても取れなければ止める。
+ * 書けない場所（権限がない）では待たず、1 秒ほどで止める
+ */
+export function lock(dir, name, { wait = 60e3, io = nodeFs } = {}) {
+  const file = join(dir, `${name}.lock`), token = randomBytes(8).toString("hex"), until = Date.now() + wait;
+  const refuse = (e) => Object.assign(new Stop(`手元（.git の中）に書けない（${e.code}）`), { code: e.code });
+  try { io.mkdirSync(dir, { recursive: true }); } catch (e) { throw refuse(e); }
+  for (let denied = 0; ; ) {
+    let error;
+    try {
+      io.writeFileSync(file, JSON.stringify({ pid: process.pid, host: HOST, token }), { flag: "wx" });
+      held.add(token);
+      return () => {
+        // Windows では、ほかのプログラムがつかんでいて消せないことがある。消せなくても、次に取るときに残りとして片づく
+        for (let k = 0; k < 5; k++) try { if (JSON.parse(io.readFileSync(file, "utf8")).token === token) io.rmSync(file, { force: true }); break; } catch (e) { if (e.code === "ENOENT") break; pause(20); }
+        held.delete(token);
+      };
+    } catch (e) { error = e; }
+    // 消している途中の名前にも EPERM・EBUSY が返るので、少しだけ待つ。ロックがないのに続くなら、書けない場所
+    if (error.code !== "EEXIST" && !DENIED.includes(error.code)) throw refuse(error);
+    let stuck = error.code !== "EEXIST" && !io.existsSync(file) ? error : null;
+    if (!stuck && abandoned(file, io)) try { reap(file, io); } catch (e) { stuck = e; }
+    if (!stuck) denied = 0;
+    else if (Date.now() - (denied ||= Date.now()) > 1000) throw refuse(stuck);
+    if (Date.now() > until) throw Object.assign(new Stop(`同じ作業の記録を、ほかの処理が書いている（${Math.round(wait / 1000)} 秒待った）。終わってから、もう一度打つ`), { code: "ELOCKED" });
+    pause(25 + Math.random() * 50);
+  }
+}
+
 export const draftDir = (cwd) => join(git(["rev-parse", "--absolute-git-dir"], { cwd }), "nemu-records");
 const fileOf = (dir, key) => join(dir, `${key.replace(/[^a-z0-9-]/g, "")}.json`);
 
@@ -73,6 +130,17 @@ export function writeDraft(dir, draft, io = nodeFs) {
   atomicWrite(file, `${JSON.stringify(draft, null, 1)}\n`, io, { keep: true });
 }
 
+/** 下書きを読み、change(前の下書き) の返したものに書き換える。同時に動いても、どちらの更新も消えない。読むだけのときは書かない */
+export function patchDraft(dir, key, change, { wait } = {}) {
+  if (readOnly()) { const { draft: prev, problem } = readDraft(dir, key); return { draft: change(prev), prev, problem }; }
+  const release = lock(dir, `${key}.draft`, { wait });
+  try {
+    const { draft: prev, problem } = readDraft(dir, key), draft = change(prev);
+    writeDraft(dir, draft);
+    return { draft, prev, problem };
+  } finally { release(); }
+}
+
 /** 今の作業の事実を Git から取る。ネットワークは使わない。origin/main がなければ基準は不明 */
 export function facts({ cwd = process.cwd(), base = "origin/main", issue: given } = {}) {
   const top = git(["rev-parse", "--show-toplevel"], { cwd });
@@ -83,8 +151,8 @@ export function facts({ cwd = process.cwd(), base = "origin/main", issue: given 
   const head = git(["rev-parse", "HEAD"], at);
   const from = git(["merge-base", base, "HEAD"], at);
   const list = (args) => (git(args, at) ?? "").split("\n").filter(Boolean);
-  const dirty = [...new Set([...list(["diff", "--name-only", "HEAD"]), ...list(["ls-files", "--others", "--exclude-standard"])])];
-  const changed = [...new Set([...(from ? list(["diff", "--name-only", from]) : []), ...dirty])];
+  const dirty = [...new Set([...list(["diff", "--name-only", "--no-renames", "HEAD"]), ...list(["ls-files", "--others", "--exclude-standard"])])];
+  const changed = [...new Set([...(from ? list(["diff", "--name-only", "--no-renames", from]) : []), ...dirty])];
   const behind = from ? Number(git(["rev-list", "--count", `${from}..${base}`], at) ?? 0) : null;
   return { top, branch, issue, key: branch === "main" || branch === "HEAD" ? null : workKey({ issue, branch }), head, base: from, behind, dirty, changed };
 }
@@ -107,7 +175,7 @@ export function treeId(cwd) {
 export function changedSince(test, { cwd, tree, every = false }) {
   if (!test.tree) return null;
   if (test.tree === tree) return [];
-  const out = git(["diff", "--name-only", test.tree, tree], { cwd, quiet: true });
+  const out = git(["diff", "--name-only", "--no-renames", test.tree, tree], { cwd, quiet: true });
   return out === null ? null : out.split("\n").filter((f) => f && (every ? !f.startsWith("docs/records/") : needsRecord(f)));
 }
 
