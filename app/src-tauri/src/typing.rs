@@ -71,6 +71,35 @@ pub fn own_window_in_front() -> bool {
     false
 }
 
+/// 前にあるアプリの、文字を入れている場所（画面の物理ピクセルの [左, 上, 右, 下]）。知らせないアプリ（多くのブラウザなど）では None。
+/// Windows が覚えている値を読むだけで、アプリに聞かない（UI Automation で聞くと、打っているアプリが止まる）
+#[cfg(windows)]
+pub fn caret() -> Option<[i32; 4]> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::UI::WindowsAndMessaging::{GetGUIThreadInfo, GUITHREADINFO};
+    let mut info = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    // SAFETY: 大きさを入れた構造体を渡して、値を受け取るだけ（0 は、前にあるウィンドウのスレッド）
+    unsafe { GetGUIThreadInfo(0, &mut info) }.ok()?;
+    let r = info.rcCaret;
+    if info.hwndCaret.is_invalid() || r.bottom <= r.top {
+        return None;
+    }
+    let mut at = POINT { x: r.left, y: r.top };
+    // SAFETY: 座標を画面のものに直すだけ。ウィンドウがもうなければ false が返る
+    unsafe { ClientToScreen(info.hwndCaret, &mut at) }.as_bool().then_some([
+        at.x,
+        at.y,
+        at.x + r.right - r.left,
+        at.y + r.bottom - r.top,
+    ])
+}
+
+#[cfg(not(windows))]
+pub fn caret() -> Option<[i32; 4]> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
