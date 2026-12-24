@@ -1,41 +1,32 @@
 // 声を出せなかった返事の印（NEMU-Lab #75、chat.ts から使う）。
 // 出すのはこの画面を開いているあいだだけ。記録には残さない（ほかの PC に同期すると、そこでは鳴ったかが分からないため）。
 
-/** 声のワーカーが知らせる理由（voice.rs の skipped_report） */
-export type SkipReason = "busy" | "failed";
-type Said = { id?: string; from: string; at?: number; failed?: boolean };
+/** 声のワーカーが知らせる、声を出せなかった文のある返事（voice.rs の Skipped）。answer は読み上げた返事の番号 */
+export type Skipped = { answer: number; reason: "busy" | "failed" };
 
 export class Unspoken {
-  private readonly turns = new Map<string, SkipReason>();
-  /** まだ書き終わっていない返事の分 */
-  private pending: SkipReason | null = null;
+  /** 返事の番号 → 理由。返事の本文より先に届くこともある */
+  private readonly reasons = new Map<number, Skipped["reason"]>();
+  /** 発言 → 返事の番号 */
+  private readonly answers = new Map<string, number>();
+  /** 返事の番号 → その返事の最後の発言（続けて送る返事は、発言がいくつかに分かれる） */
+  private readonly last = new Map<number, string>();
 
-  /** 使う人が次に話しかけた。前の返事の声はもう読まれない */
-  start() {
-    this.pending = null;
+  skipped({ answer, reason }: Skipped) {
+    this.reasons.set(answer, reason);
   }
 
-  /** 声を出せなかった。ネムが返事を書いている途中（writing）なら、その返事が届くまで待つ */
-  skipped(reason: SkipReason, writing: boolean, said: Said[]) {
-    if (writing) {
-      this.pending = reason;
-      return;
-    }
-    const last = said
-      .filter((turn) => turn.from === "nemu" && turn.id && !turn.failed)
-      .reduce<Said | null>((found, turn) => (found && (found.at ?? 0) > (turn.at ?? 0) ? found : turn), null);
-    if (last?.id) this.turns.set(last.id, reason);
-  }
-
-  /** ネムの返事が届いた */
-  answered(id: string) {
-    if (this.pending) this.turns.set(id, this.pending);
-    this.pending = null;
+  /** 読み上げた返事が、発言として画面に出た。止めた・失敗した返事では呼ばない */
+  answered(id: string, answer: number) {
+    this.answers.set(id, answer);
+    this.last.set(answer, id);
   }
 
   /** 返事の下に出すことば。声が出ていれば null */
   note(id: string | undefined): string | null {
-    const reason = id ? this.turns.get(id) : undefined;
+    const answer = id ? this.answers.get(id) : undefined;
+    if (answer === undefined || this.last.get(answer) !== id) return null;
+    const reason = this.reasons.get(answer);
     if (!reason) return null;
     return reason === "busy" ? "声を出せませんでした（PC が混んでいます）" : "声を出せませんでした";
   }

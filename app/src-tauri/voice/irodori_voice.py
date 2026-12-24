@@ -300,10 +300,10 @@ def making(on):
     print(json.dumps({"making": on}), flush=True)
 
 
-def skipped(busy):
-    """Tell the app that a sentence of NEMU.'s answer stays without a voice (#75). The chat says so under that answer;
-    `busy` is whether other programs kept every core busy while it was made."""
-    print(json.dumps({"skipped": "busy" if busy else "failed"}), flush=True)
+def skipped(answer, busy):
+    """Tell the app that a sentence of NEMU.'s answer (the app's number for it) stays without a voice, or stops in the
+    middle (#75). The chat says so under that answer; `busy` is whether other programs kept every core busy."""
+    print(json.dumps({"skipped": {"answer": answer, "reason": "busy" if busy else "failed"}}), flush=True)
 
 
 def cloud_status(kind=None, reason=""):
@@ -436,6 +436,7 @@ class Job:
     name: str = ""  # for the log: "<turn>.<number>"
     # False for a recorded line asked for while an answer is being prepared (#74): it is not part of the answer
     counted: bool = True
+    answer: int | None = None  # the app's number of the answer this is a sentence of (chatNext)
     local: bool = False  # made on this PC whatever is set: the settings' comparison of the voices
 
 
@@ -678,6 +679,7 @@ class Reader:
         self.chat_style = "neutral"  # whose answer is being read: "neutral" (NEMU.) or NELKA
         self.mood = delivery.Context()  # what the app said of NEMU.'s feeling when the answer began (#82)
         self.feelings = []  # the feelings of this answer's sentences so far
+        self.answer = None  # the app's number of this answer, to say which one stayed without a voice (#75)
         self.gpu_stalls = 0  # times speech.cpp stopped answering on the GPU (#80)
         self.retried = None  # the line that was put back after such a stop (once)
         self.submitted = []
@@ -777,7 +779,7 @@ class Reader:
             for index, piece in enumerate(pieces):
                 self.numbered += 1
                 job = Job(self.turn, self.key(piece, said, pattern), time.monotonic(), expiry, f"{self.turn}.{self.numbered}",
-                          index == len(pieces) - 1, local)
+                          index == len(pieces) - 1, self.answer if self.chat else None, local)
                 if data is not None:
                     self.clips.append((job, *data))
                 else:
@@ -874,6 +876,7 @@ class Reader:
                 felt = not self.stands_in
                 self.mood = delivery.Context(str(message.get("mood") or ""), float(message.get("sleepiness") or 0)) if felt else delivery.Context()
                 self.feelings = []
+                self.answer = message.get("answer")
                 self.chat = True
                 # Irodori has no voice for Nelka, so her answers do not load it.
                 self.preload = self.preload or self.chat_style != NELKA
@@ -1152,6 +1155,8 @@ class Reader:
                             note("dropped", id=job.name, lines=1, reason="newer_while_made")
                         self.tell_voicing()
                         continue
+                    if unmade and job.answer is not None and job.key[1] != NELKA:
+                        skipped(job.answer, cpu_busy(cores, cpu_times()) >= BUSY_CPU)
                     if clip:
                         if clip[1] in ("live", "cloud"):
                             self.remember(job.key, clip[0])
@@ -1161,8 +1166,6 @@ class Reader:
                     elif not streamed:  # a line that already sounds was counted when it started
                         if job.key[1] == NELKA:
                             note("dropped", id=job.name, lines=1, reason="no_voice_for_nelka")
-                        if unmade and self.chat:
-                            skipped(cpu_busy(cores, cpu_times()) >= BUSY_CPU)
                         self.played += 1
                         self.maybe_end()
                     self.tell_voicing()
