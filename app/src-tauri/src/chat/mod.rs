@@ -377,6 +377,8 @@ pub async fn chat_send(
     *LAST_CHOICE.lock().unwrap_or_else(|e| e.into_inner()) = Some((brain, Setup { model: model.clone(), effort: effort.clone() }));
     if announces_answer(room) {
         voice::send(&app, VoiceRequest::ChatStart);
+        // ヘッドホンで曲を聞いている途中なら、外して聞き返す（体が決める。聞いていなければ何もしない）
+        send_to_body(&app, BodyCommand::SpokenTo);
     }
     voice::stage(&app, "返事を考え中");
     // ani_考え中 は、PC を操作する前（任せた作業）だけに出す。話しかけるたびには出さない
