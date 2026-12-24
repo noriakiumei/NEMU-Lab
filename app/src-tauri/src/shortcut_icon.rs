@@ -311,6 +311,9 @@ mod platform {
             let dir =
                 std::env::temp_dir().join(format!("nemu-shortcut-test-{}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
+            // CI の一時フォルダは短い名前（RUNNER~1）で渡される。ショートカットは長い名前を返すので、長い名前にそろえる
+            let dir = std::fs::canonicalize(&dir).unwrap();
+            let dir = PathBuf::from(dir.to_string_lossy().trim_start_matches(r"\\?\"));
             let exe = dir.join("nemu.exe");
             let other_exe = dir.join("other.exe");
             let ico = dir.join("nemu-a.ico");
