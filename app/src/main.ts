@@ -1452,6 +1452,7 @@ function playSample(motion: SampleMotion) {
       const time = slow ? 40 : 48;
       const bpm = slow ? 74 : 118;
       const song = --sampleSong;
+      nemu.endGrooveSample();
       runScript(
         time,
         (k) => {

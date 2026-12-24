@@ -469,8 +469,43 @@ test("サビだけ・一部だけの見本は、踊るところと曲に乗る�
         for (const n of actor.motionNames) if (n in seen) seen[n] += DT;
       }
       for (const [n, time] of Object.entries(seen)) assert.ok(time > 4, `${raw.id} ${part}：${n} が ${time.toFixed(1)} 秒`);
-      assert.equal(actor.grooveClock.trial, null);
     }
+  }
+});
+
+test("サビだけの見本は、サビのあとで曲に乗るへ戻り、終わると見本の跡が残らない", () => {
+  for (const raw of first) {
+    const actor = stand();
+    actor.sampleDancePart(parseDance(raw), "hype");
+    const seen = [];
+    let t = 0;
+    for (; actor.grooveClock.trial && t < 90; t += DT) {
+      const now = actor.grooveClock.dancePart ?? "groove";
+      if (seen.at(-1)?.now !== now) seen.push({ now, t });
+      actor.update(DT);
+    }
+    assert.deepEqual(seen.map((s) => s.now), ["groove", "hype", "groove"], raw.id);
+    assert.ok(seen[1].t > 14 && t - seen[2].t > 2 && t < 90, `${raw.id}：${seen.map((s) => s.t.toFixed(1))} / ${t.toFixed(1)}`);
+  }
+});
+
+test("踊りの見本の途中で別の見本を押すと、すぐに新しい見本に替わる", () => {
+  const dance = parseDance(first[0]);
+  const starts = [(a) => a.sampleDance(dance), (a) => a.sampleDancePart(dance, "hype"), (a) => a.sampleDancePart(dance, "some")];
+  for (const start of starts) {
+    const actor = stand();
+    const run = (seconds) => { for (let t = 0; t < seconds; t += DT) actor.update(DT); };
+    start(actor);
+    for (let t = 0; t < 40 && !actor.grooveClock.inDance; t += DT) actor.update(DT);
+    run(1);
+    actor.sampleGroove("twist", 150);
+    run(3);
+    assert.ok(!actor.grooveClock.inDance && actor.motionNames.includes("ani_曲に乗る"));
+    start(actor);
+    run(3);
+    actor.sampleDancePart(dance, "hype");
+    run(3);
+    assert.ok(!actor.grooveClock.inDance, "サビの前から踊った");
   }
 });
 

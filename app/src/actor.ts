@@ -1006,34 +1006,40 @@ export class Actor extends FollowActor {
 
   /** 本物の曲の、最後に届いた様子 */
   private liveMusic: Music | null = null;
-  private grooveSample: { t: number; time: number; bpm: number; part?: "hype" | "some" } | null = null;
+  private sampleSong = -1000;
+  private grooveSample: { t: number; song: number; time: number; bpm: number; part?: "hype" | "some" } | null = null;
   /** 乗り方 1 つの見本：曲が流れているふりをして、その乗り方だけをする（「動きを見る」・検証画面） */
   sampleGroove(kind: GrooveKind | GroovePart | "parts", bpm = 120, time = 14) {
-    this.grooveClock.only = kind;
-    this.grooveClock.trial = null;
-    this.grooveSample = { t: 0, time, bpm };
+    this.startGrooveSample({ time, bpm }, kind);
   }
   /** 覚えた踊りの見本：元のテンポの曲が流れているふりをして、1 回り踊る（設定の「踊ってみる」・検証画面） */
   sampleDance(dance: Dance) {
-    this.grooveClock.only = dance;
-    this.grooveClock.trial = null;
-    this.grooveSample = { t: 0, time: ((dance.beats + 6) * 60) / dance.bpm, bpm: dance.bpm };
+    this.startGrooveSample({ time: ((dance.beats + 6) * 60) / dance.bpm, bpm: dance.bpm }, dance);
   }
   /** サビだけ・一部だけで踊る見本：静か → サビ → 静か、の曲が流れているふりをする */
   sampleDancePart(dance: Dance, part: "hype" | "some") {
-    this.grooveClock.only = null;
-    this.grooveClock.trial = dance;
-    this.grooveSample = { t: 0, time: 40, bpm: dance.bpm, part };
+    // サビ（14〜24 秒）で踊り始めた踊りが終わって、曲に乗るへ戻るところまで見せる。踊りは 32 拍か 1 回りは続く
+    this.startGrooveSample({ time: 30 + (Math.max(32, dance.beats) * 60) / dance.bpm, bpm: dance.bpm, part }, null, dance);
+  }
+  /** 見本ごとに別の曲とみなす。前の見本の踊りを引きずらず、鳴り始めからやり直す */
+  private startGrooveSample(sample: { time: number; bpm: number; part?: "hype" | "some" }, only: GrooveClock["only"], trial: Dance | null = null) {
+    this.grooveSample = { t: 0, song: --this.sampleSong, ...sample };
+    this.grooveClock.only = only;
+    this.grooveClock.trial = trial;
+  }
+  /** 見本をやめる（曲が流れているふりを、ほかから届けるとき） */
+  endGrooveSample() {
+    this.grooveSample = null;
+    this.grooveClock.only = this.grooveClock.trial = null;
   }
   private feedGrooveSample(dt: number) {
     const s = this.grooveSample;
     if (!s) return;
     s.t += dt;
     const playing = s.t < s.time;
-    this.grooveClock.setMusic({ playing, song: -1000, bpm: playing ? s.bpm : 0, phase: ((s.t * s.bpm) / 60) % 1, confidence: playing ? 0.6 : 0, energy: !playing ? 0 : !s.part ? 1 : s.t > 12 && s.t < 28 ? 1.3 : 0.95, ...(s.part && { part: s.part }) });
+    this.grooveClock.setMusic({ playing, song: s.song, bpm: playing ? s.bpm : 0, phase: ((s.t * s.bpm) / 60) % 1, confidence: playing ? 0.6 : 0, energy: !playing ? 0 : !s.part ? 1 : s.t > 14 && s.t < 24 ? 1.3 : 0.88, ...(s.part && { part: s.part }) });
     if (playing) return;
-    this.grooveSample = null;
-    this.grooveClock.only = this.grooveClock.trial = null;
+    this.endGrooveSample();
     if (this.liveMusic) this.grooveClock.setMusic(this.liveMusic);
   }
 
