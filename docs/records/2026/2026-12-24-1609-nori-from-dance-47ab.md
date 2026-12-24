@@ -8,14 +8,16 @@
 
 <!-- 自動：ここから（dev.mjs record が書き直す。手で直さない） -->
 - ブランチ：`feature/nori-from-dance`
-- 基準：`4d939ec`（origin/main との分かれ目。手元の origin/main は 13 コミット先）
-- 変わった場所：app/src-tauri（2）、app/src（18）、app/tests（2）、docs（1）、docs/records（2）、app（2）（コミットしていないもの 2 件）
+- 基準：`3a43fe8`（origin/main との分かれ目。手元の origin/main は 11 コミット先）
+- 変わった場所：app/src-tauri（2）、app/src（11）、app/tests（1）、docs（1）、docs/records（1）
 - 変えた共通の境目：メッセージの形
 - 領域の仕様：docs/motions.md、app/src/behavior-record/README.md、DESIGN.md、docs/ui.md
 - 試験（`dev.mjs test` が残したもの。動かしていないものは通ったことにしない）：
-  - 選ばれたが動かしていない：軽いチェック、フロントエンド、アプリ全体（Windows・インストーラー）
-- 状態：作業中（最終保存 2026-12-24 16:09 JST）
-<!-- nemu-tests: [] -->
+  - 軽いチェック：通った（`bed9c3f`、2026-12-24 17:04 JST）。そのあとに変わった：app/src/actor/groove.ts、app/src/characters/face.ts、app/tests/groove.test.mjs（今の差分の証拠ではない）
+  - フロントエンド：通った（`bed9c3f`、2026-12-24 17:04 JST）。そのあとに変わった：app/src/actor/groove.ts、app/src/characters/face.ts、app/tests/groove.test.mjs（今の差分の証拠ではない）
+  - 選ばれたが動かしていない：アプリ全体（Windows・インストーラー）
+- 状態：作業中（最終保存 2026-12-24 17:10 JST）
+<!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"bed9c3fe584c6221974ee6abad3b7dbfc3b3b5b1","result":"passed","dirty":false},{"job":"frontend","name":"フロントエンド","sha":"bed9c3fe584c6221974ee6abad3b7dbfc3b3b5b1","result":"passed","dirty":false}] -->
 <!-- 自動：ここまで -->
 
 ## 目的
