@@ -144,6 +144,8 @@ pub enum BodyCommand {
     PressLowSample { how: LowSample },
     /// 見本：ふだんは決まった場面でしか出ない動きを、今すぐ見せる（設定の画面とタスクトレイの「動きを見る」から）
     Sample { motion: SampleMotion },
+    /// 覚えた踊り（id）を、元のテンポの曲が流れているふりをして 1 回り踊る（設定の「踊ってみる」）
+    TryDance { dance: String },
     /// `PressAt` で押したまま待っている体を、着地させる（クリックを送り終えたとき）
     Release { id: u32 },
     /// 押す相手が消えた・止められたので、`PressAt` の id をやめる（依頼文 A1）。体は伸ばしかけた手を、いまの出具合のまま引いて `Done` を返す。
@@ -155,6 +157,8 @@ pub enum BodyCommand {
     Gait { kind: String },
     /// ヘッドホン（指示書 G）：on・off・press・full（着けてから外すまで通し）
     Headphones { action: String },
+    /// 使う人がチャットで話しかけた。ヘッドホンで曲を聞いている途中なら、外して聞き返す（ほかのときは何もしない）
+    SpokenTo,
     /// 吹き出しにセリフを出し、そのあいだ表情を変える
     Say {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -164,7 +168,13 @@ pub enum BodyCommand {
         emotion: Option<Emotion>,
     },
     /// チャットの返事を吹き出しに出す（読み上げはチャットの側でするので、体は声を出さない）
-    ChatReply { text: String },
+    /// `said` は同じところまでの本文（改行つき。文ごとの気持ちを読む）、`mood` は NEMU. のいまの気分（声の感情の名前。`voice::feeling_of`）。平常なら省く
+    ChatReply {
+        text: String,
+        said: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        mood: Option<&'static str>,
+    },
     /// 吹き出しにセリフを 1 つずつ続けて出す（「！」にたまった知らせを 1 回のクリックで全部話す、#418）。
     /// 前のセリフが消えたら次を出す。途中でほかのセリフが来たら、残りは出さない
     SayLines {
@@ -325,6 +335,24 @@ pub enum SampleMotion {
     Groove,
     /// `Groove` のゆっくりの曲（74 BPM）。体を横にゆったり揺らす乗り方が多くなる
     GrooveSlow,
+    /// 人の動きから取った乗り方だけを見せる（腰をひねる・腰を左右に出して両腕を振る・その場で足踏み）
+    GrooveTwist,
+    GrooveSwing,
+    GrooveMarch,
+    /// 手拍子・ジャンプ・両手の人差し指・片腕か片手を振る・体全体で
+    GrooveClap,
+    GrooveJump,
+    GroovePoint,
+    GrooveWave,
+    GrooveRock,
+    /// 踊りの振り付けから切り出した乗り方を、順に全部
+    GrooveParts,
+    /// はじめから入っている踊りを 1 回り踊る
+    Dance,
+    /// 曲が盛り上がったところだけ踊る
+    DanceHype,
+    /// 曲のところどころで踊る
+    DanceSome,
     /// 起動したときの、下から出てくる動き
     Enter,
     /// 終了のセリフを出して消え、また出てくる（アプリは終わらない）

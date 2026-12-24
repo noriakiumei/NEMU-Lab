@@ -87,16 +87,10 @@ impl When {
 impl Routine {
     /// 用件のない雑談か。迷うものは、かならず届ける知らせとして扱う
     fn is_chatty(&self) -> bool {
-        const ERRAND: [&str; 24] = [
-            "知らせ", "教え", "伝え", "リマインド", "思い出させ", "忘れ", "薬", "予定", "締切", "締め切り", "しめきり", "期限", "天気", "メール",
-            "ニュース", "調べ", "まとめ", "カレンダー", "起こし", "確認", "確かめ", "会議", "授業", "タイマー",
-        ];
-        const CHAT: [&str; 10] = ["おはよ", "おやすみ", "あいさつ", "挨拶", "話題", "雑談", "話しかけ", "聞く", "聞いて", "ほめ"];
-        let has = |words: &[&str]| words.iter().any(|w| self.ask.contains(w));
         match self.when {
             When::Every { .. } => false,
-            When::Daily { .. } => !has(&ERRAND) && has(&CHAT),
-            When::Quiet { .. } => !has(&ERRAND),
+            When::Daily { .. } => !has_errand(&self.ask) && has_small_talk(&self.ask),
+            When::Quiet { .. } => !has_errand(&self.ask),
         }
     }
 
@@ -107,6 +101,57 @@ impl Routine {
             _ => talk::judge::GAP_MINUTES,
         }
     }
+}
+
+/// 声をかけるだけのことば（あいさつ・ねぎらい・お祝い）
+const GREETINGS: &[&str] = &[
+    "おはよう", "おはよ", "おやすみ", "こんにちは", "こんばんは", "おかえり", "いってらっしゃい", "行ってらっしゃい", "おつかれさま", "おつかれ", "お疲れさま",
+    "お疲れ様", "ありがとう", "おめでとう",
+];
+
+/// 頼みの文に、届かないと困る用件があるか
+fn has_errand(ask: &str) -> bool {
+    const ERRAND: &[&str] = &[
+        // 知らせる・調べる
+        "知らせ", "教え", "伝え", "リマインド", "思い出させ", "忘れ", "調べ", "まとめ", "確認", "確かめ", "チェック", "起こし", "起きる", "タイマー", "アラーム",
+        // 予定・期限・外から来るもの
+        "予定", "締切", "締め切り", "しめきり", "〆切", "期限", "会議", "授業", "講義", "予約", "約束", "出発", "カレンダー", "メール", "ニュース", "天気",
+        // 体と暮らしの用事
+        "薬", "くすり", "通院", "病院", "水分", "水を飲", "お水", "休憩", "ゴミ", "ごみ", "洗濯", "掃除", "戸締", "火の元", "鍵", "充電", "支払", "振込", "振り込",
+        "買い物", "宿題", "課題", "提出", "運動", "筋トレ", "ストレッチ", "時間だ",
+    ];
+    // 使う人に「教えて」と聞くのも、「おつかれさまと伝える」のも、用件ではない
+    let mut rest = ask.to_string();
+    for words in ["教えてもら", "教えてと", "教えてって"] {
+        rest = rest.replace(words, " ");
+    }
+    for hello in GREETINGS {
+        for tell in ["と伝え", "って伝え", "を伝え"] {
+            rest = rest.replace(&format!("{hello}{tell}"), " ");
+        }
+    }
+    ERRAND.iter().any(|w| rest.contains(w)) || names_a_time(&rest)
+}
+
+/// 「15時」「３０分」のような、時刻や長さが書いてあるか（その時に届かないと、意味が変わる）
+fn names_a_time(ask: &str) -> bool {
+    let chars: Vec<char> = ask.chars().collect();
+    let digit = |c: char| c.is_ascii_digit() || ('０'..='９').contains(&c);
+    chars.windows(2).any(|w| digit(w[0]) && matches!(w[1], '時' | '分' | ':' | '：'))
+}
+
+/// 頼みの文が、話すことそのものを頼んでいるか
+fn has_small_talk(ask: &str) -> bool {
+    const TALK: &[&str] = &[
+        // 話す・聞く
+        "あいさつ", "挨拶", "話題", "雑談", "おしゃべり", "話しかけ", "声をかけ", "話をする", "話をして", "話す", "話して", "話を振", "話をふ", "聞く", "聞いて",
+        "教えてもら", "教えてと", "教えてって",
+        // 気持ちを向ける
+        "ほめ", "褒め", "ねぎら", "労う", "労って", "励ま", "はげま", "応援", "甘え",
+        // 遊ぶ
+        "冗談", "しりとり", "なぞなぞ",
+    ];
+    TALK.iter().chain(GREETINGS).any(|w| ask.contains(w))
 }
 
 /// はじめて起動したときのルーティン
@@ -609,8 +654,47 @@ mod tests {
             assert!(!routine(daily(), ask).is_chatty(), "{ask}");
         }
         assert!(!routine(When::Quiet { minutes: 60 }, "水を飲むようにリマインドする").is_chatty());
+        assert!(!routine(When::Quiet { minutes: 60 }, "休憩しようと声をかける").is_chatty());
         assert_eq!(routine(When::Quiet { minutes: 2 }, "話題をふる").gap(), 2);
         assert_eq!(quiet.gap(), 5);
+    }
+
+    /// 自分で作った毎日のルーティンも、雑談なら会話に合わせて見直し、用件なら話している最中でもかならず届ける
+    #[test]
+    fn tells_small_talk_from_errands_in_your_own_routines() {
+        let daily = |ask: &str| Routine { id: "x".into(), on: true, when: When::Daily { time: "21:00".into() }, ask: ask.into() };
+        for ask in [
+            "一日おつかれさまと言う",
+            "お疲れ様と伝える",
+            "今日がんばったことをねぎらう",
+            "今日いちばん楽しかったことを教えてもらう",
+            "今日どんな日だったか教えてと言う",
+            "好きな曲の話をする",
+            "寝る前におしゃべりする",
+            "しりとりに誘う",
+            "明るく励ます",
+            "いってらっしゃいと言う",
+        ] {
+            assert!(daily(ask).is_chatty(), "{ask}");
+        }
+        for ask in [
+            // 話しかける形でも、用件がある
+            "薬を飲んだか聞く",
+            "ゴミを出したか聞く",
+            "おはようと言って、今日の予定を伝える",
+            "おつかれさまと言って、課題の提出を思い出させる",
+            "おやすみと言って、戸締まりしたか聞く",
+            "15時に出かけると声をかける",
+            "３０分だけ片づけようと話しかける",
+            "おはようと伝えて、会議があると伝える",
+            "今日の天気を教える",
+            "ストレッチしようと声をかける",
+            // 迷うものは、知らせのまま
+            "部屋の電気を消す",
+            "日記を書く",
+        ] {
+            assert!(!daily(ask).is_chatty(), "{ask}");
+        }
     }
 
     #[test]

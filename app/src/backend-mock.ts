@@ -31,6 +31,9 @@ export function connect(): Backend {
     followCursor: async () => null,
     neighbors: async () => [false, false],
     walkOver: async () => false,
+    goHome: async () => false,
+    mayGoHome: async () => false,
+    async onGoHome() {},
     async onStageMoved() {},
     // ブラウザでは、ページの中の data-nemu-frame を付けたものを枠とみなす（よじ上る動きを試すため）
     findFrames: async () =>
@@ -86,6 +89,7 @@ export function connect(): Backend {
     },
     // ブラウザでは曲を聞いているかが分からないので、何も届かない（「動きを見る」→「曲に乗る」で見られる）
     async onMusic() {},
+    async onDances() {},
     // ブラウザには家のウィンドウとの行き来がないので、いつもデスクトップにいる
     async onPlace() {},
     // ブラウザではほかのアプリにクリックを通せないので、ページの中（ダミーのウィンドウ）に通す

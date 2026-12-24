@@ -114,6 +114,34 @@ test("an instruction stops a walk of its own at once and walks at the normal pac
   assert.equal(done, false);
 });
 
+test("a newly opened window or tab is looked at from where she stands, without walking to it", () => {
+  const s = stand(0, 5, [
+    ...free({ id: "hold", weight: 1, for: 100 }),
+    { situation: "purpose", turn: [0, 3.15], distance: [0, null], links: [{ id: "look-turn-walk", weight: 1, head: 0.14, body: 0.45, walk: 1.3, near: 0.5, watch: 1 }] },
+  ]);
+  step(s, 2);
+  const x = s.actor.x;
+  const yaw = s.body.facing;
+  s.actor.noticeWindow({ id: 1, left: 100, top: 100, right: 700, bottom: 700, title: "a", topmost: false, taskbar: false });
+  let turned = 0;
+  step(s, 8, () => { turned = Math.max(turned, Math.abs(s.body.facing - yaw)); });
+  assert.equal(s.actor.x, x);
+  assert.ok(turned > 0.1, "did not look");
+});
+
+test("she does not walk on her own to where the user works, but an instruction still goes there", () => {
+  const s = stand(0, 5, free({ id: "stroll", weight: 1, far: 1.4, lead: 0.35, for: 5 }));
+  s.actor.clearWay = () => false;
+  const x = s.actor.x;
+  step(s, 60, () => assert.ok(!s.actor.walk));
+  assert.equal(s.actor.x, x);
+  s.actor.walkTo(300);
+  // 自分から座っていたら、立ってから歩く
+  let walked = false;
+  step(s, 3, () => { walked ||= !!s.actor.walk; });
+  assert.ok(walked);
+});
+
 test("only a window that was not there before is new", () => {
   const w = (id, title = "a", more = {}) => ({ id, left: 100, top: 100, right: 900, bottom: 700, title, topmost: false, taskbar: false, ...more });
   assert.equal(newcomer([w(1)], [w(1)]), null);

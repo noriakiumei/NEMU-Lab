@@ -9,6 +9,7 @@
     { "name": "要相談", "color": "b66a00", "description": "本人が決めること" },
     { "name": "用語", "color": "9a8f6a", "description": "言葉の意味を決めること" },
     { "name": "技術的負債", "color": "8a6d3b", "description": "あとで直さないと重くなるもの" },
+    { "name": "親へ", "color": "2f6fd1", "description": "共通の道具・決まりの改善案。study-plan で直す" },
     { "name": "優先:高", "color": "d9486a", "description": "ほかより先にやる" },
     { "name": "優先:低", "color": "ddd4ea", "description": "手が空いたらやる" }
   ],
@@ -24,6 +25,7 @@
     { "key": "release", "name": "配布", "color": "1f7a4d", "docs": ["docs/setup.md", "docs/decisions/006-pr-installer.md"], "paths": ["app/src-tauri/tauri.conf.json", "app/src-tauri/windows/", "app/src-tauri/icons/"] },
     { "key": "security", "name": "セキュリティ", "color": "8b1e3f", "docs": ["docs/decisions/037-ai-consent-and-copilot-key.md"], "paths": ["app/src-tauri/src/consent", "app/src/consent", "app/src-tauri/capabilities/"] },
     { "key": "performance", "name": "パフォーマンス", "color": "8a8000", "docs": ["docs/decisions/029-draw-only-when-needed.md", "tools/gpu-bench/README.md"], "paths": ["tools/gpu-bench/"] },
-    { "key": "dev", "name": "開発基盤", "color": "5e5679", "docs": ["docs/development/README.md"], "paths": [".github/", ".claude/", ".codex/", "tools/dev/", "tools/glossary-check/", "docs/development/", "AGENTS.md", "CLAUDE.md"] }
+    { "key": "dev", "name": "開発基盤", "color": "5e5679", "docs": ["docs/development/README.md"], "paths": [".github/", ".claude/", ".codex/",
+        ".agents/", "tools/dev/", "tools/glossary-check/", "tools/kit/", "tools/discord/", "docs/development/", "AGENTS.md", "CLAUDE.md"] }
   ]
 }

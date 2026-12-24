@@ -81,6 +81,7 @@ npm run app
 
 - 最初の起動は Rust のビルドで数分かかる。2回目からは速い。
 - デスクトップの右下に NEMU. が出る。終わるときは、タスクトレイの NEMU. のアイコン（「^」の中に隠れていることがある）をクリックして「NEMU. を終了」を選ぶ。
+- 同じ identifier の NEMU. は、1 つしか動かない。インストールした NEMU. などが動いていると、`npm run app` のほうは何も出さずに終わり、動いているほうの家のウィンドウが前に出る。先に終わらせるか、下の「隔離して試す」で起動する。
 - 確かめることの一覧は [`app/README.md`](../app/README.md)。
 - Windows 10 の PC で透明な部分が黒くならないかは、まだ確かめていない。
 
@@ -94,6 +95,8 @@ npm.cmd run app -- --config '{\"identifier\":\"dev.nemu.lab.test\"}'
 ```
 
 - `NEMU_DEV_ROOT` は「ドキュメント\NEMU」の代わりの置き場所（デバッグビルドだけで効く）。identifier を変えると、`%APPDATA%` と `%LOCALAPPDATA%` の保存先（AI の同意・記憶・人格の DB・会話の短期記憶）も別になる。
+- ElevenLabs のキーは Windows の資格情報にあり、identifier を変えても同じ場所にある。`NEMU_DEV_ROOT` で起動したアプリは、これを読まず、保存もしない（NEMU-Lab #81。`voice.log` は、はじめから `cloud=no`）。声は、この PC で作るものと録音だけになる
+- Copilot キーの Windows の設定（レジストリ）も PC に 1 つなので、`NEMU_DEV_ROOT` で起動したアプリは読み書きしない（NEMU-Lab #81）
 - 頭脳の CLI はその PC のものがそのまま使われる。実際の AI に送りたくないときは、偽の CLI（`claude.cmd` など）を置いたフォルダを `PATH` の先頭に入れて起動する。
 - 終わったら `$env:NEMU_DEV_ROOT` のフォルダと、`%APPDATA%`・`%LOCALAPPDATA%` の `dev.nemu.lab.test` を消す。
 

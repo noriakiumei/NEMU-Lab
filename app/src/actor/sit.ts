@@ -58,6 +58,48 @@ const mix = (a: Shape, b: Shape, p: number, q: number): Shape => ({
   lean: a.lean * p + b.lean * q, alert: a.alert * p + b.alert * q, settle: a.settle * p + b.settle * q,
 });
 
+/** 指示がないあいだに、自分から座る・立つまでの時間（秒。この範囲でばらつかせる）。立っているとき・座っているとき */
+export const STAND_FOR: readonly [number, number] = [30, 75];
+export const SIT_FOR: readonly [number, number] = [40, 100];
+/** 指示・会話・撫でられるなどのあと、自分から座る・立つまで、少なくともあける時間（秒） */
+export const TURN_AFTER = 8;
+
+/**
+ * 指示がないあいだに、自分から座る・立つ時間割。待機の動きの待ち時間（idle.ts の idleFor）とは別に数える：
+ * あちらは、カーソルが NEMU. の近くで動くたびに 0 に戻るので、使う人がマウスを使っているあいだは進まない
+ */
+export class SeatTurns {
+  private seated = false;
+  private left: number;
+
+  constructor(private readonly random: () => number = Math.random) {
+    this.left = this.draw();
+  }
+
+  private draw(): number {
+    const [min, max] = this.seated ? SIT_FOR : STAND_FOR;
+    return min + this.random() * (max - min);
+  }
+
+  /**
+   * 1 コマ進める。seated は、いま腰かけているか（途中も）。free は、指示・会話・曲などがないか（待機の動きをしているあいだは free）。
+   * ready は、いま座る・立つを始めてよいか（待機の動きの切れ目）。始めるときに true を返す
+   */
+  update(dt: number, seated: boolean, free: boolean, ready: boolean): boolean {
+    if (seated !== this.seated) {
+      // 指示・ドラッグで座った・立ったときも、そこから数え直す
+      this.seated = seated;
+      this.left = this.draw();
+    }
+    if (!free) {
+      this.left = Math.max(this.left, TURN_AFTER);
+      return false;
+    }
+    this.left -= dt;
+    return this.left <= 0 && ready;
+  }
+}
+
 type Phase = "down" | "drop" | "sat" | "alert" | "up";
 
 export class SitClock {

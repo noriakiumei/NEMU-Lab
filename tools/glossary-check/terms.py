@@ -25,7 +25,7 @@ import re
 import sys
 from pathlib import Path
 
-from glossary import Glossary, is_ani
+from glossary import Glossary, is_ani, read_all
 
 JP = "ぁ-ゖァ-ヺー一-龯々"
 STOP = r"\s、。，．,.・:：;；!！?？（）()「」『』\[\]【】{}|`*'\"<>/\\→←〜~＋+＝=@#$%&◯○〇…"
@@ -179,7 +179,7 @@ def problems(text, glossary_text):
 
 def main():
     args = sys.argv[1:]
-    glossary = Path(args.pop(0)).read_text(encoding="utf-8")
+    glossary = read_all(args.pop(0))
     label = None
     if args and args[0] == "--label":
         label = args[1]

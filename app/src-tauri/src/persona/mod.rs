@@ -18,13 +18,13 @@
 mod signals;
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use chrono::{DateTime, Local, NaiveDateTime, Timelike};
 use nemu_experience::{
-    decide_behavior, new_id, Act, ActionIntent, BodySignals, Command, Goal, IntentKind, Listed, Note, Personality, Room as Place, Store, View,
-    DAY,
+    decide_behavior, new_id, Act, ActionIntent, BackupJob, BodySignals, CheckedBackup, Command, Goal, IntentKind, Listed, Note, Personality,
+    Room as Place, Store, View, DAY, SUPERSEDED,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Listener, Manager};
@@ -40,6 +40,10 @@ pub const GUIDE: &str = "
 
 /// 保守（時計・記憶の整理・バックアップ）の間隔
 const UPKEEP: Duration = Duration::from_secs(10 * 60);
+/// 記憶の整理の 1 回ごとに空ける間（待っている会話が、先に鍵を取れるように）
+const BREATH: Duration = Duration::from_millis(5);
+/// バックアップの検査中に記憶が消された・直されたとき、コピーを取り直す回数
+const BACKUP_TRIES: u32 = 3;
 /// 1 回に渡す記憶の数と長さ
 const NOTES: usize = 4;
 const NOTE_CHARS: usize = 100;
@@ -75,6 +79,13 @@ struct Turn {
 }
 
 static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
+/// バックアップ・復元・全消去を、同時に 1 つだけにする（検査中のコピーがあるまま、フォルダを消し始めないように）。
+/// 鍵をかける順番：ここ → `ENGINE`
+static COPYING: Mutex<()> = Mutex::new(());
+
+fn copying() -> MutexGuard<'static, ()> {
+    COPYING.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 fn with<T>(work: impl FnOnce(&mut Engine) -> T) -> Option<T> {
     ENGINE.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(work)
@@ -163,22 +174,42 @@ fn open(root: PathBuf, restore: bool) -> Engine {
     Engine { root, db, error, ..Engine::default() }
 }
 
-/// 記憶の整理（1 回に少しずつ）と、必要なときのバックアップ。バックアップの検査中は、鍵をかけずに待つ
+/// 記憶の整理（1 回に少しずつ）と、必要なときのバックアップ。整理は 1 回ごとに鍵を放し、会話を先に通す
 fn upkeep() {
-    let job = attempt(|_, db| {
-        for place in [Place::Nemu, Place::Nelka, Place::Group] {
-            for _ in 0..8 {
-                if db.dream(place)? < 32 {
-                    break;
-                }
+    for place in [Place::Nemu, Place::Nelka, Place::Group] {
+        for _ in 0..8 {
+            if attempt(|_, db| db.dream(place)).is_none_or(|done| done < 32) {
+                break;
             }
+            std::thread::sleep(BREATH);
         }
-        db.stage_due_backup()
-    });
-    if let Some(Some(job)) = job {
-        let checked = job.verify();
-        attempt(|_, db| db.publish_verified(checked));
     }
+    // 開けていないときは、開いたときに理由を残してある
+    if with(|e| e.db.is_some()) != Some(true) {
+        return;
+    }
+    if let Err(error) = back_up(|db| db.stage_due_backup(), BackupJob::verify) {
+        eprintln!("記憶・人格のバックアップができなかった: {error}");
+    }
+}
+
+/// バックアップを 1 つ取る（`stage` が None なら、いまは要らない）。鍵をかけるのは、コピーを取るときと公開するときだけ。
+/// 全件の検査（`check`）は鍵の外でするので、そのあいだも会話や設定画面は待たない。
+/// 検査中に記憶が消された・直されたら、古いコピーは捨てて取り直す
+fn back_up(
+    stage: impl Fn(&Store) -> Result<Option<BackupJob>, String>,
+    mut check: impl FnMut(BackupJob) -> CheckedBackup,
+) -> Result<(), String> {
+    let _one = copying();
+    for _ in 0..BACKUP_TRIES {
+        let Some(job) = demand(|_, db| stage(db))? else { return Ok(()) };
+        let checked = check(job);
+        match demand(|_, db| db.publish_verified(checked)) {
+            Err(e) if e == SUPERSEDED => continue,
+            done => return done,
+        }
+    }
+    Err("記憶が変わっている途中で、バックアップできなかったよ。少ししてから、もう一度試してね".into())
 }
 
 // ---- 箱庭 ----
@@ -491,6 +522,14 @@ pub fn mood(room: Room) -> Option<&'static str> {
     attempt(|_, db| Ok(db.person(place(room))?.mood.label()))
 }
 
+/// 部屋 `room` での、いまの気分の名前と高ぶり（-1〜1）。声の話し方に使う
+pub fn feeling(room: Room) -> Option<(&'static str, f64)> {
+    attempt(|_, db| {
+        let mood = db.person(place(room))?.mood;
+        Ok((mood.label(), mood.activation))
+    })
+}
+
 // ---- 記憶の道具（`memory/`）から ----
 
 /// 頭脳の `memory_search` に足す、使う人が自分で言ったこと
@@ -531,6 +570,7 @@ pub fn forget(owner: Owner, query: &str) -> Vec<String> {
 
 /// 記憶・人格を、バックアップごと全部消して、はじめの状態に戻す（設定画面の「全部消す」）
 pub fn clear() -> Result<(), String> {
+    let _one = copying();
     with(|e| {
         let root = e.root.clone();
         // 開いたままだと消せないので、先に閉じる
@@ -767,13 +807,14 @@ pub async fn persona_pin(room: Room, id: String, pinned: bool) -> Result<(), Str
 
 #[tauri::command]
 pub async fn persona_backup() -> Result<(), String> {
-    blocking(|| demand(|_, db| db.backup())).await
+    blocking(|| back_up(|db| db.stage_backup().map(Some), BackupJob::verify)).await
 }
 
 /// 最後のバックアップに戻す。検査に通らなければ、いまの記憶のまま変えない
 #[tauri::command]
 pub async fn persona_restore() -> Result<(), String> {
     blocking(|| {
+        let _one = copying();
         with(|e| {
             let root = e.root.clone();
             *e = Engine { root: root.clone(), ..Engine::default() };

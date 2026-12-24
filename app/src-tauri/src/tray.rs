@@ -51,6 +51,9 @@ struct MotionEntry {
     /// メニューのどこに出すか：`motion`（動き）・`state`（状態ごとの動き）・`idle`（待機の動き）・`pointer`（マウスとあそぶ）
     group: String,
     label: String,
+    /// 別の枠に分けるもの：`music`（曲にノル）・`dance`（曲に合わせて踊る）。なければ、ふつうの動き
+    #[serde(default)]
+    set: Option<String>,
 }
 
 fn motion_list() -> Vec<MotionEntry> {
@@ -279,9 +282,14 @@ pub fn setup(app: &App) -> tauri::Result<()> {
     let list = motion_list();
     let item = |m: &MotionEntry, label: String| MenuItem::with_id(app, m.id.as_str(), label, true, None::<&str>);
     let motions = Submenu::with_id(app, "motions", "動きを見る", true)?;
-    for m in list.iter().filter(|m| m.group == "motion") {
+    for m in list.iter().filter(|m| m.group == "motion" && m.set.is_none()) {
         motions.append(&item(m, m.label.clone())?)?;
     }
+    let music = Submenu::with_id(app, "motions-music", "音楽の動き", true)?;
+    for m in list.iter().filter(|m| m.set.is_some()) {
+        music.append(&item(m, m.label.clone())?)?;
+    }
+    made.push(("motions-music", Built::Sub(music)));
     for m in list.iter().filter(|m| m.group == "state") {
         motions.append(&item(m, format!("状態：{}", m.label))?)?;
     }
@@ -551,6 +559,18 @@ pub fn play_motion(app: &AppHandle, id: &str) -> bool {
         "motion-pat" => sample(app, SampleMotion::Pat),
         "motion-groove" => sample(app, SampleMotion::Groove),
         "motion-groove-slow" => sample(app, SampleMotion::GrooveSlow),
+        "groove-twist" => sample(app, SampleMotion::GrooveTwist),
+        "groove-swing" => sample(app, SampleMotion::GrooveSwing),
+        "groove-march" => sample(app, SampleMotion::GrooveMarch),
+        "groove-clap" => sample(app, SampleMotion::GrooveClap),
+        "groove-jump" => sample(app, SampleMotion::GrooveJump),
+        "groove-point" => sample(app, SampleMotion::GroovePoint),
+        "groove-wave" => sample(app, SampleMotion::GrooveWave),
+        "groove-rock" => sample(app, SampleMotion::GrooveRock),
+        "groove-parts" => sample(app, SampleMotion::GrooveParts),
+        "groove-dance" => sample(app, SampleMotion::Dance),
+        "groove-dance-hype" => sample(app, SampleMotion::DanceHype),
+        "groove-dance-some" => sample(app, SampleMotion::DanceSome),
         "motion-sit" => send_to_body(app, BodyCommand::Sit { on: Some(true) }),
         "motion-stand-up" => send_to_body(app, BodyCommand::Sit { on: Some(false) }),
         "motion-enter" => sample(app, SampleMotion::Enter),

@@ -33,6 +33,9 @@ pub enum Job {
     ClickAt { x: f64, y: f64, kind: crate::screen::ClickKind, irreversible: bool, say: Option<String> },
     TypeHere { text: String, submit: bool, irreversible: bool, say: Option<String> },
     OpenFiles { paths: Vec<String>, app: Option<String>, say: Option<String> },
+    /// 使っていないバックグラウンドプロセスを調べる・閉じる（`care/`）
+    IdleProcesses,
+    CloseProcesses { keys: Vec<String> },
     /// Claude Code が、前もって許していない道具を使ってよいか聞いてきた（`--permission-prompt-tool`）
     Approve { tool: String, input: serde_json::Value },
 }
@@ -289,6 +292,12 @@ struct ScrollArgs {
     intent: IntentArgs,
 }
 
+#[derive(Deserialize, schemars::JsonSchema)]
+struct CloseProcessesArgs {
+    /// list_idle_processes の key。閉じるものを全部、1 回で渡す
+    keys: Vec<String>,
+}
+
 #[tool_router(server_handler)]
 impl Hand {
     #[tool(description = "進捗を作業一覧に保存し、使う人からの追加指示を受け取る。各工程の区切り、外部への変更前、完了前に使う。")]
@@ -409,6 +418,20 @@ impl Hand {
     )]
     async fn find_files(&self, Parameters(args): Parameters<FindArgs>) -> Result<String, ErrorData> {
         ask(Job::FindFiles { query: args.query, folder: args.folder }, Intent::default()).await
+    }
+
+    #[tool(
+        description = "使っていないバックグラウンドプロセス（ウィンドウがなく、音も CPU も使っていないアプリ）の一覧を返す。使う人に、裏で動いているものを閉じるよう頼まれたときに使う。設定でオフのときは、オフだと返す。"
+    )]
+    async fn list_idle_processes(&self) -> Result<String, ErrorData> {
+        ask(Job::IdleProcesses, Intent::default()).await
+    }
+
+    #[tool(
+        description = "list_idle_processes で見つけたアプリを閉じる。NEMU. が名前を出して使う人に聞き、OK が出たら閉じる。頼まれていないのに使わない。"
+    )]
+    async fn close_processes(&self, Parameters(args): Parameters<CloseProcessesArgs>) -> Result<String, ErrorData> {
+        ask(Job::CloseProcesses { keys: args.keys }, Intent::default()).await
     }
 
     #[tool(

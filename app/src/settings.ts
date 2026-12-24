@@ -1,3 +1,4 @@
+import { SMOOTHNESS_KEY, smoothness } from "./smoothness";
 import "./fonts";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -20,7 +21,13 @@ import UI_LIST from "./ui.json";
 import { readStrollLevel, STROLL_KEY } from "./stroll";
 import { setupVoiceSettings } from "./voice";
 import { setupNotifySettings } from "./notify-settings";
+import { setupDanceFind } from "./dance-find";
+import { setupDanceSettings } from "./dance-settings";
+import { setupSongFeel } from "./song-feel-settings";
+import { setupDialSettings } from "./dial-settings";
+import { setupScreenSettings } from "./screen-settings";
 import { setupConsent } from "./consent";
+import { setupPcCare } from "./pc-care";
 
 setupTheme();
 hydrateIcons();
@@ -178,11 +185,13 @@ document.querySelector("#clear-chat")!.addEventListener("click", async () => {
 
 // 動きのボタンの一覧は motions.json に 1 か所だけ書く。タスクトレイの「動きを見る」（src-tauri/src/tray.rs）も同じファイルを読む。
 // 足し方は docs/motions.md の「動きを足すとき」
-type Motion = { id: string; group: string; label: string; symbol: string; ani?: string };
+type Motion = { id: string; group: string; label: string; symbol: string; ani?: string; set?: string };
 const MOTIONS: Motion[] = MOTION_LIST;
-/** 設定の画面の欄（settings.html の id）と、そこに並べる動きの group */
+/** 設定の画面の欄（settings.html の id）と、そこに並べる動きの group（set があれば、そちら） */
 const MOTION_PANELS = [
   ["#motions", "motion"],
+  ["#music-motions", "music"],
+  ["#dance-motions", "dance"],
   ["#pointer-actions", "pointer"],
   ["#state-actions", "state"],
   ["#idle-actions", "idle"],
@@ -228,6 +237,21 @@ function showActions(container: HTMLElement, actions: Motion[]) {
     });
     container.append(button);
   }
+}
+
+// ---- 動きのなめらかさ。選んだ値は localStorage に残し、NEMU. のウィンドウが storage のイベントで受け取る（smoothness.ts） ----
+const smoothnessChoices = [...document.querySelectorAll<HTMLInputElement>('input[name="smoothness"]')];
+function showSmoothness() {
+  const now = smoothness();
+  for (const input of smoothnessChoices) input.checked = input.value === now;
+}
+showSmoothness();
+for (const input of smoothnessChoices) {
+  input.addEventListener("change", () => {
+    if (!input.checked) return;
+    localStorage.setItem(SMOOTHNESS_KEY, smoothness(input.value));
+    status.textContent = "動きのなめらかさを変えました";
+  });
 }
 
 // ---- 影をつける・消す。いまの状態は、NEMU. のウィンドウが localStorage に残したもの（main.ts の SHADOW_KEY） ----
@@ -367,6 +391,12 @@ idleFrequencyReset.addEventListener("click", () => {
 
 void setupVoiceSettings();
 void setupNotifySettings();
+void setupPcCare();
+void setupDialSettings();
+void setupDanceSettings();
+void setupDanceFind();
+void setupSongFeel();
+void setupScreenSettings();
 setupConsent();
 
 // ---- 散歩。NEMU. のウィンドウ（main.ts の StrollDirector）が storage のイベントで合わせる ----
@@ -540,6 +570,6 @@ for (const [selector, command, done] of [
   });
 }
 for (const [selector, group] of MOTION_PANELS) {
-  showActions(document.querySelector<HTMLElement>(selector)!, MOTIONS.filter((m) => m.group === group));
+  showActions(document.querySelector<HTMLElement>(selector)!, MOTIONS.filter((m) => (m.set ?? m.group) === group));
 }
 setupSliders();
