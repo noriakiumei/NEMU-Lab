@@ -1,0 +1,366 @@
+/* 家（箱庭）とチャット。ウィンドウの背景は家の空で、チャットはその上のシート（DESIGN.md の Layout）。
+   部品（ボタンなど）は ui.css。ここには、この画面の並べ方と、チャットだけの形を書く */
+
+/* ---- 並べ方：広いときは左にチャットのシート、右に家 ---- */
+.home {
+  position: relative;
+  display: grid;
+  grid-template-columns: min(100%, 600px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: 100vh;
+}
+.home > .chat {
+  order: -1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  margin: var(--space-sheet-inset) 0 var(--space-sheet-inset) var(--space-sheet-inset);
+  overflow: hidden;
+}
+
+/* ---- チャットの上のバー ---- */
+.app-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-sm);
+  height: 56px;
+  padding: 0 var(--space-sm) 0 20px;
+}
+.app-name { margin-right: auto; font: var(--type-headline-md); font-weight: 800; letter-spacing: 0.02em; }
+/* ---- 話す相手のタブ：ネム・ネルカ・グループ（#435）。せまくても 1 行に入るように、3 つで幅を分ける ---- */
+.room-tabs { flex: none; padding: 0 var(--space-md) var(--space-sm); }
+.room-tab { flex: 1 1 0; justify-content: center; gap: var(--space-sm); min-width: 0; padding: 0 var(--space-sm); cursor: pointer; }
+.room-tab > span:not(.room-faces):not(.unread-dot) { overflow: hidden; text-overflow: ellipsis; }
+.room-faces { display: inline-flex; flex: none; }
+.room-faces .avatar { width: 24px; height: 24px; outline: 2px solid var(--color-surface); }
+.room-faces .avatar + .avatar { margin-left: -8px; }
+/* 返事が来て、まだ開いていない部屋の印（名前のすぐ右） */
+.unread-dot { flex: none; width: 8px; height: 8px; margin-left: calc(var(--space-xs) - var(--space-sm)); border-radius: 50%; background: var(--color-primary); }
+/* せまいときは 1 行に入るように、アイコンをしまって名前だけにする（.segmented と同じ） */
+@media (max-width: 479px) {
+  .room-faces { display: none; }
+}
+
+/* ---- 発言。LINE のように、ネムとネルカの返事は左、使う人のことばは右 ---- */
+.messages {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-md);
+  min-height: 0;
+  margin: 0;
+  padding: var(--space-xs) var(--space-lg) var(--space-lg);
+  overflow-y: auto;
+  list-style: none;
+}
+.message { display: flex; align-items: flex-start; gap: var(--space-sm); max-width: min(92%, 68ch); }
+.message > p,
+.message > .md {
+  min-width: 0;
+  padding: 10px var(--space-lg);
+  font: var(--type-body-lg);
+  overflow-wrap: anywhere;
+  border-radius: var(--radius-lg);
+}
+.message > p { white-space: pre-wrap; }
+.from-character { align-self: flex-start; }
+.from-character > p,
+.from-character > .md { border-top-left-radius: var(--radius-xs); background: var(--color-surface-container); }
+/* グループでは、アイコンの右に名前、その下に発言 */
+.message:has(.message-name) { display: grid; grid-template-columns: 36px minmax(0, auto); column-gap: var(--space-sm); row-gap: 2px; }
+.message:has(.message-name) > .avatar { grid-row: 1 / span 2; }
+.message:has(.message-name) > :is(p, .md, .photo) { grid-column: 2; justify-self: start; }
+.message.is-continued { margin-top: calc(var(--space-xs) - var(--space-md)); }
+.message.is-continued > .avatar { visibility: hidden; }
+.message-name { grid-column: 2; padding-left: var(--space-xs); color: var(--color-on-surface-variant); font: var(--type-label-sm); }
+/* LINE のような時刻：発言の横の下にうっすら（相手の発言は右、使う人の発言は左） */
+.message-time { flex: none; align-self: flex-end; color: var(--color-on-surface-variant); font: var(--type-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.from-user > .message-time { order: -1; }
+.message:has(.message-name):has(.message-time) { grid-template-columns: 36px minmax(0, auto) auto; }
+.message:has(.message-name) > .message-time { grid-row: 2; grid-column: 3; }
+/* 日付の区切りと、兄妹が家で話した場面のお知らせ（LINE のお知らせのように、まん中に小さく） */
+.day-divider,
+.scene-note { display: inline-flex; align-items: center; align-self: center; gap: var(--space-xs); max-width: min(92%, 40ch); padding: 2px var(--space-md); color: var(--color-on-surface-variant); font: var(--type-caption); border-radius: var(--radius-full); background: var(--color-surface-container); }
+.scene-note { margin-top: var(--space-sm); }
+.scene-note .icon { flex: none; width: 14px; height: 14px; }
+/* グループに、まだ何もないときの説明 */
+.room-note { align-self: center; max-width: 36ch; margin: var(--space-lg) 0; color: var(--color-on-surface-variant); font: var(--type-body-sm); text-align: center; }
+.from-user { align-self: flex-end; }
+.from-user > p { color: var(--color-on-primary-container); border-bottom-right-radius: var(--radius-xs); background: var(--color-primary-container); }
+.message.failed > p { color: var(--color-on-danger-container); background: var(--color-danger-container); }
+.stopped-note { display: block; margin-top: 2px; color: var(--color-on-surface-variant); font: var(--type-body-sm); }
+
+/* LINE のようなリアクション：発言の下のすみに重ねる（相手の発言は右下、使う人の発言は左下） */
+.message > :is(p, .md, .photo) { position: relative; }
+/* LINE のような写真の発言：吹き出しなしの角丸の写真。押すと大きく開く（#505） */
+.photo { display: block; flex: none; padding: 0; border: none; border-radius: var(--radius-lg); background: var(--color-surface-container); cursor: zoom-in; }
+.photo img { display: block; min-width: 96px; min-height: 96px; max-width: min(240px, 60vw); max-height: 320px; object-fit: cover; border-radius: inherit; }
+.photo:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+.message:has(.reactions) { margin-bottom: var(--space-md); }
+.reactions { position: absolute; bottom: calc(-1 * var(--space-lg)); right: var(--space-sm); display: inline-flex; gap: 2px; }
+.from-user .reactions { right: auto; left: var(--space-sm); }
+.reaction {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  font: var(--type-label-md);
+  line-height: 20px;
+  white-space: nowrap;
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-full);
+  background: var(--color-surface);
+}
+.reaction { color: inherit; cursor: pointer; }
+.reaction:hover { background: var(--color-surface-container-high); }
+/* リアクションを押すと出す、だれが付けたかの一覧（.menu の上に乗せる） */
+.reaction-card { position: fixed; z-index: 30; display: grid; gap: 2px; min-width: 148px; }
+.reaction-row { display: flex; align-items: center; gap: var(--space-sm); padding: 4px 8px; font: var(--type-label-md); }
+.reaction-row .avatar { width: 24px; height: 24px; }
+.reaction-name { flex: 1; }
+
+/* ネムとネルカの発言の横のアイコン（public/nemu-avatar.png・nelka-avatar.png） */
+.avatar {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--color-surface-container) url("/nemu-avatar.png") center / cover no-repeat;
+}
+.avatar.is-nelka { background-image: url("/nelka-avatar.png"); }
+
+/* 考え中の点 */
+.thinking > p { display: flex; align-items: center; gap: 5px; min-height: 45px; }
+.thinking > p span {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--color-on-surface-variant);
+  animation: thinking 1.1s infinite ease-in-out;
+}
+.thinking > p span:nth-child(2) { animation-delay: 0.15s; }
+.thinking > p span:nth-child(3) { animation-delay: 0.3s; }
+@keyframes thinking {
+  0%, 60%, 100% { opacity: 0.3; translate: 0 0; }
+  30% { opacity: 1; translate: 0 -4px; }
+}
+
+/* ---- 入力欄と、その下の頭脳・モデル・エフォートを選ぶところ ---- */
+.composer {
+  position: relative;
+  flex: none;
+  margin: 0 var(--space-md) var(--space-md);
+  --composer-background: var(--color-surface-container);
+  --composer-border-width: 2.5px;
+  --composer-border-color: oklch(from var(--composer-background) calc(l - 0.10) max(c, 0.075) 290);
+  padding: calc(var(--space-md) + var(--composer-border-width))
+    calc(var(--space-sm) + var(--composer-border-width))
+    calc(var(--space-sm) + var(--composer-border-width))
+    calc(var(--space-lg) + var(--composer-border-width));
+  border-radius: var(--radius-xl);
+  background: var(--composer-background);
+  /* border の幅はブラウザーが丸めるので、小数の太さにできる内側の線を使う。 */
+  box-shadow: inset 0 0 0 var(--composer-border-width) var(--composer-border-color);
+  transition: background-color var(--motion-state-change), box-shadow var(--motion-state-change);
+}
+.composer:focus-within { --composer-background: var(--color-surface-container-high); }
+.composer textarea {
+  display: block;
+  width: 100%;
+  min-height: 26px;
+  max-height: 160px;
+  padding: 0;
+  font: var(--type-body-lg);
+  border: none;
+  outline: none;
+  background: transparent;
+  resize: none;
+  overflow-y: hidden;
+}
+.composer textarea::placeholder { color: var(--color-on-surface-variant); }
+.composer-bar { display: flex; align-items: center; gap: var(--space-sm); margin-top: var(--space-xs); }
+/* 送る前の写真（入力欄の上に小さく。× で外す） */
+.attachment { position: relative; display: inline-block; margin-bottom: var(--space-sm); }
+.attachment[hidden] { display: none; }
+.attachment img { display: block; max-width: 120px; max-height: 96px; border-radius: var(--radius-md); }
+.attachment-remove { position: absolute; top: -10px; right: -10px; min-width: 32px; min-height: 32px; width: 32px; height: 32px; color: var(--color-on-surface); background: var(--color-surface-container-high); border-radius: var(--radius-full); }
+.attachment-remove .icon { width: 16px; height: 16px; }
+/* 送る・止める。絵は chat.ts が入れる */
+.send.stop { color: var(--color-on-primary-container); background: var(--color-primary-container); }
+
+/* モデルを選ぶボタンと、押すと上に開くメニュー（頭脳・モデル・エフォート） */
+.model-picker { min-width: 0; margin-right: auto; margin-left: -10px; }
+.model-button {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  max-width: 100%;
+  min-height: 32px;
+  padding: 0 6px 0 10px;
+  color: var(--color-on-surface-variant);
+  font: var(--type-label-sm);
+  border: none;
+  border-radius: var(--radius-full);
+  background: transparent;
+  transition: background var(--motion-state-change), color var(--motion-state-change);
+}
+.model-button > span:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.model-button .icon { width: 16px; height: 16px; }
+.model-button:hover, .model-button[aria-expanded="true"] { color: var(--color-on-surface); background: var(--color-surface-container-high); }
+.model-menu {
+  /* 入力欄の左上に開く（せまいウィンドウでもはみ出さないよう、入力欄の幅に収める） */
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + var(--space-sm));
+  z-index: 10;
+  width: min(280px, 100%);
+  max-height: calc(100vh - 120px);
+  overflow-y: auto;
+}
+.menu-brains { display: flex; gap: 2px; padding: 3px; margin-bottom: var(--space-xs); border-radius: var(--radius-sm); background: var(--color-surface); }
+.menu-brain {
+  flex: 1;
+  min-height: 30px;
+  padding: 0 var(--space-sm);
+  color: var(--color-on-surface-variant);
+  font: var(--type-label-sm);
+  border: none;
+  border-radius: 7px;
+  background: none;
+}
+.menu-brain:hover:not(:disabled) { color: var(--color-on-surface); }
+.menu-brain[aria-checked="true"] { color: var(--color-on-primary); background: var(--color-primary); }
+.menu-brain:disabled { opacity: 0.45; }
+.menu-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 34px;
+  padding: 0 10px;
+  font: var(--type-body-sm);
+  text-align: left;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: none;
+}
+.menu-item:hover, .menu-item:focus-visible { outline: none; background: var(--color-surface-container); }
+/* 選ばれているものの右の印 */
+.menu-item[aria-checked="true"] { font-weight: 700; }
+.menu-item[aria-checked="true"]::after {
+  width: 7px;
+  height: 12px;
+  margin: -3px 4px 0 auto;
+  border: solid var(--color-primary);
+  border-width: 0 2px 2px 0;
+  rotate: 45deg;
+  content: "";
+}
+.menu-note { padding: 6px 10px; color: var(--color-on-surface-variant); font: var(--type-body-sm); }
+.efforts { display: flex; flex-wrap: wrap; gap: 2px; padding: 6px 2px 2px; margin-top: var(--space-xs); border-top: 1px solid var(--color-outline-variant); }
+.effort {
+  flex: 1 0 auto;
+  min-height: 28px;
+  padding: 0 6px;
+  color: var(--color-on-surface-variant);
+  font: var(--type-label-sm);
+  border: none;
+  border-radius: var(--radius-full);
+  background: none;
+}
+.effort:hover { color: var(--color-on-surface); background: var(--color-surface-container); }
+.effort[aria-checked="true"] { color: var(--color-on-primary); background: var(--color-primary); }
+
+/* ---- 取り消せない操作の前の確認カード（#164）。使う人の返事を待っているので attention ---- */
+.confirm { display: grid; flex: none; gap: var(--space-md); margin: 0 var(--space-md) var(--space-sm); }
+.confirm > p { font: var(--type-title-md); }
+.confirm-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); }
+.confirm .button.is-text { color: inherit; }
+
+/* ---- AI に任せた作業の一覧（tasks.ts） ---- */
+/* 止めた・途中で終わった作業は人が選ぶまで残るので、たまっても発言と入力欄が潰れないように、高さに上限を付けて中でスクロールする（#672） */
+.tasks { display: grid; flex: 0 1 auto; gap: var(--space-sm); max-height: 40%; min-height: 0; margin: 0 var(--space-md) var(--space-sm); padding: 0; list-style: none; overflow-y: auto; }
+.task {
+  display: grid;
+  gap: 6px;
+  padding: 10px var(--space-sm) 10px var(--space-lg);
+  font: var(--type-body-sm);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-container);
+}
+.task-head { display: flex; align-items: center; gap: var(--space-sm); min-width: 0; }
+.task-state { flex: none; color: var(--color-on-surface-variant); font: var(--type-label-sm); }
+.task-state::before {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  content: "";
+}
+.task-working .task-state { color: var(--color-success); }
+.task-ask { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.task-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs); margin-left: -10px; }
+.task-buttons .button.is-attention { margin: 0 var(--space-xs) 0 10px; }
+/* 止まった・うまくいかなかった作業は、使う人の返事を待っている */
+.task-interrupted, .task-trouble, .task-unconfirmed, .task-needsAnswer { color: var(--color-on-attention-container); background: var(--color-attention-container); }
+:is(.task-interrupted, .task-trouble, .task-unconfirmed, .task-needsAnswer) :is(.task-state, .button.is-text) { color: inherit; }
+.task-error { margin: 0; color: var(--color-danger); font: var(--type-body-sm); }
+
+/* ---- 家（箱庭、#383）。空は house.ts がウィンドウの背景と同じ色で描く ---- */
+.house { position: relative; min-width: 0; overflow: hidden; }
+.house-canvas { display: block; width: 100%; height: 100%; }
+.house-canvas.is-zoomed { cursor: grab; touch-action: none; }
+.house-tags { position: absolute; inset: 0; pointer-events: none; }
+/* ネム・ネルカの上の札（house.ts が動かす） */
+.house-tag { position: absolute; top: 0; left: 0; }
+.house-tag.is-nemu { border-color: var(--color-primary); }
+.house-tag.is-nelka { border-color: var(--color-nelka); }
+.house-status { position: absolute; top: var(--space-lg); left: var(--space-lg); max-width: calc(100% - 32px); margin: 0; pointer-events: none; }
+.house-status:empty { display: none; }
+/* ブラウザだけで開いたとき（npm run dev）の、ダミーの状態を変える操作（デバッグ用） */
+.house-debug {
+  position: absolute;
+  left: var(--space-lg);
+  bottom: var(--space-lg);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+  max-width: calc(100% - 2 * var(--space-lg));
+  padding: var(--space-sm);
+  font: var(--type-body-sm);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+.house-debug input[type="range"] { accent-color: var(--color-primary); }
+
+/* ---- せまいとき：家とチャットのどちらか一方を出し、左右端の三角で切り替える ---- */
+.home > .home-switch { display: none; }
+
+@media (max-width: 600px) {
+  .home { grid-template-columns: minmax(0, 1fr); }
+  .home > .chat { margin: var(--space-sm); }
+  .home[data-narrow="chat"] > .house,
+  .home[data-narrow="house"] > .chat { display: none; }
+  .home[data-narrow="chat"] > #show-house,
+  .home[data-narrow="house"] > #show-chat { display: inline-grid; }
+  .home-switch {
+    position: absolute;
+    top: 50%;
+    z-index: 2;
+    box-shadow: var(--shadow-float);
+    translate: 0 -50%;
+  }
+  .home-switch::before {
+    width: 0;
+    height: 0;
+    border-block: 7px solid transparent;
+    border-left: 9px solid currentColor;
+    content: "";
+  }
+  #show-house { right: var(--space-md); }
+  #show-chat { left: var(--space-md); }
+  #show-chat::before { rotate: 180deg; }
+}
