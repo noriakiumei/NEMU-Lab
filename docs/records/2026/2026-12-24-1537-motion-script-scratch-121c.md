@@ -8,14 +8,14 @@
 
 <!-- 自動：ここから（dev.mjs record が書き直す。手で直さない） -->
 - ブランチ：`experiment/motion-script-scratch`
-- 基準：`3a43fe8`（origin/main との分かれ目。手元の origin/main は 11 コミット先）
+- 基準：`ae00a43`（origin/main との分かれ目）
 - 変わった場所：app（1）、app/scripts（3）、app/src（11）、app/tests（1）、docs（1）、docs/records（1）
 - 領域の仕様：docs/motions.md、app/src/behavior-record/README.md
 - 試験（`dev.mjs test` が残したもの。動かしていないものは通ったことにしない）：
-  - 軽いチェック：落ちた（`b4eb0de`＋コミットしていない変更、2026-12-24 17:17 JST）
-  - フロントエンド：動かすあいだに中身が変わった（通ったことにしない）（`b4eb0de`＋コミットしていない変更、2026-12-24 17:17 JST）
-- 状態：作業中（最終保存 2026-12-24 17:18 JST）
-<!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"b4eb0de578f601beb67f4f987e68a5af61ef761b","result":"failed","dirty":true},{"job":"frontend","name":"フロントエンド","sha":"b4eb0de578f601beb67f4f987e68a5af61ef761b","result":"unknown","dirty":true}] -->
+  - 軽いチェック：通った（`f14066b`、2026-12-24 17:24 JST）
+  - フロントエンド：通った（`f14066b`、2026-12-24 17:24 JST）
+- 状態：作業中（最終保存 2026-12-24 17:24 JST）
+<!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"f14066b74d6de0342782182f6760c26d4912cdab","result":"passed","dirty":false},{"job":"frontend","name":"フロントエンド","sha":"f14066b74d6de0342782182f6760c26d4912cdab","result":"passed","dirty":false}] -->
 <!-- 自動：ここまで -->
 
 ## 目的
