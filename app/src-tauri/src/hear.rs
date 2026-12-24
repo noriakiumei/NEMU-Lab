@@ -1,0 +1,1267 @@
+//! 声で話しかける（#569）。キー（既定は Copilot キー。設定で変えられる）を押しているあいだだけマイクの音を取り、離したら、この PC の中で文字にして、チャットに送る。
+//! 待ち受け（#624）をオンにすると、キーを押さなくても、話した区切り（Silero VAD で見つける）ごとに文字にして送る。
+//! 文字起こしは sherpa-onnx と ReazonSpeech（日本語のモデル）。API キーもお金も使わず、音声は外へ送らない・ファイルに残さない。
+//! モデル（約 150 MB）は、初めて使うときに Hugging Face からダウンロードする。決めた理由は docs/decisions/033-voice-input.md
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use tauri::AppHandle;
+use tauri_plugin_global_shortcut::{Modifiers, Shortcut, ShortcutState};
+
+use crate::messages::{send_to_body, show_state, AgentState, BodyCommand, Emotion};
+
+/// sherpa-onnx が使う ONNX Runtime を、Windows 付属の古い版ではなく同梱の版で読み込む
+#[cfg(windows)]
+mod runtime;
+/// Copilot キーの Windows の設定を書きかえる・元に戻す（レジストリの読み書きは、インストーラーの同意を読むのにも使う）
+pub(crate) mod copilot_key;
+
+/// 押しているあいだ話を聞くキーの既定（#624）。Copilot キーは Win+Shift+F23 として届くので、キーボードのフックで受ける（`copilot`）
+pub const COPILOT: &str = "Copilot";
+/// Copilot キーのない PC で使うキーの例（設定の画面で選べる）
+pub const FALLBACK: &str = "Ctrl+Shift+M";
+
+/// 話を聞くキー：Copilot キーか、ふつうのショートカットキー
+#[derive(Clone, Debug, PartialEq)]
+pub enum Key {
+    Copilot,
+    Shortcut(String, Shortcut),
+}
+
+impl Key {
+    /// 設定に書いた文字から。読めなければ None
+    pub fn parse(text: &str) -> Option<Key> {
+        let text = text.trim();
+        if text.eq_ignore_ascii_case(COPILOT) {
+            return Some(Key::Copilot);
+        }
+        let shortcut = text.parse::<Shortcut>().ok()?;
+        // 文字だけのキーを登録すると、ふだん打つ文字が入らなくなる。Ctrl・Alt・Win のどれかか、F キーだけにする
+        let function = format!("{:?}", shortcut.key).starts_with('F');
+        let held = shortcut.mods.intersects(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SUPER);
+        (held || function).then(|| Key::Shortcut(text.to_string(), shortcut))
+    }
+
+    /// 画面に出す名前
+    pub fn label(&self) -> String {
+        match self {
+            Key::Copilot => "Copilot キー".into(),
+            Key::Shortcut(text, _) => text.clone(),
+        }
+    }
+
+    fn text(&self) -> String {
+        match self {
+            Key::Copilot => COPILOT.into(),
+            Key::Shortcut(text, _) => text.clone(),
+        }
+    }
+}
+
+static CURRENT: Mutex<Option<Key>> = Mutex::new(None);
+
+fn current_key() -> Key {
+    CURRENT.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or(Key::Copilot)
+}
+
+fn key_file(app: &AppHandle) -> Option<std::path::PathBuf> {
+    use tauri::Manager;
+    Some(app.path().app_data_dir().ok()?.join("hear").join("key"))
+}
+
+/// いまのキーが、押されたショートカットキーか（`shortcut.rs` のハンドラーから）
+pub fn is_key(pressed: &Shortcut) -> bool {
+    matches!(current_key(), Key::Shortcut(_, shortcut) if shortcut == *pressed)
+}
+
+/// 起動したとき：保存したキー（なければ Copilot キー）で受けはじめる。Copilot キーのフックも始める
+pub fn register_key(app: &AppHandle) {
+    let saved = key_file(app).and_then(|path| std::fs::read_to_string(path).ok()).and_then(|text| Key::parse(&text));
+    use_key(app, saved.unwrap_or(Key::Copilot));
+    start_copilot(app);
+}
+
+/// Copilot キーを NEMU. の入力に置き換えるか（インストーラーか設定で選ぶ。初期値はオフ）。
+/// オンにすると、変える前の値を残してから Windows の Copilot キーの設定を NEMU. に書きかえ（`copilot_key.rs`）、
+/// NEMU. が動いているあいだは、キーボードのフックでキーを受け取る。オフ・アンインストールで、残した値に戻す
+static REPLACE: AtomicBool = AtomicBool::new(false);
+/// この PC で Copilot キーが押されたのを見たか（Windows から Copilot キーの有無を確かめる方法がないため、押されたら覚える）
+static SEEN: AtomicBool = AtomicBool::new(false);
+
+fn copilot_file(app: &AppHandle, name: &str) -> Option<std::path::PathBuf> {
+    use tauri::Manager;
+    Some(app.path().app_data_dir().ok()?.join("hear").join(name))
+}
+
+fn write_flag(app: &AppHandle, name: &str, on: bool) -> Result<(), String> {
+    let path = copilot_file(app, name).ok_or("アプリのデータのフォルダがない")?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&path, if on { "on" } else { "off" }).map_err(|e| e.to_string())
+}
+
+fn read_flag(app: &AppHandle, name: &str) -> bool {
+    copilot_file(app, name).is_some_and(|path| std::fs::read_to_string(path).is_ok_and(|text| text.trim() == "on"))
+}
+
+/// Copilot キーの置き換えの状態（設定の画面とセットアップに出す）
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopilotState {
+    /// この PC で使えるか（Windows だけ）
+    pub available: bool,
+    /// この PC で Copilot キーが押されたのを見たか
+    pub seen: bool,
+    /// NEMU. の入力に置き換えているか
+    pub replace: bool,
+    /// Windows の設定を書きかえられなかった理由。null なら書きかえた（または、オフで書きかえていない）
+    pub windows_error: Option<String>,
+}
+
+pub fn copilot_state() -> CopilotState {
+    CopilotState {
+        available: cfg!(windows),
+        seen: SEEN.load(Ordering::SeqCst),
+        replace: REPLACE.load(Ordering::SeqCst),
+        windows_error: WINDOWS_ERROR.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+    }
+}
+
+/// Copilot キーを NEMU. の入力に置き換える・元に戻す。次に起動したときも同じにする
+/// Windows の設定を書きかえられなかったときでも、NEMU. が動いているあいだのフックでの置き換えは続ける
+/// （書きかえられなかった理由は `CopilotState::windows_error` で設定の画面に出す）
+pub fn copilot_replace_set(app: &AppHandle, on: bool) -> Result<(), String> {
+    write_flag(app, "copilot", on)?;
+    REPLACE.store(on, Ordering::SeqCst);
+    sync_and_remember(app, on);
+    sync_hook(app);
+    Ok(())
+}
+
+/// Windows の設定を書きかえられなかった理由（書きかえられたら消える）
+static WINDOWS_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
+fn sync_and_remember(app: &AppHandle, on: bool) {
+    // 確認用の起動では、Windows の設定（PC に 1 つ）に触らない：ふだんのアプリの置き換えを、確認用のアプリが戻してしまわないようにする（NEMU-Lab #81）
+    if crate::folder::isolated() {
+        return;
+    }
+    let result = sync_windows_setting(app, on);
+    if let Err(e) = &result {
+        eprintln!("Copilot キーの Windows の設定をそろえられなかった: {e}");
+    }
+    *WINDOWS_ERROR.lock().unwrap_or_else(|e| e.into_inner()) = result.err();
+}
+
+/// Windows の Copilot キーの設定を、置き換えのオン・オフに合わせる（何回呼んでも同じ）
+#[cfg(windows)]
+fn sync_windows_setting(app: &AppHandle, on: bool) -> Result<(), String> {
+    let mut registry = copilot_key::Registry;
+    if on {
+        copilot_key::apply(&mut registry, &app.config().identifier)
+    } else {
+        copilot_key::restore(&mut registry)
+    }
+}
+
+#[cfg(not(windows))]
+fn sync_windows_setting(_app: &AppHandle, _on: bool) -> Result<(), String> {
+    Ok(())
+}
+
+/// 設定の画面から：Copilot キーの置き換えのオン・オフ
+#[tauri::command]
+pub fn hear_copilot_set(app: AppHandle, on: bool) -> Result<HearSettings, String> {
+    copilot_replace_set(&app, on)?;
+    Ok(hear_settings())
+}
+
+/// キーボードのフックが要るか：Copilot キーを置き換えているか、この PC に Copilot キーがあるかをまだ知らないとき。
+/// フックがあると、どのアプリで打つキーも、1 つずつ NEMU. を通ってから届く。要らないときは外しておく
+fn hook_needed(replace: bool, seen: bool) -> bool {
+    replace || !seen
+}
+
+/// フックを、いまの設定に合わせて付ける・外す（何回呼んでも同じ）。
+/// 設定を読んでから付け外しが終わるまでを 1 つずつにする（「初めて押した」と、オンへの切りかえが重なっても、外したままにしない）
+fn sync_hook(app: &AppHandle) {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    if !hook_needed(REPLACE.load(Ordering::SeqCst), SEEN.load(Ordering::SeqCst)) {
+        copilot::stop();
+        return;
+    }
+    let app = app.clone();
+    let result = copilot::start(move |event| match event {
+        copilot::Event::Seen => {
+            if !SEEN.swap(true, Ordering::SeqCst) {
+                let _ = write_flag(&app, "copilot-seen", true);
+                use tauri::Emitter;
+                let _ = app.emit("consent", crate::consent::consent_get(app.clone()));
+                sync_hook(&app);
+            }
+        }
+        copilot::Event::Down => on_key(&app, ShortcutState::Pressed),
+        copilot::Event::Up => on_key(&app, ShortcutState::Released),
+    });
+    if let Err(e) = result {
+        eprintln!("Copilot キーのフックを始められなかった: {e}");
+    }
+}
+
+/// 起動したとき：Copilot キーの設定を読み、要ればフックを付ける。置き換えがオフのあいだは何も止めず、押されたことだけ覚える
+fn start_copilot(app: &AppHandle) {
+    let replace = read_flag(app, "copilot");
+    REPLACE.store(replace, Ordering::SeqCst);
+    // 入れ直し（アンインストーラーが戻す）や、途中で落ちたあとでも、Windows の設定を選んだとおりにそろえる
+    sync_and_remember(app, replace);
+    SEEN.store(read_flag(app, "copilot-seen"), Ordering::SeqCst);
+    sync_hook(app);
+}
+
+/// キーを替える。前のキーは放す。登録できなければ NEMU. がそう言う
+fn use_key(app: &AppHandle, key: Key) {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    let previous = CURRENT.lock().unwrap_or_else(|e| e.into_inner()).replace(key.clone());
+    match previous {
+        Some(Key::Shortcut(_, old)) => {
+            let _ = app.global_shortcut().unregister(old);
+        }
+        Some(Key::Copilot) | None => {}
+    }
+    let result = match &key {
+        // Copilot キーのフックは、置き換えの設定に合わせて付け外しする（`sync_hook`）
+        Key::Copilot => Ok(()),
+        Key::Shortcut(_, shortcut) => app.global_shortcut().register(*shortcut).map_err(|e| e.to_string()),
+    };
+    if let Err(e) = result {
+        eprintln!("声で話しかけるキー {} を使えなかった: {e}", key.label());
+        show_state(app, AgentState::Trouble, Some(&format!("{} はほかのアプリが使っていて、声で話しかけるキーにできなかった", key.label())));
+    }
+}
+
+/// 設定の画面に返す、声で話しかける設定
+#[derive(Clone, serde::Serialize)]
+pub struct HearSettings {
+    always: bool,
+    copilot: CopilotState,
+    key: String,
+    label: String,
+    /// Copilot キーのない PC 向けに、設定の画面で出すキーの例
+    fallback: &'static str,
+}
+
+#[tauri::command]
+pub fn hear_settings() -> HearSettings {
+    let key = current_key();
+    HearSettings { always: ALWAYS.load(Ordering::SeqCst), copilot: copilot_state(), key: key.text(), label: key.label(), fallback: FALLBACK }
+}
+
+/// 設定の画面から：話を聞くキーを替えて保存する
+#[tauri::command]
+pub fn hear_key_set(app: AppHandle, key: String) -> Result<HearSettings, String> {
+    let key = Key::parse(&key).ok_or("Ctrl・Alt・Win のどれかと一緒に押すキーか、F1〜F24 のキーにしてください")?;
+    if crate::shortcut::KEY.parse::<Shortcut>().ok() == match &key { Key::Shortcut(_, shortcut) => Some(*shortcut), Key::Copilot => None } {
+        return Err(format!("{} はチャットを開くキーです", crate::shortcut::KEY));
+    }
+    let path = key_file(&app).ok_or("アプリのデータのフォルダがない")?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&path, key.text()).map_err(|e| e.to_string())?;
+    use_key(&app, key);
+    Ok(hear_settings())
+}
+
+/// 待ち受け（キーを押さずに聞く）がオンか
+static ALWAYS: AtomicBool = AtomicBool::new(false);
+
+/// NEMU. の声が鳴り終えてからも、このあいだのマイクの音は、NEMU. の声の残り（部屋の響き・スピーカーの遅れ）として捨てる
+const ECHO_TAIL: std::time::Duration = std::time::Duration::from_millis(800);
+
+fn always_file(app: &AppHandle) -> Option<std::path::PathBuf> {
+    use tauri::Manager;
+    Some(app.path().app_data_dir().ok()?.join("hear").join("always"))
+}
+
+/// 起動したとき：前にオンにしていれば、待ち受けを始める
+pub fn setup(app: &AppHandle) {
+    let on = always_file(app).is_some_and(|path| std::fs::read_to_string(path).is_ok_and(|text| text.trim() == "on"));
+    if on {
+        ALWAYS.store(true, Ordering::SeqCst);
+        start_listening(app);
+    }
+}
+
+/// 設定の画面から：待ち受けのオン・オフ。次に起動したときも同じにする
+#[tauri::command]
+pub fn hear_always_set(app: AppHandle, on: bool) -> Result<HearSettings, String> {
+    let path = always_file(&app).ok_or("アプリのデータのフォルダがない")?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&path, if on { "on" } else { "off" }).map_err(|e| e.to_string())?;
+    if ALWAYS.swap(on, Ordering::SeqCst) != on {
+        if on {
+            start_listening(&app);
+        } else {
+            engine::stop_listening();
+            crate::voice::stage(&app, "終わり");
+        }
+    }
+    Ok(hear_settings())
+}
+
+/// 待ち受けを始める。モデルがなければ先にダウンロードする
+fn start_listening(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        if !engine::model_ready(&app) || !engine::vad_ready(&app) {
+            show_state(&app, AgentState::Working, Some("声を聞きとる準備をしているよ（はじめの 1 回だけ、約 150 MB）"));
+            if let Err(e) = engine::download(&app) {
+                eprintln!("文字起こしのモデルをダウンロードできなかった: {e}");
+                show_state(&app, AgentState::Trouble, Some("声を聞きとる準備ができなかった（ネットにつながっているか見てね）"));
+                listening_failed(&app);
+                return;
+            }
+            show_state(&app, AgentState::Idle, None);
+        }
+        // はじめの声が来る前に、文字起こしのモデルを読み込んでおく
+        let _ = engine::recognizer(&app);
+        let on_voice = {
+            let app = app.clone();
+            move |talking: bool| {
+                // NEMU. が話しているあいだは、段階の表示を読み上げのほうに任せる
+                if ALWAYS.load(Ordering::SeqCst) && !crate::voice::speaking() {
+                    crate::voice::stage(&app, if talking { "聞いている" } else { "待ち受け中" });
+                }
+            }
+        };
+        let on_segment = {
+            let app = app.clone();
+            move |audio: engine::Audio| {
+                // NEMU. 自身の声は、区切りを見つける前に捨ててある（engine::listen の own_voice）。
+                // ここでは、返事の声を作っているあいだに届いた声を送らない（言い足しで返事を止めない）
+                if !ALWAYS.load(Ordering::SeqCst) || crate::voice::speaking() {
+                    return;
+                }
+                crate::voice::send(&app, crate::voice::VoiceRequest::Stop);
+                crate::voice::stage(&app, "文字にしている");
+                heard_audio(&app, audio, false);
+            }
+        };
+        if let Err(e) = engine::listen(&app, |from| crate::voice::sounded_since(from, ECHO_TAIL), on_voice, on_segment) {
+            eprintln!("待ち受けを始められなかった: {e}");
+            say(&app, "マイクが見つからなかった…", Emotion::Sad);
+            listening_failed(&app);
+        }
+    });
+}
+
+/// 待ち受けを始められなかったとき：オフに戻し、設定の画面に知らせる（画面がオンのまま、何も聞いていない状態にしない）。
+/// 保存（hear/always）は "on" のまま残し、次に起動したときにもう一度試す（ネットやマイクが直っていれば、そのまま聞きはじめる）
+fn listening_failed(app: &AppHandle) {
+    use tauri::Emitter;
+    ALWAYS.store(false, Ordering::SeqCst);
+    crate::voice::stage(app, "終わり");
+    let _ = app.emit_to("settings", "hear-settings", hear_settings());
+}
+
+/// モデルのダウンロード（curl.exe）の時間の上限。全体の時間で切ると、遅い回線で約 150 MB が終わらないので、
+/// 「つながらない（20 秒）」と「1 KB/秒 より遅いまま 60 秒進まない」で切る。上限がないと、ネットが途中で止まったとき
+/// 「準備をしているよ」のまま固まり、ダウンロードのロックも放さない
+#[cfg_attr(not(windows), allow(dead_code))]
+const CURL_LIMITS: [&str; 6] = ["--connect-timeout", "20", "--speed-limit", "1024", "--speed-time", "60"];
+
+/// 待ち受けで、いま取り出したマイクの音をどうするか
+#[derive(Debug, PartialEq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+enum Heard {
+    Use,
+    /// 捨てる
+    Drop,
+    /// 捨てて、聞いている途中だった声も忘れる（NEMU. の声が混ざる）
+    Forget,
+}
+
+/// 待ち受けの耳。NEMU. 自身の声が入っている音は、使う人の声の区切りを見つける前に捨てる
+#[derive(Default)]
+#[cfg_attr(not(windows), allow(dead_code))]
+struct Ears {
+    muted: bool,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl Ears {
+    fn hear(&mut self, own_voice: bool) -> Heard {
+        match (std::mem::replace(&mut self.muted, own_voice), own_voice) {
+            (_, false) => Heard::Use,
+            (false, true) => Heard::Forget,
+            (true, true) => Heard::Drop,
+        }
+    }
+}
+
+/// これより短い押し方は、話しかけずにチャットの入力欄を開く（秒）
+const SHORTEST: f32 = 0.3;
+
+/// NEMU. のひとこと（吹き出し）
+fn say(app: &AppHandle, text: &str, emotion: Emotion) {
+    send_to_body(
+        app,
+        BodyCommand::Say {
+            id: None,
+            text: text.to_string(),
+            emotion: Some(emotion),
+        },
+    );
+}
+
+/// キーを押した・離した
+pub fn on_key(app: &AppHandle, state: ShortcutState) {
+    if crate::tray::is_quitting() {
+        return;
+    }
+    if ALWAYS.load(Ordering::SeqCst) {
+        // 待ち受け中は声をいつも聞いているので、キーはチャットの入力欄を前に出す
+        if state == ShortcutState::Pressed {
+            crate::shortcut::open_chat(app);
+        }
+        return;
+    }
+    match state {
+        ShortcutState::Pressed => {
+            // NEMU. が話している途中でも、押したら読み上げを止めて聞く（#595）
+            crate::voice::send(app, crate::voice::VoiceRequest::Stop);
+            // マイクが開くまで 0.4 秒ほどかかる。「聞いているよ」は、開いて音を取りはじめてから出す（それより前の声は入らないため）
+            let listening = app.clone();
+            let ready = move || {
+                crate::voice::stage(&listening, "聞いている");
+                show_state(&listening, AgentState::Waiting, Some("聞いているよ（キーを離すと送るよ）"));
+            };
+            if engine::start(ready) {
+                // 聞いているあいだに、文字起こしのモデルを読み込んでおく（はじめの 1 回だけ、数秒から十数秒かかる）
+                let app = app.clone();
+                std::thread::spawn(move || {
+                    if engine::model_ready(&app) {
+                        let _ = engine::recognizer(&app);
+                    }
+                });
+            }
+        }
+        ShortcutState::Released => {
+            let Some(recording) = engine::stop() else { return };
+            crate::voice::stage(app, "文字にしている");
+            let app = app.clone();
+            std::thread::spawn(move || heard(&app, recording));
+        }
+    }
+}
+
+/// 離したあと：文字にして、チャットに送る
+fn heard(app: &AppHandle, recording: engine::Recording) {
+    let audio = match recording.finish() {
+        Ok(audio) => audio,
+        Err(e) => {
+            eprintln!("マイクの音を取れなかった: {e}");
+            show_state(app, AgentState::Idle, None);
+            say(app, "マイクが見つからなかった…", Emotion::Sad);
+            crate::voice::stage(app, "終わり");
+            return;
+        }
+    };
+    heard_audio(app, audio, true);
+}
+
+/// 聞いた音を文字にして、チャットに送る。key は、キーを押して話したとき（待ち受けでは、聞きとれなくても何も言わない）
+fn heard_audio(app: &AppHandle, audio: engine::Audio, key: bool) {
+    if key && audio.seconds() < SHORTEST {
+        // 短く押しただけなら、チャットの入力欄を前に出して、文字で話しかけられるようにする
+        show_state(app, AgentState::Idle, None);
+        crate::voice::stage(app, "終わり");
+        crate::shortcut::open_chat(app);
+        return;
+    }
+    if !engine::model_ready(app) {
+        show_state(app, AgentState::Working, Some("声を聞きとる準備をしているよ（はじめの 1 回だけ、約 150 MB）"));
+        if let Err(e) = engine::download(app) {
+            eprintln!("文字起こしのモデルをダウンロードできなかった: {e}");
+            show_state(app, AgentState::Trouble, Some("声を聞きとる準備ができなかった（ネットにつながっているか見てね）"));
+            crate::voice::stage(app, "終わり");
+            return;
+        }
+    }
+    let text = match engine::transcribe(app, &audio) {
+        Ok(text) => text,
+        Err(e) => {
+            eprintln!("文字にできなかった: {e}");
+            show_state(app, AgentState::Trouble, Some("声を文字にできなかった"));
+            crate::voice::stage(app, "終わり");
+            return;
+        }
+    };
+    show_state(app, AgentState::Idle, None);
+    if text.trim().is_empty() {
+        if key {
+            say(app, "うまく聞きとれなかった…もう一回言って？", Emotion::Sad);
+        }
+        crate::voice::stage(app, "終わり");
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = crate::chat::send_heard(app.clone(), text).await {
+            crate::voice::stage(&app, "終わり");
+            say(&app, &e, Emotion::Neutral);
+        }
+    });
+}
+
+#[cfg(windows)]
+mod engine {
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    use cpal::{FromSample, SampleFormat, SizedSample};
+    use sha2::{Digest, Sha256};
+    use sherpa_onnx::{OfflineRecognizer, OfflineRecognizerConfig, OfflineTransducerModelConfig};
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::thread::JoinHandle;
+    use std::time::{Duration, Instant};
+    use tauri::{AppHandle, Manager};
+
+    /// ReazonSpeech k2 v2（Apache-2.0）。中身が変わらないように、版（コミット）を決めてダウンロードし、sha256 を確かめる
+    const REPO: &str = "https://huggingface.co/reazon-research/reazonspeech-k2-v2/resolve/291488c8151be24d7da4bf7af26e533fad96e407";
+    const FILES: [(&str, &str); 4] = [
+        ("encoder-epoch-99-avg-1.int8.onnx", "2c7bd08a8a99f9ddd0d9e458456577b1f6279214e51426f114f9eced44c54e1d"),
+        ("decoder-epoch-99-avg-1.int8.onnx", "8f0bff94d38797b03b762634ed03211a8e303d06cc4603cdd0cf4199d6eb1485"),
+        ("joiner-epoch-99-avg-1.int8.onnx", "49cc7ea1d3d35a40a27442db5e89996da64bf0e683a903dce76e99e57a12e4de"),
+        ("tokens.txt", "2c3ac659818a48a0c04010e0593bbc4d7c8a24a054340b01131499c05fd52def"),
+    ];
+    /// 聞き取りで優先する言葉（キャラの名前）と、その強さ
+    const HOTWORDS: [&str; 2] = ["ネム", "ネルカ"];
+    const HOTWORDS_FILE: &str = "hotwords.txt";
+    const HOTWORDS_SCORE: f32 = 2.0;
+    /// 押しっぱなしでも、これより長くは聞かない
+    const LONGEST: Duration = Duration::from_secs(60);
+
+    pub struct Audio {
+        samples: Vec<f32>,
+        rate: u32,
+    }
+
+    impl Audio {
+        pub fn seconds(&self) -> f32 {
+            self.samples.len() as f32 / self.rate.max(1) as f32
+        }
+    }
+
+    pub struct Recording {
+        stop: Arc<AtomicBool>,
+        thread: JoinHandle<Result<Audio, String>>,
+    }
+
+    impl Recording {
+        pub fn finish(self) -> Result<Audio, String> {
+            self.stop.store(true, Ordering::SeqCst);
+            self.thread.join().map_err(|_| "録音が止まった".to_string())?
+        }
+    }
+
+    static RECORDING: Mutex<Option<Recording>> = Mutex::new(None);
+    static RECOGNIZER: Mutex<Option<Arc<OfflineRecognizer>>> = Mutex::new(None);
+    static DOWNLOADING: Mutex<()> = Mutex::new(());
+
+    /// 録音を始める。もう録っていれば false（キーを押しっぱなしにすると、押したが何度も届くため）
+    pub fn start(ready: impl FnOnce() + Send + 'static) -> bool {
+        let mut slot = RECORDING.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_some() {
+            return false;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let thread = std::thread::spawn(move || record(&flag, ready));
+        *slot = Some(Recording { stop, thread });
+        true
+    }
+
+    pub fn stop() -> Option<Recording> {
+        RECORDING.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    /// 既定のマイクを開いて、音を buffer にためはじめる（いくつかのチャンネルは平均して 1 つにする）。Stream を落とすと閉じる
+    fn open_mic(buffer: Arc<Mutex<Vec<f32>>>) -> Result<(cpal::Stream, u32), String> {
+        let device = cpal::default_host().default_input_device().ok_or("マイクがない")?;
+        let supported = device.default_input_config().map_err(|e| e.to_string())?;
+        let channels = supported.channels().max(1) as usize;
+        let rate = supported.sample_rate();
+        let config = supported.config();
+        let stream = match supported.sample_format() {
+            SampleFormat::F32 => open::<f32>(&device, config, channels, buffer),
+            SampleFormat::I16 => open::<i16>(&device, config, channels, buffer),
+            SampleFormat::I32 => open::<i32>(&device, config, channels, buffer),
+            SampleFormat::U16 => open::<u16>(&device, config, channels, buffer),
+            other => return Err(format!("このマイクの形式（{other:?}）は読めない")),
+        }?;
+        stream.play().map_err(|e| e.to_string())?;
+        Ok((stream, rate))
+    }
+
+    /// 既定のマイクから、止めるまで取る。マイクは止めたら閉じる
+    fn record(stop: &AtomicBool, ready: impl FnOnce()) -> Result<Audio, String> {
+        let buffer = Arc::new(Mutex::new(Vec::<f32>::new()));
+        let (stream, rate) = open_mic(buffer.clone())?;
+        ready();
+        let since = Instant::now();
+        while !stop.load(Ordering::SeqCst) && since.elapsed() < LONGEST {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(stream);
+        let samples = std::mem::take(&mut *buffer.lock().unwrap_or_else(|e| e.into_inner()));
+        Ok(Audio { samples, rate })
+    }
+
+    fn open<T>(device: &cpal::Device, config: cpal::StreamConfig, channels: usize, buffer: Arc<Mutex<Vec<f32>>>) -> Result<cpal::Stream, String>
+    where
+        T: SizedSample + Send + 'static,
+        f32: FromSample<T>,
+    {
+        device
+            .build_input_stream::<T, _, _>(
+                config,
+                move |data: &[T], _| {
+                    let mut buffer = buffer.lock().unwrap_or_else(|e| e.into_inner());
+                    for frame in data.chunks(channels) {
+                        let sum: f32 = frame.iter().map(|&s| f32::from_sample_(s)).sum();
+                        buffer.push(sum / frame.len() as f32);
+                    }
+                },
+                |e| eprintln!("マイクの音を取れなかった: {e}"),
+                None,
+            )
+            .map_err(|e| e.to_string())
+    }
+
+    /// 待ち受け（#624）で、声の区切りを見つけるモデル（Silero VAD、MIT、約 0.6 MB）
+    const VAD_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx";
+    const VAD_FILE: (&str, &str) = ("silero_vad.onnx", "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6");
+    /// VAD は 16 kHz で、512 サンプルずつ見る
+    const VAD_RATE: u32 = 16_000;
+    const VAD_WINDOW: usize = 512;
+
+    static LISTENING: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+
+    fn vad_path(app: &AppHandle) -> Option<PathBuf> {
+        Some(app.path().app_data_dir().ok()?.join("hear").join(VAD_FILE.0))
+    }
+
+    pub fn vad_ready(app: &AppHandle) -> bool {
+        vad_path(app).is_some_and(|path| path.is_file())
+    }
+
+    /// 待ち受けを止める
+    pub fn stop_listening() {
+        if let Some(stop) = LISTENING.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            stop.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// 止めるまで、マイクを開いたままにして、話した区切りごとに on_segment を呼ぶ（このスレッドで動く）。
+    /// own_voice（渡した時刻からいままでに NEMU. の声が鳴ったか）が true のあいだの音は、区切りを見つけるところに渡さずに捨てる。
+    /// 区切りができてから長さと時刻で見分ける形では、話し終わりを待つ 2 秒のあいだに「黙ってからの時間」が過ぎ、短い声がすり抜けた。
+    /// on_voice は、声が始まった（true）・終わった（false）とき
+    pub fn listen(app: &AppHandle, own_voice: impl Fn(std::time::Instant) -> bool, on_voice: impl Fn(bool), on_segment: impl Fn(Audio)) -> Result<(), String> {
+        use sherpa_onnx::{LinearResampler, SileroVadModelConfig, VadModelConfig, VoiceActivityDetector};
+        prepare_runtime(app)?;
+        let stop = Arc::new(AtomicBool::new(false));
+        if let Some(old) = LISTENING.lock().unwrap_or_else(|e| e.into_inner()).replace(stop.clone()) {
+            old.store(true, Ordering::SeqCst);
+        }
+        let config = VadModelConfig {
+            silero_vad: SileroVadModelConfig {
+                model: vad_path(app).map(|path| path.to_string_lossy().into_owned()),
+                // 小さな物音では区切らない。0.5 では、小さめの声やマイクから離れた声を聞き逃していた
+                threshold: 0.4,
+                // 2 秒黙ったら、話し終わったとみる（0.6 秒では、話の途中の間で切れていた）
+                min_silence_duration: 2.0,
+                // 0.3 秒より短い音（せき・キーの音）は声とみない
+                min_speech_duration: 0.3,
+                window_size: VAD_WINDOW as i32,
+                max_speech_duration: 20.0,
+            },
+            sample_rate: VAD_RATE as i32,
+            num_threads: 1,
+            ..Default::default()
+        };
+        let vad = VoiceActivityDetector::create(&config, 30.0).ok_or("声の区切りのモデルを読み込めなかった")?;
+        let buffer = Arc::new(Mutex::new(Vec::<f32>::new()));
+        let (stream, rate) = open_mic(buffer.clone())?;
+        let resampler = if rate == VAD_RATE { None } else { Some(LinearResampler::create(rate as i32, VAD_RATE as i32).ok_or("音の速さを変えられない")?) };
+        on_voice(false);
+        let mut pending: Vec<f32> = Vec::new();
+        let mut talking = false;
+        let mut ears = super::Ears::default();
+        // 前にマイクの音を取り出した時刻。文字にしているあいだ（on_segment）は取り出せないので、間があくことがある
+        let mut taken = std::time::Instant::now();
+        while !stop.load(Ordering::SeqCst) && !crate::tray::is_quitting() {
+            std::thread::sleep(Duration::from_millis(30));
+            let fresh = std::mem::take(&mut *buffer.lock().unwrap_or_else(|e| e.into_inner()));
+            let own = own_voice(std::mem::replace(&mut taken, std::time::Instant::now()));
+            match ears.hear(own) {
+                super::Heard::Use => {}
+                super::Heard::Drop => continue,
+                super::Heard::Forget => {
+                    pending.clear();
+                    vad.reset();
+                    if std::mem::take(&mut talking) {
+                        on_voice(false);
+                    }
+                    continue;
+                }
+            }
+            match &resampler {
+                Some(resampler) => pending.extend(resampler.resample(&fresh, false)),
+                None => pending.extend(fresh),
+            }
+            let whole = pending.len() / VAD_WINDOW * VAD_WINDOW;
+            for window in pending[..whole].chunks(VAD_WINDOW) {
+                vad.accept_waveform(window);
+            }
+            pending.drain(..whole);
+            if vad.detected() != talking {
+                talking = !talking;
+                on_voice(talking);
+            }
+            while let Some(segment) = vad.front() {
+                let samples = segment.samples().to_vec();
+                vad.pop();
+                on_segment(Audio { samples, rate: VAD_RATE });
+            }
+        }
+        drop(stream);
+        Ok(())
+    }
+
+    fn model_dir(app: &AppHandle) -> Option<PathBuf> {
+        Some(app.path().app_data_dir().ok()?.join("hear").join("reazonspeech-k2-v2"))
+    }
+
+    /// モデルがそろっているか（ダウンロードを終えたものだけが、この名前で置かれる）
+    pub fn model_ready(app: &AppHandle) -> bool {
+        model_dir(app).is_some_and(|dir| FILES.iter().all(|(name, _)| dir.join(name).is_file()))
+    }
+
+    fn sha256(path: &Path) -> Result<String, String> {
+        use std::io::Read;
+        let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let mut hasher = Sha256::new();
+        let mut chunk = vec![0u8; 1 << 20];
+        loop {
+            let read = file.read(&mut chunk).map_err(|e| e.to_string())?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&chunk[..read]);
+        }
+        Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    }
+
+    /// モデルをダウンロードする（Windows に入っている curl.exe）。途中のファイルは .part にしておき、sha256 が合ったものだけ名前を戻す
+    pub fn download(app: &AppHandle) -> Result<(), String> {
+        download_to(&model_dir(app).ok_or("アプリのデータのフォルダがない")?)?;
+        let vad = vad_path(app).ok_or("アプリのデータのフォルダがない")?;
+        if !vad.is_file() {
+            fetch(VAD_URL, &vad, VAD_FILE.1)?;
+        }
+        Ok(())
+    }
+
+    fn download_to(dir: &Path) -> Result<(), String> {
+        let _only_one = DOWNLOADING.lock().unwrap_or_else(|e| e.into_inner());
+        for (name, hash) in FILES {
+            let path = dir.join(name);
+            if !path.is_file() {
+                fetch(&format!("{REPO}/{name}"), &path, hash)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// url を path にダウンロードする。途中は .part に置き、sha256 が合ったものだけ名前を戻す
+    fn fetch(url: &str, path: &Path, hash: &str) -> Result<(), String> {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let part = path.with_file_name(format!("{name}.part"));
+        let mut command = std::process::Command::new("curl.exe");
+        command
+            .args(["--location", "--fail", "--silent", "--show-error", "--retry", "2"])
+            .args(super::CURL_LIMITS)
+            .arg("--output")
+            .arg(&part)
+            .arg(url);
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let output = command.output().map_err(|e| format!("curl.exe を動かせない: {e}"))?;
+        if !output.status.success() {
+            let _ = std::fs::remove_file(&part);
+            return Err(format!("{name}: {}", String::from_utf8_lossy(&output.stderr).trim()));
+        }
+        if sha256(&part)? != hash {
+            let _ = std::fs::remove_file(&part);
+            return Err(format!("{name} の中身が合わない"));
+        }
+        std::fs::rename(&part, path).map_err(|e| e.to_string())
+    }
+
+    /// 文字起こしの道具（はじめの 1 回だけ読み込み、あとは使い回す）
+    pub fn recognizer(app: &AppHandle) -> Result<Arc<OfflineRecognizer>, String> {
+        prepare_runtime(app)?;
+        recognizer_at(&model_dir(app).ok_or("アプリのデータのフォルダがない")?)
+    }
+
+    /// sherpa-onnx を初めて使う前に、同梱の ONNX Runtime を読み込む。
+    /// System32 の古い版（Windows 付属の 1.17 など）が読まれると、sherpa-onnx がアクセス違反でアプリごと落ちるので、その前にエラーにする
+    fn prepare_runtime(app: &AppHandle) -> Result<(), String> {
+        let resources = app.path().resource_dir().ok();
+        super::runtime::prepare(resources.as_deref()).map(|_| ()).map_err(|e| format!("音声入力の部品を読み込めなかった：{e}"))
+    }
+
+    fn recognizer_at(dir: &Path) -> Result<Arc<OfflineRecognizer>, String> {
+        super::runtime::prepare(None).map_err(|e| format!("音声入力の部品を読み込めなかった：{e}"))?;
+        let mut slot = RECOGNIZER.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(recognizer) = slot.as_ref() {
+            return Ok(recognizer.clone());
+        }
+        let file = |name: &str| Some(dir.join(name).to_string_lossy().into_owned());
+        let mut config = OfflineRecognizerConfig::default();
+        config.model_config.transducer = OfflineTransducerModelConfig {
+            encoder: file(FILES[0].0),
+            decoder: file(FILES[1].0),
+            joiner: file(FILES[2].0),
+        };
+        config.model_config.tokens = file(FILES[3].0);
+        // 2 本で 14 秒の文が 0.4 秒ほど。NEMU. の体を描く分を残す
+        config.model_config.num_threads = 2;
+        // 候補を 4 本ずつ残して選ぶ（1 本だけで決める greedy_search より、聞き間違いが減る）
+        config.decoding_method = Some("modified_beam_search".into());
+        config.max_active_paths = 4;
+        // キャラの名前を優先して聞き取る（「ネム」が「ねむ」「眠」になっていた）。モデルの文字は 1 字ずつなので cjkchar
+        let hotwords = dir.join(HOTWORDS_FILE);
+        if std::fs::write(&hotwords, HOTWORDS.join("\n") + "\n").is_ok() {
+            config.model_config.modeling_unit = Some("cjkchar".into());
+            config.hotwords_file = Some(hotwords.to_string_lossy().into_owned());
+            config.hotwords_score = HOTWORDS_SCORE;
+        }
+        let recognizer = Arc::new(OfflineRecognizer::create(&config).ok_or("文字起こしのモデルを読み込めなかった")?);
+        *slot = Some(recognizer.clone());
+        Ok(recognizer)
+    }
+
+    pub fn transcribe(app: &AppHandle, audio: &Audio) -> Result<String, String> {
+        let recognizer = recognizer(app)?;
+        transcribe_with(&recognizer, audio)
+    }
+
+    /// いちばん大きい音をこのくらいにそろえる（小さいマイクの声を聞き取りやすくする）
+    const TARGET_PEAK: f32 = 0.8;
+    /// 音を大きくするのは、この倍まで（無音に近い雑音を、声と同じ大きさにしない）
+    const MAX_GAIN: f32 = 10.0;
+
+    /// 文字起こしに渡す音：大きさをそろえ、前に 0.25 秒・後ろに 0.5 秒の無音を足す（言いはじめと言い終わりの音を落とさない）
+    fn prepared(audio: &Audio) -> Vec<f32> {
+        let peak = audio.samples.iter().fold(0.0_f32, |m, s| m.max(s.abs()));
+        let gain = if peak > 0.0 { (TARGET_PEAK / peak).clamp(1.0, MAX_GAIN) } else { 1.0 };
+        let lead = audio.rate as usize / 4;
+        let tail = audio.rate as usize / 2;
+        let mut out = vec![0.0; lead];
+        out.extend(audio.samples.iter().map(|s| s * gain));
+        out.resize(out.len() + tail, 0.0);
+        out
+    }
+
+    fn transcribe_with(recognizer: &OfflineRecognizer, audio: &Audio) -> Result<String, String> {
+        let stream = recognizer.create_stream();
+        // モデルは 16 kHz。ほかの速さは sherpa-onnx が変換する
+        stream.accept_waveform(audio.rate as i32, &prepared(audio));
+        recognizer.decode(&stream);
+        Ok(stream.get_result().map(|r| r.text).unwrap_or_default().trim().to_string())
+    }
+
+    /// TUF などの Windows で、ネットとマイクを使って確かめる（ふだんのテストでは動かさない）：
+    /// `NEMU_HEAR_TEST_WAV=<16 kHz の日本語の wav> cargo test hear -- --ignored --nocapture`
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn prepared_raises_a_quiet_voice_and_pads_silence() {
+            let audio = Audio { samples: vec![0.01, -0.02, 0.0], rate: 16_000 };
+            let out = prepared(&audio);
+            assert_eq!(out.len(), 4_000 + 3 + 8_000);
+            // 10 倍まで：0.02 は 0.2 に（0.8 までは上げない）
+            assert!((out[4_001] + 0.2).abs() < 1e-6);
+            assert!(out[..4_000].iter().chain(&out[4_003..]).all(|s| *s == 0.0));
+        }
+
+        #[test]
+        #[ignore]
+        fn downloads_the_model_and_transcribes_japanese() {
+            let dir = std::env::temp_dir().join("nemu-hear-test");
+            let since = Instant::now();
+            download_to(&dir).expect("ダウンロード");
+            println!("ダウンロード：{:.1} 秒", since.elapsed().as_secs_f32());
+            let since = Instant::now();
+            let recognizer = recognizer_at(&dir).expect("読み込み");
+            println!("読み込み：{:.1} 秒", since.elapsed().as_secs_f32());
+            let wav = std::env::var("NEMU_HEAR_TEST_WAV").expect("NEMU_HEAR_TEST_WAV");
+            let wave = sherpa_onnx::Wave::read(&wav).expect("wav");
+            let audio = Audio { samples: wave.samples().to_vec(), rate: wave.sample_rate() as u32 };
+            let since = Instant::now();
+            let text = transcribe_with(&recognizer, &audio).expect("文字起こし");
+            println!("{:.1} 秒の音声を {:.2} 秒で：{text}", audio.seconds(), since.elapsed().as_secs_f32());
+            assert!(!text.is_empty());
+        }
+
+        #[test]
+        #[ignore]
+        fn records_from_the_default_microphone() {
+            let stop = Arc::new(AtomicBool::new(false));
+            let flag = stop.clone();
+            let thread = std::thread::spawn(move || record(&flag, || println!("マイクが開いた")));
+            std::thread::sleep(Duration::from_secs(2));
+            let audio = Recording { stop, thread }.finish().expect("録音");
+            let peak = audio.samples.iter().fold(0f32, |m, s| m.max(s.abs()));
+            println!("{:.1} 秒、{} Hz、いちばん大きい音 {peak:.3}", audio.seconds(), audio.rate);
+            assert!(audio.seconds() > 1.5);
+        }
+    }
+}
+
+/// Windows のほか（開発で cargo check するとき）は、何もしない
+#[cfg(not(windows))]
+mod engine {
+    use tauri::AppHandle;
+
+    pub struct Audio;
+    impl Audio {
+        pub fn seconds(&self) -> f32 {
+            0.0
+        }
+    }
+    pub struct Recording;
+    impl Recording {
+        pub fn finish(self) -> Result<Audio, String> {
+            Err("声で話しかけるのは Windows だけ".into())
+        }
+    }
+    pub fn start(_ready: impl FnOnce() + Send + 'static) -> bool {
+        false
+    }
+    pub fn stop() -> Option<Recording> {
+        None
+    }
+    pub fn model_ready(_: &AppHandle) -> bool {
+        false
+    }
+    pub fn vad_ready(_: &AppHandle) -> bool {
+        false
+    }
+    pub fn stop_listening() {}
+    pub fn listen(_: &AppHandle, _own_voice: impl Fn(std::time::Instant) -> bool, _on_voice: impl Fn(bool), _on_segment: impl Fn(Audio)) -> Result<(), String> {
+        Err("声で話しかけるのは Windows だけ".into())
+    }
+    pub fn download(_: &AppHandle) -> Result<(), String> {
+        Err("声で話しかけるのは Windows だけ".into())
+    }
+    pub fn recognizer(_: &AppHandle) -> Result<(), String> {
+        Err("声で話しかけるのは Windows だけ".into())
+    }
+    pub fn transcribe(_: &AppHandle, _: &Audio) -> Result<String, String> {
+        Err("声で話しかけるのは Windows だけ".into())
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+    use tauri_plugin_global_shortcut::Code;
+
+    /// 表示するキーと、実際に登録するキーがずれないように（#569 で Ctrl+Alt+M に変えたとき、登録だけ古いままだった）。
+    /// 声で話しかけるキーは、設定に書いた文字をそのまま読んで登録する（#624）
+    /// ダウンロードが止まったまま固まらないように、つながるまでと、進まないときの上限を curl.exe に渡す
+    #[test]
+    fn downloads_give_up_when_stalled() {
+        let value = |flag: &str| CURL_LIMITS.iter().position(|a| *a == flag).and_then(|i| CURL_LIMITS.get(i + 1)?.parse::<u32>().ok());
+        assert!(value("--connect-timeout").is_some_and(|s| (5..=60).contains(&s)));
+        assert!(value("--speed-limit").is_some_and(|b| b > 0));
+        assert!(value("--speed-time").is_some_and(|s| (10..=300).contains(&s)));
+    }
+
+    /// 置き換えがオフで、Copilot キーがあると分かっている PC では、打つキーを NEMU. に通さない
+    #[test]
+    fn the_keyboard_hook_is_only_there_when_needed() {
+        assert!(hook_needed(true, true));
+        assert!(hook_needed(true, false));
+        assert!(hook_needed(false, false));
+        assert!(!hook_needed(false, true));
+    }
+
+    #[test]
+    fn registered_key_matches_the_shown_key() {
+        assert_eq!(Key::parse(FALLBACK), Some(Key::Shortcut(FALLBACK.into(), Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyM))));
+        assert_eq!(Key::parse("copilot"), Some(Key::Copilot));
+        assert_eq!(Key::parse(COPILOT).map(|key| key.label()), Some("Copilot キー".into()));
+        // 文字だけ・Shift と文字だけは、ふだんの入力を奪うので使わない
+        assert_eq!(Key::parse("M"), None);
+        assert_eq!(Key::parse("Shift+M"), None);
+        assert!(Key::parse("F9").is_some());
+        assert_eq!(Key::parse("でたらめ"), None);
+        assert_eq!(crate::shortcut::KEY.parse::<Shortcut>().unwrap(), crate::shortcut::shortcut());
+    }
+}
+
+/// Copilot キー（#624）。キーボードは Copilot キーを「左 Win → 左 Shift → F23」を押す・「F23 → 左 Shift → 左 Win」を離す、として送る。
+/// キーボードのフック（WH_KEYBOARD_LL）でこの並びを見つけて、Windows に届く前に止める（Copilot のアプリは開かない）。
+/// 並びが途中で崩れたら（Win だけ・Win+E など）、止めていたキーをそのまま送り直すので、ほかの Win のキーはふだんどおり使える
+#[cfg(windows)]
+mod copilot {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_F23, VK_LSHIFT, VK_LWIN,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, GetMessageW, PeekMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, KBDLLHOOKSTRUCT, LLKHF_EXTENDED,
+        LLKHF_UP, MSG, PM_NOREMOVE, WH_KEYBOARD_LL, WM_QUIT,
+    };
+    use windows::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
+
+    /// 送り直したキーの印（フックがもう一度止めないように）
+    const MARK: usize = 0x4E45_4D55; // "NEMU"
+    /// Win を押してから、ここまでに Shift と F23 が来なければ、Copilot キーではない
+    const WAIT: Duration = Duration::from_millis(100);
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Stage {
+        Idle,
+        /// 左 Win（と左 Shift）を止めて、F23 を待っている
+        Waiting,
+        /// Copilot キーが押されている
+        Down,
+        /// F23 を離したあと、左 Shift と左 Win の離すを止める
+        Releasing,
+    }
+
+    /// フックから別のスレッドへ渡すこと
+    pub enum Event {
+        /// Copilot キーが押された（置き換えがオフでも知らせる。この PC に Copilot キーがあると分かる）
+        Seen,
+        /// 置き換えがオンのとき：押した
+        Down,
+        /// 置き換えがオンのとき：離した
+        Up,
+    }
+
+    struct State {
+        stage: Stage,
+        held: Vec<KBDLLHOOKSTRUCT>,
+        since: Instant,
+        /// 別のスレッドへ渡す。フックはすぐ返さないと Windows に外される
+        events: std::sync::mpsc::Sender<Event>,
+    }
+
+    static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+    /// 動いているフックのスレッド（番号と、終わるのを待つためのもの）。なければ外れている
+    static RUNNING: Mutex<Option<(u32, std::thread::JoinHandle<()>)>> = Mutex::new(None);
+
+    /// フックを外す。外れるまで待つ（すぐ付け直しても、前のスレッドの後片づけと重ならないように）
+    pub fn stop() {
+        let Some((id, thread)) = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+        let _ = unsafe { PostThreadMessageW(id, WM_QUIT, WPARAM(0), LPARAM(0)) };
+        let _ = thread.join();
+    }
+
+    /// フックを付ける。もう付いていれば何もしない
+    pub fn start(handler: impl Fn(Event) + Send + 'static) -> Result<(), String> {
+        let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        if running.is_some() {
+            return Ok(());
+        }
+        let (events, received) = std::sync::mpsc::channel::<Event>();
+        std::thread::spawn(move || {
+            for event in received {
+                handler(event);
+            }
+        });
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            // 打つキーは、このスレッドが返事をするまで届かない。PC が忙しくても待たせないように、優先度を上げる（することは、ごくわずか）
+            let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
+            let mut message = MSG::default();
+            // メッセージの待ち行列を先に作る（作る前に届いた「外す」の合図は、なくなってしまう）
+            let _ = unsafe { PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE) };
+            *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(State { stage: Stage::Idle, held: Vec::new(), since: Instant::now(), events });
+            let hook = match unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0) } {
+                Ok(hook) => hook,
+                Err(e) => {
+                    let _ = sender.send(Err(e.to_string()));
+                    *STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    return;
+                }
+            };
+            let _ = sender.send(Ok(unsafe { GetCurrentThreadId() }));
+            // フックは、このスレッドがメッセージを待っているあいだに呼ばれる
+            while unsafe { GetMessageW(&mut message, None, 0, 0) }.as_bool() {}
+            // 止めていたキーがあれば、送り直してから外す（外したあとだと、本物の「離す」に追いこされて、押しっぱなしになる）
+            let state = STATE.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(state) = state {
+                if state.stage == Stage::Down {
+                    let _ = state.events.send(Event::Up); // 話している途中で外すときは、離したことにする
+                }
+                replay(&state.held);
+            }
+            let _ = unsafe { UnhookWindowsHookEx(hook) };
+        });
+        let id = receiver.recv().map_err(|e| e.to_string())??;
+        *running = Some((id, thread));
+        Ok(())
+    }
+
+    /// 止めていたキーを、そのまま送り直す
+    fn replay(keys: &[KBDLLHOOKSTRUCT]) {
+        let inputs: Vec<INPUT> = keys
+            .iter()
+            .map(|key| {
+                let mut flags = Default::default();
+                if key.flags.contains(LLKHF_UP) {
+                    flags |= KEYEVENTF_KEYUP;
+                }
+                if key.flags.contains(LLKHF_EXTENDED) {
+                    flags |= KEYEVENTF_EXTENDEDKEY;
+                }
+                INPUT {
+                    r#type: INPUT_KEYBOARD,
+                    Anonymous: INPUT_0 {
+                        ki: KEYBDINPUT { wVk: VIRTUAL_KEY(key.vkCode as u16), wScan: key.scanCode as u16, dwFlags: flags, time: 0, dwExtraInfo: MARK },
+                    },
+                }
+            })
+            .collect();
+        if !inputs.is_empty() {
+            unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+        }
+    }
+
+    unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        if code >= 0 {
+            let key = unsafe { *(lparam.0 as *const KBDLLHOOKSTRUCT) };
+            if key.dwExtraInfo != MARK && handle(key) {
+                return LRESULT(1);
+            }
+        }
+        unsafe { CallNextHookEx(None, code, wparam, lparam) }
+    }
+
+    /// 止めるなら true
+    fn handle(key: KBDLLHOOKSTRUCT) -> bool {
+        let mut slot = STATE.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(state) = slot.as_mut() else { return false };
+        let up = key.flags.contains(LLKHF_UP);
+        let vk = VIRTUAL_KEY(key.vkCode as u16);
+        // 置き換えがオフ：何も止めない（Copilot キーは Windows の Copilot を開く）。F23 は Copilot キーだけが送るので、来たら覚える
+        if !super::REPLACE.load(std::sync::atomic::Ordering::SeqCst) {
+            if vk == VK_F23 && !up && !super::SEEN.load(std::sync::atomic::Ordering::SeqCst) {
+                let _ = state.events.send(Event::Seen);
+            }
+            // 止めている途中でオフにされたら、止めていたキーを送り直す。話している途中なら、離したことにする
+            if std::mem::replace(&mut state.stage, Stage::Idle) == Stage::Down {
+                let _ = state.events.send(Event::Up);
+            }
+            let held = std::mem::take(&mut state.held);
+            drop(slot);
+            replay(&held);
+            return false;
+        }
+        match state.stage {
+            Stage::Idle if vk == VK_LWIN && !up => {
+                state.stage = Stage::Waiting;
+                state.held = vec![key];
+                state.since = Instant::now();
+                true
+            }
+            Stage::Idle => false,
+            Stage::Waiting => {
+                let in_time = state.since.elapsed() < WAIT;
+                if in_time && !up && vk == VK_LSHIFT && state.held.len() == 1 {
+                    state.held.push(key);
+                    true
+                } else if in_time && !up && vk == VK_F23 && state.held.len() == 2 {
+                    state.stage = Stage::Down;
+                    state.held.clear();
+                    let _ = state.events.send(Event::Seen);
+                    let _ = state.events.send(Event::Down);
+                    true
+                } else {
+                    // Copilot キーではなかった：止めていたキーと、このキーを、その順に送り直す
+                    let mut keys = std::mem::take(&mut state.held);
+                    keys.push(key);
+                    state.stage = Stage::Idle;
+                    drop(slot);
+                    replay(&keys);
+                    true
+                }
+            }
+            Stage::Down if vk == VK_F23 && up => {
+                state.stage = Stage::Releasing;
+                let _ = state.events.send(Event::Up);
+                true
+            }
+            // 押しているあいだの F23 のくり返し
+            Stage::Down => vk == VK_F23 || (vk == VK_LWIN || vk == VK_LSHIFT) && !up,
+            Stage::Releasing if up && (vk == VK_LSHIFT || vk == VK_LWIN) => {
+                if vk == VK_LWIN {
+                    state.stage = Stage::Idle;
+                }
+                true
+            }
+            Stage::Releasing => {
+                state.stage = Stage::Idle;
+                false
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod copilot {
+    #[allow(dead_code)]
+    pub enum Event {
+        Seen,
+        Down,
+        Up,
+    }
+    pub fn start(_handler: impl Fn(Event) + Send + 'static) -> Result<(), String> {
+        Err("Copilot キーは Windows だけ".into())
+    }
+    pub fn stop() {}
+}
+
+#[cfg(test)]
+mod ears_tests {
+    use super::*;
+
+    #[test]
+    fn own_voice_is_dropped_and_listening_comes_back() {
+        let mut ears = Ears::default();
+        let heard: Vec<Heard> = [false, true, true, false, true].map(|own| ears.hear(own)).into();
+        // 鳴りはじめたら、途中まで聞いた声も忘れる。鳴り終えたら、また聞く
+        assert_eq!(heard, [Heard::Use, Heard::Forget, Heard::Drop, Heard::Use, Heard::Forget]);
+    }
+}

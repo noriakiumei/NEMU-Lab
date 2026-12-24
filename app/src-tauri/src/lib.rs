@@ -1,0 +1,229 @@
+mod ai;
+mod app_icon;
+mod blocked;
+mod brain;
+mod cdp;
+mod chat;
+mod chrome;
+mod cli;
+mod confirm;
+mod consent;
+mod cue;
+mod cursor;
+mod demo;
+mod desk;
+#[cfg(test)]
+mod eval;
+mod extension;
+mod folder;
+mod frames;
+mod front;
+mod hand;
+mod hear;
+mod ime;
+mod ledges;
+mod life;
+mod mcp;
+mod memory;
+mod messages;
+mod music;
+mod notify;
+mod perform;
+#[cfg(windows)]
+mod persona;
+#[cfg(not(windows))]
+#[path = "persona/off.rs"]
+mod persona;
+mod photo;
+mod place;
+mod pocket;
+mod policy;
+mod preview;
+mod routine;
+mod screen;
+mod settings;
+mod shortcut;
+mod shortcut_icon;
+mod stage;
+mod sync;
+mod tab;
+mod talk;
+mod tasks;
+mod topmost;
+mod tray;
+mod typing;
+mod ui;
+mod vdesk;
+mod voice;
+
+use tauri::Manager;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .manage(cue::Cue::default())
+        .manage(voice::Voice::default())
+        .plugin(shortcut::plugin())
+        // フロントエンドから呼べるコマンド。足すときは build.rs と capabilities/default.json にも足す
+        .invoke_handler(tauri::generate_handler![
+            brain::body_event,
+            stage::stage_info,
+            stage::stage_follow_cursor,
+            stage::stage_neighbors,
+            stage::stage_walk_over,
+            frames::find_frames,
+            frames::find_grounds,
+            ledges::window_ledges,
+            settings::toggle_settings,
+            settings::compact_chat,
+            ime::chat_ime,
+            settings::play_motion,
+            settings::set_shadow,
+            cue::configure_cue,
+            cue::cue_status,
+            app_icon::app_icon,
+            app_icon::set_app_icon,
+            chat::chat_brains,
+            chat::chat_models,
+            chat::chat_send,
+            chat::chat_status,
+            chat::history::chat_history_load,
+            chat::history::chat_history_save,
+            chat::chat_stop,
+            chat::chat_forget,
+            chat::memory_list,
+            chat::memory_forget,
+            memory::memory_dreaming,
+            life::life_now,
+            photo::chat_photo,
+            photo::chat_open_photo,
+            photo::chat_attach,
+            place::nemu_place,
+            place::set_nemu_place,
+            place::desktop_character,
+            settings::show_effect,
+            memory::set_memory_dreaming,
+            persona::persona_view,
+            persona::persona_intent,
+            persona::persona_edit,
+            persona::persona_forget,
+            persona::persona_pin,
+            persona::persona_backup,
+            persona::persona_restore,
+            talk::talk_debug,
+            routine::routine_list,
+            routine::routine_save,
+            routine::routine_try,
+            confirm::ai_confirm_status,
+            confirm::ai_confirm,
+            confirm::ai_settings,
+            confirm::set_full_access,
+            confirm::set_blocked_apps,
+            confirm::set_background,
+            preview::ai_takeover,
+            ai::ai_manual_start,
+            ai::ai_manual_stop,
+            folder::open_nemu_folder,
+            tasks::tasks_list,
+            tasks::task_again,
+            tasks::task_mine,
+            tasks::task_close,
+            tasks::task_stop,
+            sync::sync_status,
+            sync::sync_connect,
+            sync::sync_disconnect,
+            sync::sync_now,
+            sync::sync_pair,
+            sync::sync_set_main,
+            voice::voice_available,
+            voice::voice_engines,
+            voice::voice_pattern_state,
+            voice::voice_request,
+            voice::voice_cloud_get,
+            voice::voice_cloud_set,
+            hear::hear_settings,
+            hear::hear_always_set,
+            hear::hear_key_set,
+            hear::hear_copilot_set,
+            consent::consent_get,
+            consent::consent_set,
+            notify::notify_level,
+            notify::set_notify_level,
+            notify::notify_try
+        ])
+        .setup(|app| {
+            let window = app
+                .get_webview_window("main")
+                .expect("tauri.conf.json に main のウィンドウがない");
+            // 画面全体を覆うので、まずクリックを下に通す。
+            // フロントエンドが読み込めなかったときも、下のアプリを操作できるようにするため
+            window.set_ignore_cursor_events(true)?;
+            stage::place(&window)?;
+            // 体は隠したまま読み込んでおき、準備ができたらネムがデスクトップに出てくる（`place::body_ready`、#658）
+            if place::current() == place::Place::Desktop {
+                window.show()?;
+            }
+            // ほかのアプリの最前面ウィンドウが体の上へ回ってきたら、体を前に戻す
+            topmost::keep(&window);
+            // 使う人が曲を聞いていたら、テンポと拍を送る（#204）
+            music::watch(window.clone());
+            // ウィンドウが動いた・前に出たなどを、画面の地図にしてすぐ送る（腰かけるふち・後ろに隠れる）
+            desk::watch(window.clone());
+            // モニターを外したら、残った画面へ戻す（#33）
+            stage::watch_monitors(window.clone());
+            cursor::watch(window);
+            // AI との接続の同意を読む。同意するまで、頭脳（AI の CLI）も ElevenLabs も使わない（`consent.rs`）
+            consent::init(app.handle());
+            folder::init(app.handle());
+            // 前の形の記憶を引っ越して、Dreaming（毎日 3 時に日記から長期記憶へ）の時計を立てる
+            memory::init(app.handle());
+            // 記憶・人格（V2）を別のスレッドで開く。開けなくても、ほかは前と同じに動く
+            persona::init(app.handle());
+            // 会話の短期記憶（いまの話題・聞いたこと・言ったこと）を読む。ルーティンとチャットより前
+            talk::init(app.handle());
+            // ふだんの Chrome に入れた NEMU. の拡張を待つ（`extension.rs`）
+            extension::start(app.handle().clone());
+            tray::setup(app)?;
+            // どのアプリからでも Ctrl+Alt+N でチャットを開く（#430）。Copilot キー（設定で替えられる）を押しているあいだは声で話しかけられる（#569、#624）
+            shortcut::register(app.handle());
+            // 待ち受け（#624）をオンにしていれば始める
+            hear::setup(app.handle());
+            app_icon::setup(app.handle());
+            tasks::start(app.handle());
+            routine::start(app.handle().clone());
+            // クラウドにつないでいれば同期を始める。箱庭を進める PC かどうかを、箱庭より前に決める
+            sync::init(app.handle());
+            life::start(app.handle().clone());
+            // アプリの本体：家とチャットのウィンドウを開く
+            if place::current() == place::Place::Room {
+                place::to_room(app.handle());
+            }
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("Tauri の起動に失敗した");
+}
+
+#[cfg(test)]
+mod command_permission_tests {
+    /// `generate_handler!` に足したコマンドを、build.rs の一覧と capabilities にも足し忘れていないか。
+    /// 足し忘れると、フロントエンドから呼んでも断られる（モデルの一覧がずっと「読み込み中…」になった）
+    #[test]
+    fn every_command_is_listed_and_allowed() {
+        let lib = include_str!("lib.rs");
+        let handler = lib.split("generate_handler![").nth(1).expect("generate_handler がない");
+        let handler = handler.split(']').next().unwrap();
+        let build = include_str!("../build.rs");
+        let capabilities = [
+            include_str!("../capabilities/default.json"),
+            include_str!("../capabilities/settings.json"),
+            include_str!("../capabilities/preview.json"),
+        ];
+        for path in handler.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            let name = path.rsplit("::").next().unwrap();
+            assert!(build.contains(&format!("\"{name}\"")), "build.rs の commands に {name} がない");
+            let allow = format!("\"allow-{}\"", name.replace('_', "-"));
+            assert!(capabilities.iter().any(|c| c.contains(&allow)), "capabilities に {allow} がない");
+        }
+    }
+}

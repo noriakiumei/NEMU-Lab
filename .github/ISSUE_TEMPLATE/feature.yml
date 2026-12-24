@@ -1,0 +1,29 @@
+name: 機能
+description: 新しくできるようにすることを 1 つ書く。AI が 1 回の作業で作って確かめられる量にする。合わない欄は空けてよい
+labels: ["機能"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: できるようにしたいこと
+      description: 1〜3 行。なぜ要るかも書く
+    validations:
+      required: true
+  - type: textarea
+    id: checklist
+    attributes:
+      label: 完了条件
+      description: どうなったら終わりか。どう確かめるかも書く
+      value: |
+        - [ ] 
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: 参考
+      description: 仕様の文書、要件の ID、画面、関係する Issue など
+  - type: markdown
+    attributes:
+      value: |
+        作ったあとで、右の欄から「領域:…」ラベルを付け、親 Issue と「Blocked by」（先に終わらせるもの）をつなぐ。くわしくは `docs/development/ISSUES.md`。
