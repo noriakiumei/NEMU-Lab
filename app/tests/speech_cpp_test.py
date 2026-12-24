@@ -132,7 +132,7 @@ class EngineTests(unittest.TestCase):
         self.assertGreaterEqual(self.start_of(slow, 9, held=0.4), self.start_of(slow, 9))
 
     def test_a_line_that_started_never_runs_dry(self):
-        """Every piece is there when it is its turn, also when they come 1.5 times slower from then on."""
+        """Every piece is there when it is its turn, also when they come START_MARGIN times slower from then on."""
         for wait in (0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1.2):
             for total in (6, 10, 18, 24):  # pieces of 0.5 s
                 for slower in (1, voice.START_MARGIN):
@@ -144,6 +144,19 @@ class EngineTests(unittest.TestCase):
                         for index in range(count, total):
                             comes = begun + (index - count + 1) * wait * slower
                             self.assertLessEqual(comes, begun + index * 0.5 + 1e-9)
+
+    def test_the_pieces_as_a_cpu_really_sent_them(self):
+        """Measured for #69 (9.24 s of sound, 1 to 2 s in a piece): it starts well before the end and never runs dry."""
+        for pieces in (
+            [(3.79, .48), (4.63, .96), (5.43, .96), (6.37, .96), (7.17, .96), (8.15, .96), (8.97, .96), (9.92, 1.12), (11.05, 1.44), (11.45, .44)],
+            [(4.67, .48), (6.45, 1.92), (7.95, 1.92), (9.34, 1.92), (10.51, 1.6), (11.54, 1.4)],
+        ):
+            sounds = [sound for _, sound in pieces]
+            count = next(n for n in range(1, len(pieces)) if voice.enough_to_start(sum(sounds[:n]), pieces[:n], 10.3))
+            start = pieces[count - 1][0]
+            self.assertLess(start / pieces[-1][0], 0.75)
+            for index, (at, _) in enumerate(pieces):
+                self.assertLessEqual(at, start + sum(sounds[:index]))
 
     def test_a_line_of_nine_seconds_starts_in_about_half_the_time(self):
         """#69: its first piece came after 3.4 s and all of it after 8 to 11 s."""

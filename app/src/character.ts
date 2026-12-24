@@ -257,6 +257,8 @@ export interface IdleMotion {
   side: number;
   /** はっと気づく（startle）とき：その前にしていた動き。そこからなめらかに戻す */
   prev?: IdleMotion;
+  /** 台本で動かすとき：この回に選んだ、場所・速さ・回数など（characters/gesture/。試作） */
+  take?: import("./characters/gesture/script").GestureTake;
   /** 前の動きから、手を腰のうしろで組んだまま始まる（idle.ts の CLASPED。いったん下ろしてまた組まない） */
   clasped?: boolean;
 }
@@ -300,8 +302,8 @@ export interface Groove {
   /** wave で振る腕（1 で体の左、-1 で右）と、腕ごと大きく振るか（false なら、ひじは下げたまま片手だけ） */
   waveArm: 1 | -1;
   waveBig: boolean;
-  /** 覚えた踊りを踊っている様子：踊り・度合い（0〜1）・踊りの何拍めか。踊っていなければ null */
-  dance: { dance: Dance; k: number; at: number } | null;
+  /** 覚えた踊りを踊っている様子：踊り・度合い（0〜1）・踊りの何拍めか。踊っていなければ null。stay は、足を床の上で動かさない（踊りから切り出した乗り方） */
+  dance: { dance: Dance; k: number; at: number; stay?: boolean } | null;
   /** 曲の鳴り始めに「お？」と気づく度合い（0〜1。0.7 秒くらいで上がって下がる） */
   notice: number;
   /** 気持ちよさそうに目を細める度合い（0〜1） */

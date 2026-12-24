@@ -147,6 +147,20 @@ function poseLegs(pose: Pose, rig: Rig, d: DancePose, k: number, body: DanceBody
   return { drop: down * leg + more, rise: rise * leg, shift: x * leg, slide: z * leg };
 }
 
+/** 踊りから切り出した乗り方（stay）の、腰の動く量（メートル）とひねり。足は床につけたままにするので、脚の形は groove-pose.ts がほかの乗り方と一緒に決める */
+export function partHips(groove: Groove, leg: number): { down: number; x: number; z: number; yaw: number } {
+  const now = groove.dance;
+  if (!now?.stay) return { down: 0, x: 0, z: 0, yaw: 0 };
+  const d = danceAt(now.dance, now.at);
+  const k = now.k * leg;
+  return {
+    down: Math.max(0, soft(d.down * AMP.down, MAX.down)) * k,
+    x: soft(d.x * AMP.shift, MAX.shift) * k,
+    z: soft(d.z * AMP.shift, MAX.shift) * k,
+    yaw: soft(d.yaw * AMP.turn, MAX.yaw) * now.k,
+  };
+}
+
 /** 踊りの形を、ポーズに足す。腰かけているとき（legs が 0）は、上半身を揺らすだけ（手はふちについたまま） */
 export function poseDance(pose: Pose, rig: Rig, groove: Groove, body: DanceBody): GrooveResult {
   const out: GrooveResult = { drop: 0, rise: 0, shift: 0, slide: 0 };
@@ -155,7 +169,7 @@ export function poseDance(pose: Pose, rig: Rig, groove: Groove, body: DanceBody)
   const { k } = now;
   const d = danceAt(now.dance, now.at);
   const legs = groove.legs > 0;
-  if (legs) Object.assign(out, poseLegs(pose, rig, d, k, body));
+  if (legs && !now.stay) Object.assign(out, poseLegs(pose, rig, d, k, body));
   const small = legs ? 1 : 0.6;
   const yaw = legs ? soft(d.yaw * AMP.turn, MAX.yaw) : 0;
   const twist = soft(d.twist * AMP.turn, MAX.twist) * small;

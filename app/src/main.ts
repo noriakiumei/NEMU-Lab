@@ -1,3 +1,4 @@
+import { PARTS } from "./actor/groove-parts";
 import "./fonts";
 import { BODY_SMOKE_SECONDS, Effects, drawBodySmoke } from "./effects";
 import { invoke } from "@tauri-apps/api/core";
@@ -118,6 +119,7 @@ nemu.clearWay = (x) => {
   return clearWay(nemu.x, Math.min(Math.max(x, body.lo), body.hi), body.half, workZones());
 };
 function keepClear(dt: number) {
+  if (work.typing) nemu.userActive();
   const working = work.typing || workPlace.clickedNear(performance.now(), nemu.x, bodySpan(), SIZE);
   const may = working && !inRoom && !clickThrough.hit && !bubble.shown && script === null && nemu.onFloor && nemu.canStepAside;
   const to = stepAside.tick(dt, may, nemu.x, bodySpan(), workZones);
@@ -1430,6 +1432,9 @@ function playSample(motion: SampleMotion) {
     case "grooveRock":
       nemu.sampleGroove("rock", 116);
       break;
+    case "grooveParts":
+      nemu.sampleGroove("parts", 144, ((PARTS.length + 1) * 8 * 60) / 144);
+      break;
     case "dance":
       nemu.sampleDance(dances[0]!);
       break;
@@ -1540,6 +1545,8 @@ let deskQuiet = Infinity;
 /** ウィンドウのふち（画面の地図から）と、地面認識モードのときのウィンドウの中の地面 */
 let edgeLedges: Ledge[] = [];
 let groundLedges: Ledge[] = [];
+/** 前に知らせが来たときの、ウィンドウの場所と大きさ（まだなら null） */
+let deskShape: string | null = null;
 function useLedges() {
   nemu.setLedges(groundMode ? [...edgeLedges, ...groundLedges] : edgeLedges);
 }
@@ -1547,6 +1554,10 @@ void backend.onDesk((map) => {
   deskQuiet = 0;
   // 新しく開いたウィンドウ・ページに気づく（最初の知らせは、もともと開いていたもの）
   const opened = deskKey === "" ? null : newcomer(deskWindows(), map.windows);
+  // ウィンドウを動かした・開いた・閉じた。題名だけが変わる（動画・時計など）のは、使っている印にしない
+  const shape = map.windows.map((w) => [w.id, w.left, w.top, w.right, w.bottom].join()).sort().join(";");
+  if (deskShape !== null && shape !== deskShape) nemu.userActive();
+  deskShape = shape;
   setDesk(map.windows);
   workPlace.setWindows(map.windows);
   if (opened) nemu.noticeWindow(opened);
@@ -1760,6 +1771,8 @@ await backend.onCursor((x, y, inside, button) => {
   // 家にいるあいだは、カーソルを体に渡さない（隠れた体が、カーソルを見たりよけたりしないように）
   if (!fakeCursor) nemu.setCursor(inside && !inRoom ? { x, y } : null);
   if (!quitting && backend.name === "tauri") cue.desktopPointer(x, y, inside, button);
+  // 別の画面でマウスを使っているときも、PC を使っている（待機の場面。actor/scene.ts）
+  if (!fakeCursor) nemu.userActive();
   if (!inRoom) workPlace.pointer(x, y, inside, button, clickThrough.hit || nemu.holding, performance.now());
   watchOutsideDrag(x, y, button);
   // つかんだままウィンドウの外へ出たら、WebView に pointermove が届かなくても位置を覚えておく（別のモニターへ運ぶため）
