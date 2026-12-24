@@ -264,11 +264,15 @@ fn long_run_profiles() {
         let now = Instant::now();
         let job = db.stage_due_backup().unwrap().unwrap();
         let stage_ms = now.elapsed().as_millis();
-        db.publish_verified(job.verify()).unwrap();
+        let checked = job.verify();
+        let publish = Instant::now();
+        db.publish_verified(checked).unwrap();
+        // 会話を待たせるのは、コピー（stage）と公開（publish）だけ。検査はロックの外
+        let publish_ms = publish.elapsed().as_millis();
         let backup_ms = now.elapsed().as_millis();
         let stats = db.storage(Room::Nemu).unwrap();
         let proc = process_sample().unwrap();
-        println!("V2METRIC days={} count={} hits={} p95_us={} db={} wal={} backups={} stage_ms={} backup_ms={} cpu_ms={} rss={} private={} elapsed_ms={} trust_a={} trust_b={} skill_a={} skill_b={} value_a={} value_b={}",days,days*100,hits,durations[37],stats.db,stats.wal,stats.backup,stage_ms,backup_ms,proc.cpu_ms.saturating_sub(baseline.cpu_ms),proc.working_set,proc.private_bytes,start.elapsed().as_millis(),a.relationship[0],b.relationship[0],a.skill(),b.skill(),a.value,b.value);
+        println!("V2METRIC days={} count={} hits={} p95_us={} db={} wal={} backups={} stage_ms={} publish_ms={} backup_ms={} cpu_ms={} rss={} private={} elapsed_ms={} trust_a={} trust_b={} skill_a={} skill_b={} value_a={} value_b={}",days,days*100,hits,durations[37],stats.db,stats.wal,stats.backup,stage_ms,publish_ms,backup_ms,proc.cpu_ms.saturating_sub(baseline.cpu_ms),proc.working_set,proc.private_bytes,start.elapsed().as_millis(),a.relationship[0],b.relationship[0],a.skill(),b.skill(),a.value,b.value);
         last = days;
     }
     let restored = fixture.restore().unwrap();

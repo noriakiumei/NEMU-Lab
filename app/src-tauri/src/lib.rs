@@ -12,6 +12,7 @@ mod cue;
 mod cursor;
 mod demo;
 mod desk;
+mod dials;
 #[cfg(test)]
 mod eval;
 mod extension;
@@ -41,6 +42,7 @@ mod policy;
 mod preview;
 mod routine;
 mod screen;
+mod screens;
 mod settings;
 mod shortcut;
 mod shortcut_icon;
@@ -71,6 +73,10 @@ pub fn run() {
             stage::stage_follow_cursor,
             stage::stage_neighbors,
             stage::stage_walk_over,
+            screens::stage_go_home,
+            screens::stage_may_go_home,
+            screens::screen_mode,
+            screens::set_screen_mode,
             frames::find_frames,
             frames::find_grounds,
             ledges::window_ledges,
@@ -149,6 +155,8 @@ pub fn run() {
             consent::consent_set,
             notify::notify_level,
             notify::set_notify_level,
+            dials::dials_get,
+            dials::dial_set,
             notify::notify_try
         ])
         .setup(|app| {
