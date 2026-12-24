@@ -96,3 +96,34 @@ test("the voice model is kept until a quiet time is chosen, and only the listed 
   for (const text of ["", "0", "7", "abc", "-10"]) assert.equal(voiceRestMinutes(text), null);
   assert.ok(VOICE_KEYS.includes(VOICE_REST_KEY));
 });
+
+test("the bubbles on the desktop ask for a voice, pats not one after another", async () => {
+  const { sayBubble, VOICE_ON_KEY } = await vite.ssrLoadModule("/src/voice.ts");
+  const asked = [];
+  globalThis.isTauri = true;
+  globalThis.window = globalThis;
+  globalThis.__TAURI_INTERNALS__ = { invoke: async (_command, { request }) => void asked.push(request) };
+  try {
+    saved.clear();
+    sayBubble("うまくいかなかった…", "sad");
+    sayBubble("つぎの知らせ。", "happy", "more");
+    sayBubble("！", "surprised"); // nothing to read
+    sayBubble("えへへ", "relaxed", "light", 100_000);
+    sayBubble("くすぐったい", "relaxed", "light", 105_000); // too soon after the last pat
+    sayBubble("いたっ！", "surprised", "light", 109_000);
+    localStorage.setItem(VOICE_ON_KEY, "off");
+    sayBubble("声はオフ。");
+    await new Promise((done) => setTimeout(done, 20));
+    assert.deepEqual(asked.map(({ text, style, queue }) => [text, style, queue]), [
+      ["うまくいかなかった…", "awkward", "next"],
+      ["つぎの知らせ。", "happy", "more"],
+      ["えへへ", "sleepy", "light"],
+      ["いたっ！", "happy", "light"],
+    ]);
+  } finally {
+    saved.clear();
+    delete globalThis.isTauri;
+    delete globalThis.window;
+    delete globalThis.__TAURI_INTERNALS__;
+  }
+});

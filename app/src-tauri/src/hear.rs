@@ -409,6 +409,11 @@ impl Ears {
 /// これより短い押し方は、話しかけずにチャットの入力欄を開く（秒）
 const SHORTEST: f32 = 0.3;
 
+/// 使う人が、キーを押して話している途中か（このあいだ、NEMU. は吹き出しのひとことを声に出さない）
+pub fn holding() -> bool {
+    engine::recording()
+}
+
 /// NEMU. のひとこと（吹き出し）
 fn say(app: &AppHandle, text: &str, emotion: Emotion) {
     send_to_body(
@@ -591,6 +596,11 @@ mod engine {
 
     pub fn stop() -> Option<Recording> {
         RECORDING.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    /// キーを押して話しているあいだか
+    pub fn recording() -> bool {
+        RECORDING.lock().unwrap_or_else(|e| e.into_inner()).is_some()
     }
 
     /// 既定のマイクを開いて、音を buffer にためはじめる（いくつかのチャンネルは平均して 1 つにする）。Stream を落とすと閉じる
@@ -974,6 +984,9 @@ mod engine {
         false
     }
     pub fn stop_listening() {}
+    pub fn recording() -> bool {
+        false
+    }
     pub fn listen(_: &AppHandle, _own_voice: impl Fn(std::time::Instant) -> bool, _on_voice: impl Fn(bool), _on_segment: impl Fn(Audio)) -> Result<(), String> {
         Err("声で話しかけるのは Windows だけ".into())
     }

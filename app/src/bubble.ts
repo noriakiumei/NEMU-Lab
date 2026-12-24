@@ -12,14 +12,15 @@ export class Bubble {
 
   /**
    * セリフを出す。長さに合わせた時間がたつと消え、onHide(false) を呼ぶ。
-   * 消える前に次のセリフが来たら、前のセリフは onHide(true)（途中で止められた）で終わる
+   * 消える前に次のセリフが来たら、前のセリフは onHide(true)（途中で止められた）で終わる。
+   * extra は、いつもより長く出しておく時間（ミリ秒）
    */
-  show(text: string, onHide?: (interrupted: boolean) => void) {
+  show(text: string, onHide?: (interrupted: boolean) => void, extra = 0) {
     this.finish(true);
     this.el.textContent = text;
     this.el.hidden = false;
     this.onHide = onHide;
-    this.timer = window.setTimeout(() => this.finish(false), bubbleMs(text));
+    this.timer = window.setTimeout(() => this.finish(false), bubbleMs(text) + extra);
   }
 
   /** 頭の上に出す。上に収まらず横に clearance の余白を取れるときは、顔を隠さないよう横に出す */
