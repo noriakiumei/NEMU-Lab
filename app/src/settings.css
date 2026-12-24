@@ -1,0 +1,205 @@
+/* 設定。タブで分け、広いときは左にタブ・右に中身、せまいときは上にタブ（DESIGN.md の Layout）。
+   部品（カード・行・スイッチなど）は ui.css。ここには、この画面の並べ方と、設定だけの形を書く */
+
+/* HOME と設定内のスクロールは上下左右の端で止める。 */
+html,
+.messages,
+.tasks,
+.model-menu,
+.settings-tabs,
+.settings-content { overscroll-behavior: none; }
+
+.settings {
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - var(--space-sheet-inset) * 2);
+  margin: var(--space-sheet-inset);
+  overflow: hidden;
+}
+.settings-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-sm);
+  height: 56px;
+  padding: 0 var(--space-sm);
+}
+.settings-bar h1 { font: var(--type-headline-md); }
+
+.settings-body {
+  display: grid;
+  flex: 1;
+  grid-template-columns: var(--space-nav) minmax(0, 1fr);
+  min-height: 0;
+}
+
+/* ---- タブ（左に縦に並ぶ）。デバッグは下に離して置く ---- */
+.settings-tabs {
+  flex-direction: column;
+  padding: var(--space-sm) var(--space-md) var(--space-lg);
+  overflow-y: auto;
+}
+.settings-tabs .tab.is-debug { margin-top: auto; }
+
+/* ---- 中身：幅 720px までのカードの列 ---- */
+.settings-content { min-width: 0; padding: var(--space-sm) var(--space-xl) var(--space-xxl); overflow-y: auto; }
+.tab-panel { display: grid; gap: var(--space-lg); max-width: var(--space-content); margin: 0 auto; }
+.tab-panel:not(.is-open) { display: none; }
+.tab-panel.is-open { animation: panel-in var(--motion-surface-enter); }
+@keyframes panel-in { from { opacity: 0; translate: 0 8px; } }
+.tab-title { font: var(--type-headline-lg); }
+.tab-note { margin-top: calc(var(--space-sm) * -1); color: var(--color-on-surface-variant); }
+.font-credit { max-width: var(--space-content); margin: var(--space-xl) auto 0; color: var(--color-on-surface-variant); font: var(--type-body-sm); }
+
+/* ---- せまいとき：タブは上に横に並ぶ（あふれたら横にスクロール） ---- */
+@media (max-width: 859px) {
+  .settings-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .settings-tabs { flex-direction: row; padding: 0 var(--space-md) var(--space-sm); overflow: auto hidden; scrollbar-width: none; }
+  .settings-tabs .tab { gap: var(--space-sm); min-height: var(--space-control); padding: 0 14px; }
+  .settings-tabs .tab.is-debug { margin-top: 0; }
+  .settings-content { padding: var(--space-sm) var(--space-lg) var(--space-xl); }
+  /* タブの名前がすぐ上に見えているので、中身の見出しは出さない */
+  .tab-title { display: none; }
+  .tab-note { margin-top: 0; }
+}
+@media (max-width: 759px) {
+  .settings { height: calc(100vh - var(--space-sm) * 2); margin: var(--space-sm); }
+}
+/* とてもせまいとき：行を縦に積む（名前の下にボタン） */
+@media (max-width: 479px) {
+  .settings-content { padding-inline: var(--space-md); }
+  .card { padding-inline: var(--space-lg); }
+  .row:has(> .button) { flex-direction: column; align-items: flex-start; gap: var(--space-sm); }
+}
+
+/* ---- 声を選ぶ：声ごとに 1 行。左に名前・特徴・応答時間、右に「聞く」と「この声にする」 ---- */
+.voice-choice > .button-row { flex: none; }
+.voice-choice.is-selected .row-title { color: var(--color-primary); }
+@media (max-width: 599px) {
+  .voice-choice { flex-direction: column; align-items: flex-start; gap: var(--space-sm); }
+}
+
+/* ---- ルーティン（#162）：1 つが 1 行。上にスイッチと「いつ」、下に「してほしいこと」 ---- */
+.routines, .routine-tries { display: grid; gap: var(--space-sm); margin: var(--space-md) 0 0; padding: 0; list-style: none; }
+.routines:not(:empty) + .button { margin-top: var(--space-md); }
+.routine {
+  display: grid;
+  gap: var(--space-sm);
+  padding: var(--space-md) var(--space-md) var(--space-xs);
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-md);
+}
+.routine:has(.routine-on:not(:checked)) :is(.routine-when, .routine-ask) { opacity: 0.5; }
+.routine-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); }
+.routine-row .grow { flex: 1; min-width: 0; }
+.routine input[type="number"] { width: 84px; }
+.routine input[type="time"] { width: auto; }
+.routine-buttons { display: flex; justify-content: flex-end; }
+.routine-tries > li { justify-content: flex-start; }
+
+/* ---- 記憶（#165） ---- */
+.memory-list { gap: var(--space-xs); }
+.memory-group { margin-top: var(--space-sm); font: var(--type-title-md); }
+.memory-empty { color: var(--color-on-surface-variant); font: var(--type-body-sm); }
+.memory-notes { display: grid; margin: 0; padding: 0; list-style: none; }
+.memory-notes li { display: flex; align-items: center; gap: var(--space-sm); min-height: 44px; padding: var(--space-xs) 0; }
+.memory-notes li + li { border-top: 1px solid var(--color-outline-variant); }
+.memory-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.memory-notes small { color: var(--color-on-surface-variant); font: var(--type-body-sm); white-space: nowrap; }
+
+/* ---- 記憶・人格 ---- */
+.persona-edit { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: var(--space-sm); }
+.persona-edit .input { flex: 1; min-width: 160px; }
+.persona-state { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--space-sm) var(--space-lg); }
+.persona-facts dl { margin: 0; }
+/* せまいときは、文の下に日付とボタンを並べる */
+@media (max-width: 759px) {
+  :is(#persona-list, #persona-events) .memory-notes li { flex-wrap: wrap; }
+  :is(#persona-list, #persona-events) .memory-text { flex-basis: 100%; }
+}
+.persona-facts dl > div { display: flex; justify-content: space-between; gap: var(--space-md); padding: 2px 0; }
+.persona-facts dd { margin: 0; color: var(--color-on-surface); text-align: right; }
+
+/* ---- 通話のカンペ ---- */
+.cue-form { display: grid; gap: var(--space-md); }
+.cue-form .select { width: 100%; }
+.cue-actions, .button-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); }
+#cue-status:empty { display: none; }
+
+/* ---- デバッグ：動きのボタンの並び ---- */
+.actions { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: var(--space-sm); }
+.action {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  min-height: 44px;
+  padding: 6px var(--space-md);
+  font: var(--type-body-sm);
+  text-align: left;
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-md);
+  background: transparent;
+  transition: background var(--motion-state-change), border-color var(--motion-state-change);
+}
+.action:hover:not(:disabled) { border-color: var(--color-primary); background: var(--color-surface-container-high); }
+.action:disabled { opacity: 0.45; }
+.action-symbol {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  color: var(--color-on-primary-container);
+  font-size: 16px;
+  border-radius: 50%;
+  background: var(--color-primary-container);
+}
+
+/* ---- クラウド（ほかの PC とそろえる、#582） ---- */
+.cloud-actions { display: flex; justify-content: flex-end; }
+.cloud-connected { margin-top: var(--space-md); }
+.cloud-connected > .row:first-child { padding-top: 0; }
+.cloud-connected .row > .button { flex: none; }
+/* 作ったつなぐコード：読み上げて打ち写しやすいように、大きく・すきまを空けて出す。押すと全部選べる */
+.cloud-code {
+  width: fit-content;
+  margin-top: var(--space-xs);
+  color: var(--color-primary);
+  font: var(--type-headline-md);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.08em;
+  user-select: all;
+}
+.row-note.is-error { color: var(--color-danger); }
+
+/* ---- セットアップ（AI との接続の同意。consent.ts。設定の「AI との接続」から開く）：画面いっぱいに重ねて、同意か「今は接続しない」を選ぶまで出す ---- */
+.setup-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  padding: var(--space-md);
+  overflow-y: auto;
+  background: color-mix(in srgb, var(--color-on-surface) 40%, transparent);
+}
+.setup-backdrop[hidden] { display: none; }
+.setup-sheet {
+  display: grid;
+  gap: var(--space-md);
+  width: min(720px, 100%);
+  max-height: calc(100vh - 2 * var(--space-md));
+  overflow-y: auto;
+  box-shadow: var(--shadow-float);
+}
+.setup-notice { display: grid; gap: var(--space-xs); }
+.setup-checks { display: grid; gap: var(--space-xs); margin: 0; padding: 0; border: 0; }
+.setup-checks legend { margin-bottom: var(--space-xs); }
+.setup-check-item { margin-left: var(--space-lg); }
+
+/* 接続先の表。せまいときは横に動かして読む */
+.consent-table { display: block; overflow-x: auto; border-collapse: collapse; font: var(--type-body-sm); }
+.consent-table th, .consent-table td { padding: var(--space-xs) var(--space-sm); border-bottom: 1px solid var(--color-outline-variant); text-align: left; vertical-align: top; }
+.consent-table thead th { color: var(--color-on-surface-variant); font: var(--type-label-sm); }
+.consent-table tbody th { font: var(--type-label-md); white-space: nowrap; }
+.consent-error { color: var(--color-danger); }

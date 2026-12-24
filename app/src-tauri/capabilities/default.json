@@ -1,0 +1,27 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "main のウィンドウのフロントエンドから使えるものを、要るものだけ許可する",
+  "windows": ["main"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-set-ignore-cursor-events",
+    "allow-body-event",
+    "allow-stage-info",
+    "allow-stage-follow-cursor",
+    "allow-stage-neighbors",
+    "allow-stage-walk-over",
+    "allow-stage-go-home",
+    "allow-stage-may-go-home",
+    "allow-find-frames",
+    "allow-find-grounds",
+    "allow-window-ledges",
+    "allow-toggle-settings",
+    "allow-cue-status",
+    "allow-life-now",
+    "allow-nemu-place",
+    "allow-desktop-character",
+    "allow-voice-request"
+  ]
+}
