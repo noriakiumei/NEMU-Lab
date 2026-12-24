@@ -702,7 +702,7 @@ function handle(command: BodyCommand) {
       nemu.sayReply(command.said, asFeeling(command.mood), bubbleMs(command.text) / 1000);
       break;
     case "sayLines":
-      speak(command.lines, command.emotion, done, !command.silent);
+      speak(command.lines, command.emotion, done);
       break;
     case "status":
       if (nemu.panelAmount > 0.02) {

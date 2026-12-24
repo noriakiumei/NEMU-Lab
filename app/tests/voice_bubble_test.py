@@ -121,6 +121,77 @@ class BubbleTests(unittest.TestCase):
             self.assertTrue(wait_until(lambda: not reader.chat))
             self.assertEqual(engine.made, ["おかえり。", "今日は何をしてたの？"])
 
+    def test_a_bubble_still_being_made_gives_way_to_a_newer_one(self):
+        engine = HeldEngine()
+        reader = self.both(engine)
+        reader.handle(bubble("ひとつめ。"))
+        self.assertTrue(wait_until(lambda: reader.rendering is not None))
+        reader.handle(bubble("ふたつめ。"))
+        engine.go.set()
+        self.assertTrue(wait_until(lambda: self.lines("played")))
+        self.assertFalse(wait_until(lambda: len(self.lines("played")) > 1, 0.2))
+        self.assertIn(" id=2.", self.lines("play")[0])
+
+    def test_a_bubble_made_behind_one_that_sounds_gives_way_too(self):
+        for chat in (False, True):  # beside an answer that is thought of, the answer must stay whole
+            self.log.seek(0)
+            self.log.truncate()
+            FakeOutput.played, FakeOutput.hold = [], True
+            engine = HeldEngine()
+            engine.go.set()
+            reader = self.both(engine)
+            if chat:
+                reader.handle({"type": "chatStart"})
+            reader.handle(bubble("ひとつめ。"))
+            self.assertTrue(wait_until(lambda: reader.output is not None))
+            engine.go.clear()
+            reader.handle(bubble("ふたつめ。"))
+            self.assertTrue(wait_until(lambda: reader.rendering is not None))
+            reader.handle(bubble("みっつめ。"))
+            self.assertIsNotNone(reader.output)  # the first still sounds
+            engine.go.set()
+            self.assertTrue(wait_until(lambda: len(reader.clips) == 1))
+            self.finish()
+            self.assertTrue(wait_until(lambda: len(self.lines("played")) == 2))
+            if chat:
+                reader.handle({"type": "chatNext"})
+                reader.handle({"type": "chatFinish", "text": "おかえり。"})
+                self.assertTrue(wait_until(lambda: not reader.chat))
+            self.assertEqual(len(FakeOutput.played), 3 if chat else 2)
+            self.assertTrue(all("end=whole" in line for line in self.lines("played")))
+
+    def test_a_bubble_is_said_while_an_answer_works_in_silence(self):
+        """The brain said "I'll try" and now uses a tool: a question in a bubble is not lost."""
+        reader = self.both()
+        reader.handle({"type": "chatStart"})
+        reader.handle({"type": "chatNext"})
+        reader.handle({"type": "chatDelta", "text": "やってみるね。"})
+        self.assertTrue(wait_until(lambda: len(self.lines("played")) == 1 and not reader.playing))
+        reader.handle(bubble("送ってもいい？"))
+        self.assertTrue(wait_until(lambda: len(self.lines("played")) == 2 and not reader.playing))
+        self.assertTrue(reader.chat)
+        reader.handle({"type": "chatFinish", "text": "やってみるね。できたよ。"})
+        self.assertTrue(wait_until(lambda: not reader.chat))
+        self.assertEqual(self.engine.made, ["やってみるね。", "送ってもいい？", "できたよ。"])
+
+    def test_every_sentence_of_a_bubble_waits_for_the_model(self):
+        now = [stand_ins.voice.time.monotonic()]
+        reader = self.reader()
+        clock = stand_ins.types.SimpleNamespace(**{name: getattr(stand_ins.time, name) for name in ("sleep", "strftime", "localtime", "time")},
+                                                monotonic=lambda: now[0])
+        self.addCleanup(setattr, stand_ins.voice, "time", stand_ins.voice.time)
+        stand_ins.voice.time = clock
+
+        def load(_root):
+            now[0] += 20  # longer than a bubble waits
+            return self.engine
+
+        reader.load_engine = load
+        reader.handle(bubble("ひとつめ。ふたつめ。"))
+        stand_ins.Thread(target=reader.render_loop, args=(self.root,), daemon=True).start()
+        self.assertTrue(wait_until(lambda: len(self.lines("played")) == 2))
+        self.assertFalse(self.lines("dropped"))
+
     def test_an_answer_takes_over_from_a_bubble(self):
         FakeOutput.hold = True
         reader = self.both()

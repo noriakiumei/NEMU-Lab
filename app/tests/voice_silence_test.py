@@ -266,8 +266,7 @@ class SilenceTests(unittest.TestCase):
         time.sleep(0.3)
         self.assertIs(reader.engine, self.engine)  # kept while nothing was chosen
         reader.handle({"type": "rest", "seconds": 0.2})
-        self.assertTrue(wait_until(lambda: reader.engine is None))
-        self.assertIn("reason=idle", self.lines("engine")[-1])
+        self.assertTrue(wait_until(lambda: reader.engine is None and "reason=idle" in self.lines("engine")[-1]))
         # changing a setting sends "warm" again: that alone does not bring the 2 GB back
         reader.handle({"type": "rest", "seconds": None})
         reader.handle({"type": "warm"})

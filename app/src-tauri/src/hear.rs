@@ -279,6 +279,8 @@ pub fn hear_key_set(app: AppHandle, key: String) -> Result<HearSettings, String>
 
 /// 待ち受け（キーを押さずに聞く）がオンか
 static ALWAYS: AtomicBool = AtomicBool::new(false);
+/// 待ち受けで、使う人の声を聞いている途中か
+static TALKING: AtomicBool = AtomicBool::new(false);
 
 /// NEMU. の声が鳴り終えてからも、このあいだのマイクの音は、NEMU. の声の残り（部屋の響き・スピーカーの遅れ）として捨てる
 const ECHO_TAIL: std::time::Duration = std::time::Duration::from_millis(800);
@@ -335,6 +337,7 @@ fn start_listening(app: &AppHandle) {
         let on_voice = {
             let app = app.clone();
             move |talking: bool| {
+                TALKING.store(talking, Ordering::SeqCst);
                 // NEMU. が話しているあいだは、段階の表示を読み上げのほうに任せる
                 if ALWAYS.load(Ordering::SeqCst) && !crate::voice::speaking() {
                     crate::voice::stage(&app, if talking { "聞いている" } else { "待ち受け中" });
@@ -354,7 +357,9 @@ fn start_listening(app: &AppHandle) {
                 heard_audio(&app, audio, false);
             }
         };
-        if let Err(e) = engine::listen(&app, |from| crate::voice::sounded_since(from, ECHO_TAIL), on_voice, on_segment) {
+        let listened = engine::listen(&app, |from| crate::voice::sounded_since(from, ECHO_TAIL), on_voice, on_segment);
+        TALKING.store(false, Ordering::SeqCst);
+        if let Err(e) = listened {
             eprintln!("待ち受けを始められなかった: {e}");
             say(&app, "マイクが見つからなかった…", Emotion::Sad);
             listening_failed(&app);
@@ -409,9 +414,9 @@ impl Ears {
 /// これより短い押し方は、話しかけずにチャットの入力欄を開く（秒）
 const SHORTEST: f32 = 0.3;
 
-/// 使う人が、キーを押して話している途中か（このあいだ、NEMU. は吹き出しのひとことを声に出さない）
+/// 使う人が話している途中か。キーを押しているあいだと、待ち受けで声を聞いているあいだ（話し終わりを待つ 2 秒も）（このあいだ、NEMU. は吹き出しのひとことを声に出さない）
 pub fn holding() -> bool {
-    engine::recording()
+    engine::recording() || TALKING.load(Ordering::SeqCst)
 }
 
 /// NEMU. のひとこと（吹き出し）

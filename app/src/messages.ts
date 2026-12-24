@@ -128,7 +128,7 @@ export type BodyCommand =
    */
   | { type: "chatReply"; text: string; said: string; mood?: string }
   /** 吹き出しにセリフを 1 つずつ続けて出す（「！」にたまった知らせを全部話す、#418）。途中でほかのセリフが来たら、残りは出さない */
-  | { type: "sayLines"; lines: string[]; emotion?: Emotion; silent?: boolean }
+  | { type: "sayLines"; lines: string[]; emotion?: Emotion }
   /**
    * いま何をしているか（#163）を、体の動きと頭の上の印で見せる。text はカーソルを重ねたときに出すひとこと（省くと state ごとの決まり文句）。
    * done と trouble は、しばらくたつと自分で idle に戻る。ほかの動き（歩く・押すなど）のあいだは、状態の動きを止めてその動きを優先する

@@ -846,7 +846,7 @@ pub fn voice_request(app: AppHandle, voice: State<'_, Voice>, request: VoiceRequ
             {
                 return Err("読み上げの本文か話し方が無効です".into());
             }
-            // キーを押して話しているあいだは、吹き出しを読まない（NEMU. の声がマイクに入り、使う人のことばに混ざる）
+            // 使う人が話しているあいだは、吹き出しを読まない（NEMU. の声が混ざるか、待ち受けが聞いたことばを捨ててしまう）
             if queue.is_some() && crate::hear::holding() {
                 return Ok(());
             }
