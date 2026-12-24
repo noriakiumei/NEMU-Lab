@@ -39,6 +39,8 @@ test("ことばの決まりが、声の話し方（delivery.py）と同じ", () 
   const theirs = [...rules.matchAll(/\("(\w+)", r"(.*)"\)/g)].map((m) => [m[1], m[2]]);
   assert.ok(theirs.length >= 10);
   assert.deepEqual(FEELING_RULES, theirs);
+  const rust = readFileSync(new URL("../src-tauri/src/voice.rs", import.meta.url), "utf8");
+  assert.equal(Number(rust.match(/SLEEPY: f32 = ([\d.]+)/)[1]), Number(python.match(/^SLEEPY = ([\d.]+)/m)[1]));
   const names = [...python.slice(python.indexOf("FEELINGS = {"), python.indexOf("# The first that fits")).matchAll(/^ {4}"(\w+)":/gm)].map((m) => m[1]);
   assert.deepEqual(Object.keys(FEELING_EMOTION).sort(), names.sort());
   assert.deepEqual(Object.keys(FEELING_FACES).sort(), names.sort());
@@ -52,6 +54,13 @@ test("返事の文ごとに気持ちが変わり、ふつうの話は笑いつ�
   // 同じ気持ちが続けば 1 つにまとめる
   assert.equal(readFeelings("明日は晴れだよ。あさっては雨だよ。").length, 1);
   assert.deepEqual(readFeelings(""), []);
+  // 改行だけで区切った返事も、文ごとに読む
+  assert.deepEqual(feelings("えへへ\nそれは悲しいね"), ["laugh", "neutral"]);
+  // どの文の顔も、吹き出しが出ているあいだに見せる
+  const short = readFeelings("えっ。うん。そうだね。やったね！", "neutral", 2.8);
+  assert.equal(short.at(-1).feeling, "joy");
+  assert.ok(Math.abs(short.reduce((sum, line) => sum + line.seconds, 0) - 2.8) < 1e-9);
+  assert.ok(short.at(-1).seconds > 0.6);
 });
 
 test("1 つの返事で、明るい気持ちと沈んだ気持ちを行き来しない。ことばになければ、いまの気分のまま", () => {

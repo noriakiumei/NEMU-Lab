@@ -164,9 +164,10 @@ pub enum BodyCommand {
         emotion: Option<Emotion>,
     },
     /// チャットの返事を吹き出しに出す（読み上げはチャットの側でするので、体は声を出さない）
-    /// `mood` は NEMU. のいまの気分（声の感情の名前。`voice::feeling_of`）。平常なら省く
+    /// `said` は同じところまでの本文（改行つき。文ごとの気持ちを読む）、`mood` は NEMU. のいまの気分（声の感情の名前。`voice::feeling_of`）。平常なら省く
     ChatReply {
         text: String,
+        said: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         mood: Option<&'static str>,
     },

@@ -9,7 +9,7 @@ import { readAntialias } from "./graphics";
 import { DYNAMIC_IDLE_KEY, IDLE_FREQUENCY_KEY, readDynamicIdle, readIdleFrequency } from "./idle";
 import { StateMark } from "./agent-state";
 import { TaskChip } from "./task-chip";
-import { Bubble, Notice, Typed } from "./bubble";
+import { bubbleMs, Bubble, Notice, Typed } from "./bubble";
 import type { CharacterBody, CharacterDef, PatLines } from "./character";
 import {
   CHARACTERS,
@@ -633,7 +633,7 @@ function handle(command: BodyCommand) {
     case "chatReply":
       if (nemu.panelAmount > 0.02) panel.step(command.text);
       speak([command.text], undefined, done);
-      nemu.sayReply(command.text, asFeeling(command.mood));
+      nemu.sayReply(command.said, asFeeling(command.mood), bubbleMs(command.text) / 1000);
       break;
     case "sayLines":
       speak(command.lines, command.emotion, done);
@@ -747,6 +747,9 @@ function handle(command: BodyCommand) {
       if (nemu.spinning) nemu.endSpin();
       nemu.setFollow(null);
       bubble.clear();
+      // 話している途中で消えると、吹き出しの終わりの処理（表情を戻す）が走らないので、ここで戻す
+      nemu.setEmotion("neutral");
+      nemu.talking = false;
       fx.clear();
       void puffAway()
         .then(() => backend.send({ type: "left" }))

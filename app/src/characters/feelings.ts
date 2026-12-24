@@ -49,12 +49,11 @@ function choose(sentence: string, mood: Feeling, previous: readonly Feeling[]): 
   return found;
 }
 
-/** 1 文字を話す長さの目安と、短い文でも同じ顔を続ける長さ（秒） */
-const PER_CHAR = 0.14;
-const SHORTEST = 1.4;
+/** 短い文でも、この字数の文と同じ長さだけ顔を見せる */
+const SHORTEST = 8;
 
-/** 返事を文に分け、それぞれの文を話すあいだの気持ちと長さ（秒の目安）を並べる。続けて同じ気持ちなら 1 つにまとめる */
-export function readFeelings(text: string, mood: Feeling = "neutral"): { feeling: Feeling; seconds: number }[] {
+/** 返事を文に分け、seconds 秒を文の長さで分けて、それぞれの文を話すあいだの気持ちと長さ（秒）を並べる。続けて同じ気持ちなら 1 つにまとめる */
+export function readFeelings(text: string, mood: Feeling = "neutral", seconds = 6): { feeling: Feeling; seconds: number }[] {
   const said: Feeling[] = [];
   const out: { feeling: Feeling; seconds: number }[] = [];
   for (const sentence of text.match(/[^。！？!?\n]+[。！？!?…]*|[。！？!?…]+/g) ?? []) {
@@ -62,10 +61,11 @@ export function readFeelings(text: string, mood: Feeling = "neutral"): { feeling
     if (!line) continue;
     const feeling = choose(line, mood, said);
     said.push(feeling);
-    const seconds = Math.max(SHORTEST, [...line].length * PER_CHAR);
+    const size = Math.max(SHORTEST, [...line].length);
     const last = out[out.length - 1];
-    if (last?.feeling === feeling) last.seconds += seconds;
-    else out.push({ feeling, seconds });
+    if (last?.feeling === feeling) last.seconds += size;
+    else out.push({ feeling, seconds: size });
   }
-  return out;
+  const total = out.reduce((sum, line) => sum + line.seconds, 0);
+  return out.map((line) => ({ ...line, seconds: (line.seconds / total) * seconds }));
 }

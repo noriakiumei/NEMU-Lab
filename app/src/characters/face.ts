@@ -33,7 +33,7 @@ export const FEELING_FACES: Record<Feeling, Face> = {
   sad: face("sad", "sad"),
   worry: face("sad", "sad"),
   shy: face("cat", "relaxed", 1),
-  drowsy: face("drowsy", "relaxed"),
+  drowsy: face("sleepy", "relaxed"),
   pout: face("pout", "angry"),
   relief: face("relaxed", "relaxed"),
   cheer: face("happy", "happy"),

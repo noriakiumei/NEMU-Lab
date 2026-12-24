@@ -397,12 +397,14 @@ function vrmModel(loaded: VRM, random: () => number): HumanoidModel {
     const want = faceClock.update(m);
     const has = (name: string | null | undefined) => (name && em.getExpression(name) ? name : null);
     const shown = want.face && (has(want.face.expression) ?? has(want.face.fallback));
+    /** 目の絵を替えている表情か（口だけ・半目は、まばたきの絵をそのまま使える） */
+    const ownEyes = shown !== null && shown !== MOUTH_ONLY && shown !== HALF_CLOSED;
     // 笑顔の終わり（要望49）：笑った目の絵からふだんの目へ、ぱっと替えず、半目を一瞬はさむ
     if (shown !== lastShown) {
-      if (flatFace && !shown && lastShown && CLOSED_EYE_BLUSH.includes(lastShown)) easing = 0.18;
+      if (flatFace && !ownEyes && lastShown && CLOSED_EYE_BLUSH.includes(lastShown)) easing = 0.18;
       lastShown = shown;
     }
-    easing = shown ? 0 : Math.max(0, easing - m.dt);
+    easing = ownEyes ? 0 : Math.max(0, easing - m.dt);
     for (const name of [...EMOTIONS, ...EXTRA_EXPRESSIONS]) em.setValue(name, name === shown ? 1 : 0);
     const ownBlush = shown !== null && CLOSED_EYE_BLUSH.includes(shown);
     if (em.getExpression(BLUSH)) em.setValue(BLUSH, ownBlush ? 0 : want.face?.blush ?? 0);
@@ -425,7 +427,6 @@ function vrmModel(loaded: VRM, random: () => number): HumanoidModel {
     const blink = Math.max(t > 0 ? Math.max(0, 1 - Math.abs(t / (BLINK_TIME / 2) - 1)) : 0, m.look?.blink ?? 0);
     if (t > BLINK_TIME) nextBlink = m.time + 2 + random() * 3;
     // 表情で目の絵を替えているあいだは、まばたきだけ（目を閉じる度合いは使わない）
-    const ownEyes = shown !== null && shown !== MOUTH_ONLY && shown !== HALF_CLOSED;
     const closed = Math.max(blink, shown && shown !== MOUTH_ONLY ? 0 : want.closed);
     if (!flatFace) {
       em.setValue("blink", closed);

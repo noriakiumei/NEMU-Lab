@@ -974,9 +974,9 @@ export class Actor extends FollowActor {
   private mood: Feeling | null = null;
   private moodLeft = 0;
 
-  /** チャットの返事を話しはじめる。文ごとの気持ちに合わせて顔を変え、話し終わったら、その気分をしばらく残す。mood は人格の気分 */
-  sayReply(text: string, mood: Feeling | null) {
-    this.lines = readFeelings(text, mood ?? "neutral");
+  /** チャットの返事を話しはじめる。文ごとの気持ちに合わせて顔を変え、話し終わったら、その気分をしばらく残す。mood は人格の気分、seconds は吹き出しを出しておく長さ */
+  sayReply(text: string, mood: Feeling | null, seconds: number) {
+    this.lines = readFeelings(text, mood ?? "neutral", seconds);
     const last = this.lines.filter((line) => line.feeling !== "neutral").pop()?.feeling;
     this.mood = mood ?? last ?? null;
     this.moodLeft = MOOD_LINGER;
