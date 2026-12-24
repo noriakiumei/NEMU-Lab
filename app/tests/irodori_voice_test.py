@@ -18,6 +18,7 @@ spec = importlib.util.spec_from_file_location(
 voice = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = voice
 spec.loader.exec_module(voice)
+voice.WindowsOutput.warm = classmethod(lambda cls: None)  # chatStart must not open this PC's real sound output
 
 
 class SpeechTests(unittest.TestCase):

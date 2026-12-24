@@ -16,6 +16,7 @@ node tools/dev/dev.mjs test
 | すべて（ビルドのワークフロー） | 動かすものを選ぶ | Linux、1 分ほど |
 | 画面・3D・動き（`app/src` など） | `npm test`、型チェック、ビルド | Linux |
 | Rust・Tauri・依存の版・モデル・`.gitattributes`・外から取るものの期待値（`tools/dev/supply.json`）・Rust が読むファイル（`nemu-character.md` など） | アプリ全体のテスト・clippy・インストーラー・外から取るものとモデルの確かめ | Windows |
+| 声のワーカー（`app/src-tauri/voice/`・`tools/voice/`）と、その Python のテスト（`app/tests/*.py`） | `app/tests/run_voice.py`（モデルも音も要らない。飛ばしたテストがあれば落ちる）。`app/src-tauri/` のものは上の行も | Linux（「フロントエンド」のジョブの中） |
 | 記憶・人格の中核（`experience/`） | 上の行に加えて、中核の整形・テスト・clippy | Windows |
 | 同期サーバー（`server/`） | 型チェック | Linux |
 | 文書だけ | 最初の 2 行だけ | Linux |
@@ -102,7 +103,7 @@ INF-006 で増えたもの：どの PR でも「動かすものを選ぶ」（Li
 `dev.mjs ci` が見るもの：
 
 - **結果の出所**：この PR の `pull_request` の実行で、決まったワークフロー（`check` は `check.yml`、ほかは `app-build.yml`。`local.mjs` の `CHECK_WORKFLOWS`）の、GitHub Actions の結果だけを採る。push・手動の実行・別の PR・出所の分からないものは、同じ名前でも採らない。
-- **ジョブの中の検査**：`local.mjs` の `CHECK_STEPS` に書いた検査は、ジョブが通っていても、そのステップが飛んでいれば合格にしない（Windows のジョブの中の、記憶・人格の中核の検査）。
+- **ジョブの中の検査**：`local.mjs` の `CHECK_STEPS` に書いた検査は、ジョブが通っていても、そのステップが飛んでいれば合格にしない（Windows のジョブの中の、記憶・人格の中核の検査と、フロントエンドのジョブの中の、声のワーカーのテスト）。
 - **CI のあとに `main` が進んだとき**：この PR と同じファイルか、共通の境目（`CONTRACTS`）が変わっていれば止める。`main` を取り込んで CI をやり直す。重ならなければ、進んだ件数を知らせるだけ（並行の作業のたびに全部の CI をやり直さないため。重ならない変更どうしの食い違いは残る）。いつ入ったかは、コミットの日時ではなく、GitHub の push・マージの記録で見る。
 - **結びつく Issue**：ブランチの番号と `Closes` の Issue の前提が崩れていれば止める（`check <番号>` のマージの判定と同じ）。Issue のない PR は、CI だけで決める。
 

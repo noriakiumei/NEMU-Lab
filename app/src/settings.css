@@ -43,7 +43,8 @@ html,
 
 /* ---- 中身：幅 720px までのカードの列 ---- */
 .settings-content { min-width: 0; padding: var(--space-sm) var(--space-xl) var(--space-xxl); overflow-y: auto; }
-.tab-panel { display: grid; gap: var(--space-lg); max-width: var(--space-content); margin: 0 auto; }
+/* 列は minmax(0, …)：中の 1 つが広くても、タブ全体を画面の外まで広げない（NEMU-Lab #93） */
+.tab-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-lg); max-width: var(--space-content); margin: 0 auto; }
 .tab-panel:not(.is-open) { display: none; }
 .tab-panel.is-open { animation: panel-in var(--motion-surface-enter); }
 @keyframes panel-in { from { opacity: 0; translate: 0 8px; } }

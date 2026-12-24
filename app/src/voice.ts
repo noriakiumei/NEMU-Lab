@@ -54,7 +54,7 @@ const STYLES: Record<Emotion, VoiceStyle> = {
 export type VoiceEngine = "speechcpp" | "irodori";
 type VoiceRequest =
   | { type: "configure"; enabled: boolean; volume: number; engine?: VoiceEngine; localOnly: boolean; pattern?: VoicePattern; restMinutes?: number }
-  | { type: "bubble"; text: string; style: VoiceStyle; pattern?: VoicePattern };
+  | { type: "bubble"; text: string; style: VoiceStyle; pattern?: VoicePattern; queue?: BubbleQueue };
 
 // 1 つずつ順に渡す。続けて出した設定が入れ替わって届くと、画面と違う声で話すことがある
 let sent: Promise<unknown> = Promise.resolve();
@@ -115,7 +115,26 @@ export function configureVoice() {
   return request(voiceConfig());
 }
 
-/** 吹き出しのセリフを読み上げる */
+/**
+ * 吹き出しの声の順番（ワーカーの say_bubble）。どれも、鳴っている文とチャットの返事を途中で止めない。
+ * next：鳴っている文のあとに読む（まだ待っている前の吹き出しは読まない）。more：前の吹き出しの続き。light：何も鳴っていないときだけ読む
+ */
+export type BubbleQueue = "next" | "more" | "light";
+/** なでた・頭をぶつけたときのひとことを、続けて声にしない時間（ミリ秒） */
+const REACTION_VOICE_GAP = 8000;
+let reactedAt = -Infinity;
+
+/** デスクトップの吹き出しのひとことを、声でも言う（NEMU-Lab #74）。「！」のように読むところのないものは送らない */
+export function sayBubble(text: string, emotion: Emotion = "neutral", queue: BubbleQueue = "next", now = performance.now()) {
+  if (!voiceOn() || !/[\p{L}\p{N}]/u.test(text)) return;
+  if (queue === "light") {
+    if (now - reactedAt < REACTION_VOICE_GAP) return;
+    reactedAt = now;
+  }
+  void request({ type: "bubble", text, style: STYLES[emotion], queue });
+}
+
+/** 前の声を止めて、すぐ読み上げる（設定の「聞く」と、終わりのあいさつ） */
 export async function speakText(text: string, emotion: Emotion = "neutral", pattern?: VoicePattern) {
   if (voiceOn() && text.trim()) await request({ type: "bubble", text, style: STYLES[emotion], ...(pattern ? { pattern } : {}) });
 }

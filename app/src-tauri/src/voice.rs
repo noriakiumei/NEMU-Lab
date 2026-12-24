@@ -106,11 +106,14 @@ pub enum VoiceRequest {
     Warm,
     /// 吹き出しのセリフ
     /// pattern は、設定の「聞く」でその声を 1 回だけ聞くとき（選んである声は変えない）
+    /// queue は、デスクトップの吹き出しの順番（"next"・"more"・"light"。ワーカーの `say_bubble`）。なければ、前の声を止めてすぐ読む
     Bubble {
         text: String,
         style: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pattern: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        queue: Option<String>,
     },
     /// 使う人がチャットで話しかけた（前の読み上げを止め、モデルの用意を始める）
     ChatStart,
@@ -835,12 +838,17 @@ mod cloud {
 #[tauri::command]
 pub fn voice_request(app: AppHandle, voice: State<'_, Voice>, request: VoiceRequest) -> Result<(), String> {
     match &request {
-        VoiceRequest::Bubble { text, style, pattern } => {
+        VoiceRequest::Bubble { text, style, pattern, queue } => {
             if text.len() > 20_000
                 || !matches!(style.as_str(), "neutral" | "sleepy" | "happy" | "awkward")
                 || pattern.as_deref().is_some_and(|id| !pattern_id(id))
+                || queue.as_deref().is_some_and(|queue| !matches!(queue, "next" | "more" | "light"))
             {
                 return Err("読み上げの本文か話し方が無効です".into());
+            }
+            // 使う人が話しているあいだは、吹き出しを読まない（NEMU. の声が混ざるか、待ち受けが聞いたことばを捨ててしまう）
+            if queue.is_some() && crate::hear::holding() {
+                return Ok(());
             }
         }
         VoiceRequest::Configure { .. } | VoiceRequest::ChatStop => {}
@@ -1076,8 +1084,10 @@ mod tests {
         // ワーカーへは {"type":"pattern","id":…,"load":…}、聞くだけのときは吹き出しに pattern を付ける
         let line = serde_json::to_value(VoiceRequest::Pattern { id: "presentation".into(), load: true }).unwrap();
         assert_eq!(line, json!({"type": "pattern", "id": "presentation", "load": true}));
-        let line = serde_json::to_value(VoiceRequest::Bubble { text: "a".into(), style: "neutral".into(), pattern: None }).unwrap();
+        let line = serde_json::to_value(VoiceRequest::Bubble { text: "a".into(), style: "neutral".into(), pattern: None, queue: None }).unwrap();
         assert_eq!(line, json!({"type": "bubble", "text": "a", "style": "neutral"}));
+        let said = json!({"type": "bubble", "text": "a", "style": "neutral", "queue": "next"});
+        assert_eq!(serde_json::to_value(serde_json::from_value::<VoiceRequest>(said.clone()).unwrap()).unwrap(), said);
     }
 
     #[test]

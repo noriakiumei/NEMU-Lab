@@ -11,6 +11,7 @@ import { LEVELS, countLines, levelOf } from "../lib/level.mjs";
 import { SOURCE, drift, front, list, sync } from "../lib/skills.mjs";
 import { choose, digest, execute, resultOf, settle } from "../lib/test-run.mjs";
 import { counter } from "../lib/usage.mjs";
+import "./tmp.mjs";
 
 const top = fileURLToPath(new URL("../../../", import.meta.url));
 

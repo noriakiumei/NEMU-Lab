@@ -438,6 +438,7 @@ class Job:
     counted: bool = True
     answer: int | None = None  # the app's number of the answer this is a sentence of (chatNext)
     local: bool = False  # made on this PC whatever is set: the settings' comparison of the voices
+    aside: bool = False  # a bubble said while an answer is being prepared (#74): never a part of the answer
 
 
 class WaveFormat(ctypes.Structure):
@@ -689,6 +690,8 @@ class Reader:
         self.output = None
         self.rendering = None
         self.playing = False  # a clip was taken to play and has not ended
+        self.sounding = None  # the line of that clip
+        self.stale = None  # the name of a bubble that a newer one replaced while it was made
         self.voicing = False  # what the app was last told (tell_voicing)
         self.cloud = None
         self.cloud_config = None  # the (key, voice, nelka) last sent by the app
@@ -755,8 +758,10 @@ class Reader:
         if self.rendering is not None and hasattr(engine, "cancel"):
             engine.cancel()
 
-    def add(self, parts, style, expiry=None, direct=False, pattern=None, local=False):
+    def add(self, parts, style, expiry=None, direct=False, pattern=None, local=False, aside=False):
+        """aside: a bubble said while an answer is being prepared. It is not a sentence of the answer."""
         pattern = pattern or self.pattern
+        answering = self.chat and not aside
         if style != NELKA and style not in pattern.styles:
             style = "neutral"
         for text in parts:
@@ -764,7 +769,7 @@ class Reader:
             said = style
             data = self.get_clip(self.key(text, style, pattern)) if direct and not self.jobs and not busy else None
             first = not (self.jobs or self.clips or busy or self.output or self.played)
-            if data is None and self.chat and style == "neutral":
+            if data is None and answering and style == "neutral":
                 # NEMU.'s own sentence, made here: the feeling its words show (#82). A recorded line stays as recorded.
                 said = pattern.choose(text, delivery.Context(self.mood.mood, self.mood.sleepiness, tuple(self.feelings)))
                 self.feelings.append(said)
@@ -776,14 +781,14 @@ class Reader:
                 data = self.get_clip(self.key(text, said, pattern)) if direct and not self.jobs and not busy and said != style else None
             # The first words of an answer come sooner when a long first sentence is made in two (#78): its head
             # sounds while the rest is made. The head is not counted, so the answer ends after the rest.
-            cut = data is None and first and self.chat and self.speech
+            cut = data is None and first and answering and self.speech
             pieces = quick_start(text, said) if cut else [text]
             if cut and delivery.late(text, said):
                 note("uncut", chars=len(text), expected=round(delivery.first_sound(text), 2))  # starts late, on purpose (#84)
             for index, piece in enumerate(pieces):
                 self.numbered += 1
                 job = Job(self.turn, self.key(piece, said, pattern), time.monotonic(), expiry, f"{self.turn}.{self.numbered}",
-                          index == len(pieces) - 1, self.answer if self.chat else None, local)
+                          index == len(pieces) - 1 and not aside, self.answer if answering else None, local, aside)
                 if data is not None:
                     self.clips.append((job, *data))
                 else:
@@ -807,6 +812,40 @@ class Reader:
         self.tell_voicing()
         return True
 
+    def dead(self, job):
+        """Whether a line must not be heard any more."""
+        return job.turn != self.turn or job.name == self.stale
+
+    def say_bubble(self, text, style, queue):
+        """A bubble of the app (NEMU-Lab #74). It never cuts a sentence that sounds, and never an answer:
+        "next" waits for the sentence that sounds and takes the place of the bubbles still waiting,
+        "more" goes on after the bubble before it, and "light" (a pat, a bump) is only said into the quiet.
+        A bubble is said beside an answer only while none of the answer's sentences waits, is made or sounds."""
+        making = self.rendering if self.rendering and not self.dead(self.rendering) else None
+        busy = bool(self.jobs or self.clips or self.sounding or making)
+        mine = [*self.jobs, *(clip[0] for clip in self.clips), making, self.sounding]
+        if self.chat and (self.finishing or self.played < len(self.submitted) or any(job and not job.aside for job in mine)):
+            note("dropped", turn=self.turn, lines=1, reason="answer_in_progress")
+            return
+        if busy and queue == "light":
+            note("dropped", turn=self.turn, lines=1, reason="already_talking")
+            return
+        if not self.chat and not self.sounding and (not busy or queue == "next"):
+            self.reset(why="newer_bubble" if busy else "bubble")  # nothing sounds: what is being made is let go too
+        elif busy and queue == "next":
+            unheard = making is not None and not (self.sounding and making.name == self.sounding.name)
+            if self.jobs or self.clips or unheard:
+                note("dropped", turn=self.turn, lines=max(len(self.jobs) + len(self.clips), 1), reason="newer_bubble")
+            self.jobs.clear()
+            self.clips.clear()
+            if unheard:  # it is not on the screen any more
+                self.stale = making.name
+                if hasattr(self.engine, "cancel"):
+                    self.engine.cancel()
+        parts = [text] if text in self.presets and self.pattern.recorded else speech_parts(text, True)
+        # late, it would not fit what is on the screen; the lines of one long talk wait for each other
+        self.add(parts, style, time.monotonic() + (60 if queue == "more" else 15), direct=True, aside=self.chat)
+
     def handle(self, message):
         with self.changed:
             kind = message["type"]
@@ -820,7 +859,9 @@ class Reader:
                      mood=message.get("mood") if kind == "chatNext" else None,
                      sleepiness=message.get("sleepiness") if kind == "chatNext" else None,
                      cloud=("yes" if message.get("key") else "no") if kind == "cloud" else None)
-            if kind == "bubble" and not self.chat:
+            if kind == "bubble" and message.get("queue"):
+                self.say_bubble(message["text"].strip(), message["style"], message["queue"])
+            elif kind == "bubble" and not self.chat:
                 self.reset(why="bubble")
                 text = message["text"].strip()
                 style = message["style"]
@@ -1100,8 +1141,12 @@ class Reader:
                             # The line waited for the model (let go while quiet, #155), not for its voice: the time
                             # the loading took is not counted against it, or a bubble's 15 s end before it sounds.
                             with self.changed:
-                                job = replace(job, expiry=job.expiry + time.monotonic() - loading)
+                                late = time.monotonic() - loading
+                                job = replace(job, expiry=job.expiry + late)
                                 self.rendering = job
+                                # the sentences after it waited for the same loading
+                                self.jobs = deque(replace(rest, expiry=rest.expiry + late) if rest.expiry else rest
+                                                  for rest in self.jobs)
                     if wanted.id != patterns.DEFAULT or self.told:
                         self.tell(wanted, "ready")
                     if job and not clip:
@@ -1109,7 +1154,7 @@ class Reader:
                             stage("声を作っている（speech.cpp）" if self.speech else "声を作っている（Irodori）")
                     if job and not clip and job.key[1] != NELKA:  # the model may be loading for the next answer: never for her line
                         with self.changed:
-                            if job.turn != self.turn:
+                            if self.dead(job):
                                 self.rendering = None
                                 self.tell_voicing()
                                 continue
@@ -1173,7 +1218,7 @@ class Reader:
                 ahead = False
                 with self.changed:
                     self.rendering = None
-                    if job.turn != self.turn:
+                    if self.dead(job):
                         if clip:
                             note("dropped", id=job.name, lines=1, reason="newer_while_made")
                         self.tell_voicing()
@@ -1189,7 +1234,8 @@ class Reader:
                     elif not streamed:  # a line that already sounds was counted when it started
                         if job.key[1] == NELKA:
                             note("dropped", id=job.name, lines=1, reason="no_voice_for_nelka")
-                        self.played += 1
+                        if job.counted:
+                            self.played += 1
                         self.maybe_end()
                     self.tell_voicing()
                     self.changed.notify_all()
@@ -1204,7 +1250,7 @@ class Reader:
         calls this only once the rest will arrive in time (enough_to_start).
         """
         with self.changed:
-            if job.turn != self.turn:
+            if self.dead(job):
                 return None
             stream = Stream()
             streamed.append(stream)
@@ -1270,6 +1316,7 @@ class Reader:
                     self.tell_voicing()
                     continue
                 self.playing = True
+                self.sounding = job
             output = None
             stream, fed = (wave, 1) if isinstance(wave, Stream) else (None, 0)
             if stream:
@@ -1354,6 +1401,7 @@ class Reader:
                         output.close()
                     sounding(False)
                     self.playing = False
+                    self.sounding = None
                     self.tell_voicing()
                     self.maybe_end()
                     if not self.clips and not self.jobs and not self.rendering:
