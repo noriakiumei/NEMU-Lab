@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { Scene, Vector3 } from "three";
+import { Quaternion, Scene, Vector3 } from "three";
 import { createServer } from "vite";
 
 // 覚えた踊り（Issue 101、決定 052）：動きから踊りを覚える・拍に合わせて踊る・ほかの動きが来たらやめる
@@ -12,12 +12,12 @@ const vite = await createServer({
   appType: "custom",
 });
 after(() => vite.close());
-const { allDances, CHANNELS, danceAt, danceRate, LEG_CHANNELS, parseDance, PER_BEAT, readStarts, writeStarts } = await vite.ssrLoadModule("/src/dance/dance.ts");
-const { beatOfMotion, beatOfSound, learnDance, toChannels } = await vite.ssrLoadModule("/src/dance/learn.ts");
+const { allDances, CHANNELS, danceAt, danceRate, HANDS_TOUCH, heelBob, LEG_CHANNELS, MORE_CHANNELS, parseDance, PER_BEAT, readStarts, writeStarts } = await vite.ssrLoadModule("/src/dance/dance.ts");
+const { beatOfMotion, beatOfSound, findClaps, learnDance, shapeClaps, toChannels } = await vite.ssrLoadModule("/src/dance/learn.ts");
 const { readBvh } = await vite.ssrLoadModule("/src/dance/bvh.ts");
 const { readVmd } = await vite.ssrLoadModule("/src/dance/vmd.ts");
 const stock = (await vite.ssrLoadModule("/src/dance/stock-dances.json")).default;
-const { dropSpikes, feetOnScreen, fillGaps, fromLandmarks, leaps, matchScreen, standOnFloor } = await vite.ssrLoadModule("/src/dance/video.ts");
+const { dropSpikes, feetOnScreen, fillGaps, fromLandmarks, handsOnScreen, heelsUp, leaps, matchScreen, sinkOnScreen, standOnFloor } = await vite.ssrLoadModule("/src/dance/video.ts");
 const { fitArm, fitArmToBody } = await vite.ssrLoadModule("/src/characters/dance-pose.ts");
 const { pushOut } = await vite.ssrLoadModule("/src/characters/body-shape.ts");
 const { GrooveClock } = await vite.ssrLoadModule("/src/actor/groove.ts");
@@ -390,7 +390,7 @@ function kicker({ bpm = 120, seconds = 20, fps = 60, high = 0.8 } = {}) {
 
 test("脚：もも・すねの向きも覚え、横へけり上げた足が、元の踊りと同じくらい上がる。立っている足は床につく", () => {
   const learned = learnDance(kicker(), { bpm: 120, first: 0, sure: 1 });
-  assert.equal(learned.frames[0].length, CHANNELS.length + LEG_CHANNELS.length);
+  assert.equal(learned.frames[0].length, CHANNELS.length + LEG_CHANNELS.length + MORE_CHANNELS.length);
   const dance = made(learned);
   const actor = stand();
   actor.setDances([dance]);
@@ -421,12 +421,14 @@ test("脚：もも・すねの向きも覚え、横へけり上げた足が、�
   actor.dispose?.();
 });
 
-test("脚の向きのない踊り（1 コマ 27 個）も、ある踊り（40 個）も読む。半端な数は読まない", () => {
+test("脚の向きのない踊り（1 コマ 27 個）も、ある踊り（40 個）も、両手の間とかかとのある踊り（45 個）も読む。半端な数は読まない", () => {
   const row = (n) => Array.from({ length: n }, () => 0);
   const dance = (n) => parseDance({ version: 1, id: "t", name: "試し", songs: [], source: "test", bpm: 120, beats: 8, frames: Array.from({ length: 64 }, () => row(n)) });
   assert.ok(dance(CHANNELS.length));
   assert.equal(danceAt(dance(CHANNELS.length), 1).leftThighY, undefined);
   assert.equal(danceAt(dance(CHANNELS.length + LEG_CHANNELS.length), 1).leftThighY, 0);
+  assert.equal(danceAt(dance(CHANNELS.length + LEG_CHANNELS.length), 1).handsX, undefined);
+  assert.equal(danceAt(dance(CHANNELS.length + LEG_CHANNELS.length + MORE_CHANNELS.length), 1).leftHeel, 0);
   assert.equal(dance(CHANNELS.length + 12), null);
   assert.equal(dance(CHANNELS.length - 1), null);
 });
@@ -877,4 +879,205 @@ test("動画を見て作った踊りは、2 本の曲で別々にあり、出ど
     const size = Math.hypot(...["X", "Y", "Z"].map((axis) => f[CHANNELS.indexOf(bone + axis)]));
     assert.ok(Math.abs(size - 1) < 0.01, `${d.id} の ${bone} が ${size.toFixed(3)}`);
   }
+});
+
+/** 2 拍に 1 回、胸の前で手を打つ人。その場で立っている。hands は、画面の中の両手の間も渡すか */
+function clapper({ bpm = 120, seconds = 20, fps = 60, hands = true } = {}) {
+  const gap = (i) => 0.03 + 0.3 * (0.5 - 0.5 * Math.cos((Math.PI * (i / fps) * bpm) / 60));
+  const frames = Array.from({ length: seconds * fps }, (_, i) => {
+    const arm = (side) => ({ shoulder: [side * 0.18, 1.4, 0], elbow: [side * 0.27, 1.18, 0.12], wrist: [(side * gap(i)) / 2, 1.25, 0.32] });
+    const [l, r] = [arm(1), arm(-1)];
+    return {
+      head: [0, 1.65, 0],
+      leftShoulder: l.shoulder, leftElbow: l.elbow, leftWrist: l.wrist, rightShoulder: r.shoulder, rightElbow: r.elbow, rightWrist: r.wrist,
+      leftHip: [0.09, 0.95, 0], leftKnee: [0.09, 0.5, 0.02], leftAnkle: [0.09, 0.06, 0],
+      rightHip: [-0.09, 0.95, 0], rightKnee: [-0.09, 0.5, 0.02], rightAnkle: [-0.09, 0.06, 0],
+    };
+  });
+  return { fps, frames, faced: true, ...(hands ? { hands: frames.map((_, i) => [gap(i) / 0.53, 0]) } : {}) };
+}
+
+test("手拍子：開いてから閉じきったところを、手を打ったところとして見つける。近いだけ・開かないままは、手拍子にしない", () => {
+  const wave = (k) => 0.05 + 0.5 * (0.5 - 0.5 * Math.cos((2 * Math.PI * k) / 16));
+  assert.deepEqual(findClaps(Array.from({ length: 49 }, (_, k) => wave(k))), [16, 32, 48]);
+  assert.deepEqual(findClaps(Array.from({ length: 48 }, (_, k) => 0.1 + 0.02 * Math.sin(k))), [], "合わせたままの手");
+  assert.deepEqual(findClaps(Array.from({ length: 48 }, (_, k) => 0.6 + 0.3 * Math.sin(k / 3))), [], "離れたままの手");
+  // 形：ゆっくり開いて、速く打つ。打ったところは、手のひらが当たる長さ
+  const at = 2;
+  const rows = Array.from({ length: 49 }, (_, k) => [0, 0, wave(k), 0, 0]);
+  assert.deepEqual(shapeClaps(rows, at), [16, 32, 48]);
+  const size = (k) => Math.hypot(rows[k][at], rows[k][at + 1], rows[k][at + 2]);
+  for (const k of [16, 32, 48]) {
+    assert.ok(Math.abs(size(k) - HANDS_TOUCH) < 0.002, `打ったところ ${size(k)}`);
+    assert.ok(size(k - 2) > 0.4, `打つ 2 区切り前は、まだ開いている（${size(k - 2).toFixed(2)}）`);
+    assert.ok(size(k - 1) < size(k - 2) && size(k - 1) > HANDS_TOUCH);
+  }
+  assert.ok(size(17) < 0.2 && size(17) > HANDS_TOUCH, "打ったあとは、ゆっくり開く");
+});
+
+test("手拍子：覚えた踊りに、両手の間（45 個のうちの 3 個）が入り、手を打つ区切りで手のひらが当たる長さになる", () => {
+  const learned = learnDance(clapper(), { bpm: 120, first: 0, sure: 1 });
+  const at = CHANNELS.length + LEG_CHANNELS.length;
+  assert.equal(learned.frames[0].length, at + MORE_CHANNELS.length);
+  const gap = learned.frames.map((f) => Math.hypot(f[at], f[at + 1], f[at + 2]));
+  const strikes = gap.flatMap((g, k) => (Math.abs(g - HANDS_TOUCH) < 0.002 ? [k] : []));
+  assert.equal(strikes.length, learned.beats / 2, "2 拍に 1 回");
+  strikes.slice(1).forEach((k, i) => assert.equal(k - strikes[i], 2 * PER_BEAT));
+  for (const k of strikes.slice(1)) {
+    assert.ok(gap[k - 2] > 0.4, `打つ前の開き ${gap[k - 2].toFixed(2)}`);
+    // 開ききるまで、いちど開いた手を閉じない
+    for (let j = k - 2 * PER_BEAT + 2; j <= k - 3; j++) assert.ok(gap[j] >= gap[j - 1] - 0.03, `${j} で閉じた（${gap[j - 1]} → ${gap[j]}）`);
+  }
+  // 右手を手前にした、ななめ（動画では奥行きが読めないので、足す）
+  assert.ok(learned.frames[strikes[1] - 3][at + 2] < -0.05, `${learned.frames[strikes[1] - 3][at + 2]}`);
+});
+
+test("手拍子：両手は、打つところで当たり、その前に開く。手が体の中に入らない", () => {
+  const dance = made(learnDance(clapper(), { bpm: 120, first: 0, sure: 1 }));
+  const actor = stand();
+  actor.body.bodyShape = { ...SHAPE, upper: 0.26, fore: 0.26 };
+  actor.setDances([dance]);
+  const rig = actor.body.rig.bones;
+  const at = (bone) => bone.getWorldPosition(new Vector3());
+  const seen = [];
+  for (let t = 0; t < 8 + (2 * dance.beats * 60) / dance.bpm; t += DT) {
+    play(actor, t, dance.bpm, dance.id);
+    actor.update(DT);
+    const clock = actor.grooveClock;
+    if (!clock.inDance || clock.danceK < 1) continue;
+    actor.root.updateWorldMatrix(true, true);
+    const beat = (((clock.beat - clock.dancing.from) * clock.dancing.rate) % dance.beats + dance.beats) % dance.beats;
+    seen.push({ beat, gap: at(rig.leftHand).distanceTo(at(rig.rightHand)), front: at(rig.leftHand).z - at(rig.leftUpperArm).z });
+  }
+  assert.ok(seen.length > 200);
+  const col = CHANNELS.length + LEG_CHANNELS.length;
+  const strike = dance.frames.findIndex((f) => Math.abs(Math.hypot(f[col], f[col + 1], f[col + 2]) - HANDS_TOUCH) < 0.002) / PER_BEAT;
+  const near = (b, wide) => seen.filter((s) => Math.abs(((s.beat - strike - b + 1) % 2 + 2) % 2 - 1) < wide);
+  const struck = Math.min(...near(0, 0.1).map((s) => s.gap));
+  const open = Math.max(...near(-0.4, 0.15).map((s) => s.gap));
+  assert.ok(struck < 0.06, `打ったときの手首の間 ${struck.toFixed(3)} m`);
+  assert.ok(open > struck + 0.2, `打つ前の開き ${open.toFixed(3)} m`);
+  assert.ok(Math.min(...seen.map((s) => s.front)) > 0.1, "手は、いつも胸の前");
+  actor.dispose?.();
+});
+
+/** その場で、1 拍ごとに腰を左右へ動かす人（足は床の同じ所）を、腰を原点にして渡す。跳ぶ人は hop（m） */
+function swayer({ bpm = 120, seconds = 20, fps = 60, hop = 0 } = {}) {
+  const { frames } = dancer({ bpm, seconds, fps });
+  const up = frames.map((_, i) => hop * Math.max(0, Math.sin((Math.PI * (i / fps) * bpm) / 60)) ** 2);
+  const centered = frames.map((f) => {
+    const hip = [(f.leftHip[0] + f.rightHip[0]) / 2, 0.95, 0];
+    return Object.fromEntries(Object.entries(f).map(([j, p]) => [j, p.map((v, k) => v - hip[k])]));
+  });
+  return { fps, frames: standOnFloor(centered, up.map((v) => v / 0.9)), faced: true, up };
+}
+
+/** 踊らせて、踊りきっているあいだの、足・腰の場所を集める */
+function feetOf(dance, turns = 2) {
+  const actor = stand();
+  actor.setDances([dance]);
+  const rig = actor.body.rig.bones;
+  const at = (bone) => bone.getWorldPosition(new Vector3());
+  actor.root.updateWorldMatrix(true, true);
+  const floor = at(rig.leftFoot).y;
+  const seen = [];
+  for (let t = 0; t < 8 + (turns * dance.beats * 60) / dance.bpm; t += DT) {
+    play(actor, t, dance.bpm, dance.id);
+    actor.update(DT);
+    const clock = actor.grooveClock;
+    if (!clock.inDance || clock.danceK < 1) continue;
+    actor.root.updateWorldMatrix(true, true);
+    const beat = (((clock.beat - clock.dancing.from) * clock.dancing.rate) % dance.beats + dance.beats) % dance.beats;
+    seen.push({ beat, left: at(rig.leftFoot), right: at(rig.rightFoot), hips: at(rig.hips), pitch: [rig.leftFoot, rig.rightFoot].map((b) => new Vector3(0, 0, 1).applyQuaternion(b.getWorldQuaternion(new Quaternion())).y) });
+  }
+  actor.dispose?.();
+  return { floor, seen };
+}
+
+test("足：腰を左右に動かしても、床についている足は、その場から動かない", () => {
+  const learned = learnDance(swayer(), { bpm: 120, first: 0, sure: 1 });
+  const { seen } = feetOf(made(learned));
+  const range = (pick) => Math.max(...seen.map(pick)) - Math.min(...seen.map(pick));
+  assert.ok(seen.length > 1000);
+  assert.ok(range((s) => s.hips.x) > 0.08, `腰の動き ${range((s) => s.hips.x).toFixed(3)} m`);
+  for (const foot of ["left", "right"]) {
+    assert.ok(range((s) => s[foot].x) < 0.008, `${foot} の足が、横へ ${range((s) => s[foot].x).toFixed(4)} m 動いた`);
+    // 足首は、かかとを上下させるぶんだけ前後に動く（つま先は動かない）
+    assert.ok(range((s) => s[foot].z) < 0.02, `${foot} の足が、前後へ ${range((s) => s[foot].z).toFixed(4)} m 動いた`);
+  }
+});
+
+test("足：跳ぶと、両足が床を離れ、腰が上がる。踏み切りと着地では、かかとが上がる", () => {
+  const learned = learnDance(swayer({ hop: 0.12 }), { bpm: 120, first: 0, sure: 1 });
+  const { floor, seen } = feetOf(made(learned));
+  const low = seen.map((s) => Math.min(s.left.y, s.right.y) - floor);
+  assert.ok(Math.max(...low) > 0.1, `いちばん高いときの、低いほうの足首 ${Math.max(...low).toFixed(3)} m`);
+  assert.ok(Math.min(...low) < 0.03, "着地する");
+  const hips = seen.map((s) => s.hips.y);
+  assert.ok(Math.max(...hips) - Math.min(...hips) > 0.09, `腰の上下 ${(Math.max(...hips) - Math.min(...hips)).toFixed(3)} m`);
+  // つま先が下を向く（かかとが上がる）。足の裏を床につけたままにはしない
+  const pitch = seen.map((s) => s.pitch[0]);
+  assert.ok(Math.max(...pitch) < -0.05 && Math.min(...pitch) < -0.25, `足の向き ${Math.min(...pitch).toFixed(2)}〜${Math.max(...pitch).toFixed(2)}`);
+  // 1 コマで飛ばない
+  for (let i = 1; i < seen.length; i++) assert.ok(seen[i].hips.distanceTo(seen[i - 1].hips) < 0.03, `${seen[i].beat.toFixed(2)} 拍で腰が飛んだ`);
+});
+
+test("足：かかとの上がり方を読めなかった踊りは、拍に合わせてかかとを上下させる。脚の向きのない踊り（27 個）も同じ", () => {
+  assert.equal(heelBob(0), 0);
+  assert.ok(heelBob(0.5) > 0.15 && Math.abs(heelBob(3.5) - heelBob(0.5)) < 1e-9);
+  const learned = learnDance(swayer(), { bpm: 120, first: 0, sure: 1 });
+  const heel = CHANNELS.length + LEG_CHANNELS.length + MORE_CHANNELS.indexOf("leftHeel");
+  learned.frames.forEach((f, k) => assert.ok(Math.abs(f[heel] - heelBob(k / PER_BEAT)) < 0.001));
+  for (const width of [CHANNELS.length, CHANNELS.length + LEG_CHANNELS.length + MORE_CHANNELS.length]) {
+    const { floor, seen } = feetOf(made({ ...learned, frames: learned.frames.map((f) => f.slice(0, width)) }), 1);
+    const onBeat = seen.filter((s) => Math.abs(s.beat - Math.round(s.beat)) < 0.06);
+    const off = seen.filter((s) => Math.abs(s.beat - Math.floor(s.beat) - 0.5) < 0.06);
+    const mean = (list, pick) => list.reduce((sum, s) => sum + pick(s), 0) / list.length;
+    const [down, up] = [mean(onBeat, (s) => s.left.y - floor), mean(off, (s) => s.left.y - floor)];
+    assert.ok(down > 0.005 && up > down + 0.015, `${width} 個：足首の高さ 拍の頭 ${down.toFixed(3)} m、拍のあいだ ${up.toFixed(3)} m`);
+    assert.ok(mean(off, (s) => s.pitch[0]) < mean(onBeat, (s) => s.pitch[0]) - 0.1, `${width} 個：つま先が下を向く`);
+  }
+});
+
+test("動画：かかとの上がり方は、ふだんの見え方との差から読む。上げている足は読まない", () => {
+  // 正面からは、足の裏を床につけていても、つま先がかかとより 20 px 下に映る。40〜48 コマめに、左のかかとを 40 px 上げる
+  const seen = Array.from({ length: 96 }, (_, i) => ({ foot: 900, leg: 400, toe: 920, heel: [20 + (i >= 40 && i < 48 ? 40 : 0), 20 + (i >= 70 ? 60 : 0)], lift: [0, i >= 70 ? 100 : 0] }));
+  const up = heelsUp(seen, 24);
+  assert.ok(Math.abs(up[44][0] - Math.asin(40 / 400 / 0.22)) < 0.02, `${up[44][0]}`);
+  assert.equal(up[20][0], 0);
+  assert.equal(up[44][1], 0);
+  assert.equal(up[80][1], 0, "上げている足");
+  assert.deepEqual(heelsUp(seen.map(({ foot, leg }) => ({ foot, leg })), 24), [], "かかとが読めない動画");
+});
+
+test("動画：両手の間と腰の沈みは、画面の中の長さから読む（腕・脚がまっすぐ映った長さとの比）", () => {
+  const frame = (gap, sink) => ({
+    head: [0, 800, 0],
+    leftShoulder: [40, 700, 0], leftElbow: [40, 600, 0], leftWrist: [gap / 2, 500, 0],
+    rightShoulder: [-40, 700, 0], rightElbow: [-40, 600, 0], rightWrist: [-gap / 2, 500, 0],
+    leftHip: [20, 400 - sink, 0], leftKnee: [20, 200 - sink / 2, 0], leftAnkle: [20, 0, 0],
+    rightHip: [-20, 400 - sink, 0], rightKnee: [-20, 200 - sink / 2, 0], rightAnkle: [-20, 0, 0],
+  });
+  // 腕を下ろして立ち、とちゅうで少しのあいだ、手を近づけて沈む（脚は 400 px、腕は 200 px）
+  const seen = Array.from({ length: 96 }, (_, i) => (i >= 40 && i < 52 ? { ...frame(80, 40), leftWrist: [10, 520, 0], rightWrist: [-10, 500, 0] } : frame(80, 0)));
+  const hands = handsOnScreen(seen, 24);
+  assert.ok(Math.abs(hands[10][0] - 80 / 200) < 0.01 && Math.abs(hands[10][1]) < 1e-9, `${hands[10]}`);
+  assert.ok(Math.abs(hands[45][0] - 20 / 200) < 0.01 && Math.abs(hands[45][1] - 20 / 200) < 0.01, `${hands[45]}`);
+  const sink = sinkOnScreen(seen, 24);
+  assert.ok(sink[10] < 0.005 && Math.abs(sink[45] - 0.1) < 0.01, `${sink[10]}、${sink[45]}`);
+});
+
+test("動画：同じ高さの両足のうち、画面の中で止まっている足を、床についている足とみなす", () => {
+  // 右足は止まったまま、左足を横へ出していく（腰が原点。足の高さは同じ）
+  const at = (i) => 0.09 + 0.03 * i;
+  const frames = Array.from({ length: 9 }, (_, i) => ({
+    head: [0, 0.7, 0], leftShoulder: [0.18, 0.45, 0], leftElbow: [0.2, 0.2, 0], leftWrist: [0.2, 0, 0], rightShoulder: [-0.18, 0.45, 0], rightElbow: [-0.2, 0.2, 0], rightWrist: [-0.2, 0, 0],
+    leftHip: [0.09, 0, 0], leftKnee: [(0.09 + at(i)) / 2, -0.45, 0], leftAnkle: [at(i), -0.89, 0],
+    rightHip: [-0.09, 0, 0], rightKnee: [-0.09, -0.45, 0], rightAnkle: [-0.09, -0.89, 0],
+  }));
+  const seen = frames.map((f) => Object.fromEntries(Object.entries(f).map(([j, p]) => [j, [p[0] * 500, p[1] * 500, 0]])));
+  const right = (out) => Math.abs(out.at(-1).rightAnkle[0] - out[0].rightAnkle[0]);
+  assert.ok(right(standOnFloor(frames, [], seen, 24)) < 0.02, `止まっている右足が ${right(standOnFloor(frames, [], seen, 24)).toFixed(3)} m 動いた`);
+  // 画面の中の場所がなければ、半分ずつ（これまでどおり）
+  assert.ok(Math.abs(right(standOnFloor(frames)) - (0.03 * 8) / 2) < 0.01);
 });

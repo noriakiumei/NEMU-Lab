@@ -14,6 +14,8 @@ export const PER_BEAT = 8;
  * - 〜FootZ・X・Y：足が前へ・体の左へ・上へ動いた長さ
  * - 〜Arm・〜Fore の X・Y・Z：胸から見た、上腕・前腕の向き（X は体の左、Y は上、Z は前。長さ 1）
  * - 〜Thigh・〜Shin の X・Y・Z（LEG_CHANNELS。ない踊りもある）：腰から見た、もも・すねの向き。あれば、足の場所の代わりにこれで脚を作る
+ * - handsX・Y・Z（MORE_CHANNELS。ない踊りもある）：胸から見た、右の手首から左の手首までの向きと長さ（腕の長さ = 1）。手拍子・手を合わせる所で、両手をひと組として動かすのに使う
+ * - 〜Heel：かかとを上げている角度（つま先は下がる）
  */
 export const CHANNELS = [
   "x", "z", "down", "yaw", "pitch", "roll", "twist", "headPitch", "headRoll",
@@ -29,8 +31,18 @@ export const LEG_CHANNELS = [
   "hipTilt",
 ] as const;
 export type LegChannel = (typeof LEG_CHANNELS)[number];
-export type DancePose = Record<Channel, number> & Partial<Record<LegChannel, number>>;
-const NAMES: readonly (Channel | LegChannel)[] = [...CHANNELS, ...LEG_CHANNELS];
+/** 両手の間と、かかと。手拍子（手と手が当たる）と、つま先立ち・踏み切りの足首の動きを覚える */
+export const MORE_CHANNELS = ["handsX", "handsY", "handsZ", "leftHeel", "rightHeel"] as const;
+export type MoreChannel = (typeof MORE_CHANNELS)[number];
+export type DancePose = Record<Channel, number> & Partial<Record<LegChannel | MoreChannel, number>>;
+const NAMES: readonly (Channel | LegChannel | MoreChannel)[] = [...CHANNELS, ...LEG_CHANNELS, ...MORE_CHANNELS];
+/** 1 区切りの値の数：体・足・腕だけ、脚の向きも、両手の間とかかとも */
+const WIDTHS: readonly number[] = [CHANNELS.length, CHANNELS.length + LEG_CHANNELS.length, NAMES.length];
+/** かかとの値がない踊りで、拍に合わせてかかとを上げる角度（ラジアン）。拍でいちばん下がり、拍と拍のあいだでいちばん上がる */
+const HEEL_BOB = 0.2;
+export const heelBob = (beat: number) => HEEL_BOB * (0.5 - 0.5 * Math.cos(2 * Math.PI * beat));
+/** 手を打ったときの「両手の間」（腕の長さ = 1）。向きを残すために、0 にはしない */
+export const HANDS_TOUCH = 0.02;
 /** 踊った人の、体の真ん中から肩までの長さ（腕の長さ = 1）。書いていない踊りは、この目安を使う */
 export const SHOULDER = 0.36;
 
@@ -102,7 +114,7 @@ export function parseDance(raw: unknown): Dance | null {
   if (typeof bpm !== "number" || !(bpm >= 30 && bpm <= 300)) return null;
   if (!Array.isArray(frames) || frames.length !== beats * PER_BEAT) return null;
   const width = Array.isArray(frames[0]) ? frames[0].length : 0;
-  if (width !== CHANNELS.length && width !== NAMES.length) return null;
+  if (!WIDTHS.includes(width)) return null;
   for (const frame of frames) {
     if (!Array.isArray(frame) || frame.length !== width || !frame.every((v) => Number.isFinite(v) && Math.abs(v) <= LIMIT)) return null;
   }
@@ -123,7 +135,8 @@ export function danceAt(dance: Dance, at: number): DancePose {
     if (k >= width) return;
     // となり合う 4 点を通る、なめらかな曲線（Catmull-Rom）
     const [p, q, r, t] = [a![k]!, b![k]!, c![k]!, d![k]!];
-    out[name] = q + 0.5 * u * (r - p + u * (2 * p - 5 * q + 4 * r - t + u * (3 * (q - r) + t - p)));
+    // 両手の間は、まっすぐつなぐ（手を打った瞬間に、曲線が行きすぎて向きが裏返らないように）
+    out[name] = name.startsWith("hands") ? q + (r - q) * u : q + 0.5 * u * (r - p + u * (2 * p - 5 * q + 4 * r - t + u * (3 * (q - r) + t - p)));
   });
   return out;
 }

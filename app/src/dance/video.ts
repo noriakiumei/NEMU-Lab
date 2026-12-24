@@ -32,7 +32,13 @@ interface Found {
   /** 低いほうの足首の、画面での高さ（下が大きい）と、脚の長さ */
   foot: number;
   leg: number;
+  /** 低いほうのつま先の、画面での高さ。あれば、跳んだ高さはこちらで見る（かかとを上げただけでは、つま先は床を離れない） */
+  toe?: number;
+  /** 左右の足の、かかとがつま先より上にある高さ（画面の中で）と、足首が低いほうの足首より上にある高さ */
+  heel?: [number, number];
+  lift?: [number, number];
 }
+type Feet = Pick<Found, "foot" | "leg" | "toe" | "heel" | "lift">;
 
 /** MediaPipe の座標（y は下、z は奥）を、y が上・z が手前の向きに直す */
 export function fromLandmarks(points: readonly Landmark[]): Frame {
@@ -103,10 +109,14 @@ export function matchScreen(frames: readonly Frame[], seen: readonly Frame[], fp
   });
 }
 
-/** 画面の中の、低いほうの足首の高さと、脚の長さ */
-export function feetOnScreen(points: readonly Landmark[], width: number, height: number): Pick<Found, "foot" | "leg"> {
+/** 画面の中の、低いほうの足首・つま先の高さと、脚の長さ、左右のかかとの上がり方 */
+export function feetOnScreen(points: readonly Landmark[], width: number, height: number): Feet {
   const long = (a: number, b: number) => Math.hypot((points[a]!.x - points[b]!.x) * width, (points[a]!.y - points[b]!.y) * height);
-  return { foot: Math.max(points[27]!.y, points[28]!.y) * height, leg: Math.max(long(23, 25) + long(25, 27), long(24, 26) + long(26, 28)) };
+  const y = (i: number) => points[i]!.y * height;
+  const feet: Feet = { foot: Math.max(y(27), y(28)), leg: Math.max(long(23, 25) + long(25, 27), long(24, 26) + long(26, 28)) };
+  // かかと（29・30）とつま先（31・32）が読めていれば、それも
+  if (points.length > 32) Object.assign(feet, { toe: Math.max(y(31), y(32)), heel: [y(31) - y(29), y(32) - y(30)], lift: [feet.foot - y(27), feet.foot - y(28)] });
+  return feet;
 }
 
 /** 人が見つからなかったコマを、前後のコマからつなぐ */
@@ -136,24 +146,102 @@ export function dropSpikes(frames: readonly Frame[]): Frame[] {
 const FLOOR_SPAN = 1;
 /** 跳んだとみなす高さ（脚の長さに対する割合）。かかとが上がる・読み取りの揺れは、これより小さい */
 const LEAP = 0.06;
+/** つま先で見るときの、跳んだとみなす高さ。つま先はかかとを上げても床を離れないので、読み取りの揺れのぶんだけ */
+const LEAP_TOE = 0.015;
 /** 人が跳べる高さ。これより高く出たら、カメラの切りかわりなど */
 const LEAP_MAX = 0.6;
 
-/** 両足が床から離れた高さ（脚の長さに対する割合）。画面の中の低いほうの足が、前後 1 秒の床の高さからどれだけ上がったか */
-export function leaps(seen: readonly (Pick<Found, "foot" | "leg"> | null)[], fps: number): number[] {
+/**
+ * 両足が床から離れた高さ（脚の長さに対する割合）。画面の中の低いほうの足が、前後 1 秒の床の高さからどれだけ上がったか。
+ * つま先が読めていれば、つま先で見る（踏み切りでかかとが上がるぶんを、跳んだ高さから引かなくてよい）
+ */
+export function leaps(seen: readonly (Feet | null)[], fps: number): number[] {
   const span = Math.round(FLOOR_SPAN * fps);
+  const byToe = seen.every((n) => !n || n.toe !== undefined);
+  const low = (n: Feet) => (byToe ? n.toe! : n.foot);
   return seen.map((now, i) => {
     if (!now) return 0;
     const near = seen.slice(Math.max(0, i - span), i + span + 1).filter((n) => n !== null);
     const leg = rank(near.map((n) => n.leg), 0.8);
-    const foot = rank(seen.slice(Math.max(0, i - 2), i + 3).flatMap((n) => (n ? [n.foot] : [])), 0.5);
-    const up = (rank(near.map((n) => n.foot), 0.8) - foot) / leg - LEAP;
+    const foot = rank(seen.slice(Math.max(0, i - 2), i + 3).flatMap((n) => (n ? [low(n)] : [])), 0.5);
+    const up = (rank(near.map(low), 0.8) - foot) / leg - (byToe ? LEAP_TOE : LEAP);
     return up > 0 && up < LEAP_MAX ? up : 0;
   });
 }
 
-/** 腰が原点のままの場所を、床に立っている場所に直す：低いほうの足は床につき、動かない。up は、跳んでいる高さ（脚の長さに対する割合） */
-export function standOnFloor(frames: readonly Frame[], up: readonly number[] = []): Frame[] {
+/** かかとからつま先のつけ根までの長さ（脚の長さに対する割合）。かかとの上がった高さを、角度に直すのに使う */
+const FOOT = 0.22;
+/** かかとを上げている角度の上限（ラジアン） */
+const HEEL_MAX = 0.8;
+/** 足首が、低いほうの足首よりこれだけ（脚の長さに対する割合）上にあれば、上げはじめ・上げている足 */
+const LIFTED = [0.05, 0.15] as const;
+
+/** 画面の中の 2 つの関節のあいだの長さ */
+const across = (f: Frame, a: JointName, b: JointName) => Math.hypot(f[a][0] - f[b][0], f[a][1] - f[b][1]);
+
+/** 画面の中の脚の長さ（コマごと。前後 1 秒の、長いほうから 2 割の順位。脚がまっすぐ映ったときの長さ） */
+function legOnScreen(seen: readonly Frame[], fps: number): number[] {
+  const legs = seen.map((s) => Math.max(across(s, "leftHip", "leftKnee") + across(s, "leftKnee", "leftAnkle"), across(s, "rightHip", "rightKnee") + across(s, "rightKnee", "rightAnkle")));
+  const span = Math.round(fps);
+  return legs.map((_, i) => rank(legs.slice(Math.max(0, i - span), i + span + 1), 0.8));
+}
+
+/**
+ * 腰の沈み（脚の長さに対する割合）：画面の中の、低いほうの足首から腰までの高さが、まっすぐ立っているとき（高いほうから 5% の順位）よりどれだけ低いか。
+ * 正面からの動画では、ひざが前へ曲がっても脚の骨はほとんど短く映らないので、骨の向きには出ない。腰の高さには出る
+ */
+export function sinkOnScreen(seen: readonly Frame[], fps: number): number[] {
+  const size = legOnScreen(seen, fps);
+  if (!(Math.min(...size) > 0)) return [];
+  const tall = seen.map((s, i) => ((s.leftHip[1] + s.rightHip[1]) / 2 - Math.min(s.leftAnkle[1], s.rightAnkle[1])) / size[i]!);
+  const stand = rank(tall, 0.95);
+  return tall.map((v) => Math.max(0, stand - v));
+}
+
+/**
+ * 画面の中の、右の手首から左の手首まで（腕がまっすぐ映ったときの長さ = 1。x は右、y は上）。
+ * 両手を合わせる・手を打つ所は、関節を 1 つずつ体の大きさに直した場所より、画面の中の間のほうが正しい
+ */
+export function handsOnScreen(seen: readonly Frame[], fps: number): [number, number][] {
+  const size = legOnScreen(seen, fps);
+  if (!(Math.min(...size) > 0)) return [];
+  const arm = rank(seen.map((s, i) => Math.max(across(s, "leftShoulder", "leftElbow") + across(s, "leftElbow", "leftWrist"), across(s, "rightShoulder", "rightElbow") + across(s, "rightElbow", "rightWrist")) / size[i]!), 0.9);
+  return seen.map((s, i) => [(s.leftWrist[0] - s.rightWrist[0]) / (arm * size[i]!), (s.leftWrist[1] - s.rightWrist[1]) / (arm * size[i]!)]);
+}
+
+/**
+ * 左右の足の、かかとを上げている角度（ラジアン）。正面から撮ると、足の裏を床につけていても、つま先はかかとより下に映る。
+ * そのふだんの差（床についているコマの、前後 1 秒でいちばん小さい側）より、かかとがどれだけ上に来たかで見る。
+ * 上げている足は、足の向きが変わって読めないので 0（上げた足の形は、当てはめる側で決める）。読めない動画は、空の並び
+ */
+export function heelsUp(seen: readonly (Feet | null)[], fps: number): [number, number][] {
+  if (!seen.some((n) => n?.heel)) return [];
+  const span = Math.round(FLOOR_SPAN * fps);
+  const side = (k: 0 | 1) => {
+    const up = seen.map((n) => (n?.heel ? n.heel[k] / n.leg : null));
+    const lift = seen.map((n) => (n?.lift ? n.lift[k] / n.leg : 1));
+    const all = up.filter((v, i) => v !== null && lift[i]! < LIFTED[0]) as number[];
+    return up.map((_, i) => {
+      const near = up.slice(Math.max(0, i - span), i + span + 1).filter((v, j) => v !== null && lift[Math.max(0, i - span) + j]! < LIFTED[0]) as number[];
+      const now = up.slice(Math.max(0, i - 1), i + 2).filter((v) => v !== null);
+      if (all.length === 0 || now.length === 0) return 0;
+      const over = rank(now, 0.5) - rank(near.length >= span / 2 ? near : all, 0.1);
+      const down = 1 - Math.min(1, Math.max(0, (lift[i]! - LIFTED[0]) / (LIFTED[1] - LIFTED[0])));
+      return Math.min(HEEL_MAX, Math.asin(Math.min(1, Math.max(0, over / FOOT)))) * down;
+    });
+  };
+  const [left, right] = [side(0), side(1)];
+  return left.map((v, i) => [v, right[i]!]);
+}
+
+/** 画面の中で、足首がこれより速く動いていたら（脚の長さに対する割合。1 秒あたり）、その足は床の上で止まっていない */
+const STILL = 0.36;
+
+/**
+ * 腰が原点のままの場所を、床に立っている場所に直す：低いほうの足は床につき、動かない。up は、跳んでいる高さ（脚の長さに対する割合）。
+ * seen（画面の中の場所）があれば、同じ高さの両足のうち、画面の中で止まっているほうを、床についている足とみなす（片足を横へ踏み出すとき）
+ */
+export function standOnFloor(frames: readonly Frame[], up: readonly number[] = [], seen?: readonly Frame[], fps = FPS): Frame[] {
   const long = (a: Vec, b: Vec) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
   const leg = rank(frames.map((f) => long(f.leftHip, f.leftKnee) + long(f.leftKnee, f.leftAnkle)), 0.5);
   const hip = [0, 0];
@@ -163,7 +251,15 @@ export function standOnFloor(frames: readonly Frame[], up: readonly number[] = [
     if (before) {
       // どちらの足に乗っているか（0 = 左、1 = 右）。同じ高さなら半分ずつ
       const gap = (f.leftAnkle[1] - f.rightAnkle[1]) / 0.06;
-      const right = Math.min(1, Math.max(0, 0.5 + gap / 2));
+      let right = Math.min(1, Math.max(0, 0.5 + gap / 2));
+      const [now, old] = [seen?.[i], seen?.[i - 1]];
+      if (now && old) {
+        const far = (a: JointName, b: JointName) => Math.hypot(now[a][0] - now[b][0], now[a][1] - now[b][1]);
+        const size = Math.max(far("leftHip", "leftKnee") + far("leftKnee", "leftAnkle"), far("rightHip", "rightKnee") + far("rightKnee", "rightAnkle")) || 1;
+        const still = (joint: JointName) => Math.exp(-((((Math.hypot(now[joint][0] - old[joint][0], now[joint][1] - old[joint][1]) / size) * fps) / STILL) ** 2)) + 0.02;
+        const [wl, wr] = [(1 - right) * still("leftAnkle"), right * still("rightAnkle")];
+        right = wr / (wl + wr);
+      }
       [0, 2].forEach((axis, k) => {
         const moved = (joint: "leftAnkle" | "rightAnkle") => f[joint][axis]! - before[joint][axis]!;
         hip[k]! -= moved("leftAnkle") * (1 - right) + moved("rightAnkle") * right;
@@ -239,7 +335,10 @@ export async function readVideo(file: File, progress: (done: number) => void, si
       if (i % 5 === 0) progress(i / count);
     }
     const read = (key: "frame" | "seen") => dropSpikes(fillGaps(found.map((f) => f && f[key])));
-    return { fps: FPS, frames: standOnFloor(matchScreen(read("frame"), read("seen"), FPS), leaps(found, FPS)), faced: true };
+    const heels = heelsUp(found, FPS);
+    const hands = handsOnScreen(read("seen"), FPS);
+    const sink = sinkOnScreen(read("seen"), FPS);
+    return { fps: FPS, frames: standOnFloor(matchScreen(read("frame"), read("seen"), FPS), leaps(found, FPS), read("seen")), faced: true, ...(heels.length > 0 ? { heels } : {}), ...(hands.length > 0 ? { hands } : {}), ...(sink.length > 0 ? { sink } : {}) };
   } finally {
     landmarker?.close();
     video.removeAttribute("src");
