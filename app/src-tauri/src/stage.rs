@@ -246,20 +246,25 @@ pub fn go_to_point(window: &WebviewWindow, x: i32, y: i32) -> bool {
 }
 
 /// モニターを外したなどで、ウィンドウがどのモニターにも乗っていなくなったら、メインのモニターへ戻す。
-/// 別のモニターがつながったら、ふだん別の画面にいる設定なら、そちらへ移ってよいと体に知らせる。
+/// モニターの並びが変わってメインにいたら、ふだん別の画面にいる設定なら、そちらへ移ってよいと体に知らせる。
 /// 戻したらフロントエンドに `stage-moved` を送る（NEMU. は毎フレーム舞台の中に収まる）
 pub fn watch_monitors(window: WebviewWindow) {
     if small_window() {
         return;
     }
-    let mut had_other = has_other(&window);
+    // つないだ・外した・メインを入れ替えたのを見つける
+    let layout = |window: &WebviewWindow| {
+        let main = window.primary_monitor().ok().flatten().map(|m| rect_of(&m));
+        (window.available_monitors().map(|m| rects_of(&m)).unwrap_or_default(), main)
+    };
+    let mut before = layout(&window);
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(2));
-        let other = has_other(&window);
-        if other && !had_other {
+        let now = layout(&window);
+        if now != before {
+            before = now;
             crate::screens::ask_home(window.app_handle());
         }
-        had_other = other;
         let (Ok(monitors), Ok(here)) = (window.available_monitors(), window.outer_position()) else {
             break; // ウィンドウが閉じられた
         };

@@ -36,3 +36,11 @@ test("使う人がつかんだら、戻るのをやめる。次の作業が終�
   home.ask();
   assert.equal(run(home, 60), 1);
 });
+
+test("待っているあいだに次の作業が始まったら、戻らない", () => {
+  const home = new GoingHome();
+  home.ask();
+  run(home, HOME_AFTER - 1);
+  home.cancel();
+  assert.equal(run(home, 60), 0);
+});

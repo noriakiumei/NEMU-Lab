@@ -16,8 +16,9 @@ export function connect(): Backend {
     neighbors: () => invoke<[boolean, boolean]>("stage_neighbors").catch(() => [false, false] as [boolean, boolean]),
     walkOver: (dir) => invoke<boolean>("stage_walk_over", { dir }).catch(() => false),
     goHome: () => invoke<boolean>("stage_go_home").catch(() => false),
+    mayGoHome: () => invoke<boolean>("stage_may_go_home").catch(() => false),
     async onGoHome(handler) {
-      await listen("stage-go-home", () => handler());
+      await listen<boolean>("stage-go-home", ({ payload }) => handler(payload));
     },
     async onStageMoved(handler) {
       await listen("stage-moved", () => handler());

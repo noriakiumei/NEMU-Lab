@@ -298,11 +298,15 @@ void backend.onStageMoved(() => void syncStage());
 
 // ---- 頼まれた作業が終わったら、ふだんいる別の画面へ戻る（設定の「ふだんいる画面」。Rust の screens.rs） ----
 const goingHome = new GoingHome();
-void backend.onGoHome(() => goingHome.ask());
+void backend.onGoHome((go) => (go ? goingHome.ask() : goingHome.cancel()));
 async function goHome() {
+  // 消えてから「戻れない」と分かると、同じ場所で消えて出るだけになるので、先に確かめる
+  if (!(await backend.mayGoHome())) return;
   stroll.cancel("ふだんの画面へ戻る");
+  const puffed = puffAway();
+  const mine = gone;
   try {
-    await puffAway();
+    await puffed;
     const resized = nextResize();
     if (await backend.goHome()) {
       await resized;
@@ -310,13 +314,12 @@ async function goHome() {
       nemu.placeAt(stage.width / 2);
     }
   } catch (error) {
-    // 消えている途中でまた出された
-    if (!(error instanceof DOMException && error.name === "AbortError")) throw error;
-    return;
+    // 消えている途中でまた出されたのは、失敗ではない
+    if (!(error instanceof DOMException && error.name === "AbortError")) console.error(error);
   }
-  // 家に戻されていたら、体は隠れたままにする
-  if (inRoom || quitting) return;
-  gone?.cancel();
+  // 途中で失敗しても、見えないままにしない。家に戻った・ほかのキャラに替わるところなら、そちらに任せる
+  if (inRoom || quitting || gone !== mine) return;
+  mine?.cancel();
   fx.play("puff");
 }
 function stepGoingHome(dt: number) {

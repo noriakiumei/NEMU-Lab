@@ -19,6 +19,7 @@ fn main() {
             "stage_neighbors",
             "stage_walk_over",
             "stage_go_home",
+            "stage_may_go_home",
             "screen_mode",
             "set_screen_mode",
             "find_frames",

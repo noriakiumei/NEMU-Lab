@@ -34,6 +34,8 @@ struct Settings {
 static USUAL: Mutex<Option<Usual>> = Mutex::new(None);
 /// 頼まれた作業を演じているあいだ
 static WORKING: AtomicBool = AtomicBool::new(false);
+/// 作業のあいだに「メインの画面」へ替えた（作業が終わったらメインへ来る）
+static MAIN_LATER: AtomicBool = AtomicBool::new(false);
 
 fn file(app: &AppHandle) -> Option<PathBuf> {
     app.path().app_data_dir().ok().map(|d| d.join("screen-settings.json"))
@@ -58,6 +60,7 @@ pub fn away(app: &AppHandle) -> bool {
 /// 作業を演じはじめる：別の画面にいる設定なら、メインの画面へ来る
 pub fn begin_work(app: &AppHandle) {
     WORKING.store(true, Ordering::SeqCst);
+    tell_home(app, false);
     if away(app) {
         come_to_main(app);
     }
@@ -66,7 +69,17 @@ pub fn begin_work(app: &AppHandle) {
 /// 作業を演じ終わった：別の画面にいる設定なら、戻ってよいと体に知らせる
 pub fn end_work(app: &AppHandle) {
     WORKING.store(false, Ordering::SeqCst);
+    if MAIN_LATER.swap(false, Ordering::SeqCst) && !away(app) {
+        come_to_main(app);
+    }
     ask_home(app);
+}
+
+/// 別の画面へ戻ってよい（true）・戻る頼みを取り消す（false）と、体に知らせる
+fn tell_home(app: &AppHandle, go: bool) {
+    if let Some(body) = app.get_webview_window("main") {
+        let _ = body.emit_to(body.label(), "stage-go-home", go);
+    }
 }
 
 fn come_to_main(app: &AppHandle) {
@@ -78,12 +91,20 @@ fn come_to_main(app: &AppHandle) {
 
 /// 別の画面へ戻ってよいと、体に知らせる。いつ戻るか（話し終わってから）は体が決めて、`stage_go_home` を呼ぶ
 pub fn ask_home(app: &AppHandle) {
-    if !away(app) || WORKING.load(Ordering::SeqCst) {
-        return;
+    // 家にいるなら、次に出てくるときに別の画面へ出す（`settle`）
+    if crate::place::out().is_some() && app.get_webview_window("main").is_some_and(|body| may_go_home(app, &body)) {
+        tell_home(app, true);
     }
-    if let Some(body) = app.get_webview_window("main").filter(stage::can_go_to_other) {
-        let _ = body.emit_to(body.label(), "stage-go-home", ());
-    }
+}
+
+fn may_go_home(app: &AppHandle, body: &WebviewWindow) -> bool {
+    away(app) && !WORKING.load(Ordering::SeqCst) && stage::can_go_to_other(body)
+}
+
+/// いま別の画面へ戻れるか（体が、消える前に確かめる）
+#[tauri::command]
+pub fn stage_may_go_home(app: AppHandle, window: WebviewWindow) -> bool {
+    may_go_home(&app, &window)
 }
 
 /// 隠れていた体を出す前に、ふだんいる画面へ移しておく。移したら true
@@ -131,7 +152,15 @@ pub fn set_screen_mode(app: AppHandle, usual: Usual) -> Result<(), String> {
     let before = USUAL.lock().unwrap_or_else(|e| e.into_inner()).replace(usual);
     match usual {
         Usual::Away => ask_home(&app),
-        Usual::Main if before == Some(Usual::Away) => come_to_main(&app),
+        Usual::Main if before == Some(Usual::Away) => {
+            tell_home(&app, false);
+            // 作業の途中で移すと、押す場所と体がずれるので、終わってから
+            if WORKING.load(Ordering::SeqCst) {
+                MAIN_LATER.store(true, Ordering::SeqCst);
+            } else {
+                come_to_main(&app);
+            }
+        }
         Usual::Main => {}
     }
     Ok(())

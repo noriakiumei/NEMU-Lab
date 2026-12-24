@@ -32,6 +32,7 @@ export function connect(): Backend {
     neighbors: async () => [false, false],
     walkOver: async () => false,
     goHome: async () => false,
+    mayGoHome: async () => false,
     async onGoHome() {},
     async onStageMoved() {},
     // ブラウザでは、ページの中の data-nemu-frame を付けたものを枠とみなす（よじ上る動きを試すため）

@@ -13,6 +13,11 @@ export class GoingHome {
     this.wait = HOME_AFTER;
   }
 
+  /** 次の作業が始まった・設定を戻した */
+  cancel() {
+    this.wait = null;
+  }
+
   /** 毎フレーム呼ぶ。free は、いま消えてよいか。戻るときに 1 回だけ true */
   tick(dt: number, free: boolean, held: boolean): boolean {
     if (this.wait === null) return false;

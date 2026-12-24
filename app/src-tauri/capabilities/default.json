@@ -13,6 +13,7 @@
     "allow-stage-neighbors",
     "allow-stage-walk-over",
     "allow-stage-go-home",
+    "allow-stage-may-go-home",
     "allow-find-frames",
     "allow-find-grounds",
     "allow-window-ledges",

@@ -73,6 +73,7 @@ pub fn run() {
             stage::stage_neighbors,
             stage::stage_walk_over,
             screens::stage_go_home,
+            screens::stage_may_go_home,
             screens::screen_mode,
             screens::set_screen_mode,
             frames::find_frames,
