@@ -342,6 +342,7 @@ nemu.send({ type: "setShadow", on: false }); // 影を消す（true でつける
 | `src/characters/feelings.ts` | 返事のことばから、文ごとの気持ちを読む。ことばの決まりは声（`src-tauri/voice/delivery.py`）と同じで、違えばテスト（`tests/face.test.mjs`）が落ちる |
 | `src/characters/vrm.ts` | VRM のキャラ。読み込み、背の高さをそろえる、表情・まばたき、髪や服のゆれ |
 | `src/characters/coat.ts` | NEMU. のコートの形を、腕の上げ方に合わせて変える |
+| `src/characters/body-shape.ts` | 胴・服・頭の太さを、モデルの頂点から測る。踊りの腕を体の外へ出すのに使う（決定 057） |
 | `src/characters/placeholder.ts` | 仮の体（VRM と同じ骨を持つ）。VRM を読めないときも、これが出る |
 | `src/characters/slime.ts` | スライム。骨も手足もないキャラの例 |
 | `src/motion-demo.ts` | 動きを1つずつ出すデモのボタンとキー（ブラウザのとき） |
