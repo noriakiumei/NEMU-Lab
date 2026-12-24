@@ -37,6 +37,7 @@ const samples: Record<string, Clip> = {
   "groove-point": clip(16, a => a.sampleGroove("point", 126)),
   "groove-wave": clip(16, a => a.sampleGroove("wave", 120)),
   "groove-rock": clip(16, a => a.sampleGroove("rock", 116)),
+  "groove-parts": clip(30, a => a.sampleGroove("parts", 144, 28)),
   "motion-sit": clip(4, a => a.sit(true)),
 };
 for (const style of ["stretch", "leap"] as const) {

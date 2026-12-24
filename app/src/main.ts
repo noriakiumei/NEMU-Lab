@@ -1,3 +1,4 @@
+import { PARTS } from "./actor/groove-parts";
 import "./fonts";
 import { BODY_SMOKE_SECONDS, Effects, drawBodySmoke } from "./effects";
 import { invoke } from "@tauri-apps/api/core";
@@ -1430,6 +1431,9 @@ function playSample(motion: SampleMotion) {
       break;
     case "grooveRock":
       nemu.sampleGroove("rock", 116);
+      break;
+    case "grooveParts":
+      nemu.sampleGroove("parts", 144, ((PARTS.length + 1) * 8 * 60) / 144);
       break;
     case "dance":
       nemu.sampleDance(dances[0]!);
