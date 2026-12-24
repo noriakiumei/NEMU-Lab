@@ -83,6 +83,8 @@ impl Performer {
             return None;
         }
         *inbox = Some(tx);
+        // ふだん別の画面にいる設定なら、メインの画面へ来る（終わったら戻る。`screens.rs`）
+        crate::screens::begin_work(app);
         // 家にいたら、体が要るので出てくる（終わったら戻る）
         crate::place::begin_work(app);
         Some(Self {
@@ -484,6 +486,7 @@ impl Drop for Performer {
         self.panel(false);
         *INBOX.lock().unwrap() = None;
         crate::place::end_work(&self.app);
+        crate::screens::end_work(&self.app);
     }
 }
 

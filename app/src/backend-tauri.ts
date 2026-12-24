@@ -15,6 +15,10 @@ export function connect(): Backend {
     followCursor: () => invoke<{ x: number; y: number } | null>("stage_follow_cursor").catch(() => null),
     neighbors: () => invoke<[boolean, boolean]>("stage_neighbors").catch(() => [false, false] as [boolean, boolean]),
     walkOver: (dir) => invoke<boolean>("stage_walk_over", { dir }).catch(() => false),
+    goHome: () => invoke<boolean>("stage_go_home").catch(() => false),
+    async onGoHome(handler) {
+      await listen("stage-go-home", () => handler());
+    },
     async onStageMoved(handler) {
       await listen("stage-moved", () => handler());
     },

@@ -3,15 +3,22 @@
 
 use std::time::Duration;
 
-use tauri::{Emitter, Monitor, PhysicalPosition, PhysicalSize, WebviewWindow};
+use tauri::{Emitter, Manager, Monitor, PhysicalPosition, PhysicalSize, WebviewWindow};
 
 /// 環境変数 `NEMU_WINDOW=small` で、試作と同じ小さいウィンドウにする（形を比べるための切り替え）
 fn small_window() -> bool {
     std::env::var("NEMU_WINDOW").is_ok_and(|v| v == "small")
 }
 
-/// ウィンドウを置く。ふだんはメインのモニターを（下の 1 ピクセルを除いて）覆い、その中で NEMU. を動かす
+/// ウィンドウを置く。ふだんはメインのモニターを（下の 1 ピクセルを除いて）覆い、その中で NEMU. を動かす。
+/// ふだん別の画面にいる設定（`screens.rs`）で、別のモニターがあれば、そちらを覆う
 pub fn place(window: &WebviewWindow) -> tauri::Result<()> {
+    if crate::screens::away(window.app_handle()) && !small_window() {
+        let monitors = window.available_monitors()?;
+        if let Some(i) = primary_of(window, &monitors).and_then(|main| other_monitor(&rects_of(&monitors), main)) {
+            return place_on(window, &monitors[i]);
+        }
+    }
     let Some(monitor) = window.primary_monitor()? else {
         return Ok(());
     };
@@ -138,6 +145,72 @@ pub fn walkable_neighbor(monitors: &[Rect], here: usize, dir: i32) -> Option<usi
     monitor_at(monitors, x, y).filter(|i| *i != here)
 }
 
+fn rects_of(monitors: &[Monitor]) -> Vec<Rect> {
+    monitors.iter().map(rect_of).collect()
+}
+
+/// メインのモニターの番号
+fn primary_of(window: &WebviewWindow, monitors: &[Monitor]) -> Option<usize> {
+    let main = rect_of(&window.primary_monitor().ok()??);
+    monitors.iter().position(|m| rect_of(m) == main)
+}
+
+/// メイン（main）でないモニターのうち、まん中どうしがいちばん近いもの
+pub fn other_monitor(monitors: &[Rect], main: usize) -> Option<usize> {
+    let center = |r: &Rect| (i64::from(r.x) * 2 + i64::from(r.width), i64::from(r.y) * 2 + i64::from(r.height));
+    let (x, y) = center(monitors.get(main)?);
+    (0..monitors.len()).filter(|i| *i != main).min_by_key(|i| {
+        let (ox, oy) = center(&monitors[*i]);
+        (ox - x).pow(2) + (oy - y).pow(2)
+    })
+}
+
+/// メインのほかにモニターがあるか
+pub fn has_other(window: &WebviewWindow) -> bool {
+    let Ok(monitors) = window.available_monitors() else { return false };
+    !small_window() && primary_of(window, &monitors).is_some_and(|main| other_monitor(&rects_of(&monitors), main).is_some())
+}
+
+/// モニター target へ移して、フロントエンドに知らせる。移したら true
+fn move_to(window: &WebviewWindow, target: &Monitor) -> bool {
+    if place_on(window, target).is_err() {
+        return false;
+    }
+    let _ = window.emit_to(window.label(), "stage-moved", ());
+    true
+}
+
+/// メインのモニターへ移る。もういれば false
+pub fn go_to_primary(window: &WebviewWindow) -> bool {
+    let Some((monitors, _, here)) = where_am_i(window) else { return false };
+    primary_of(window, &monitors).is_some_and(|main| main != here && move_to(window, &monitors[main]))
+}
+
+/// メインにいるときの、移る先の別のモニター。もう別のモニターにいる・別のモニターがないなら None
+fn other_from_here(window: &WebviewWindow) -> Option<Monitor> {
+    let (mut monitors, rects, here) = where_am_i(window)?;
+    if primary_of(window, &monitors) != Some(here) {
+        return None;
+    }
+    Some(monitors.swap_remove(other_monitor(&rects, here)?))
+}
+
+/// いまメインにいて、移れる別のモニターがあるか
+pub fn can_go_to_other(window: &WebviewWindow) -> bool {
+    other_from_here(window).is_some()
+}
+
+/// メインにいたら、別のモニターへ移る。移したら true
+pub fn go_to_other(window: &WebviewWindow) -> bool {
+    other_from_here(window).is_some_and(|m| move_to(window, &m))
+}
+
+/// 自分から歩いて行ってよい、となりのモニター。ふだん別の画面にいる設定なら、メインへは自分から行かない
+fn stroll_neighbor(window: &WebviewWindow, monitors: &[Monitor], rects: &[Rect], here: usize, dir: i32) -> Option<usize> {
+    let to = walkable_neighbor(rects, here, dir)?;
+    (!crate::screens::away(window.app_handle()) || primary_of(window, monitors) != Some(to)).then_some(to)
+}
+
 /// いまのウィンドウのモニターの一覧・四角・番号
 fn where_am_i(window: &WebviewWindow) -> Option<(Vec<Monitor>, Vec<Rect>, usize)> {
     if small_window() {
@@ -153,36 +226,40 @@ fn where_am_i(window: &WebviewWindow) -> Option<(Vec<Monitor>, Vec<Rect>, usize)
 /// 歩いて行けるとなりのモニターがあるか（左・右）
 #[tauri::command]
 pub fn stage_neighbors(window: WebviewWindow) -> (bool, bool) {
-    let Some((_, rects, here)) = where_am_i(&window) else { return (false, false) };
-    (walkable_neighbor(&rects, here, -1).is_some(), walkable_neighbor(&rects, here, 1).is_some())
+    let Some((monitors, rects, here)) = where_am_i(&window) else { return (false, false) };
+    let ok = |dir| stroll_neighbor(&window, &monitors, &rects, here, dir).is_some();
+    (ok(-1), ok(1))
 }
 
 /// 画面の端まで歩いた NEMU. を、となりのモニターへ移す（自分から歩いて行くとき。要望33）。移したら true
 #[tauri::command]
 pub fn stage_walk_over(window: WebviewWindow, dir: i32) -> bool {
     let Some((monitors, rects, here)) = where_am_i(&window) else { return false };
-    walkable_neighbor(&rects, here, dir).is_some_and(|i| place_on(&window, &monitors[i]).is_ok())
+    stroll_neighbor(&window, &monitors, &rects, here, dir).is_some_and(|i| place_on(&window, &monitors[i]).is_ok())
 }
 
 /// 画面の場所 (x, y)（物理ピクセル）のあるモニターへ移る（AI の操作で、別の画面のものを押すとき。要望33）。移したら true
 pub fn go_to_point(window: &WebviewWindow, x: i32, y: i32) -> bool {
     let Some((monitors, rects, here)) = where_am_i(window) else { return false };
     let Some(target) = monitor_at(&rects, f64::from(x), f64::from(y)).filter(|i| *i != here) else { return false };
-    if place_on(window, &monitors[target]).is_err() {
-        return false;
-    }
-    let _ = window.emit_to(window.label(), "stage-moved", ());
-    true
+    move_to(window, &monitors[target])
 }
 
 /// モニターを外したなどで、ウィンドウがどのモニターにも乗っていなくなったら、メインのモニターへ戻す。
+/// 別のモニターがつながったら、ふだん別の画面にいる設定なら、そちらへ移ってよいと体に知らせる。
 /// 戻したらフロントエンドに `stage-moved` を送る（NEMU. は毎フレーム舞台の中に収まる）
 pub fn watch_monitors(window: WebviewWindow) {
     if small_window() {
         return;
     }
+    let mut had_other = has_other(&window);
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(2));
+        let other = has_other(&window);
+        if other && !had_other {
+            crate::screens::ask_home(window.app_handle());
+        }
+        had_other = other;
         let (Ok(monitors), Ok(here)) = (window.available_monitors(), window.outer_position()) else {
             break; // ウィンドウが閉じられた
         };
@@ -234,6 +311,15 @@ mod tests {
         assert_eq!(walkable_neighbor(&r, 2, -1), Some(0));
         assert_eq!(walkable_neighbor(&r, 3, 1), None);
         assert_eq!(walkable_neighbor(&r, 9, 1), None);
+    }
+
+    #[test]
+    fn picks_the_nearest_screen_that_is_not_the_main_one() {
+        assert_eq!(other_monitor(&[MAIN], 0), None);
+        assert_eq!(other_monitor(&[MAIN, LEFT], 0), Some(1));
+        // メインが一覧の先頭でなくても、近いほうを選ぶ
+        assert_eq!(other_monitor(&[LEFT, MAIN, ABOVE], 1), Some(2));
+        assert_eq!(other_monitor(&[MAIN], 5), None);
     }
 
     #[test]
