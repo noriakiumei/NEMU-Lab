@@ -1,0 +1,727 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>NEMU.</title>
+    <!-- 見た目の決まりは、リポジトリのいちばん上の DESIGN.md。部品は ui.css、色などの変数は tokens.css -->
+    <link rel="stylesheet" href="/src/ui.css" />
+    <link rel="stylesheet" href="/src/home.css" />
+    <link rel="stylesheet" href="/src/settings.css" />
+  </head>
+  <body>
+    <div id="home" class="home" data-narrow="chat">
+      <div id="house" class="house" aria-label="ネムとネルカの家">
+        <canvas class="house-canvas"></canvas>
+        <div class="house-tags" aria-live="polite"></div>
+        <p class="house-status chip"></p>
+      </div>
+      <main id="chat" class="chat sheet">
+        <header class="app-bar">
+          <span class="app-name">NEMU.</span>
+          <button id="chat-place" class="button is-tonal is-small" type="button" hidden></button>
+          <button id="compact-chat" class="button is-tonal is-small" type="button" hidden>チャットだけ</button>
+          <button id="open-settings" class="icon-button" type="button" title="設定" aria-label="設定を開く"><span data-icon="settings"></span></button>
+        </header>
+        <!-- 話す相手：ネムとの個チャ・ネルカとの個チャ・3 人のグループ（#435。中身は chat.ts が入れる） -->
+        <nav id="rooms" class="tabs room-tabs" role="tablist" aria-label="話す相手"></nav>
+        <ul id="tasks" class="tasks" aria-label="AI に任せた作業" hidden></ul>
+        <ol id="messages" class="messages" aria-live="polite"></ol>
+        <div id="confirm" class="confirm card is-attention" role="alertdialog" aria-labelledby="confirm-text" hidden>
+          <p id="confirm-text"></p>
+          <div class="confirm-buttons">
+            <button id="confirm-ok" class="button is-attention" type="button">OK、押して</button>
+            <button id="confirm-cancel" class="button is-text" type="button">やめる</button>
+          </div>
+        </div>
+        <form id="composer" class="composer">
+          <div id="attachment" class="attachment" hidden></div>
+          <textarea id="input" rows="1" placeholder="NEMU. に話しかける" aria-label="NEMU. に話しかける"></textarea>
+          <div class="composer-bar">
+            <div class="model-picker">
+              <button id="model-button" class="model-button" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="model-menu">
+                <span id="model-name">モデル</span><span data-icon="chevron"></span>
+              </button>
+              <div id="model-menu" class="model-menu menu" role="menu" aria-label="頭脳・モデル・エフォート" hidden></div>
+            </div>
+            <button id="attach" class="icon-button attach" type="button" title="写真を添付" aria-label="写真を添付"><span data-icon="image"></span></button>
+            <input id="attach-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden />
+            <button id="send" class="icon-button is-primary send" type="submit" aria-label="送る"><span data-icon="send"></span></button>
+          </div>
+        </form>
+      </main>
+      <button id="show-house" class="icon-button is-tonal home-switch" type="button" title="家を開く" aria-label="家を開く" aria-controls="house"></button>
+      <button id="show-chat" class="icon-button is-tonal home-switch" type="button" title="チャットに戻る" aria-label="チャットに戻る" aria-controls="chat"></button>
+    </div>
+
+    <!-- 設定。タブ（.tab-panel）ごとに、欄（class が card の section。data-ui に ui.json の id を書く）を並べる。
+         欄を足すときは、合うタブの中に足して、app/src/ui.json の settings に種別と一緒に書く（docs/ui.md）。
+         デバッグ用（kind: debug）の欄は「デバッグ」のタブに出る（settings.ts が並べ直す） -->
+    <main id="settings" class="settings sheet" hidden>
+      <header class="settings-bar">
+        <button id="back-to-chat" class="icon-button" type="button" title="チャットに戻る" aria-label="チャットに戻る"><span data-icon="back"></span></button>
+        <h1>設定</h1>
+      </header>
+      <div class="settings-body">
+        <nav id="settings-tabs" class="tabs settings-tabs" role="tablist" aria-label="設定の種類"></nav>
+        <div class="settings-content">
+          <div id="tab-look" class="tab-panel" role="tabpanel" data-tab-label="見た目" data-tab-icon="look">
+            <h2 class="tab-title">見た目</h2>
+            <section class="card" data-ui="size" aria-labelledby="size-title">
+              <div class="slider-head">
+                <h3 id="size-title" class="card-title"><label for="nemu-size">NEMU. の大きさ</label></h3>
+                <output id="nemu-size-value" class="slider-value" for="nemu-size">100%</output>
+              </div>
+              <input id="nemu-size" class="slider" type="range" min="50" max="300" step="5" value="100" />
+              <div class="slider-scale" aria-hidden="true"><span>小さい</span><span>大きい</span></div>
+              <p class="card-note">画面に入りきらないほど大きくしたときは、入る大きさで止まります。</p>
+            </section>
+
+            <section class="card" data-ui="theme" aria-labelledby="theme-title">
+              <h3 id="theme-title" class="card-title">色のテーマ</h3>
+              <p class="card-note">「家に合わせる」は、ネムの家と同じように、昼（6 時〜18 時）は明るく、夜は暗くなります。</p>
+              <div id="theme" class="segmented" role="radiogroup" aria-labelledby="theme-title">
+                <label><input type="radio" name="theme" value="auto" /><span data-icon="home"></span>家に合わせる</label>
+                <label><input type="radio" name="theme" value="light" /><span data-icon="sun"></span>明るい</label>
+                <label><input type="radio" name="theme" value="dark" /><span data-icon="moon"></span>暗い</label>
+              </div>
+            </section>
+
+            <section class="card" data-ui="look" aria-labelledby="look-title">
+              <h3 id="look-title" class="card-title">影とアイコン</h3>
+              <label class="row">
+                <span class="row-text">
+                  <span class="row-title">影をつける</span>
+                  <span class="row-note">NEMU. のうしろのデスクトップに、体の形の影が落ちます。</span>
+                </span>
+                <input id="shadow" class="switch" type="checkbox" role="switch" />
+              </label>
+              <div class="stack">
+                <span class="row-text">
+                  <span id="app-icon-title" class="row-title">アプリのアイコン</span>
+                  <span class="row-note">タスクトレイと、このウィンドウのアイコンが変わります。</span>
+                </span>
+                <div id="app-icons" class="choices is-tiles" role="radiogroup" aria-labelledby="app-icon-title"></div>
+              </div>
+            </section>
+
+            <section class="card" data-ui="graphics" aria-labelledby="graphics-title">
+              <h3 id="graphics-title" class="card-title">グラフィック</h3>
+              <label class="row">
+                <span class="row-text">
+                  <span class="row-title">アンチエイリアス</span>
+                  <span class="row-note">NEMU. のふちのギザギザをなめらかにします。パソコンが重いときはオフにすると軽くなります（ふちが少しギザギザになります）。次に NEMU. を起動したときから変わります。</span>
+                </span>
+                <input id="antialias" class="switch" type="checkbox" role="switch" />
+              </label>
+            </section>
+
+            <section class="card" data-ui="dynamic-idle">
+              <label class="row">
+                <span class="row-text">
+                  <span class="row-title">動的待機アニメーション</span>
+                  <span class="row-note">オフにすると、待機中の散歩や足を踏み替える動きを止めます。あくびなど、その場でできる動きは続きます。</span>
+                </span>
+                <input id="dynamic-idle" class="switch" type="checkbox" role="switch" />
+              </label>
+            </section>
+
+            <section class="card" data-ui="stroll" aria-labelledby="stroll-title">
+              <h3 id="stroll-title" class="card-title">散歩</h3>
+              <label class="field">
+                <span class="field-label">散歩して、気になるものを眺める</span>
+                <select id="stroll-level" class="select">
+                  <option value="off">しない</option>
+                  <option value="low">ときどき</option>
+                  <option value="mid">ふつう</option>
+                  <option value="high">よく</option>
+                </select>
+              </label>
+              <p class="row-note">しばらく何も頼まないでいると、NEMU. が画面に見えているアイコンやボタンのほうへ歩いて、少し手前で眺めます。眺めるだけで、押したり開いたりはしません。作業しているウィンドウやカーソルの近くへは行きません。</p>
+            </section>
+
+            <section class="card" data-ui="usual-screen" aria-labelledby="usual-screen-title">
+              <h3 id="usual-screen-title" class="card-title">ふだんいる画面</h3>
+              <div id="usual-screen" class="segmented" role="radiogroup" aria-labelledby="usual-screen-title">
+                <label><input type="radio" name="usual-screen" value="main" />メインの画面</label>
+                <label><input type="radio" name="usual-screen" value="away" />別の画面</label>
+              </div>
+              <p class="row-note">「別の画面」にすると、ふだんはメインでない画面にいます。AI に任せる作業を頼んだときだけメインの画面に来て、終わると戻ります。iPad も、Windows の拡張ディスプレイとしてつなぐと使えます。</p>
+              <p id="usual-screen-status" class="card-note" role="status"></p>
+            </section>
+          </div>
+
+          <div id="tab-voice" class="tab-panel" role="tabpanel" data-tab-label="声" data-tab-icon="voice">
+            <h2 class="tab-title">声</h2>
+            <section class="card" data-ui="voice" aria-labelledby="voice-title">
+              <h3 id="voice-title" class="card-title">NEMU. の声</h3>
+              <label class="row">
+                <span class="row-text">
+                  <span class="row-title">声を出す</span>
+                  <span class="row-note">チャットの返事を読み上げます（吹き出しのひとことは読みません）。声はこの PC の中で作ります（下で ElevenLabs を設定したときは ElevenLabs で作ります）。はじめて読む文は、声が出るまで時間がかかることがあります。</span>
+                </span>
+                <input id="voice-on" class="switch" type="checkbox" role="switch" />
+              </label>
+              <div class="slider-head">
+                <label class="row-title" for="voice-volume">セリフの音量</label>
+                <output id="voice-volume-value" class="slider-value" for="voice-volume">100%</output>
+              </div>
+              <input id="voice-volume" class="slider" type="range" min="0" max="100" step="5" value="100" />
+              <div class="slider-scale" aria-hidden="true"><span>小さい</span><span>大きい</span></div>
+              <div class="row">
+                <span class="row-text">
+                  <span class="row-title">声を聞いてみる</span>
+                  <span id="voice-note" class="row-note">決まったセリフを 1 つ読み上げます。</span>
+                </span>
+                <button id="voice-try" class="button" type="button"><span data-icon="voice"></span>聞く</button>
+              </div>
+            </section>
+            <section class="card" data-ui="voice-pattern" aria-labelledby="voice-pattern-title">
+              <h3 id="voice-pattern-title" class="card-title">声を選ぶ</h3>
+              <p class="card-note">NEMU. の声を選びます。選ぶと、次の文からその声で話します（話している途中の文は止まります）。アプリを開き直しても、選んだ声のままです。</p>
+              <label class="field"><span class="field-label">「聞く」で読む文</span><select id="voice-pattern-line" class="select"></select><span class="field-note">同じ文で聞き比べられます。聞くだけでは、選んである声は変わりません。どの声も、この PC で作って読みます。</span></label>
+              <div id="voice-pattern" role="group" aria-labelledby="voice-pattern-title"></div>
+              <p id="voice-pattern-note" class="row-note" role="status"></p>
+            </section>
+            <section class="card" data-ui="voice-engine" aria-labelledby="voice-engine-title">
+              <h3 id="voice-engine-title" class="card-title">この PC で声を作るところ</h3>
+              <p class="card-note">「おまかせ」は、speech.cpp が入っていれば speech.cpp で、なければ Irodori で作ります。うまく話せないときは、Irodori（前の方式）に戻せます。</p>
+              <div id="voice-engine" class="segmented" role="radiogroup" aria-labelledby="voice-engine-title">
+                <label><input type="radio" name="voice-engine" value="auto" />おまかせ</label>
+                <label><input type="radio" name="voice-engine" value="speechcpp" />speech.cpp</label>
+                <label><input type="radio" name="voice-engine" value="irodori" />Irodori</label>
+              </div>
+              <p id="voice-engine-note" class="row-note" role="status"></p>
+              <label class="row">
+                <span class="row-text">
+                  <span class="row-title">この PC だけで声を作る</span>
+                  <span class="row-note">オンのあいだは、ElevenLabs を使いません（読む文もキーも送りません）。声を作れなかった文は、声を出さずに文字だけ出します。保存した ElevenLabs のキーは残ります。</span>
+                </span>
+                <input id="voice-local-only" class="switch" type="checkbox" role="switch" />
+              </label>
+            </section>
+            <section class="card" data-ui="hear" aria-labelledby="hear-title">
+              <h3 id="hear-title" class="card-title">声で話しかける</h3>
+              <label class="row">
+                <span class="row-text">
+                  <span class="row-title">待ち受け</span>
+                  <span class="row-note">オンにすると、キーを押さなくても、話しかけた言葉を聞き取ってチャットに送ります。NEMU. が話しているあいだは聞き取りません。声はこの PC の中で文字にし、外へは送りません。</span>
+                </span>
+                <input id="hear-always" class="switch" type="checkbox" role="switch" />
+              </label>
+              <label id="hear-copilot-row" class="row">
+                <span class="row-text">
+                  <span class="row-title">Copilot キーを NEMU. の入力に置き換える</span>
+                  <span id="hear-copilot-note" class="row-note">オンにすると、Windows の Copilot キーの設定を NEMU. に書きかえます（変える前の設定は残します）。短く押すとチャットの入力欄が開き、押しているあいだは声で話しかけられます。オフにするか NEMU. をアンインストールすると、元の設定に戻ります。</span>
+                </span>
+                <input id="hear-copilot" class="switch" type="checkbox" role="switch" />
+              </label>
+              <div class="row">
+                <span class="row-text">
+                  <span class="row-title">話しかけるキー：<span id="hear-key-label">Copilot キー</span></span>
+                  <span id="hear-key-note" class="row-note">待ち受けがオフのとき、このキーを押しているあいだに話します。Copilot キーは、Copilot のアプリを開かずに NEMU. が受け取ります。</span>
+                </span>
+                <span class="cue-actions">
+                  <button id="hear-key-change" class="button" type="button">キーを変える</button>
+                  <button id="hear-key-copilot" class="button is-text" type="button">Copilot キーに戻す</button>
+                </span>
+              </div>
+            </section>
+            <section class="card" data-ui="voice-cloud" aria-labelledby="voice-cloud-title">
+              <h3 id="voice-cloud-title" class="card-title">ElevenLabs ですぐ話す</h3>
+              <p class="card-note">ElevenLabs の API キーと声を入れると、返事の声が 1 秒ほどで出はじめます。読む文は ElevenLabs に送られます。つながらないときや使える量を超えたときは、この PC の声で読みます。</p>
+              <form id="voice-cloud-form" class="cue-form">
+                <label class="field"><span class="field-label">API キー</span><input id="voice-cloud-key" class="input" type="password" autocomplete="off" spellcheck="false" maxlength="256" /><span id="voice-cloud-key-note" class="field-note">この PC の Windows の資格情報にだけ保存します。</span></label>
+                <label class="field"><span class="field-label">声の ID（Voice ID）</span><input id="voice-cloud-voice" class="input" type="text" autocomplete="off" spellcheck="false" maxlength="64" /></label>
+                <label class="field"><span class="field-label">ネルカの声の ID</span><input id="voice-cloud-nelka" class="input" type="text" autocomplete="off" spellcheck="false" maxlength="64" /><span class="field-note">ネルカの返事をこの声で読みます。空のときは、決めてあるネルカの声を使います。</span></label>
+                <div class="cue-actions">
+                  <button id="voice-cloud-save" class="button is-primary" type="submit">保存する</button>
+                  <button id="voice-cloud-clear" class="button is-text" type="button">キーを消す</button>
+                </div>
+              </form>
+              <p id="voice-cloud-status" class="card-note" role="status"></p>
+            </section>
+          </div>
+
+          <div id="tab-notify" class="tab-panel" role="tabpanel" data-tab-label="通知" data-tab-icon="bell">
+            <h2 class="tab-title">通知</h2>
+            <section class="card" data-ui="notify" aria-labelledby="notify-title">
+              <h3 id="notify-title" class="card-title">デスクトップ通知</h3>
+              <p class="card-note">ネムやネルカからのメッセージを、Windows の通知でも知らせます。通知を押すと、チャットのその部屋が開きます。チャットのウィンドウを見ているあいだは、チャットに出るものは通知しません。</p>
+              <div id="notify-level" class="segmented" role="radiogroup" aria-labelledby="notify-title">
+                <label><input type="radio" name="notify-level" value="off" />オフ</label>
+                <label><input type="radio" name="notify-level" value="important" />重要なものだけ</label>
+                <label><input type="radio" name="notify-level" value="all" />すべて</label>
+              </div>
+              <p id="notify-level-note" class="row-note"></p>
+              <div class="row">
+                <span class="row-text">
+                  <span class="row-title">通知を試す</span>
+                  <span class="row-note">いまデスクトップにいる子から、通知を 1 つ出します。出ないときは、Windows の設定の「通知」で NEMU. がオンになっているかを見てください。</span>
+                </span>
+                <button id="notify-try" class="button" type="button"><span data-icon="bell"></span>試しに出す</button>
+              </div>
+              <p id="notify-status" class="card-note" role="status"></p>
+            </section>
+          </div>
+
+          <div id="tab-brain" class="tab-panel" role="tabpanel" data-tab-label="頭脳" data-tab-icon="brain">
+            <h2 class="tab-title">頭脳</h2>
+            <section class="card" data-ui="ai-consent" aria-labelledby="ai-consent-title">
+              <h3 id="ai-consent-title" class="card-title">AI との接続</h3>
+              <p id="ai-consent-state" class="card-note" role="status"></p>
+              <p id="ai-consent-error" class="card-note consent-error" role="status" hidden></p>
+              <div class="row">
+                <span class="row-text">
+                  <span class="row-title">接続先と送るデータ</span>
+                  <span class="row-note">AI につなぐと、トークン（利用量）を消費し、利用料金がかかる場合があります。取り消すと、AI とのやりとりをすぐ止めます。</span>
+                </span>
+                <span class="cue-actions">
+                  <button id="ai-consent-open" class="button is-tonal" type="button">内容を読んで同意する</button>
+                  <button id="ai-consent-revoke" class="button is-danger" type="button">同意を取り消す</button>
+                </span>
+              </div>
+            </section>
+            <section class="card" data-ui="brain" aria-labelledby="brain-title">
+              <h3 id="brain-title" class="card-title">NEMU. の頭脳（AI の CLI）</h3>
+              <p class="card-note">チャットの返事を考える AI です。この PC に入れて、自分のアカウントでログインしておいてください。NEMU. は、話したことを頭脳を替えても覚えています。</p>
+              <div id="brains" class="choices" role="radiogroup" aria-labelledby="brain-title"></div>
+            </section>
+            <section class="card" data-ui="reset" aria-labelledby="reset-title">
+              <h3 id="reset-title" class="card-title">記録を消す</h3>
+              <div class="row">
+                <span class="row-text">
+                  <span class="row-title">チャットの記録と NEMU. の記憶</span>
+                  <span class="row-note">これまでの会話と、NEMU. が覚えたことを全部消します。元に戻せません。</span>
+                </span>
+                <button id="clear-chat" class="button is-danger" type="button"><span data-icon="trash"></span>全部消す</button>
+              </div>
+            </section>
+          </div>
+
+          <div id="tab-memory" class="tab-panel" role="tabpanel" data-tab-label="記憶" data-tab-icon="memory">
+            <h2 class="tab-title">記憶</h2>
+            <section class="card" data-ui="memory" aria-labelledby="memory-title">
+              <h3 id="memory-title" class="card-title">NEMU. の記憶</h3>
+              <p class="card-note">NEMU. がチャットで覚えたことです。この PC の中（ドキュメントの NEMU フォルダの MEMORY.md と memory フォルダ）にあります。「クラウド」のタブでつなぐと、ほかの PC ともそろえます。長期記憶は会話のはじめに毎回読み、日記は今日と昨日の分を読みます。いらないものは「忘れる」で消せます。チャットで「〜は忘れて」と言っても消えます。</p>
+              <label class="row">
+                <span class="row-text">
+                  <span class="row-title">寝ているあいだに整理する（Dreaming）</span>
+                  <span id="dreaming-status" class="row-note">毎日 3 時（その時間に PC が寝ていたら、次に起きたとき）に、何度も思い出した日記の行を長期記憶に移します。何をしたかは DREAMS.md に書きます。</span>
+                </span>
+                <input id="dreaming" class="switch" type="checkbox" role="switch" />
+              </label>
+              <div id="memory-list" class="memory-list stack"></div>
+            </section>
+
+            <section class="card" data-ui="dials" aria-labelledby="dials-title">
+              <h3 id="dials-title" class="card-title">ネムの性格</h3>
+              <p class="card-note">ネムの話し方の度合いを、項目ごとに選べます。まん中が、キャラ設定のままの「ふだん」です。次の返事から変わります。一人称や口調は変わりません。</p>
+              <div id="dials" class="stack"></div>
+              <div class="button-row">
+                <button id="dials-reset" class="button is-text" type="button">ぜんぶ「ふだん」に戻す</button>
+              </div>
+              <p id="dials-status" class="row-note" role="status"></p>
+            </section>
+
+            <section class="card" data-ui="persona" aria-labelledby="persona-title">
+              <h3 id="persona-title" class="card-title">記憶・人格</h3>
+              <p class="card-note">あなたがチャットで言った好みと「覚えて」です。気分や関係性も、ここにある経験から決まります。この PC の中だけに置き、ほかの PC とはそろえません。直したり忘れたりすると、次の返事から変わります。</p>
+              <div id="persona-room" class="segmented" role="radiogroup" aria-label="だれとの記憶か">
+                <label><input type="radio" name="persona-room" value="nemu" checked />ネム</label>
+                <label><input type="radio" name="persona-room" value="nelka" />ネルカ</label>
+                <label><input type="radio" name="persona-room" value="group" />グループ</label>
+              </div>
+              <p id="persona-error" class="row-note" hidden></p>
+              <div id="persona-list" class="memory-list stack"></div>
+              <div class="stack">
+                <span class="row-text">
+                  <span class="row-title">バックアップ</span>
+                  <span class="row-note">ネム・ネルカ・グループの記憶・人格をまとめて残します。ふだんも自動で残しています。</span>
+                </span>
+                <div class="button-row">
+                  <button id="persona-backup" class="button is-tonal" type="button">いまバックアップする</button>
+                  <button id="persona-restore" class="button is-text" type="button">バックアップに戻す</button>
+                </div>
+              </div>
+              <details class="more stack">
+                <summary>詳細設定</summary>
+                <div id="persona-state" class="persona-state"></div>
+                <h4 class="memory-group">できごと</h4>
+                <div id="persona-events" class="memory-list"></div>
+              </details>
+            </section>
+          </div>
+
+          <div id="tab-cloud" class="tab-panel" role="tabpanel" data-tab-label="クラウド" data-tab-icon="cloud">
+            <h2 class="tab-title">クラウド</h2>
+            <section class="card" data-ui="cloud" aria-labelledby="cloud-title">
+              <h3 id="cloud-title" class="card-title">ほかの PC とそろえる</h3>
+              <p id="cloud-note" class="card-note">ふだんの NEMU. は、この PC の中だけで動きます。同期サーバーを立てた人と、その人に招待コードをもらった人だけが、クラウドにつないで、ほかの PC と記憶・日記・箱庭・写真・ルーティンをそろえられます。</p>
+              <form id="cloud-connect" class="stack">
+                <label class="field">
+                  <span class="field-label">サーバーの URL</span>
+                  <input id="cloud-url" class="input" type="url" inputmode="url" spellcheck="false" autocomplete="off" placeholder="https://nemu-sync.example.workers.dev" required />
+                </label>
+                <label class="field">
+                  <span class="field-label">招待コード</span>
+                  <input id="cloud-code" class="input" type="text" spellcheck="false" autocomplete="off" autocapitalize="characters" placeholder="ABCD-EFGH-JKMN" required />
+                  <span class="field-note">サーバーを立てた人からもらったコードか、ほかの PC で作った「つなぐコード」です。7 日のうちに 1 回だけ使えます。</span>
+                </label>
+                <label class="field">
+                  <span class="field-label">この PC の名前</span>
+                  <input id="cloud-device" class="input" type="text" maxlength="60" autocomplete="off" placeholder="デスクトップ" />
+                </label>
+                <details class="more">
+                  <summary>くわしく</summary>
+                  <p>そろえるのは、ドキュメントの NEMU フォルダの記憶（MEMORY.md・memory・DREAMS.md、ネルカの分も）、箱庭の出来事と状態、写真と、ルーティンの一覧です。AI に任せる設定・作業フォルダ・ダウンロードは PC ごとです。2 台で同じ日記を書いても、両方の行が残ります。サーバーの立て方は、リポジトリの server/README.md にあります。</p>
+                </details>
+                <div class="cloud-actions">
+                  <button id="cloud-connect-button" class="button is-primary" type="submit"><span data-icon="cloud"></span>クラウドにつなぐ</button>
+                </div>
+              </form>
+              <div id="cloud-connected" class="cloud-connected" hidden>
+                <div class="row">
+                  <span class="row-text">
+                    <span class="row-title">同期</span>
+                    <span id="cloud-sync-note" class="row-note"></span>
+                  </span>
+                  <button id="cloud-sync-now" class="button is-tonal" type="button"><span data-icon="again"></span>今すぐ同期</button>
+                </div>
+                <div class="row">
+                  <span class="row-text">
+                    <span class="row-title">箱庭を進める PC</span>
+                    <span id="cloud-main-note" class="row-note"></span>
+                  </span>
+                  <button id="cloud-set-main" class="button is-tonal" type="button"><span data-icon="home"></span>この PC で進める</button>
+                </div>
+                <div class="row">
+                  <span class="row-text">
+                    <span class="row-title">ほかの端末をつなぐ</span>
+                    <span id="cloud-pair-note" class="row-note">ノート PC などで、同じサーバーの URL と、ここで作るコードを入れます。コードは 7 日のうちに 1 回だけ使えます。</span>
+                    <span id="cloud-pair-code" class="cloud-code" hidden></span>
+                  </span>
+                  <button id="cloud-pair" class="button is-tonal" type="button"><span data-icon="plus"></span>コードを作る</button>
+                </div>
+                <div class="row">
+                  <span class="row-text">
+                    <span class="row-title">クラウドから切る</span>
+                    <span class="row-note">この PC の記憶とファイルは残ります。サーバーに置いたものも消えません。</span>
+                  </span>
+                  <button id="cloud-disconnect" class="button is-danger" type="button">切る</button>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <div id="tab-ai" class="tab-panel" role="tabpanel" data-tab-label="AI に任せる" data-tab-icon="hand">
+            <h2 class="tab-title">AI に任せる</h2>
+            <section class="card" data-ui="ai" aria-labelledby="ai-title">
+              <h3 id="ai-title" class="card-title">PC の操作を任せるとき</h3>
+              <p class="card-note">PC の操作がいる頼みごとは、チャットで頼むと NEMU. が任せます。</p>
+              <label class="row">
+                <span class="row-text">
+                  <span class="row-title">全部任せる（フルアクセスモード）</span>
+                  <span class="row-note">オンのときは、何も聞かずに進めます。オフのときは、送信・購入・削除・投稿のような取り消せない操作の前に、NEMU. が「押していい？」と聞きます。</span>
+                  <details class="more">
+                    <summary>くわしく</summary>
+                    <p>オフのとき、コネクタ（Gmail・カレンダー・GitHub など）は、道具の名前が get・list・search のような読むだけのことばで始まるもの以外を使う前に聞きます。Codex では、コマンドの実行・ファイルの書きかえ・コネクタからの問い合わせの前にも聞きます。</p>
+                  </details>
+                </span>
+                <input id="full-access" class="switch" type="checkbox" role="switch" />
+              </label>
+              <label class="row">
+                <span class="row-text">
+                  <span class="row-title">裏操作モード</span>
+                  <span class="row-note">オンのときは、本物のマウス・キーボードを使わずに裏で操作します（任せているあいだも PC を使えます）。</span>
+                  <details class="more">
+                    <summary>くわしく</summary>
+                    <p>オンのとき、NEMU. はその場で透明なパネルを指で押し、画面の右下に作業中の画面が出ます。オフのときは、NEMU. が全身で動いて、本物のマウスで押します。NEMU. を隠しているときは、いつも裏で操作します。</p>
+                  </details>
+                </span>
+                <input id="background-mode" class="switch" type="checkbox" role="switch" />
+              </label>
+              <label class="stack field">
+                <span class="field-label">触らせないアプリ</span>
+                <span class="field-note">1 行に 1 つ、実行ファイルの名前を書きます（例：1Password.exe）。NEMU. は、Chrome 以外のアプリも、なるべく本物のマウスを使わずに操作します。ここに書いたアプリは、読みも触りもしません。</span>
+                <textarea id="blocked-apps" class="input" rows="2" spellcheck="false" placeholder="1Password.exe"></textarea>
+              </label>
+              <div class="row">
+                <span class="row-text">
+                  <span class="row-title">NEMU. のフォルダ</span>
+                  <span class="row-note">AI が作ったファイル（work）、ダウンロード（downloads）、AI に任せたときの記録（logs）、NEMU. の記憶（MEMORY.md・memory・DREAMS.md）は、ドキュメントの NEMU フォルダにまとめてあります。</span>
+                </span>
+                <button id="open-nemu-folder" class="button is-tonal" type="button"><span data-icon="folder"></span>フォルダを開く</button>
+              </div>
+            </section>
+          </div>
+
+          <div id="tab-routine" class="tab-panel" role="tabpanel" data-tab-label="ルーティン" data-tab-icon="routine">
+            <h2 class="tab-title">ルーティン</h2>
+            <section class="card" data-ui="routine" aria-labelledby="routine-title">
+              <h3 id="routine-title" class="card-title">NEMU. から話しかける</h3>
+              <p class="card-note">決めた時刻や、しばらく話していないときに、NEMU. が話題を考えて頭に「！」を出します。「！」の NEMU. をクリックすると話しかけてきます。「ときどき見回る」は、サブスク（Claude）につないだコネクタで予定やメールを見て、知らせることがあるときだけ「！」を出します。</p>
+              <ul id="routines" class="routines"></ul>
+              <button id="add-routine" class="button is-tonal" type="button"><span data-icon="plus"></span>ルーティンを足す</button>
+            </section>
+          </div>
+
+          <div id="tab-cue" class="tab-panel" role="tabpanel" data-tab-label="通話のカンペ" data-tab-icon="cue">
+            <h2 class="tab-title">通話のカンペ</h2>
+            <section class="card" data-ui="cue" aria-labelledby="cue-title">
+              <h3 id="cue-title" class="card-title">相手のこと</h3>
+              <p class="card-note">簡単に相手のことを教えてね。</p>
+              <form id="cue-form" class="cue-form">
+                <label id="cue-saved-label" class="field" hidden><span class="field-label">保存した相手</span><select id="cue-saved" class="select"></select></label>
+                <label class="field"><span class="field-label">呼び名（任意）</span><input id="cue-name" class="input" type="text" maxlength="40" /></label>
+                <label class="field"><span class="field-label">特徴（任意）</span><textarea id="cue-features" class="input" rows="4" maxlength="1000" placeholder="開発が好き&#10;トマトが苦手"></textarea></label>
+                <label class="check"><input id="cue-save" type="checkbox" />次回も使えるように保存する</label>
+                <div class="cue-actions">
+                  <button id="cue-start" class="button is-primary" type="submit" disabled>カンペを始める</button>
+                  <button id="cue-stop" class="button is-text" type="button" hidden>カンペを終了する</button>
+                </div>
+              </form>
+              <p id="cue-status" class="card-note" role="status"></p>
+            </section>
+
+          </div>
+
+          <div id="tab-care" class="tab-panel" role="tabpanel" data-tab-label="PC の手入れ" data-tab-icon="desktop">
+            <h2 class="tab-title">PC の手入れ</h2>
+            <section class="card" data-ui="care-processes" aria-labelledby="care-processes-title">
+              <h3 id="care-processes-title" class="card-title">バックグラウンドプロセス</h3>
+              <label class="row">
+                <span class="row-text">
+                  <span class="row-title">使っていないバックグラウンドプロセスを閉じる</span>
+                  <span class="row-note">オンにすると、下のボタンか、チャットで「使ってないアプリを閉じて」と頼んで閉じられます。勝手には閉じません。チャットで頼んだときは、閉じる前に名前を出して聞きます。</span>
+                </span>
+                <input id="care-processes-on" class="switch" type="checkbox" role="switch" />
+              </label>
+              <div id="care-processes-body" class="care-body" hidden>
+                <div class="button-row">
+                  <button id="care-processes-find" class="button is-tonal" type="button">使っていないものを調べる</button>
+                  <button id="care-processes-close" class="button is-danger" type="button" disabled>選んだものを閉じる</button>
+                </div>
+                <p id="care-processes-note" class="row-note" role="status"></p>
+                <ul id="care-processes-list" class="care-list"></ul>
+              </div>
+            </section>
+            <section class="card" data-ui="care-storage" aria-labelledby="care-storage-title">
+              <h3 id="care-storage-title" class="card-title">ストレージの使用配分</h3>
+              <label class="row">
+                <span class="row-text">
+                  <span class="row-title">ストレージの使用配分表</span>
+                  <span class="row-note">オンにすると、どのフォルダが何 GB 使っているかを表で見られます。大きさを数えるだけで、何も消しません。</span>
+                </span>
+                <input id="care-storage-on" class="switch" type="checkbox" role="switch" />
+              </label>
+              <div id="care-storage-body" class="care-body" hidden>
+                <div class="button-row">
+                  <select id="care-drive" class="select" aria-label="調べるドライブ"></select>
+                  <button id="care-storage-scan" class="button is-tonal" type="button">表を作る</button>
+                  <button id="care-storage-stop" class="button is-text" type="button" hidden>やめる</button>
+                </div>
+                <p id="care-storage-note" class="row-note" role="status"></p>
+                <div id="care-storage-table" class="care-table"></div>
+              </div>
+            </section>
+            <section class="card" data-ui="care-builds" aria-labelledby="care-builds-title">
+              <h3 id="care-builds-title" class="card-title">ビルドの片づけ</h3>
+              <label class="row">
+                <span class="row-text">
+                  <span class="row-title">NEMU. や Rust のビルドを自動で片づける</span>
+                  <span class="row-note">オンにすると、NEMU. を起動して 5 分後と、そのあと 1 日ごとに、しばらく使っていないビルド（cargo の target フォルダ）を消します。コードは消しません。消したビルドは、次にビルドするときに作り直すので、その 1 回は時間がかかります。</span>
+                </span>
+                <input id="care-builds-on" class="switch" type="checkbox" role="switch" />
+              </label>
+              <div id="care-builds-body" class="care-body" hidden>
+                <label class="field">
+                  <span class="field-label">自動で消すまでの日数</span>
+                  <select id="care-keep-days" class="select">
+                    <option value="1">1 日使っていなければ消す</option>
+                    <option value="3">3 日使っていなければ消す</option>
+                    <option value="7">7 日使っていなければ消す</option>
+                    <option value="14">14 日使っていなければ消す</option>
+                  </select>
+                  <span id="care-builds-last" class="field-note"></span>
+                </label>
+                <div class="button-row">
+                  <button id="care-builds-find" class="button is-tonal" type="button">いまのビルドを調べる</button>
+                  <button id="care-builds-remove" class="button is-danger" type="button" disabled>選んだものを消す</button>
+                </div>
+                <p id="care-builds-note" class="row-note" role="status"></p>
+                <ul id="care-builds-list" class="care-list"></ul>
+              </div>
+            </section>
+          </div>
+
+          <!-- デバッグ用の欄。作る人が動きなどを確かめるためのもの -->
+          <div id="debug" class="tab-panel" role="tabpanel" data-tab-label="デバッグ" data-tab-icon="debug">
+            <h2 class="tab-title">デバッグ</h2>
+            <p class="tab-note">作る人が動きなどを確かめるための画面です。</p>
+            <section class="card" data-ui="motion-inspector">
+              <div class="row">
+                <span class="row-text">
+                  <span class="row-title">モーション検証</span>
+                  <span class="row-note">モデルを開いて、関節を調整します。</span>
+                </span>
+                <a class="button is-tonal" href="./motion-inspector.html">開く</a>
+              </div>
+            </section>
+
+            <section class="card" data-ui="motions" aria-labelledby="motion-title">
+              <h3 id="motion-title" class="card-title">NEMU. の動き</h3>
+              <p class="card-note">ボタンを押して、デスクトップ上の NEMU. の動きを試せます。</p>
+              <div id="motions" class="actions"></div>
+            </section>
+
+            <section class="card" data-ui="effects" aria-labelledby="effects-title">
+              <h3 id="effects-title" class="card-title">リアクションのエフェクト</h3>
+              <p class="card-note">押すと、家のネムとデスクトップの NEMU. の頭の上にエフェクトが出ます。</p>
+              <div id="effects" class="actions"></div>
+            </section>
+
+            <section class="card" data-ui="state-actions" aria-labelledby="state-actions-title">
+              <h3 id="state-actions-title" class="card-title">状態ごとの動き</h3>
+              <div id="state-actions" class="actions"></div>
+            </section>
+
+            <section class="card" data-ui="idle-frequency" aria-labelledby="idle-frequency-title">
+              <div class="slider-head">
+                <h3 id="idle-frequency-title" class="card-title"><label for="idle-frequency">待機の動きの頻度</label></h3>
+                <output id="idle-frequency-value" class="slider-value" for="idle-frequency">×1</output>
+              </div>
+              <input id="idle-frequency" class="slider" type="range" min="0" max="100" step="1" value="0" />
+              <div class="slider-scale" aria-hidden="true"><span>ふだん</span><span>とても多い</span></div>
+              <p class="card-note">待機中に、あくび・のび・きょろきょろなどの動きへ切り替わる頻度です。×1（いちばん左）がふだんの頻度です。</p>
+              <div class="button-row">
+                <button id="idle-frequency-reset" class="button is-tonal" type="button">ふだんに戻す</button>
+              </div>
+            </section>
+
+            <section class="card" data-ui="idle-actions" aria-labelledby="idle-actions-title">
+              <h3 id="idle-actions-title" class="card-title">待機の動き</h3>
+              <div id="idle-actions" class="actions"></div>
+            </section>
+
+            <section class="card" data-ui="pointer" aria-labelledby="pointer-title">
+              <h3 id="pointer-title" class="card-title">マウスとあそぶ</h3>
+              <div id="pointer-actions" class="actions"></div>
+            </section>
+
+            <section class="card" data-ui="routine-try" aria-labelledby="routine-try-title">
+              <h3 id="routine-try-title" class="card-title">ルーティンを試す</h3>
+              <p class="card-note">時刻を待たずに、そのルーティンで NEMU. に話題を考えさせます。</p>
+              <ul id="routine-tries" class="routine-tries"></ul>
+            </section>
+
+            <section class="card" data-ui="manual-ai" aria-labelledby="manual-ai-title">
+              <h3 id="manual-ai-title" class="card-title">クリックを試す</h3>
+              <p class="card-note">AI の代わりに、押す場所を自分で決めます。「始める」を押してから、デスクトップのどこかをクリックすると、NEMU. が AI に任せたときと同じように、そこまで行って本当に押します。押し終わると、また次の場所を選べます。右クリックで終わります。</p>
+              <div class="button-row">
+                <button id="manual-start" class="button is-tonal" type="button">始める</button>
+                <button id="manual-stop" class="button is-text" type="button">終える</button>
+              </div>
+            </section>
+
+            <section class="card" data-ui="desktop-status" aria-labelledby="desktop-status-title">
+              <h3 id="desktop-status-title" class="card-title">デスクトップの動作情報</h3>
+              <label class="row">
+                <span class="row-text">
+                  <span class="row-title">クリック判定と fps を表示する</span>
+                  <span class="row-note">ネムのそばに表示します。実行環境や判定の切り替え回数、拡大率も確認できます。</span>
+                </span>
+                <input id="desktop-status" class="switch" type="checkbox" role="switch" />
+              </label>
+            </section>
+
+            <section class="card" data-ui="motion-label" aria-labelledby="motion-label-title">
+              <h3 id="motion-label-title" class="card-title">動きの名前</h3>
+              <label class="row">
+                <span class="row-text">
+                  <span class="row-title">動きの名前を出す</span>
+                  <span class="row-note">いま動いているアニメーションの名前を、NEMU. の足もとに出します。</span>
+                </span>
+                <input id="motion-label" class="switch" type="checkbox" role="switch" />
+              </label>
+            </section>
+
+            <section class="card" data-ui="voice-label" aria-labelledby="voice-label-title">
+              <h3 id="voice-label-title" class="card-title">声の段階</h3>
+              <label class="row">
+                <span class="row-text">
+                  <span class="row-title">声の段階を出す</span>
+                  <span class="row-note">聞いている・文字にしている・返事を考え中・声を作っている・読み上げ中と、それぞれにかかった秒数を、NEMU. の足もとに出します。</span>
+                </span>
+                <input id="voice-label" class="switch" type="checkbox" role="switch" />
+              </label>
+            </section>
+
+            <section class="card" data-ui="ground" aria-labelledby="ground-title">
+              <h3 id="ground-title" class="card-title">地面認識モード</h3>
+              <label class="row">
+                <span class="row-text">
+                  <span class="row-title">地面認識モード</span>
+                  <span class="row-note">NEMU. が宙に立たず、床・ウィンドウの上のふち・ウィンドウの中のツールバーなどの上にいるようにします。宙で離すと、真下の地面へ落ちます。</span>
+                </span>
+                <input id="ground-mode" class="switch" type="checkbox" role="switch" />
+              </label>
+              <label class="row">
+                <span class="row-text">
+                  <span class="row-title">認識した地面を見せる</span>
+                  <span class="row-note">NEMU. が地面としている線と、その種類・名前を画面に重ねます。地面認識モードがオンのときだけ使えます。</span>
+                </span>
+                <input id="ground-view" class="switch" type="checkbox" role="switch" />
+              </label>
+            </section>
+          </div>
+
+          <p class="font-credit">文字：LINE Seed JP（© LY Corporation、SIL Open Font License 1.1）</p>
+          <p class="font-credit">歩く動き：Bandai-Namco-Research-Motiondataset（© Bandai Namco Research Inc.、CC BY-NC 4.0 https://creativecommons.org/licenses/by-nc/4.0/）を NEMU. の骨に合わせて変換</p>
+        </div>
+      </div>
+      <p id="motion-status" class="toast" role="status"></p>
+      <p id="debug-status" class="toast" role="status"></p>
+    </main>
+
+    <!-- セットアップ：AI との接続の同意と、Copilot キーの置き換え（consent.ts）。設定の「AI との接続」から開く。同意するまで AI にはつながない -->
+    <div id="setup" class="setup-backdrop" hidden>
+      <section class="card sheet setup-sheet" data-ui="setup" role="dialog" aria-modal="true" aria-labelledby="setup-title">
+        <h2 id="setup-title" class="tab-title">AI との接続</h2>
+        <p class="card-note">NEMU. は、返事を考えるときなどに外の AI につなぎます。接続先と送るデータを読んで、同意したら「同意して接続」を押してください。同意するまで、AI にはつなぎません。同意は、あとから設定の「頭脳」でいつでも取り消せます。</p>
+        <table class="consent-table">
+                <thead><tr><th scope="col">接続先</th><th scope="col">使うこと</th><th scope="col">使うキー・ID</th><th scope="col">送るデータ</th></tr></thead>
+                <tbody>
+                  <tr><th scope="row">Claude Code（Anthropic）</th><td>返事を考える・PC の操作を任せる・写真を描く</td><td>この PC の Claude Code のログイン</td><td rowspan="3">文字（話しかけたこと・NEMU. の記憶）、添付した写真、任せた作業の画面の画像</td></tr>
+                  <tr><th scope="row">Codex（OpenAI）</th><td>同じ</td><td>この PC の Codex のログイン</td></tr>
+                  <tr><th scope="row">Antigravity（Google）</th><td>同じ</td><td>この PC の Antigravity のログイン（Google アカウント）</td></tr>
+                </tbody>
+              </table>
+              <p class="card-note">使うのは、この PC に入っている頭脳のうち、選んだ 1 つです。話しかけた声は、この PC の中で文字にしてから送ります。声（音声）そのものは外へ送りません。</p>
+        <div class="card is-attention setup-notice" role="note">
+          <p class="row-title">トークンの消費と料金について</p>
+          <p class="row-note">AI に接続すると、話しかけるたび、また NEMU. が自分から話しかけるとき（ルーティン）にも、接続先のトークン（利用量）を消費します。契約しているプランによっては、利用料金が発生する場合があります。NEMU. は使った量を数えていないので、使った量と料金は、それぞれのサービスの画面で確かめてください。</p>
+        </div>
+        <label id="setup-copilot-row" class="row">
+          <span class="row-text">
+            <span class="row-title">Copilot キーを NEMU. の入力に置き換える</span>
+            <span id="setup-copilot-note" class="row-note">Windows の Copilot キーの設定を NEMU. に書きかえます。変える前の設定は残し、設定の「声」でオフにするか、アンインストールすると元に戻ります。</span>
+          </span>
+          <input id="setup-copilot" class="switch" type="checkbox" role="switch" />
+        </label>
+        <fieldset class="setup-checks">
+          <legend class="row-title">確認すること（AI に接続するときに要ります）</legend>
+          <label class="check"><input id="setup-check-all" type="checkbox" />すべてに同意する</label>
+          <label class="check setup-check-item"><input id="setup-check-read" type="checkbox" />接続先と、送るデータの種類を読んだ</label>
+          <label class="check setup-check-item"><input id="setup-check-cost" type="checkbox" />接続するとトークンを消費し、料金がかかる場合があることを理解した</label>
+        </fieldset>
+        <div class="cue-actions">
+          <button id="setup-agree" class="button is-primary" type="button" disabled>同意して接続</button>
+          <button id="setup-later" class="button is-text" type="button">今は接続しない</button>
+        </div>
+        <p id="setup-status" class="card-note" role="status"></p>
+      </section>
+    </div>
+    <script type="module" src="/src/settings.ts"></script>
+  </body>
+</html>

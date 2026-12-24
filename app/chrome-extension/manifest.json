@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "NEMU.",
+  "version": "0.3.4",
+  "description": "NEMU. が、ふだんの Chrome（ログインしたまま）のタブを見て操作できるようにする",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyhZVlFILwSVGbPSFHP4jOvu6ixc7GGPudZnXgiH+uUeV+LK+nuPi/kKUtcKN6FZAky1GWl9Wv46xr4oj1iXgwZRPU+X5DVu1pX1uKsiDjjt3y6ACwqlxjg78D2BTCMsTPU96W3oOIP1rQeYbw///o4YWd4REOmDq4qm1U0MpF037Yn4qF2kJsw0JKB6TFPY6HvWajng2eHW8ATIha7YZKUmSSaqJFBqIXekiUJMn+MDcfKrWBVrt8U1W9PdmmYHzYP8hpLijNpv94ygAsRJqLt9xtSnh6hKVbeRApivgNpu4ASLI1nxi+3DWb0iQg9pSEPjJqiT4Z+kOZkqY/SyB1QIDAQAB",
+  "minimum_chrome_version": "120",
+  "permissions": ["debugger", "tabs", "tabGroups", "alarms", "storage", "downloads"],
+  "background": { "service_worker": "background.js" },
+  "action": {
+    "default_title": "NEMU.（デスクトップの NEMU. とつながると ON が出る）",
+    "default_icon": { "32": "icon32.png", "128": "icon128.png" }
+  },
+  "icons": { "32": "icon32.png", "128": "icon128.png" }
+}

@@ -1,0 +1,76 @@
+[package]
+name = "nemu"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.92"
+
+[lib]
+name = "nemu_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+# 声で話しかける（#569）：sherpa-onnx の DLL をビルドのときにダウンロードする（sherpa-onnx-sys と同じもの）
+ureq = { version = "2.12", features = ["proxy-from-env"] }
+bzip2 = "0.4"
+tar = "0.4"
+# 取った DLL のアーカイブを、展開の前に期待の SHA-256（tools/dev/supply.json と同じ値）で確かめる（INF-006）
+sha2 = "0.11"
+
+[dependencies]
+# 操作するウィンドウの画像を AI に渡すため（#187）
+base64 = "0.21"
+tauri = { version = "2", features = ["macos-private-api", "tray-icon", "image-png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# 手（AI が操作する道具）を MCP サーバーとしてアプリの中に置く（#14）
+rmcp = { version = "3.12", default-features = false, features = ["server", "macros", "transport-streamable-http-server"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+tokio = { version = "1", features = ["net", "sync", "time"] }
+# ルーティン（#162）で、決まった時刻（使う人の PC の時計）を見る。箱庭（life/）は時刻をそのままファイルに残す（serde）
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+# 専用の Chrome を DevTools Protocol で動かす（#187。本物のマウスとキーボードを使わない）
+tungstenite = "0.30"
+# どのアプリを使っている途中でも、ショートカットキーでチャットを開く（#430、shortcut.rs）
+tauri-plugin-global-shortcut = "2"
+# 同じ identifier の NEMU. が重ねて動かないようにする（二重に起動したら、動いているほうのチャットを開く。lib.rs）
+tauri-plugin-single-instance = "2"
+# クラウドの同期サーバー（`sync/`、server/）と話す。同期のスレッドから呼ぶので、待つ（blocking）形の HTTP にした
+ureq = "3"
+# 同期するファイルが変わったかを hash で見る（サーバーと同じ sha256）
+sha2 = "0.11"
+# 2 台で同じ Markdown（日記・長期記憶）を書いたとき、行ごとに混ぜる（3-way merge）
+diffy = "0.5"
+# 操作するウィンドウの画像を JPEG にして AI に見せる（#187）。見たあとに画面が変わったかを比べる screen/patch.rs は、テストのためにどの OS でもビルドする
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+
+# 手が画面を読む（UI Automation）・マウスとキーボードを動かす（#36 の試作と同じ）
+[target.'cfg(windows)'.dependencies]
+# 記憶・人格（V2）の中核：経験・感情・関係性・行動意図（Windows の DPAPI と SQLite を使う。`src/persona/`）
+nemu-experience = { path = "experience" }
+uiautomation = "0.25"
+# ショートカットとタスクバーのボタンのアイコンを、選んだアイコンにそろえる（#176。uiautomation と同じ版）
+# Media_Control・KeyboardAndMouse は、メディアキーを再生コントロール（SMTC）と拡張キーの印つきで送るため。
+# Media_Audio は、操作したアプリが音を出しているかを測るため（#187）
+windows = { version = "0.62", features = ["Foundation", "Media_Control", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_Storage_Xps", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_ToolHelp", "Win32_System_LibraryLoader", "Win32_System_ProcessStatus", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Accessibility", "Win32_UI_Input_Ime", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+enigo = "0.6"
+# デスクトップ通知（#621、notify.rs）：Windows のトーストを出し、押されたらチャットを開く（tauri-plugin-notification は押されたことを受け取れない）
+tauri-winrt-notification = "0.7"
+# 声で話しかける（#569）：マイクの音を取り（cpal）、この PC の中で文字にする（sherpa-onnx。DLL はインストーラーに入れる）。
+# モデルのダウンロードを sha256 で確かめる（sha2）
+cpal = "0.18"
+sherpa-onnx = { version = "=2.0.4", default-features = false, features = ["shared"] }
+sha2 = "0.11"
+# 裏で操作するとき、AI が操作するウィンドウを「NEMU.」の仮想デスクトップに移す（外部監査 差2。非公開の COM、Windows 11 24H2 以上）
+winvd = "0.0.49"
+# winvd が使う版の HWND・GUID を作るため
+windows058 = { package = "windows", version = "0.58", features = ["Win32_Foundation"] }
+
+[dev-dependencies]
+# eval（#359）で、AI が作った Word・PowerPoint・Excel のファイルから文字を読む
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
