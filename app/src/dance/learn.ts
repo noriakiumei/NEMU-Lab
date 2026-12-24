@@ -232,6 +232,7 @@ export function toChannels({ fps, frames, faced }: Skeleton, beat: number): Danc
       rightArmX: ra[0], rightArmY: ra[1], rightArmZ: ra[2], rightForeX: rw[0], rightForeY: rw[1], rightForeZ: rw[2],
       leftThighX: lt[0], leftThighY: lt[1], leftThighZ: lt[2], leftShinX: ls[0], leftShinY: ls[1], leftShinZ: ls[2],
       rightThighX: rt[0], rightThighY: rt[1], rightThighZ: rt[2], rightShinX: rs[0], rightShinY: rs[1], rightShinZ: rs[2],
+      hipTilt: Math.atan2(f.leftHip[1] - f.rightHip[1], Math.hypot(f.leftHip[0] - f.rightHip[0], f.leftHip[2] - f.rightHip[2])),
     };
   });
   // ふだんの形（まん中の値）からのずれにする。体つきや、カメラの傾きのくせも消える

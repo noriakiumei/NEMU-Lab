@@ -22,10 +22,11 @@ export const CHANNELS = [
   "rightArmX", "rightArmY", "rightArmZ", "rightForeX", "rightForeY", "rightForeZ",
 ] as const;
 export type Channel = (typeof CHANNELS)[number];
-/** 脚の向き。ひざを曲げて上げる・横へけり上げるなど、足の場所だけでは決まらない形を覚える。入っている踊りは、1 コマが 39 個 */
+/** 脚の向き。ひざを曲げて上げる・横へけり上げるなど、足の場所だけでは決まらない形を覚える。hipTilt は、腰の左右の傾き（ラジアン。左の腰が上がるとプラス）。入っている踊りは、1 コマが 40 個 */
 export const LEG_CHANNELS = [
   "leftThighX", "leftThighY", "leftThighZ", "leftShinX", "leftShinY", "leftShinZ",
   "rightThighX", "rightThighY", "rightThighZ", "rightShinX", "rightShinY", "rightShinZ",
+  "hipTilt",
 ] as const;
 export type LegChannel = (typeof LEG_CHANNELS)[number];
 export type DancePose = Record<Channel, number> & Partial<Record<LegChannel, number>>;
