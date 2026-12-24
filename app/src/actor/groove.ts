@@ -100,6 +100,8 @@ interface Style {
 }
 const style = (parts: Partial<Style>): Style => ({ nod: 0, bounce: 0, sway: 0, drift: 0, twist: 0, swing: 0, march: 0, clap: 0, jump: 0, point: 0, wave: 0, rock: 0, bliss: false, dance: null, part: null, ...parts });
 
+/** 踊りから切り出した乗り方に足す、うなずき */
+const PART_NOD = 0.35;
 /** 乗り方の候補と、選ばれやすさ（ふつうの曲・ゆっくりの曲） */
 const STYLES: [Style, number, number][] = [
   [style({ nod: 1, bounce: 0.25, sway: 0.15 }), 3, 1], // うなずくだけ
@@ -116,7 +118,7 @@ const STYLES: [Style, number, number][] = [
   [style({ nod: 0.2, point: 1 }), 1, 0], // 両手の人差し指を立てて、縮んでは横へ開く
   [style({ nod: 0.5, bounce: 0.4, sway: 0.3, wave: 1 }), 2, 0.5], // 片腕か片手だけ、上下に振る
   [style({ nod: 0.4, rock: 1 }), 2, 0], // 体全体で、前後と上下に
-  ...PARTS.map((part): [Style, number, number] => [style({ part }), part.usual, part.slow]), // 踊りの振り付けの一部
+  ...PARTS.map((part): [Style, number, number] => [style({ nod: PART_NOD, part }), part.usual, part.slow]), // 踊りの振り付けの一部
 ];
 /** 雰囲気に合う乗り方か */
 const SUITS: Record<SongFeel, (s: Style) => boolean> = {
@@ -479,7 +481,7 @@ export class GrooveClock {
     // 見本：踊りから切り出した乗り方を 8 拍ずつ順に、または 1 つだけ
     const part = this.only === "parts" ? PARTS[(PARTS.indexOf(this.style.part!) + 1) % PARTS.length]! : this.only && typeof this.only === "object" && "feels" in this.only ? this.only : null;
     if (part) {
-      this.begin("groove", style({ part }), BAR + rest, wait);
+      this.begin("groove", style({ nod: PART_NOD, part }), BAR + rest, wait);
       return;
     }
     const dance = this.only && typeof this.only === "object" ? (this.only as Dance) : this.pickDance();

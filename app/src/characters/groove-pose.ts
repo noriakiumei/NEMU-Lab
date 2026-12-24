@@ -124,7 +124,7 @@ interface Stance {
 }
 
 /** 腰を動かしても、床についた足が元の場所から動かないよう、両脚の形を決める。腰が下がる量（メートル）を返す */
-function standLegs(pose: Pose, rig: Rig, hip: HipSize, s: Stance): number {
+export function standLegs(pose: Pose, rig: Rig, hip: HipSize, s: Stance): number {
   const front = rig.thighFront ?? 0;
   const back = rig.shinBack ?? 0;
   const tall = rig.thigh * Math.cos(front) + rig.shin * Math.cos(back);

@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import type { Groove } from "../character";
 import { type Dance, danceAt, type DancePose } from "../dance/dance";
-import type { GrooveResult } from "./groove-pose";
+import { type GrooveResult, standLegs } from "./groove-pose";
 import { addRotation, type BoneName, FINGER_CHAINS, moveFoot, plantFeet, type Pose, type Rig, soleOf } from "./motion";
 
 // 覚えた踊り（dance/dance.ts）を、ネムの体に当てはめる。骨の決まりは motion.ts。
@@ -111,15 +111,15 @@ function poseFingers(pose: Pose, hands: Dance["hands"], k: number) {
   }
 }
 
-/** 足と腰。体の動く量（メートル）を返す。stay なら、足は立っている場所から前後左右に動かさない（床の上を滑らせない） */
-function poseLegs(pose: Pose, rig: Rig, d: DancePose, k: number, body: DanceBody, stay: boolean): GrooveResult {
+/** 足と腰。体の動く量（メートル）を返す */
+function poseLegs(pose: Pose, rig: Rig, d: DancePose, k: number, body: DanceBody): GrooveResult {
   const leg = rig.thigh + rig.shin;
   const x = soft(d.x * AMP.shift, MAX.shift) * k;
   const z = soft(d.z * AMP.shift, MAX.shift) * k;
   const feet = (["left", "right"] as const).map((side) => ({
     side,
-    x: (stay ? 0 : soft(d[`${side}FootX`] * AMP.foot, MAX.foot) * k) - x,
-    z: (stay ? 0 : soft(d[`${side}FootZ`] * AMP.foot, MAX.foot) * k) - z,
+    x: soft(d[`${side}FootX`] * AMP.foot, MAX.foot) * k - x,
+    z: soft(d[`${side}FootZ`] * AMP.foot, MAX.foot) * k - z,
     up: soft(Math.max(0, d[`${side}FootY`]) * AMP.lift, MAX.lift) * k,
   }));
   // 両足が浮いていれば、跳んでいる
@@ -147,6 +147,16 @@ function poseLegs(pose: Pose, rig: Rig, d: DancePose, k: number, body: DanceBody
   return { drop: down * leg + more, rise: rise * leg, shift: x * leg, slide: z * leg };
 }
 
+/** 足と腰。両足は立っている場所につけたまま、腰だけ動かす（踊りから切り出した「曲にノル」の乗り方。足の運びと跳ぶのは使わない） */
+function poseStanding(pose: Pose, rig: Rig, d: DancePose, k: number, body: DanceBody): GrooveResult {
+  const leg = rig.thigh + rig.shin;
+  const x = soft(d.x * AMP.shift, MAX.shift) * k * leg;
+  const z = soft(d.z * AMP.shift, MAX.shift) * k * leg;
+  const down = Math.max(0, soft(d.down * AMP.down, MAX.down)) * k * leg;
+  const drop = standLegs(pose, rig, body, { down, x, z, yaw: soft(d.yaw * AMP.turn, MAX.yaw) * k, heel: { left: 0, right: 0 }, tall: 0, tuck: 0, toe: 0 });
+  return { drop, rise: 0, shift: x, slide: z };
+}
+
 /** 踊りの形を、ポーズに足す。腰かけているとき（legs が 0）は、上半身を揺らすだけ（手はふちについたまま） */
 export function poseDance(pose: Pose, rig: Rig, groove: Groove, body: DanceBody): GrooveResult {
   const out: GrooveResult = { drop: 0, rise: 0, shift: 0, slide: 0 };
@@ -155,7 +165,7 @@ export function poseDance(pose: Pose, rig: Rig, groove: Groove, body: DanceBody)
   const { k } = now;
   const d = danceAt(now.dance, now.at);
   const legs = groove.legs > 0;
-  if (legs) Object.assign(out, poseLegs(pose, rig, d, k, body, now.stay ?? false));
+  if (legs) Object.assign(out, (now.stay ? poseStanding : poseLegs)(pose, rig, d, k, body));
   const small = legs ? 1 : 0.6;
   const yaw = legs ? soft(d.yaw * AMP.turn, MAX.yaw) : 0;
   const twist = soft(d.twist * AMP.turn, MAX.twist) * small;

@@ -12,6 +12,7 @@ const vite = await createServer({
 });
 after(() => vite.close());
 const { GrooveClock } = await vite.ssrLoadModule("/src/actor/groove.ts");
+const { PARTS } = await vite.ssrLoadModule("/src/actor/groove-parts.ts");
 const { planBeatWalk } = await vite.ssrLoadModule("/src/actor/curves.ts");
 const { HeadphoneClock } = await vite.ssrLoadModule("/src/actor/headphones.ts");
 const { Actor } = await vite.ssrLoadModule("/src/actor.ts");
@@ -21,6 +22,8 @@ const { PX_PER_METER } = await vite.ssrLoadModule("/src/stage.ts");
 const DT = 1 / 60;
 /** 1 度に 1 つだけ出る乗り方（人の動きから取ったものと、手で作ったもの） */
 const KINDS = ["twist", "swing", "march", "clap", "jump", "point", "wave", "rock"];
+/** 乗り方の名前（踊りから切り出した乗り方は、踊りの名前） */
+const nameOf = (kind) => kind.dance?.name ?? kind;
 
 /** 曲を流し続けて、コマごとの揺れを渡す。energy は時刻（秒）から決める */
 function listen(seconds, { bpm = 120, confidence = 0.6, energy = () => 1 } = {}, each) {
@@ -34,7 +37,7 @@ function listen(seconds, { bpm = 120, confidence = 0.6, energy = () => 1 } = {},
     each(t, c.update(DT, true), c);
   }
 }
-const size = (g) => (g ? Math.max(g.nod, g.bounce, g.sway, g.drift, ...KINDS.map((k) => g[k])) : 0);
+const size = (g) => (g ? Math.max(g.nod, g.bounce, g.sway, g.drift, ...KINDS.map((k) => g[k]), g.dance?.k ?? 0) : 0);
 
 test("曲が流れているあいだは、途中で止まらない（10 分。乗り方が変わるところでも揺れ続ける）", () => {
   let still = 0;
@@ -66,13 +69,18 @@ test("腰をひねる・両腕を振る・足踏み・手拍子・ジャンプ�
     const on = KINDS.filter((k) => g[k] > 0.6);
     assert.ok(on.length <= 1);
     for (const k of on) seen.add(k);
+    if (g.dance?.k > 0.6) {
+      assert.equal(on.length, 0);
+      assert.ok(g.dance.stay, "決めていない曲では、踊らない");
+      seen.add(g.dance.dance.name);
+    }
   });
-  assert.deepEqual([...seen].sort(), [...KINDS].sort());
+  assert.deepEqual([...seen].sort(), [...KINDS, ...PARTS.map(nameOf)].sort());
 });
 
 test("拍が分からないときは、拍に合わせる乗り方をせず、横にゆったり揺れる", () => {
   listen(300, { bpm: 0, confidence: 0 }, (_t, g) => {
-    if (g) assert.ok(KINDS.every((k) => g[k] < 0.01));
+    if (g) assert.ok(KINDS.every((k) => g[k] < 0.01) && !g.dance);
   });
 });
 
@@ -107,7 +115,7 @@ function share(feel, seconds = 1800, bpm = 120) {
     const g = c.update(DT, true);
     if (!g || t < 20) continue;
     sum.drift += g.drift > 0.4 ? 1 : 0;
-    sum.human += KINDS.some((k) => k !== "rock" && g[k] > 0.4) ? 1 : 0;
+    sum.human += KINDS.some((k) => k !== "rock" && g[k] > 0.4) || g.dance?.k > 0.4 ? 1 : 0;
     sum.nod = Math.max(sum.nod, g.nod);
   }
   const all = (seconds - 20) / DT;
@@ -134,7 +142,7 @@ test("場面の雰囲気が変わったら、8 拍の区切りまでに乗り方
         c.setMusic({ playing: true, song: 1, bpm: 120, phase: t * 2, confidence: 0.6, energy: 1, feel: t < 40 ? "intense" : "gentle" });
       }
       const g = c.update(DT, true);
-      if (t > 40 && t < 48) drifting ||= g.drift > 0.4;
+      if (t > 40 && t < 48) drifting ||= g.drift > 0.4 || (g.dance?.k > 0.4 && PARTS.some((p) => p.dance === g.dance.dance && p.feels.includes("gentle")));
     }
     changed += drifting ? 1 : 0;
   }
@@ -142,16 +150,17 @@ test("場面の雰囲気が変わったら、8 拍の区切りまでに乗り方
 });
 
 test("話しているあいだは、手を大きく使う乗り方をやめて、軽くうなずく", () => {
-  for (const kind of ["clap", "jump", "point", "wave"]) {
+  for (const kind of ["clap", "jump", "point", "wave", PARTS[0]]) {
+    const amount = (g) => (kind.dance ? g.dance?.k ?? 0 : g[kind]);
     const c = new GrooveClock();
     c.only = kind;
     let g = null;
     for (let t = 0; t < 14; t += DT) {
       c.setMusic({ playing: true, song: 1, bpm: 120, phase: t * 2, confidence: 0.6, energy: 1 });
       g = c.update(DT, true, t < 10);
-      if (Math.abs(t - 9.9) < DT / 2) assert.ok(g[kind] > 0.8, kind);
+      if (Math.abs(t - 9.9) < DT / 2) assert.ok(amount(g) > 0.8, nameOf(kind));
     }
-    assert.ok(g[kind] < 0.1 && g.nod > 0.2, kind);
+    assert.ok(amount(g) < 0.1 && g.nod > 0.2, nameOf(kind));
   }
 });
 
@@ -179,8 +188,8 @@ function soles(rig) {
   return ["left", "right"].map((side) => ["toe", "heel"].map((end) => rig.bones[`${side}Foot`].localToWorld(new Vector3(0, -s.ankle, end === "toe" ? s.toe : -s.heel))));
 }
 
-for (const kind of ["sway", "drift", ...KINDS]) {
-  test(`体で乗る（${kind}）：足が床の上を滑らず、床に沈まず、形が飛ばない`, () => {
+for (const kind of ["sway", "drift", ...KINDS, ...PARTS]) {
+  test(`体で乗る（${nameOf(kind)}）：足が床の上を滑らず、床に沈まず、形が飛ばない`, () => {
     const actor = stand();
     const rig = actor.body.rig;
     const bones = Object.values(rig.bones);
@@ -263,8 +272,8 @@ function leapAfter(kind, act, { seat = false, ready = () => true } = {}) {
   return { most, hips };
 }
 
-for (const kind of KINDS) {
-  test(`座って乗っている途中で立ち上がっても、手が一瞬で飛ばない（${kind}）`, () => {
+for (const kind of [...KINDS, ...PARTS]) {
+  test(`座って乗っている途中で立ち上がっても、手が一瞬で飛ばない（${nameOf(kind)}）`, () => {
     const { most } = leapAfter(kind, (a) => a.sit(false), { seat: true });
     assert.ok(most < 0.12, `1 コマで ${most.toFixed(2)} m`);
   });
