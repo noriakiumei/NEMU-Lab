@@ -33,6 +33,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "serd
 tungstenite = "0.30"
 # どのアプリを使っている途中でも、ショートカットキーでチャットを開く（#430、shortcut.rs）
 tauri-plugin-global-shortcut = "2"
+# 同じ identifier の NEMU. が重ねて動かないようにする（二重に起動したら、動いているほうのチャットを開く。lib.rs）
+tauri-plugin-single-instance = "2"
 # クラウドの同期サーバー（`sync/`、server/）と話す。同期のスレッドから呼ぶので、待つ（blocking）形の HTTP にした
 ureq = "3"
 # 同期するファイルが変わったかを hash で見る（サーバーと同じ sha256）
