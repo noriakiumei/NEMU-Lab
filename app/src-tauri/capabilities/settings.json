@@ -76,6 +76,8 @@
     "allow-hear-copilot-set",
     "allow-consent-get",
     "allow-consent-set",
+    "allow-screen-mode",
+    "allow-set-screen-mode",
     "allow-notify-level",
     "allow-set-notify-level",
     "allow-dials-get",
