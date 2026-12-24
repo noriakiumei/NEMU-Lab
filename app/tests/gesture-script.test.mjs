@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { gestureAt } from "../src/characters/gesture/play.ts";
+import { coughAt, gestureAt, lookAt, yawnAt } from "../src/characters/gesture/play.ts";
 import { takeOf } from "../src/characters/gesture/script.ts";
 import { SCRIPTS } from "../src/characters/gesture/scripts.ts";
 
@@ -20,7 +20,9 @@ for (const [act, script] of Object.entries(SCRIPTS)) {
     for (let i = 0; i < 200; i++) {
       const t = takeOf(script, random);
       assert.ok(Math.hypot(...t.off) <= script.touch.spread + 1e-9);
-      assert.ok(t.strokes.length >= script.rub.count[0] && t.strokes.length <= script.rub.count[1]);
+      if (script.rub) assert.ok(t.strokes.length >= script.rub.count[0] && t.strokes.length <= script.rub.count[1]);
+      if (script.hits) assert.ok(t.hits.length >= script.hits.count[0] && t.hits.length <= script.hits.count[1]);
+      for (const [k, [min, max]] of Object.entries(script.extra ?? {})) assert.ok(t.extra[k] >= min && t.extra[k] <= max, k);
       for (const k of ["lead", "raise", "before", "after", "lower"]) assert.ok(t[k] >= script.time[k][0] && t[k] <= script.time[k][1], k);
     }
   });
@@ -54,4 +56,38 @@ for (const [act, script] of Object.entries(SCRIPTS)) {
 
 test("the app keeps the motion it has now: scripts are off by default", () => {
   assert.match(readFileSync(new URL("../src/idle.ts", import.meta.url), "utf8"), /scripted = false;/);
+});
+
+test("yawn, cough and look start and end at rest, and move smoothly", () => {
+  const random = seeded(4);
+  for (const [act, at, limit] of [
+    ["yawn", (k, t) => Object.values(yawnAt(k, t)).slice(0, 2), 0.09],
+    ["cough", (k, t) => [coughAt(k, t).calm], 0.12],
+    ["look", (k, t) => Object.values(lookAt(k, t)), 0.12],
+  ]) {
+    for (let i = 0; i < 20; i++) {
+      const take = takeOf(SCRIPTS[act], random);
+      let before = at(take, 0);
+      for (const v of [...before, ...at(take, take.total)]) assert.ok(Math.abs(v) < 0.01, act);
+      for (let t = 1 / 60; t <= take.total; t += 1 / 60) {
+        const now = at(take, t);
+        now.forEach((v, n) => assert.ok(Math.abs(v - before[n]) < limit, `${act} ${t}`));
+        before = now;
+      }
+    }
+  }
+});
+
+test("look: sometimes the hand shades the eyes, sometimes not", () => {
+  const random = seeded(5);
+  const uses = Array.from({ length: 60 }, () => takeOf(SCRIPTS.look, random).uses);
+  assert.ok(uses.includes(true) && uses.includes(false));
+});
+
+test("cough: every cough comes after the hand has reached the mouth", () => {
+  const random = seeded(6);
+  for (let i = 0; i < 100; i++) {
+    const take = takeOf(SCRIPTS.cough, random);
+    for (const h of take.hits) assert.ok(gestureAt(take, h.at).hand > 0.99);
+  }
 });

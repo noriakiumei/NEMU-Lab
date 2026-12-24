@@ -1,4 +1,4 @@
-// 頭かきの試作を、画面に出さないブラウザで動かして測る。app/ で：node scripts/gesture/check.mjs [--shots 出力先]
+// しぐさの試作を、画面に出さないブラウザで動かして測る。app/ で：node scripts/gesture/check.mjs [--acts yawn,look] [--shots 出力先]
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,6 +8,8 @@ import { APP } from "../links/bundle.mjs";
 
 const args = process.argv.slice(2);
 const shots = args.includes("--shots") ? args[args.indexOf("--shots") + 1] : null;
+const acts = (args.includes("--acts") ? args[args.indexOf("--acts") + 1] : "scratch,yawn,cough,look").split(",");
+const SHOTS = { scratch: [0.45, 1.1], yawn: [1.0, 2.6], cough: [0.4, 1.2], look: [0.7, 1.5, 2.9] };
 const EDGE = ["C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Microsoft/Edge/Application/msedge.exe"].find(existsSync);
 const vite = await createServer({ root: APP, configFile: false, server: { port: 1471, strictPort: true, watch: null, hmr: false }, logLevel: "warn" });
 await vite.listen();
@@ -47,20 +49,20 @@ try {
   if (!ready) throw new Error("ページが開けない");
   if (shots) {
     mkdirSync(shots, { recursive: true });
-    for (const [n, sec, side] of [["raise", 0.45, 1], ["touch", 1.1, 1], ["left", 1.1, -1]]) {
-      await run(`pose(${sec}, ${side})`);
+    for (const [n, sec, side, act] of acts.flatMap((a) => [...SHOTS[a].map((t) => [`${a}-${t}`, t, 1, a]), [`${a}-left`, SHOTS[a][1], -1, a]])) {
+      await run(`pose(${sec}, ${side}, "${act}")`);
       writeFileSync(join(shots, `${n}.png`), Buffer.from((await call("Page.captureScreenshot", { format: "png" })).result.data, "base64"));
-      await run("for (let i = 0; i < 1; i++) pose(5, 1)");
+      await run("pose(7, 1)");
     }
   }
   // --try '[{"path":{...}}, ...]'：台本の値を変えて、試作だけを測り比べる
   if (args.includes("--try")) {
     for (const change of JSON.parse(args[args.indexOf("--try") + 1])) {
-      const r = (await run(`Object.assign(scripts.scratch, ${JSON.stringify(change)}); measure(8, 1)`))[0];
+      const r = (await run(`Object.assign(scripts["${acts[0]}"], ${JSON.stringify(change)}); measure(8, 1, "${acts[0]}")`))[0];
       console.log(JSON.stringify(change), JSON.stringify(r.worst), r.seen[0].moves);
     }
-  } else for (const r of await run("measure(20)")) {
-    console.log(r.which, JSON.stringify(r.worst), JSON.stringify(r.head));
+  } else if (!shots) for (const act of acts) for (const r of await run(`measure(12, undefined, "${act}")`)) {
+    console.log(act, r.which, JSON.stringify(r.worst), JSON.stringify(r.head));
     for (const s of r.seen) console.log("  ", JSON.stringify(s));
   }
 } finally {

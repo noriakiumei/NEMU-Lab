@@ -201,6 +201,8 @@ const POINT_ELBOW = { out: 1.1, back: 0.35 };
 const POINT_ROLL = { ready: -0.2, press: 1.25 };
 /** 手の向きのうち、前腕を長軸まわりに回して受け持つ割合（残りは手首） */
 const POINT_FOREARM_TWIST = 0.85;
+/** 台本のしぐさ（reachScript）で、前腕をひねる速さの上限（ラジアン／秒） */
+const SCRIPT_TWIST_SPEED = 7;
 /**
  * 体の横を人差し指でつつく（Motion.poke）ときの、指先の場所。腕の長さ（肩から指先）に対する割合。
  * 構え：肩から、つつく側の外へ out、前へ front、下へ down。ひじは曲げたまま、手を体の横に上げておく。
@@ -460,7 +462,7 @@ export class HumanoidBody implements CharacterBody {
   /** 頭の表面の形（台本で動かすしぐさで使う。はじめて要るときに測る） */
   private headSurface: HeadSurface | null = null;
   /** 台本で動かすしぐさの手首：前のコマの、前腕をひねる角度と手首の向き（回る側を続けるため） */
-  private scriptTurn: { frame: number; angle: number; hand: THREE.Quaternion } | null = null;
+  private scriptTurn: { frame: number; time: number; twisted: number; angle: number; hand: THREE.Quaternion } | null = null;
   /** ani_たたんでしまう でたたむ紙と、いまの様子・紙のタブに書く名前 */
   private readonly card = new PocketCardProp();
   private cardState: PocketCard | null = null;
@@ -2136,9 +2138,9 @@ export class HumanoidBody implements CharacterBody {
     if (!i?.take) return;
     const surface = this.surface();
     const { head } = this.rig.bones;
-    const arm = i.side > 0 ? "right" : "left";
+    const arm = i.side > 0 !== i.take.other ? "right" : "left";
     const wrist = this.rig.bones[`${arm}Hand`];
-    const tipBone = this.rig.bones[`${arm}MiddleDistal`] ?? wrist;
+    const tipBone = this.rig.bones[`${arm}${i.take.hand?.part ?? "MiddleDistal"}`] ?? wrist;
     if (!surface || !head || !wrist || !tipBone) return;
     const { take } = i;
     const g = gestureAt(take, i.t);
@@ -2157,12 +2159,20 @@ export class HumanoidBody implements CharacterBody {
       p.y += finder.up;
       return p;
     };
-    const tip = place(0.004 + 0.05 * g.lift);
-    const normal = place(1).sub(place(0)).normalize();
+    const tip = place(0.004 + take.gap + 0.05 * g.lift);
+    const skin = place(1).sub(place(0)).normalize();
     // 指は、頭の表面に沿って上へ向ける。手の甲は、頭の外側
     const front = new THREE.Vector3(Math.sin(this.yaw), 0, Math.cos(this.yaw));
     const out = new THREE.Vector3(front.z, 0, -front.x).multiplyScalar(sign);
-    const along = new THREE.Vector3(0, 1, 0).addScaledVector(front, -0.2).addScaledVector(normal, -0.6).normalize();
+    let normal = skin;
+    let along = new THREE.Vector3(0, 1, 0).addScaledVector(front, -0.2).addScaledVector(skin, -0.6).normalize();
+    if (take.hand) {
+      // 顔の前に置く手は、顔の向きに合わせる（頭が動けば、手もいっしょに動く）
+      const face = root.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(head.getWorldQuaternion(new THREE.Quaternion()));
+      const aim = ([o, u, f]: readonly [number, number, number]) => new THREE.Vector3(sign * o, u, f).normalize().applyQuaternion(face);
+      along = aim(take.hand.fingers);
+      normal = aim(take.hand.back);
+    }
     // ひじは、下ろしているときは後ろ、手が上がるにつれて、この回の向き（外と下）へ回す
     const open = THREE.MathUtils.smoothstep(w, 0, 0.9);
     const pole = out.clone().multiplyScalar(0.25 + (Math.sin(take.elbow) - 0.25) * open).addScaledVector(front, -1 + 0.9 * open);
@@ -2188,19 +2198,19 @@ export class HumanoidBody implements CharacterBody {
         at.y -= finder.up;
         deep = Math.min(deep, surface.outside(HeadSurface.local(head, root.localToWorld(at))));
       }
-      if (deep < TOUCH_DEEP) hand.addScaledVector(normal, TOUCH_DEEP - deep);
+      if (deep < TOUCH_DEEP) hand.addScaledVector(skin, TOUCH_DEEP - deep);
     }
     // ひじの向きが少しずつ変わるので、いつも近い側へ回せばよい（前のコマの回り方は引き継がない）
     delete this.reached[arm];
     this.reachArm(arm, bend(from.clone().lerp(hand, w)), pole, THREE.MathUtils.smoothstep(w, 0, 0.8), finder.up, wrist);
-    this.scriptTurn = this.turnScriptHand(arm, wrist, root_.clone().multiply(turn), along.clone().applyQuaternion(root_), THREE.MathUtils.smoothstep(w, 0, 0.9));
+    this.scriptTurn = this.turnScriptHand(arm, wrist, root_.clone().multiply(turn), along.clone().applyQuaternion(root_), THREE.MathUtils.smoothstep(w, 0, 0.9), m.time);
   }
 
   /**
    * 台本で動かすしぐさの手を、want（ワールドの向き。指は along を向く）へ回す。前腕の長軸まわりのひねりは、前腕が多く受け持つ。
    * ひねる角度と手首の回る側は前のコマから続ける（半回転の近くで、反対側へ飛ばないように）
    */
-  private turnScriptHand(arm: "left" | "right", wrist: THREE.Object3D, want: THREE.Quaternion, along: THREE.Vector3, w: number) {
+  private turnScriptHand(arm: "left" | "right", wrist: THREE.Object3D, want: THREE.Quaternion, along: THREE.Vector3, w: number, time: number) {
     const before = this.scriptTurn && this.scriptTurn.frame === this.frame - 1 ? this.scriptTurn : null;
     const forearm = this.rig.bones[`${arm}LowerArm`]!;
     forearm.updateWorldMatrix(true, false);
@@ -2213,10 +2223,13 @@ export class HumanoidBody implements CharacterBody {
     const twist = 2 * Math.atan2(long.x * goal.x + long.y * goal.y + long.z * goal.z, goal.w);
     const angle = closest(twist, before?.angle ?? 0);
     const hand = new THREE.Quaternion().setFromAxisAngle(long, -angle * POINT_FOREARM_TWIST).multiply(goal);
+    // 前腕のひねりは、速さに上限をつけて追いかける（手を上げる途中で、前腕だけがくるっと回らないように）
+    const step = SCRIPT_TWIST_SPEED * Math.max(0, time - (before?.time ?? time));
+    const twisted = (before?.twisted ?? 0) + clamp(angle * POINT_FOREARM_TWIST * k - (before?.twisted ?? 0), -step, step);
     if (hand.dot(before?.hand ?? wrist.quaternion) < 0) negate(hand);
-    forearm.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(long, angle * POINT_FOREARM_TWIST * k));
+    forearm.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(long, twisted));
     turnToward(wrist.quaternion, hand, k);
-    return { frame: this.frame, angle, hand };
+    return { frame: this.frame, time, angle, hand, twisted };
   }
 
   /** 両手をヘッドホンのカップに添える。ヘッドホンを先に置いて、手をその外側へ合わせる（頭が動いても離れない） */

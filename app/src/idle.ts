@@ -131,7 +131,7 @@ export class IdleClock {
   frequency: number = IDLE_FREQUENCY.normal;
   /** 台本のある動きを、台本で動かす（試作。ふだんは切） */
   scripted = false;
-  private lastTake: GestureTake | null = null;
+  private lastTake: Partial<Record<IdleAct, GestureTake>> = {};
   private current: IdleMotion | null = null;
 
   /** いま見せている（消えていく途中は含まない）待機の動き */
@@ -278,7 +278,7 @@ export class IdleClock {
     const side = this.random() < 0.5 ? 1 : -1;
     const script = this.scripted ? SCRIPTS[act] : undefined;
     if (script) {
-      const take = (this.lastTake = takeOf(script, this.random, this.lastTake));
+      const take = (this.lastTake[act] = takeOf(script, this.random, this.lastTake[act]));
       return { act, t: 0, time: take.total, w: 1, side, take };
     }
     return { act, t: 0, time: TIMES[act], w: 1, side };

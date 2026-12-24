@@ -1,5 +1,5 @@
-// 頭かきの、いまの動きと試作（台本＋IK＋毎回のずれ）を、横に並べて 10 回ずつ見比べるページ。線は、手の通り道。
-// 録画：node scripts/links/film.mjs <出力先> --page "../gesture/compare.html"。数値の検査：node scripts/gesture/check.mjs
+// 待機のしぐさ（?act=scratch・yawn・cough・look）の、いまの動きと試作（台本＋IK＋毎回のずれ）を、横に並べて見比べるページ。線は、手の通り道。
+// 録画：node scripts/links/film.mjs <出力先> --page "../gesture/compare.html?act=yawn&plays=6"。数値の検査：node scripts/gesture/check.mjs
 // ブラウザで開くと（npx vite → /scripts/gesture/compare.html?play）、そのまま動く。
 import * as THREE from "three";
 import type { HumanoidBody } from "../../src/characters/humanoid";
@@ -10,11 +10,15 @@ import type { IdleClock } from "../../src/idle";
 import { SCRIPTS } from "../../src/characters/gesture/scripts";
 import { HeadSurface } from "../../src/characters/gesture/surface";
 import { BehaviorRecord } from "../../src/behavior-record";
+import type { IdleAct } from "../../src/character";
 import type { BoneName } from "../../src/characters/motion";
 
-const PLAYS = 10;
+const query = new URLSearchParams(location.search);
+/** 見比べる動き（?act=yawn など。既定は頭かき） */
+let act = (query.get("act") ?? "scratch") as IdleAct;
+const PLAYS = Number(query.get("plays") ?? 10);
 /** 1 回ぶんの間隔（秒） */
-const ROUND = 5.2;
+const ROUND = { scratch: 5.2, yawn: 7.4, cough: 5.4, look: 6.8 }[act as string] ?? 7;
 
 function seeded(seed: number) {
   return () => {
@@ -103,6 +107,8 @@ function trail(i: number) {
   points.length = 0;
 }
 
+/** 右手を使う側 */
+const HAND_SIDE = SCRIPTS[act]?.other ? -1 : 1;
 let t = 0;
 let round = -1;
 /** 1/60 秒を n コマ進めて描く。続きがあれば true */
@@ -112,21 +118,43 @@ function step(n: number): boolean {
     if (next !== round) {
       round = next;
       sides.forEach((_, i) => trail(i));
-      if (round < PLAYS) for (const s of sides) s.clock.play("scratch", 1);
+      if (round < PLAYS) for (const s of sides) s.clock.play(act, HAND_SIDE);
       document.querySelector("#count")!.textContent = `${Math.min(PLAYS, round + 1)} 回目 / ${PLAYS} 回`;
     }
     t += 1 / 60;
     sides.forEach((s, i) => {
       s.actor.update(1 / 60);
-      if (s.clock.playing === "scratch") paths[i]!.push(s.bone("rightMiddleDistal").getWorldPosition(new THREE.Vector3()));
+      if (s.clock.playing === act) paths[i]!.push(s.bone("rightMiddleDistal").getWorldPosition(new THREE.Vector3()));
     });
   }
   render();
   return t < PLAYS * ROUND + 1.5;
 }
 
+let shapeSeen: unknown = null;
+/** 手の形を測る時刻（全体の長さに対する割合）。きょろきょろは、最初の側を見ているところ */
+let HOLD = 0.5;
+/** 台本の hand の書き方（[手の側, 上, 顔の前]）で見た、いまの手の向きと、指の骨の場所（度・表面からの cm） */
+function handShape(s: Side, arm: "left" | "right", surface: HeadSurface) {
+  const head = s.bone("head");
+  const sign = arm === "left" ? 1 : -1;
+  const at = (n: string) => HeadSurface.local(head, s.bone(`${arm}${n}` as BoneName).getWorldPosition(new THREE.Vector3()));
+  const face = head.getWorldQuaternion(new THREE.Quaternion()).invert();
+  const hand = s.bone(`${arm}Hand`).getWorldQuaternion(new THREE.Quaternion());
+  const seen = (v: THREE.Vector3) => v.applyQuaternion(hand).applyQuaternion(face).toArray().map((x, i) => +(i ? x : x * sign).toFixed(2));
+  const spot = (n: string) => {
+    const p = at(n);
+    const v = p.clone().sub(surface.center);
+    const d = v.length();
+    return [Math.round((Math.atan2(v.x, v.z) * sign * 180) / Math.PI), Math.round((Math.asin(v.y / d) * 180) / Math.PI), +(surface.outside(p) * 100).toFixed(1)];
+  };
+  return { fingers: seen(new THREE.Vector3(sign, 0, 0)), back: seen(new THREE.Vector3(0, 1, 0)), proximal: spot("MiddleProximal"), middle: spot("MiddleIntermediate"), tip: spot("MiddleDistal"), elbow: spot("LowerArm") };
+}
+
 /** 画面に描かずに、plays 回ずつ動かして測る */
-function measure(plays: number, only?: number) {
+function measure(plays: number, only?: number, which: IdleAct = act) {
+  act = which;
+  HOLD = which === "look" ? 0.27 : 0.5;
   return sides.filter((_, i) => only === undefined || i === only).map((s) => {
     const surface = s.body.surface()!;
     const seen = [];
@@ -136,7 +164,7 @@ function measure(plays: number, only?: number) {
     for (let p = 0; p < plays; p++) {
       const right = p % 2 === 0;
       const arm = right ? "right" : "left";
-      s.clock.play("scratch", right ? 1 : -1);
+      s.clock.play(act, right === !SCRIPTS[act]?.other ? 1 : -1);
       const head = s.bone("head");
       let before: THREE.Quaternion[] | null = null;
       let last: THREE.Vector3 | null = null;
@@ -145,7 +173,7 @@ function measure(plays: number, only?: number) {
       let frames = 0;
       let near = 1;
       const moves: number[] = [];
-      while (s.clock.playing === "scratch" && frames < 600) {
+      while (s.clock.playing === act && frames < 600) {
         s.actor.update(1 / 60);
         frames++;
         const pose = names.map((n) => s.bone(n).quaternion.clone());
@@ -171,10 +199,14 @@ function measure(plays: number, only?: number) {
         if (tip.y > high) { high = tip.y; }
         // 触っている場所：動きの真ん中あたり
         const c = (s.clock as unknown as { current: { t: number; time: number } | null }).current;
-        if (c && !touch && c.t > c.time * 0.5) touch = local(s.bone(`${arm}MiddleDistal`)).toArray();
+        if (c && !touch && c.t > c.time * HOLD) {
+          touch = local(s.bone(`${arm}MiddleDistal`)).toArray();
+          shapeSeen = handShape(s, arm, surface);
+        }
       }
+      const shape = shapeSeen; shapeSeen = null;
       const v = new THREE.Vector3().fromArray(touch ?? [0, 0, 0]).sub(surface.center);
-      seen.push({ moves: p < 1 ? moves.join(" ") : undefined, arm, seconds: +(frames / 60).toFixed(2), near: +(near * 100).toFixed(1), side: Math.round((Math.abs(Math.atan2(v.x, v.z)) * 180) / Math.PI), up: Math.round((Math.asin(v.y / v.length()) * 180) / Math.PI), at: touch?.map((n) => +(n * 100).toFixed(1)) });
+      seen.push({ shape, moves: p < 1 ? moves.join(" ") : undefined, arm, seconds: +(frames / 60).toFixed(2), near: +(near * 100).toFixed(1), side: Math.round((Math.abs(Math.atan2(v.x, v.z)) * 180) / Math.PI), up: Math.round((Math.asin(v.y / v.length()) * 180) / Math.PI), at: touch?.map((n) => +(n * 100).toFixed(1)) });
       for (let k = 0; k < 40; k++) s.actor.update(1 / 60);
     }
     return { which: s.clock.scripted ? "試作" : "いま", worst, head: { center: surface.center.y, grid }, seen };
@@ -208,12 +240,14 @@ async function encode(next: () => Promise<string | null>, fps: number): Promise<
 }
 
 /** 手が頭に着いているところまで進めて描く（画像 1 枚で確かめる用） */
-function pose(sec: number, play = 1) {
-  for (const s of sides) s.clock.play("scratch", play);
+function pose(sec: number, play = 1, which: IdleAct = act) {
+  act = which;
+  for (const s of sides) s.clock.play(act, SCRIPTS[act]?.other ? -play : play);
   for (let i = 0; i < sec * 60; i++) for (const s of sides) s.actor.update(1 / 60);
   render();
 }
 render();
+document.querySelectorAll("[data-name]").forEach((e) => { e.textContent = { scratch: "頭かき", yawn: "あくび", cough: "せき", look: "きょろきょろ" }[act as string] ?? act; });
 Object.assign(window, { film: { step, encode }, measure, pose, scripts: SCRIPTS });
 
 if (new URLSearchParams(location.search).has("play")) {
