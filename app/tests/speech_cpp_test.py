@@ -138,6 +138,53 @@ class EngineTests(unittest.TestCase):
         engine.line_seconds = 2
         self.assertEqual(engine.patience(200, False), 2)
 
+    def busy(self, share):
+        """Make the PC look this busy (0 to 1) for as long as the test runs."""
+        self.addCleanup(setattr, voice, "cpu_times", voice.cpu_times)
+        clock = iter(range(1, 1000))
+        voice.cpu_times = lambda: (lambda at: (at * (1 - share) * 100, at * 100))(next(clock))
+
+    def test_a_slow_line_on_the_gpu_gets_more_time_only_while_other_programs_fill_the_cores(self):
+        """#75: a busy PC is not a stuck GPU. The first piece comes after 0.6 s here, and 0.3 s is the patience."""
+        for share, made in ((0.99, True), (0.2, False)):
+            with self.subTest(busy=share):
+                self.busy(share)
+                engine, _ = self.start(fake={"step": 0.6})
+                engine.device = "gpu"
+                engine.patience = lambda chars, sounding: 0.3
+                if made:
+                    self.assertTrue(engine.render(LINE, "neutral"))
+                else:
+                    with self.assertRaises(TimeoutError):
+                        engine.render(LINE, "neutral")
+
+    def test_a_stuck_gpu_is_still_found_on_a_busy_pc(self):
+        self.busy(0.99)
+        engine, _ = self.start(fake={"mode": "hang"})
+        engine.device = "gpu"
+        engine.patience = lambda chars, sounding: 0.2
+        started = time.monotonic()
+        with self.assertRaises(TimeoutError):
+            engine.render(LINE, "neutral")
+        self.assertGreater(time.monotonic() - started, 0.5)  # 0.2 s and then two more of them
+
+    @unittest.skipUnless(os.name == "nt", "Windows priorities")
+    def test_the_voice_goes_before_programs_that_fill_the_cores_unless_it_is_turned_off(self):
+        import ctypes
+        kept = os.environ.pop("NEMU_SPEECH_PRIORITY", None)
+        self.addCleanup(lambda: os.environ.pop("NEMU_SPEECH_PRIORITY", None) if kept is None
+                        else os.environ.update(NEMU_SPEECH_PRIORITY=kept))
+        ask = ctypes.windll.kernel32.GetPriorityClass
+        ask.argtypes = [ctypes.c_void_p]
+        self.assertEqual(ask(int(self.start()[0].child._handle)), voice.ABOVE_NORMAL)
+        os.environ["NEMU_SPEECH_PRIORITY"] = "normal"
+        self.assertNotEqual(ask(int(self.start()[0].child._handle)), voice.ABOVE_NORMAL)
+
+    def test_how_busy_the_pc_was_comes_from_two_readings(self):
+        self.assertEqual(voice.cpu_busy((100, 1000), (150, 2000)), 0.95)
+        self.assertEqual(voice.cpu_busy(None, (1, 2)), 0.0)
+        self.assertEqual(voice.cpu_busy((1, 2), (1, 2)), 0.0)
+
     def test_a_worker_that_dies_during_a_line_is_an_error(self):
         engine, _ = self.start(fake={"mode": "crash"})
         with self.assertRaises(voice.WorkerEnded) as caught:
