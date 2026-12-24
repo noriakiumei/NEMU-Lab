@@ -135,6 +135,7 @@ pub fn copilot_replace_set(app: &AppHandle, on: bool) -> Result<(), String> {
     write_flag(app, "copilot", on)?;
     REPLACE.store(on, Ordering::SeqCst);
     sync_and_remember(app, on);
+    sync_hook(app);
     Ok(())
 }
 
@@ -172,13 +173,18 @@ pub fn hear_copilot_set(app: AppHandle, on: bool) -> Result<HearSettings, String
     Ok(hear_settings())
 }
 
-/// Copilot キーのフックを始める。置き換えがオフのあいだは何も止めず、押されたことだけ覚える
-fn start_copilot(app: &AppHandle) {
-    let replace = read_flag(app, "copilot");
-    REPLACE.store(replace, Ordering::SeqCst);
-    // 入れ直し（アンインストーラーが戻す）や、途中で落ちたあとでも、Windows の設定を選んだとおりにそろえる
-    sync_and_remember(app, replace);
-    SEEN.store(read_flag(app, "copilot-seen"), Ordering::SeqCst);
+/// キーボードのフックが要るか：Copilot キーを置き換えているか、この PC に Copilot キーがあるかをまだ知らないとき。
+/// フックがあると、どのアプリで打つキーも、1 つずつ NEMU. を通ってから届く。要らないときは外しておく
+fn hook_needed(replace: bool, seen: bool) -> bool {
+    replace || !seen
+}
+
+/// フックを、いまの設定に合わせて付ける・外す（何回呼んでも同じ）
+fn sync_hook(app: &AppHandle) {
+    if !hook_needed(REPLACE.load(Ordering::SeqCst), SEEN.load(Ordering::SeqCst)) {
+        copilot::stop();
+        return;
+    }
     let app = app.clone();
     let result = copilot::start(move |event| match event {
         copilot::Event::Seen => {
@@ -186,6 +192,7 @@ fn start_copilot(app: &AppHandle) {
                 let _ = write_flag(&app, "copilot-seen", true);
                 use tauri::Emitter;
                 let _ = app.emit("consent", crate::consent::consent_get(app.clone()));
+                sync_hook(&app);
             }
         }
         copilot::Event::Down => on_key(&app, ShortcutState::Pressed),
@@ -194,6 +201,16 @@ fn start_copilot(app: &AppHandle) {
     if let Err(e) = result {
         eprintln!("Copilot キーのフックを始められなかった: {e}");
     }
+}
+
+/// 起動したとき：Copilot キーの設定を読み、要ればフックを付ける。置き換えがオフのあいだは何も止めず、押されたことだけ覚える
+fn start_copilot(app: &AppHandle) {
+    let replace = read_flag(app, "copilot");
+    REPLACE.store(replace, Ordering::SeqCst);
+    // 入れ直し（アンインストーラーが戻す）や、途中で落ちたあとでも、Windows の設定を選んだとおりにそろえる
+    sync_and_remember(app, replace);
+    SEEN.store(read_flag(app, "copilot-seen"), Ordering::SeqCst);
+    sync_hook(app);
 }
 
 /// キーを替える。前のキーは放す。登録できなければ NEMU. がそう言う
@@ -207,7 +224,7 @@ fn use_key(app: &AppHandle, key: Key) {
         Some(Key::Copilot) | None => {}
     }
     let result = match &key {
-        // Copilot キーのフックは、置き換えのオン・オフにかかわらず起動したときから動いている（`start_copilot`）
+        // Copilot キーのフックは、置き換えの設定に合わせて付け外しする（`sync_hook`）
         Key::Copilot => Ok(()),
         Key::Shortcut(_, shortcut) => app.global_shortcut().register(*shortcut).map_err(|e| e.to_string()),
     };
@@ -931,6 +948,15 @@ mod key_tests {
         assert!(value("--speed-time").is_some_and(|s| (10..=300).contains(&s)));
     }
 
+    /// 置き換えがオフで、Copilot キーがあると分かっている PC では、打つキーを NEMU. に通さない
+    #[test]
+    fn the_keyboard_hook_is_only_there_when_needed() {
+        assert!(hook_needed(true, true));
+        assert!(hook_needed(true, false));
+        assert!(hook_needed(false, false));
+        assert!(!hook_needed(false, true));
+    }
+
     #[test]
     fn registered_key_matches_the_shown_key() {
         assert_eq!(Key::parse(FALLBACK), Some(Key::Shortcut(FALLBACK.into(), Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyM))));
@@ -957,8 +983,10 @@ mod copilot {
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_F23, VK_LSHIFT, VK_LWIN,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, GetMessageW, SetWindowsHookExW, UnhookWindowsHookEx, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_UP, MSG, WH_KEYBOARD_LL,
+        CallNextHookEx, GetMessageW, PeekMessageW, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, KBDLLHOOKSTRUCT, LLKHF_EXTENDED,
+        LLKHF_UP, MSG, PM_NOREMOVE, WH_KEYBOARD_LL, WM_QUIT,
     };
+    use windows::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
 
     /// 送り直したキーの印（フックがもう一度止めないように）
     const MARK: usize = 0x4E45_4D55; // "NEMU"
@@ -996,7 +1024,22 @@ mod copilot {
 
     static STATE: Mutex<Option<State>> = Mutex::new(None);
 
+    /// 動いているフックのスレッド（番号と、終わるのを待つためのもの）。なければ外れている
+    static RUNNING: Mutex<Option<(u32, std::thread::JoinHandle<()>)>> = Mutex::new(None);
+
+    /// フックを外す。外れるまで待つ（すぐ付け直しても、前のスレッドの後片づけと重ならないように）
+    pub fn stop() {
+        let Some((id, thread)) = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+        let _ = unsafe { PostThreadMessageW(id, WM_QUIT, WPARAM(0), LPARAM(0)) };
+        let _ = thread.join();
+    }
+
+    /// フックを付ける。もう付いていれば何もしない
     pub fn start(handler: impl Fn(Event) + Send + 'static) -> Result<(), String> {
+        let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+        if running.is_some() {
+            return Ok(());
+        }
         let (events, received) = std::sync::mpsc::channel::<Event>();
         std::thread::spawn(move || {
             for event in received {
@@ -1004,7 +1047,12 @@ mod copilot {
             }
         });
         let (sender, receiver) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        let thread = std::thread::spawn(move || {
+            // 打つキーは、このスレッドが返事をするまで届かない。PC が忙しくても待たせないように、優先度を上げる（することは、ごくわずか）
+            let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
+            let mut message = MSG::default();
+            // メッセージの待ち行列を先に作る（作る前に届いた「外す」の合図は、なくなってしまう）
+            let _ = unsafe { PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE) };
             *STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(State { stage: Stage::Idle, held: Vec::new(), since: Instant::now(), events });
             let hook = match unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), None, 0) } {
                 Ok(hook) => hook,
@@ -1014,13 +1062,17 @@ mod copilot {
                     return;
                 }
             };
-            let _ = sender.send(Ok(()));
+            let _ = sender.send(Ok(unsafe { GetCurrentThreadId() }));
             // フックは、このスレッドがメッセージを待っているあいだに呼ばれる
-            let mut message = MSG::default();
             while unsafe { GetMessageW(&mut message, None, 0, 0) }.as_bool() {}
             let _ = unsafe { UnhookWindowsHookEx(hook) };
+            // 止めていたキーがあれば、送り直してから終わる
+            let held = STATE.lock().unwrap_or_else(|e| e.into_inner()).take().map(|state| state.held).unwrap_or_default();
+            replay(&held);
         });
-        receiver.recv().map_err(|e| e.to_string())?
+        let id = receiver.recv().map_err(|e| e.to_string())??;
+        *running = Some((id, thread));
+        Ok(())
     }
 
     /// 止めていたキーを、そのまま送り直す
@@ -1137,4 +1189,5 @@ mod copilot {
     pub fn start(_handler: impl Fn(Event) + Send + 'static) -> Result<(), String> {
         Err("Copilot キーは Windows だけ".into())
     }
+    pub fn stop() {}
 }

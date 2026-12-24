@@ -51,6 +51,7 @@ mod talk;
 mod tasks;
 mod topmost;
 mod tray;
+mod typing;
 mod ui;
 mod vdesk;
 mod voice;
