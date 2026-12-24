@@ -40,6 +40,7 @@ import { PX_PER_METER, SIZE, SIZE_DEFAULT, Stage } from "./stage";
 import { configureVoice, VOICE_KEYS } from "./voice";
 import { lipSpeakerFits, type LipReport } from "./lip-sync";
 import { placeVoiceLabel, setupVoiceLabel } from "./voice-label";
+import { GoingHome } from "./going-home";
 import { readStrollLevel, STROLL_KEY, StrollDirector } from "./stroll";
 import { READ_AFTER, UserWork } from "./user-work";
 
@@ -294,6 +295,38 @@ window.addEventListener("resize", () => void syncStage());
 await syncStage();
 // モニターを外して、ウィンドウが残った画面へ移された（#33）。NEMU. は毎フレーム舞台の中に収まるので、床を合わせ直すだけ
 void backend.onStageMoved(() => void syncStage());
+
+// ---- 頼まれた作業が終わったら、ふだんいる別の画面へ戻る（設定の「ふだんいる画面」。Rust の screens.rs） ----
+const goingHome = new GoingHome();
+void backend.onGoHome((go) => (go ? goingHome.ask() : goingHome.cancel()));
+async function goHome() {
+  // 消えてから「戻れない」と分かると、同じ場所で消えて出るだけになるので、先に確かめる
+  if (!(await backend.mayGoHome())) return;
+  stroll.cancel("ふだんの画面へ戻る");
+  const puffed = puffAway();
+  const mine = gone;
+  try {
+    await puffed;
+    const resized = nextResize();
+    if (await backend.goHome()) {
+      await resized;
+      await syncStage();
+      nemu.placeAt(stage.width / 2);
+    }
+  } catch (error) {
+    // 消えている途中でまた出されたのは、失敗ではない
+    if (!(error instanceof DOMException && error.name === "AbortError")) console.error(error);
+  }
+  // 途中で失敗しても、見えないままにしない。家に戻った・ほかのキャラに替わるところなら、そちらに任せる
+  if (inRoom || quitting || gone !== mine) return;
+  mine?.cancel();
+  fx.play("puff");
+}
+function stepGoingHome(dt: number) {
+  const free = !quitting && !inRoom && !entering() && script === null && !bubble.shown && !clickThrough.hit && !nemu.spinning;
+  // 部屋に戻ったら、次に出てくるときに Rust がふだんの画面へ出す
+  if (goingHome.tick(dt, free, nemu.holding || inRoom)) void goHome().catch(console.error);
+}
 
 /** ウィンドウの大きさが変わるのを待つ（別のモニターへ移したあと）。変わらなくても ms ミリ秒で進む */
 function nextResize(ms = 600): Promise<void> {
@@ -1626,6 +1659,7 @@ function frame(now: number) {
   const cuePose = cue.pose(now);
   if (!quitting && !entering()) keepClear(dt);
   if (!quitting) stroll.tick(dt);
+  stepGoingHome(dt);
   nemu.update(dt, cuePose);
   if (nemu.typedThisFrame) {
     for (const side of ["left", "right"] as const) {

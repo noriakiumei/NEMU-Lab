@@ -139,6 +139,16 @@
               </label>
               <p class="row-note">しばらく何も頼まないでいると、NEMU. が画面に見えているアイコンやボタンのほうへ歩いて、少し手前で眺めます。眺めるだけで、押したり開いたりはしません。作業しているウィンドウやカーソルの近くへは行きません。</p>
             </section>
+
+            <section class="card" data-ui="usual-screen" aria-labelledby="usual-screen-title">
+              <h3 id="usual-screen-title" class="card-title">ふだんいる画面</h3>
+              <div id="usual-screen" class="segmented" role="radiogroup" aria-labelledby="usual-screen-title">
+                <label><input type="radio" name="usual-screen" value="main" />メインの画面</label>
+                <label><input type="radio" name="usual-screen" value="away" />別の画面</label>
+              </div>
+              <p class="row-note">「別の画面」にすると、ふだんはメインでない画面にいます。AI に任せる作業を頼んだときだけメインの画面に来て、終わると戻ります。iPad も、Windows の拡張ディスプレイとしてつなぐと使えます。</p>
+              <p id="usual-screen-status" class="card-note" role="status"></p>
+            </section>
           </div>
 
           <div id="tab-voice" class="tab-panel" role="tabpanel" data-tab-label="声" data-tab-icon="voice">
