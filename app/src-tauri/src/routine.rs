@@ -533,8 +533,6 @@ pub fn deliver(app: &AppHandle) -> bool {
         app,
         BodyCommand::SayLines {
             lines: notices.iter().map(|n| chat::bubble_text(&n.spoken(now))).collect(),
-            // チャットの記録にあるものは、届いたときに読み上げている
-            silent: notices.iter().all(|n| n.in_chat),
             // つらそうな人に、うれしそうな顔で話しかけない
             emotion: Some(if talk::heavy(crate::memory::active()) { Emotion::Relaxed } else { Emotion::Happy }),
         },

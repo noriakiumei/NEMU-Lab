@@ -13,11 +13,11 @@ const vite = await createServer({
 });
 after(() => vite.close());
 const { allDances, CHANNELS, danceAt, danceRate, parseDance, PER_BEAT } = await vite.ssrLoadModule("/src/dance/dance.ts");
-const { beatOfMotion, beatOfSound, learnDance } = await vite.ssrLoadModule("/src/dance/learn.ts");
+const { beatOfMotion, beatOfSound, learnDance, toChannels } = await vite.ssrLoadModule("/src/dance/learn.ts");
 const { readBvh } = await vite.ssrLoadModule("/src/dance/bvh.ts");
 const { readVmd } = await vite.ssrLoadModule("/src/dance/vmd.ts");
 const stock = (await vite.ssrLoadModule("/src/dance/stock-dances.json")).default;
-const { fillGaps, fromLandmarks, standOnFloor } = await vite.ssrLoadModule("/src/dance/video.ts");
+const { dropSpikes, feetOnScreen, fillGaps, fromLandmarks, leaps, standOnFloor } = await vite.ssrLoadModule("/src/dance/video.ts");
 const { fitArm } = await vite.ssrLoadModule("/src/characters/dance-pose.ts");
 const { GrooveClock } = await vite.ssrLoadModule("/src/actor/groove.ts");
 const { Actor } = await vite.ssrLoadModule("/src/actor.ts");
@@ -139,6 +139,42 @@ test("動画から読んだ場所：沈んだ・横へ動いた腰を、床に�
   const hipY = back.map((f) => f.leftHip[1]);
   assert.ok(Math.abs(Math.max(...hipY) - Math.min(...hipY) - 0.1) < 0.01);
   for (const f of back) assert.ok(Math.abs(f.leftAnkle[1]) < 1e-9);
+});
+
+test("動画では、横を向いて踊り続けるところを横向きのまま覚え、ぐるりと回っても元の向きに戻る", () => {
+  const { fps, frames } = dancer({ seconds: 16 });
+  const turn = (f, a) => Object.fromEntries(Object.entries(f).map(([j, [x, y, z]]) => [j, [x * Math.cos(a) + z * Math.sin(a), y, -x * Math.sin(a) + z * Math.cos(a)]]));
+  const yawAt = (angle, faced, s) => toChannels({ fps, faced, frames: frames.map((f, i) => turn(f, angle(i / fps))) }, 0.5)[Math.round(s * fps)].yaw;
+  const side = (t) => (t > 5 && t < 11 ? 0.9 : 0);
+  assert.ok(Math.abs(yawAt(side, true, 8) - 0.9) < 0.15);
+  assert.ok(Math.abs(yawAt(side, false, 8)) < 0.15, "向きの分からない記録は、これまでどおり");
+  const spin = (t) => 2 * Math.PI * Math.min(1, Math.max(0, t - 7));
+  for (const s of [3, 13]) assert.ok(Math.abs(yawAt(spin, true, s)) < 0.15, `${s} 秒`);
+});
+
+test("動画では、画面の足の高さから跳んだ高さを読む。カメラのゆっくりした動き・片足を上げるのは、跳んだことにしない", () => {
+  const seen = Array.from({ length: 96 }, (_, i) => ({ foot: 900 + i * 0.3 - (i >= 40 && i < 48 ? 120 : 0), leg: 400 }));
+  const up = leaps(seen, 24);
+  assert.ok(up[44] > 0.2 && up[44] < 0.3, `${up[44]}`);
+  assert.ok(up.every((v, i) => (i >= 40 && i < 48 ? v > 0 : v === 0)));
+  assert.equal(leaps([null, ...seen], 24)[0], 0);
+  assert.equal(leaps([{ foot: 700, leg: 400 }, ...seen], 24)[0], 0, "はじめの 1 コマだけの読みちがい");
+  const points = Array.from({ length: 33 }, () => ({ x: 0.5, y: 0.5, z: 0 }));
+  points[25] = points[26] = { x: 0.5, y: 0.7, z: 0 };
+  points[27] = { x: 0.5, y: 0.6, z: 0 }; // 上げた足
+  points[28] = { x: 0.5, y: 0.9, z: 0 };
+  const { foot, leg } = feetOnScreen(points, 500, 1000);
+  assert.ok(Math.abs(foot - 900) < 1e-6 && Math.abs(leg - 400) < 1e-6);
+  const { frames } = dancer({ seconds: 4 });
+  const air = standOnFloor(frames, frames.map((_, i) => (i === 30 ? 0.25 : 0)));
+  assert.ok(Math.min(air[30].leftAnkle[1], air[30].rightAnkle[1]) > 0.1);
+  assert.ok(Math.abs(Math.min(air[29].leftAnkle[1], air[29].rightAnkle[1])) < 1e-9);
+});
+
+test("動画のコマ：1 コマだけ飛んだ手を、前後から直す", () => {
+  const { frames } = dancer({ seconds: 4 });
+  const bad = frames.map((f, i) => (i === 30 ? { ...f, leftWrist: [9, 9, 9] } : f));
+  assert.ok(dropSpikes(bad)[30].leftWrist.every((v, k) => Math.abs(v - frames[30].leftWrist[k]) < 0.2));
 });
 
 test("動画のコマ：左右と上下の向き、見つからなかったコマのつなぎ", () => {
