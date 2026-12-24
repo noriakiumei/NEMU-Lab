@@ -44,6 +44,7 @@ mod screen;
 mod settings;
 mod shortcut;
 mod shortcut_icon;
+mod single;
 mod stage;
 mod sync;
 mod tab;
@@ -62,6 +63,8 @@ pub fn run() {
     tauri::Builder::default()
         .manage(cue::Cue::default())
         .manage(voice::Voice::default())
+        // 2 つ目の起動は、ほかの準備を始める前にここで終わる
+        .plugin(single::plugin())
         .plugin(shortcut::plugin())
         // フロントエンドから呼べるコマンド。足すときは build.rs と capabilities/default.json にも足す
         .invoke_handler(tauri::generate_handler![
@@ -197,10 +200,16 @@ pub fn run() {
             if place::current() == place::Place::Room {
                 place::to_room(app.handle());
             }
+            single::ready();
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("Tauri の起動に失敗した");
+        .build(tauri::generate_context!())
+        .expect("Tauri の起動に失敗した")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                single::exited(app);
+            }
+        });
 }
 
 #[cfg(test)]
