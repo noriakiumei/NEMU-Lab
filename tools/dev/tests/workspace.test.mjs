@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { conflicts, contractsOf, overlapLines, overlapTargets, plannedPaths } from "../lib/contracts.mjs";
 import { git } from "../lib/sh.mjs";
 import { changedWithRenames, cleanupPlan, merged, precious, removeWorktree, unsaved, worktreeOf } from "../lib/workspace.mjs";
+import "./tmp.mjs";
 
 Object.assign(process.env, { GIT_AUTHOR_NAME: "test", GIT_AUTHOR_EMAIL: "test@example.invalid", GIT_COMMITTER_NAME: "test", GIT_COMMITTER_EMAIL: "test@example.invalid", GIT_CONFIG_NOSYSTEM: "1" });
 
