@@ -1,0 +1,1155 @@
+// NEMU. とのチャットの画面（#139）。右クリックで開くウィンドウ（settings.html）の最初の画面。
+// 返事を作るのはバックエンドの src-tauri/src/chat/（#138・#142）。返事は少しずつ届き（chat-delta）、途中で止められる。
+// ブラウザで開いたとき（npm run dev）は chat-mock.ts が返事をする。
+// やりとりは localStorage に残し、次に開いたときも続きから見られる（頭脳の CLI は起動しっぱなしで、会話を覚えている）。
+// 返事の途中で画面を閉じても、バックエンドは返事を作り続ける。開いたときに chat_status で途中と届いた返事を受け取る（#148）。
+// 入力欄の右下のボタンで、頭脳・モデル・エフォート（考える深さ）を選べる（#159）。モデルの候補は CLI から取る（chat_models）。
+// 上のタブで、ネムとの個チャ・ネルカとの個チャ・3 人のグループを切り替える（#435）。記録は部屋ごとに残し、
+// ほかの部屋に返事が来たらタブに印を出す。グループでは、だれが言ったかを名前とアイコンで出す。
+// デスクトップでは、記録をドキュメント\NEMU\chat\ のファイルにも残す（chat/history.rs）。クラウドにつないでいれば、
+// ほかの PC の発言が同期で届き（chat-history）、こちらの記録と混ぜて出す。localStorage は、すぐ出すための写し。
+
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { rebase, same } from "./chat-history";
+import { createChatIme } from "./chat-ime";
+import { mockBrains, mockModels, mockReply, mockStop } from "./chat-mock";
+import { Unspoken, type Skipped } from "./chat-unspoken";
+import { icon, type IconName } from "./icons";
+import { renderMarkdown } from "./markdown";
+import { setupTasks } from "./tasks";
+
+type Setup = { model: string | null; effort: string | null };
+/** 頭脳にできる AI の CLI（chat/ の Brain と同じ） */
+export type BrainInfo = { id: string; label: string; installed: boolean; defaultSetup: Setup };
+/** 頭脳のモデルの候補（chat/ の ModelInfo と同じ） */
+export type ModelInfo = {
+  id: string;
+  label: string;
+  description: string;
+  efforts: string[];
+  defaultEffort: string | null;
+  isDefault: boolean;
+};
+/** チャットの部屋（chat/room.rs の Room と同じ） */
+export type Room = "nemu" | "nelka" | "group";
+/** 話す子（characters/list.json の id と同じ） */
+type Speaker = "nemu" | "nelka";
+/** LINE のように、発言に付いた絵文字のリアクション（だれが, 絵文字） */
+type Reaction = { from: Speaker; emoji: string };
+/** at は送った・届いた時刻（ミリ秒）。scene は、兄妹が家で顔を合わせて話した会話の 1 行目に付く、何があったか（#501）。
+ * photo は写真（写真のフォルダのファイル名。ブラウザのダミーでは data: の URL）。写真の発言は text が空（#505） */
+type Turn = {
+  /** 発言の id。ほかの PC の記録と混ぜるときに使う */
+  id?: string;
+  from: "user" | Speaker;
+  text: string;
+  failed?: boolean;
+  stopped?: boolean;
+  reactions?: Reaction[];
+  at?: number;
+  scene?: string;
+  photo?: string;
+};
+/** chat/ の Answer と同じ。reaction は、その部屋でこの子でない人の最後の発言に付ける（本文が空ならリアクションだけ） */
+type Answer = {
+  text: string;
+  stopped: boolean;
+  failed: boolean;
+  room: Room;
+  speaker: Speaker;
+  reaction?: string | null;
+  scene?: string | null;
+  photo?: string | null;
+  /** 読み上げた返事の番号（声を出せなかったときの印に使う） */
+  speech?: number | null;
+};
+/** chat/ の ChatStatus と同じ */
+/** heard は、声で話しかけられたことば（#569）。使う人の発言として出す */
+type ChatStatus = {
+  busy: boolean;
+  room: Room | null;
+  speaker: Speaker | null;
+  partial: string;
+  done: Answer[];
+  forgot: string[];
+  heard: { room: Room; text: string }[];
+};
+
+const ROOMS: Room[] = ["nemu", "nelka", "group"];
+const NAMES: Record<Speaker, string> = { nemu: "ネム", nelka: "ネルカ" };
+/** 記録がまだないときに出すひとこと（グループは、画面の文言で説明する） */
+const GREETINGS: Record<Speaker, string> = {
+  nemu: "やあ、NEMU. だよ。なにか話しかけてね！",
+  nelka: "ネルカだよ。ネムのことでも、なんでも話してね。",
+};
+/** 入力欄の案内 */
+const PLACEHOLDERS: Record<Room, string> = {
+  nemu: "ネムに話しかける",
+  nelka: "ネルカに話しかける",
+  group: "グループに送る",
+};
+/** ネムとの記録は前からの名前のまま（ほかの部屋は後ろに部屋の名前を付ける） */
+const HISTORY_KEY = "nemu.chat.history";
+const ROOM_KEY = "nemu.chat.room";
+const UNREAD_KEY = "nemu.chat.unread";
+/** 記録をファイルに移したあとなら "1"（それからは、ファイルのほうを正しいものとして読む） */
+const FILED_KEY = "nemu.chat.filed";
+const BRAIN_KEY = "nemu.chat.brain";
+/** 頭脳ごとに選んだモデルとエフォート（後ろに頭脳の id を付ける） */
+const MODEL_KEY = "nemu.chat.model.";
+const EFFORT_KEY = "nemu.chat.effort.";
+/** 残しておくやりとりの数 */
+const KEEP = 100;
+
+const desktop = isTauri();
+const list = document.querySelector<HTMLOListElement>("#messages")!;
+const form = document.querySelector<HTMLFormElement>("#composer")!;
+const input = document.querySelector<HTMLTextAreaElement>("#input")!;
+const sendButton = document.querySelector<HTMLButtonElement>("#send")!;
+const attachButton = document.querySelector<HTMLButtonElement>("#attach")!;
+const attachFile = document.querySelector<HTMLInputElement>("#attach-file")!;
+const attachment = document.querySelector<HTMLElement>("#attachment")!;
+const modelButton = document.querySelector<HTMLButtonElement>("#model-button")!;
+const modelName = document.querySelector<HTMLElement>("#model-name")!;
+const modelMenu = document.querySelector<HTMLElement>("#model-menu")!;
+const brainList = document.querySelector<HTMLElement>("#brains")!;
+const confirmCard = document.querySelector<HTMLElement>("#confirm")!;
+const confirmText = document.querySelector<HTMLElement>("#confirm-text")!;
+const roomTabs = document.querySelector<HTMLElement>("#rooms")!;
+/** ブラウザのダミーで、確認を待っている質問 */
+let mockQuestion: string | null = null;
+
+/** いま開いている部屋。はじめは、デスクトップにいるキャラとの個チャ */
+let room: Room = firstRoom();
+const histories = new Map<Room, Turn[]>(ROOMS.map((r) => [r, load(r)]));
+/** 返事が来たのに、まだ開いていない部屋 */
+const unread = new Set<Room>(loadUnread());
+let brains: BrainInfo[] = [];
+/** 頭脳ごとのモデルの候補。取れなかったときはエラーの文 */
+const models = new Map<string, ModelInfo[] | string>();
+/** 返事を作っているところ（どの部屋でも、返事は 1 つずつ） */
+let waiting = false;
+/** 返事を作っている部屋と子（chat_status・chat-delta で届く） */
+let busyRoom: Room | null = null;
+let busySpeaker: Speaker | null = null;
+/** 返事の途中まで届いた文字 */
+let partial = "";
+/** 声を出せなかった返事 */
+const unspoken = new Unspoken();
+
+function firstRoom(): Room {
+  const saved = localStorage.getItem(ROOM_KEY);
+  if (ROOMS.includes(saved as Room)) return saved as Room;
+  return localStorage.getItem("nemu.character") === "nelka" ? "nelka" : "nemu";
+}
+
+function historyKey(r: Room): string {
+  return r === "nemu" ? HISTORY_KEY : `${HISTORY_KEY}.${r}`;
+}
+
+function load(r: Room): Turn[] {
+  try {
+    const turns = JSON.parse(localStorage.getItem(historyKey(r)) ?? "[]");
+    return Array.isArray(turns) ? turns : [];
+  } catch {
+    return [];
+  }
+}
+
+function loadUnread(): Room[] {
+  try {
+    const rooms = JSON.parse(localStorage.getItem(UNREAD_KEY) ?? "[]");
+    return Array.isArray(rooms) ? rooms.filter((r) => ROOMS.includes(r)) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** いまの部屋の記録 */
+function turns(r: Room = room): Turn[] {
+  return histories.get(r)!;
+}
+
+/** 部屋 r で、from でない人の最後の発言にリアクションを付ける（同じ子のリアクションは付け替える） */
+function react(r: Room, from: Speaker, emoji: string) {
+  const target = [...turns(r)].reverse().find((turn) => turn.from !== from && !turn.failed);
+  if (!target) return;
+  target.reactions = [...(target.reactions ?? []).filter((x) => x.from !== from), { from, emoji }];
+  if (r !== room) unread.add(r);
+}
+
+function push(r: Room, turn: Turn): string {
+  const id = newId();
+  turns(r).push({ ...turn, id, at: turn.at ?? Date.now() });
+  if (r !== room && turn.from !== "user") unread.add(r);
+  return id;
+}
+
+function newId(): string {
+  return crypto.randomUUID().replaceAll("-", "").slice(0, 16);
+}
+
+function save() {
+  for (const r of ROOMS) {
+    const kept = turns(r).slice(-KEEP);
+    histories.set(r, kept);
+    localStorage.setItem(historyKey(r), JSON.stringify(kept));
+  }
+  localStorage.setItem(UNREAD_KEY, JSON.stringify([...unread]));
+  if (fileReady) void saveToFile();
+}
+
+/** ファイルの記録を読み終えたら true（それまでは、古い写しでファイルを上書きしない） */
+let fileReady = false;
+
+/** ファイルに残すのは 1 つずつ（順に並べる） */
+let filing: Promise<void> = Promise.resolve();
+
+/** 記録をファイルに残し、同期で届いた発言と混ぜた記録に置き換える */
+function saveToFile(): Promise<void> {
+  filing = filing.then(async () => {
+    let changed = false;
+    for (const r of ROOMS) {
+      for (const turn of turns(r)) turn.id ??= newId();
+      const sent = snapshot(turns(r));
+      const merged = await invoke<Turn[]>("chat_history_save", { room: r, turns: sent }).catch((e) => {
+        console.warn("チャットの記録をファイルに残せなかった", e);
+        return null;
+      });
+      if (merged) changed = adopt(r, sent, merged) || changed;
+    }
+    localStorage.setItem(FILED_KEY, "1");
+    if (changed) {
+      for (const r of ROOMS) localStorage.setItem(historyKey(r), JSON.stringify(turns(r)));
+      localStorage.setItem(UNREAD_KEY, JSON.stringify([...unread]));
+      render();
+    }
+  });
+  return filing;
+}
+
+/** はじめに、ファイルの記録を読む（まだファイルに移していなければ、いまの記録を移す） */
+async function loadFromFile() {
+  if (localStorage.getItem(FILED_KEY) !== "1") {
+    fileReady = true;
+    return saveToFile();
+  }
+  for (const r of ROOMS) {
+    const filed = await invoke<Turn[]>("chat_history_load", { room: r }).catch(() => null);
+    if (filed) histories.set(r, filed);
+  }
+  for (const r of ROOMS) localStorage.setItem(historyKey(r), JSON.stringify(turns(r)));
+  fileReady = true;
+  render();
+}
+
+function snapshot(list: Turn[]): Turn[] {
+  return JSON.parse(JSON.stringify(list));
+}
+
+/** ファイルと混ぜた記録 merged を、部屋 r の記録にする。ほかの子の新しい発言が届いたら、その部屋に印を出す。記録が変わったら true */
+function adopt(r: Room, sent: Turn[], merged: Turn[]): boolean {
+  const now = turns(r);
+  const { next, arrived } = rebase(now, sent, merged, KEEP);
+  if (r !== room && arrived.some((t) => t.from !== "user")) unread.add(r);
+  if (same(next, now)) return false;
+  histories.set(r, next);
+  return true;
+}
+
+/** 部屋を切り替える（上のタブ） */
+function openRoom(next: Room) {
+  closeReactionCard();
+  room = next;
+  unread.delete(next);
+  localStorage.setItem(ROOM_KEY, next);
+  save();
+  input.placeholder = PLACEHOLDERS[next];
+  input.setAttribute("aria-label", PLACEHOLDERS[next]);
+  showWaiting(waiting);
+  render();
+  // 家の「呼び出す」ボタンの相手を合わせる（house.ts）
+  dispatchEvent(new Event("chat-room"));
+}
+
+/** いま開いている部屋 */
+export function currentRoom(): Room {
+  return room;
+}
+
+/** 上のタブ（ネム・ネルカ・グループ）。返事が来て、まだ開いていない部屋には印を出す */
+function renderTabs() {
+  roomTabs.replaceChildren(
+    ...ROOMS.map((r) => {
+      const tab = document.createElement("button");
+      tab.type = "button";
+      tab.className = "tab room-tab";
+      tab.setAttribute("role", "tab");
+      tab.setAttribute("aria-selected", String(r === room));
+      const faces = document.createElement("span");
+      faces.className = "room-faces";
+      faces.setAttribute("aria-hidden", "true");
+      for (const who of r === "group" ? (["nemu", "nelka"] as Speaker[]) : [r]) {
+        const face = document.createElement("span");
+        face.className = `avatar is-${who}`;
+        faces.append(face);
+      }
+      const name = document.createElement("span");
+      name.textContent = r === "group" ? "グループ" : NAMES[r];
+      tab.append(faces, name);
+      if (unread.has(r)) {
+        const dot = document.createElement("span");
+        dot.className = "unread-dot";
+        dot.setAttribute("aria-label", "新しい返事があります");
+        tab.append(dot);
+      }
+      tab.addEventListener("click", () => openRoom(r));
+      return tab;
+    }),
+  );
+}
+
+function bubble(turn: Turn, prev?: Turn): HTMLLIElement {
+  const item = document.createElement("li");
+  const character = turn.from !== "user";
+  // グループで同じ子が続けて言ったら、LINE のように名前とアイコンを 2 つ目から省く
+  const continued = character && room === "group" && prev?.from === turn.from;
+  item.className = `message from-${character ? "character" : "user"} is-${turn.from}${turn.failed ? " failed" : ""}${continued ? " is-continued" : ""}`;
+  if (character) {
+    const face = document.createElement("span");
+    face.className = `avatar is-${turn.from}`;
+    face.setAttribute("aria-hidden", "true");
+    item.append(face);
+  }
+  // グループでは、だれの発言かを名前でも出す
+  if (character && room === "group" && !continued) {
+    const name = document.createElement("span");
+    name.className = "message-name";
+    name.textContent = NAMES[turn.from as Speaker];
+    item.append(name);
+  }
+  // ネムとネルカの返事は Markdown と数式で見せる（markdown.ts）。考え中・失敗・使う人の発言は、そのままの文字
+  const rich = character && !turn.failed && turn.text !== "";
+  // 写真の発言は、LINE のように写真だけ（押すと大きく開く）
+  const text = turn.photo ? photoFrame(turn) : document.createElement(rich ? "div" : "p");
+  if (turn.photo) {
+    // 写真は photoFrame で中身を入れた
+  } else if (rich) {
+    text.className = "md";
+    renderMarkdown(text, turn.text);
+  } else {
+    text.textContent = turn.text;
+  }
+  if (turn.stopped) {
+    const note = document.createElement("small");
+    note.className = "stopped-note";
+    note.textContent = "（ここで止めたよ）";
+    text.append(note);
+  }
+  const silent = unspoken.note(turn.id);
+  if (silent) {
+    const note = document.createElement("small");
+    note.className = "stopped-note";
+    note.textContent = silent;
+    text.append(note);
+  }
+  // リアクションは、LINE のように発言の下のすみに絵文字だけ重ねて出す（同じ絵文字は 1 つにまとめて数を付ける）
+  if (turn.reactions?.length) {
+    const reactions = document.createElement("span");
+    reactions.className = "reactions";
+    const groups = new Map<string, Speaker[]>();
+    for (const reaction of turn.reactions) groups.set(reaction.emoji, [...(groups.get(reaction.emoji) ?? []), reaction.from]);
+    for (const [emoji, from] of groups) {
+      // 押すと、だれが付けたかの一覧を出す（LINE のように）
+      const pill = document.createElement("button");
+      pill.type = "button";
+      pill.className = "reaction";
+      pill.setAttribute("aria-label", `${from.map((who) => NAMES[who]).join("と")}のリアクション ${emoji}`);
+      pill.setAttribute("aria-haspopup", "dialog");
+      pill.textContent = from.length > 1 ? `${emoji} ${from.length}` : emoji;
+      const all = turn.reactions;
+      pill.addEventListener("click", (event) => {
+        event.stopPropagation();
+        toggleReactionCard(pill, all);
+      });
+      reactions.append(pill);
+    }
+    text.append(reactions);
+  }
+  item.append(text);
+  // LINE のように、発言の横に時刻をうっすら出す（前からの記録には時刻がない）
+  if (turn.at) {
+    const time = document.createElement("time");
+    time.className = "message-time";
+    time.dateTime = new Date(turn.at).toISOString();
+    time.textContent = clock(turn.at);
+    item.append(time);
+  }
+  return item;
+}
+
+/** 時刻（20:15 の形） */
+function clock(at: number): string {
+  const d = new Date(at);
+  return `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+/** その日の 0 時（日付の区切りを出すかどうかに使う） */
+function dayOf(at: number): number {
+  const d = new Date(at);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+}
+
+/** 日付の区切りの文字：今日・昨日・12月9日（火） */
+function dayLabel(at: number): string {
+  const day = dayOf(at);
+  const today = dayOf(Date.now());
+  if (day === today) return "今日";
+  if (day === dayOf(today - 12 * 60 * 60 * 1000)) return "昨日";
+  const d = new Date(at);
+  const week = "日月火水木金土"[d.getDay()];
+  const year = d.getFullYear() === new Date().getFullYear() ? "" : `${d.getFullYear()}年`;
+  return `${year}${d.getMonth() + 1}月${d.getDate()}日（${week}）`;
+}
+
+/** 発言のあいだに出すお知らせ（日付の区切り・兄妹が家で話した場面） */
+function notice(className: string, text: string, iconName?: IconName): HTMLLIElement {
+  const item = document.createElement("li");
+  item.className = className;
+  if (iconName) item.append(icon(iconName));
+  const label = document.createElement("span");
+  label.textContent = text;
+  item.append(label);
+  return item;
+}
+
+/** 読んだ写真（名前 → data: の URL）。画面を描き直すたびに読み直さない */
+const photos = new Map<string, string>();
+
+/** 写真の発言の中身：押すと Windows の写真のアプリで開く */
+function photoFrame(turn: Turn): HTMLButtonElement {
+  const frame = document.createElement("button");
+  frame.type = "button";
+  frame.className = "photo";
+  frame.setAttribute("aria-label", `${turn.from === "user" ? "送った" : `${NAMES[turn.from as Speaker]}の`}写真を開く`);
+  const image = document.createElement("img");
+  image.alt = "";
+  image.addEventListener("load", () => {
+    // 読み終わって高さが変わったら、いちばん下を見せたまま
+    if (list.scrollHeight - list.scrollTop - list.clientHeight < image.height + 80) list.scrollTop = list.scrollHeight;
+  });
+  void photoSource(turn.photo!).then((src) => {
+    if (src) image.src = src;
+  });
+  frame.append(image);
+  frame.addEventListener("click", () => {
+    if (desktop) void invoke("chat_open_photo", { name: turn.photo }).catch(console.error);
+  });
+  return frame;
+}
+
+async function photoSource(name: string): Promise<string | null> {
+  if (name.startsWith("data:") || name.startsWith("/")) return name;
+  if (!desktop) return null;
+  const cached = photos.get(name);
+  if (cached) return cached;
+  try {
+    const src = await invoke<string>("chat_photo", { name });
+    photos.set(name, src);
+    return src;
+  } catch (error) {
+    console.error(error);
+    return null;
+  }
+}
+
+/** 送る前の写真（1600px までの JPEG の data: の URL） */
+let pending: string | null = null;
+
+/** 写真を 1600px までの JPEG に縮める（頭脳に渡せる大きさにする） */
+async function shrink(file: Blob): Promise<string> {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  return canvas.toDataURL("image/jpeg", 0.85);
+}
+
+async function attach(file: Blob) {
+  try {
+    pending = await shrink(file);
+  } catch (error) {
+    console.error(error);
+    pending = null;
+  }
+  showAttachment();
+  input.focus();
+}
+
+/** 入力欄の上に、送る前の写真を小さく出す（× で外す） */
+function showAttachment() {
+  attachment.hidden = !pending;
+  attachment.replaceChildren();
+  if (!pending) return;
+  const image = document.createElement("img");
+  image.src = pending;
+  image.alt = "添付する写真";
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "icon-button attachment-remove";
+  remove.title = "写真を外す";
+  remove.setAttribute("aria-label", "写真を外す");
+  remove.append(icon("close"));
+  remove.addEventListener("click", () => {
+    pending = null;
+    showAttachment();
+    input.focus();
+  });
+  // 入力欄が高くなった分、いちばん下の発言が隠れないように（写真を読み終えてから高さが決まる）
+  image.addEventListener("load", () => (list.scrollTop = list.scrollHeight));
+  attachment.append(image, remove);
+}
+
+/** リアクションを押したときに出す、だれが付けたかの一覧（いつも 1 つだけ） */
+let reactionCard: HTMLElement | null = null;
+let reactionAnchor: HTMLElement | null = null;
+
+function closeReactionCard() {
+  reactionCard?.remove();
+  reactionCard = null;
+  reactionAnchor = null;
+}
+
+function toggleReactionCard(pill: HTMLElement, reactions: Reaction[]) {
+  if (reactionAnchor === pill) {
+    closeReactionCard();
+    return;
+  }
+  closeReactionCard();
+  const card = document.createElement("div");
+  card.className = "menu reaction-card";
+  card.setAttribute("role", "dialog");
+  card.setAttribute("aria-label", "リアクションした人");
+  for (const reaction of reactions) {
+    const row = document.createElement("div");
+    row.className = "reaction-row";
+    const face = document.createElement("span");
+    face.className = `avatar is-${reaction.from}`;
+    face.setAttribute("aria-hidden", "true");
+    const name = document.createElement("span");
+    name.className = "reaction-name";
+    name.textContent = NAMES[reaction.from];
+    const emoji = document.createElement("span");
+    emoji.textContent = reaction.emoji;
+    row.append(face, name, emoji);
+    card.append(row);
+  }
+  document.body.append(card);
+  // ピルのすぐ下に出す（下に入らなければ上）。画面からはみ出さないように寄せる
+  const at = pill.getBoundingClientRect();
+  const size = card.getBoundingClientRect();
+  const gap = 6;
+  const below = at.bottom + gap + size.height <= window.innerHeight;
+  card.style.top = `${below ? at.bottom + gap : Math.max(gap, at.top - gap - size.height)}px`;
+  card.style.left = `${Math.min(Math.max(gap, at.left), window.innerWidth - size.width - gap)}px`;
+  reactionCard = card;
+  reactionAnchor = pill;
+}
+
+function render() {
+  renderTabs();
+  list.replaceChildren();
+  const history = turns();
+  if (history.length === 0) {
+    if (room === "group") {
+      const note = document.createElement("li");
+      note.className = "room-note";
+      note.textContent = "ネムとネルカと 3 人で話せます。名前を呼ぶと、その子が先に答えます。";
+      list.append(note);
+    } else {
+      list.append(bubble({ from: room, text: GREETINGS[room] }));
+    }
+  }
+  let lastDay: number | null = null;
+  history.forEach((turn, i) => {
+    let prev: Turn | undefined = history[i - 1];
+    // 日がかわったら、LINE のように日付の区切りを出す
+    if (turn.at && dayOf(turn.at) !== lastDay) {
+      lastDay = dayOf(turn.at);
+      list.append(notice("day-divider", dayLabel(turn.at)));
+      prev = undefined;
+    }
+    // 兄妹が家で顔を合わせて話した会話は、何があったかを先に出す（LINE ではなく、部屋での会話だと分かるように）
+    if (turn.scene) {
+      list.append(notice("scene-note", turn.scene, "home"));
+      prev = undefined;
+    }
+    list.append(bubble(turn, prev));
+  });
+  // 返事の途中は、返事を作っている部屋にだけ出す
+  if (waiting && busyRoom === room) {
+    const who = busySpeaker ?? (room === "group" ? "nemu" : room);
+    if (partial) {
+      // 届いたところまで出す
+      list.append(bubble({ from: who, text: partial }, history.at(-1)));
+    } else {
+      const item = bubble({ from: who, text: "" }, history.at(-1));
+      item.classList.add("thinking");
+      item.querySelector("p")!.innerHTML = "<span></span><span></span><span></span>";
+      item.setAttribute("aria-label", `${NAMES[who]}が考えています`);
+      list.append(item);
+    }
+  }
+  list.scrollTop = list.scrollHeight;
+}
+
+/** 選ばれている頭脳。選んでいなければ、入っているものの最初 */
+function chosenBrain(): BrainInfo | undefined {
+  const saved = localStorage.getItem(BRAIN_KEY);
+  return brains.find((b) => b.id === saved && b.installed) ?? brains.find((b) => b.installed);
+}
+
+/** 選ばれている頭脳の id（ルーティンを試すときにも使う） */
+export function chosenBrainId(): string | null {
+  return chosenBrain()?.id ?? null;
+}
+
+function chooseBrain(id: string) {
+  localStorage.setItem(BRAIN_KEY, id);
+  showBrains();
+}
+
+function showBrains() {
+  const chosen = chosenBrain();
+  void showModels();
+  brainList.replaceChildren();
+  for (const brain of brains) {
+    const label = document.createElement("label");
+    label.className = "choice";
+    const radio = document.createElement("input");
+    radio.type = "radio";
+    radio.name = "brain";
+    radio.value = brain.id;
+    radio.checked = brain.id === chosen?.id;
+    radio.disabled = !brain.installed;
+    radio.addEventListener("change", () => chooseBrain(brain.id));
+    const name = document.createElement("span");
+    name.className = "choice-name";
+    name.textContent = brain.label;
+    const note = document.createElement("span");
+    note.className = "choice-note";
+    note.textContent = brain.installed ? "この PC に入っています" : "見つかりません";
+    label.append(radio, name, note);
+    brainList.append(label);
+  }
+}
+
+/** 頭脳ごとの、取りにいっている途中のモデルの候補（返ってくる前に同じ頭脳をまた選んでも、CLI を重ねて起動しない。#195） */
+const loading = new Map<string, Promise<ModelInfo[] | string>>();
+
+/** いまの頭脳のモデルの候補。まだ取っていなければ CLI に聞く（初めては数秒かかる） */
+async function modelsOf(brain: string): Promise<ModelInfo[] | string> {
+  const known = models.get(brain);
+  if (known) return known;
+  let pending = loading.get(brain);
+  if (!pending) {
+    pending = (
+      desktop
+        ? invoke<ModelInfo[]>("chat_models", { brain }).catch((error) => String(error))
+        : mockModels(brain)
+    ).finally(() => loading.delete(brain));
+    loading.set(brain, pending);
+  }
+  const list = await pending;
+  // 失敗も覚えておき、理由をメニューに出す（メニューを開き直すと、もう一度聞く）
+  models.set(brain, list);
+  return list;
+}
+
+/** 保存したモデル、NEMU. の既定、CLI の既定の順で、使えるモデルを選ぶ。 */
+function chosenModel(brain: BrainInfo, list: ModelInfo[]): ModelInfo | undefined {
+  const saved = localStorage.getItem(MODEL_KEY + brain.id);
+  return list.find((m) => m.id === saved) ?? list.find((m) => m.id === brain.defaultSetup.model)
+    ?? list.find((m) => m.isDefault) ?? list[0];
+}
+
+/** 右下のボタンの文字と、開いているならメニューを、いまの選び方に合わせる。候補をまだ取っていなければ取る */
+async function showModels() {
+  const brain = chosenBrain()?.id;
+  if (brain && !models.has(brain)) {
+    showPicker();
+    await modelsOf(brain);
+  }
+  showPicker();
+}
+
+function showPicker() {
+  const brain = chosenBrain();
+  const list = brain ? models.get(brain.id) : undefined;
+  if (!brain) modelName.textContent = "AI の CLI がありません";
+  else if (list === undefined) modelName.textContent = "読み込み中…";
+  else if (typeof list === "string" || list.length === 0) modelName.textContent = brain.label;
+  else {
+    const model = chosenModel(brain, list);
+    const effort = chosenSetup(brain).effort;
+    modelName.textContent = [model ? model.label : brain.label, effort].filter(Boolean).join(" · ");
+  }
+  modelButton.title = brain ? `頭脳：${brain.label}` : "";
+  if (!modelMenu.hidden) renderMenu();
+}
+
+/** メニューの1つの選択肢。押すと pick を呼ぶ（null なら押せない）。note はマウスを乗せると出る */
+function menuItem(className: string, title: string, note: string, checked: boolean, pick: (() => void) | null) {
+  const item = document.createElement("button");
+  item.type = "button";
+  item.className = className;
+  item.setAttribute("role", "menuitemradio");
+  item.setAttribute("aria-checked", String(checked));
+  item.textContent = title;
+  if (note) item.title = note;
+  if (pick) item.addEventListener("click", pick);
+  else item.disabled = true;
+  return item;
+}
+
+function menuRow(className: string, items: HTMLElement[]): HTMLElement {
+  const row = document.createElement("div");
+  row.className = className;
+  row.setAttribute("role", "group");
+  row.append(...items);
+  return row;
+}
+
+function menuText(className: string, text: string): HTMLElement {
+  const element = document.createElement("div");
+  element.className = className;
+  element.textContent = text;
+  return element;
+}
+
+/** メニューの中身：上に頭脳の切り替え、まんなかにモデル、下にエフォート */
+function renderMenu() {
+  const brain = chosenBrain();
+  const parts: HTMLElement[] = [
+    menuRow(
+      "menu-brains",
+      brains.map((b) =>
+        menuItem(
+          "menu-brain",
+          b.label,
+          b.installed ? "" : "この PC に見つかりません",
+          b.id === brain?.id,
+          b.installed ? () => chooseBrain(b.id) : null,
+        ),
+      ),
+    ),
+  ];
+  const list = brain ? models.get(brain.id) : undefined;
+  if (!brain || list === undefined) {
+    parts.push(menuText("menu-note", brain ? "モデルを読み込み中…" : "AI の CLI を入れてログインしてね"));
+  } else if (typeof list === "string" || list.length === 0) {
+    const why = typeof list === "string" ? `モデルの一覧を読めなかった（${list}）。` : "";
+    const { model, effort } = chosenSetup(brain);
+    parts.push(menuText("menu-note", [why, model, effort].filter(Boolean).join(" ")));
+  } else {
+    const model = chosenModel(brain, list);
+    for (const m of list) {
+      parts.push(
+        menuItem("menu-item", m.label, m.description, m.id === model?.id, () => {
+          localStorage.setItem(MODEL_KEY + brain.id, m.id);
+          showPicker();
+        }),
+      );
+    }
+    const efforts = model?.efforts ?? [];
+    if (efforts.length > 0) {
+      const chosen = chosenSetup(brain).effort ?? "";
+      const auto = model?.defaultEffort ? `CLI の既定（${model.defaultEffort}）` : "CLI の既定";
+      const chips = [["", "自動", auto], ...efforts.map((e) => [e, e, ""])].map(([value, label, note]) =>
+        menuItem("effort", label, note, chosen === value, () => {
+          localStorage.setItem(EFFORT_KEY + brain.id, value);
+          showPicker();
+        }),
+      );
+      const row = menuRow("efforts", chips);
+      row.title = "エフォート（考える深さ）";
+      parts.push(row);
+    }
+  }
+  modelMenu.replaceChildren(...parts);
+}
+
+function openMenu(open: boolean) {
+  modelMenu.hidden = !open;
+  modelButton.setAttribute("aria-expanded", String(open));
+  if (open) {
+    // 前に読めなかった頭脳は、開くたびにもう一度聞く
+    const brain = chosenBrain()?.id;
+    if (brain && typeof models.get(brain) === "string") {
+      models.delete(brain);
+      void showModels();
+    }
+    renderMenu();
+    modelMenu.querySelector<HTMLElement>("[aria-checked=true]")?.focus();
+  }
+}
+
+/** 空文字は「自動」を選んだ記録。初回は、モデルが対応していれば high にする。 */
+function chosenSetup(brain: BrainInfo | undefined): Setup {
+  if (!brain) return { model: null, effort: null };
+  const list = models.get(brain.id);
+  const info = Array.isArray(list) ? chosenModel(brain, list) : undefined;
+  const savedModel = localStorage.getItem(MODEL_KEY + brain.id);
+  const model = info?.id ?? savedModel ?? brain.defaultSetup.model;
+  const savedEffort = localStorage.getItem(EFFORT_KEY + brain.id);
+  const effort = savedEffort ?? (info || model === brain.defaultSetup.model ? brain.defaultSetup.effort : null);
+  return { model, effort: effort && (!info || info.efforts.includes(effort)) ? effort : null };
+}
+
+/** 送るボタンと止めるボタンを切り替える。ほかの部屋の返事を作っているあいだは、送れない（返事は 1 つずつ） */
+function showWaiting(on: boolean) {
+  waiting = on;
+  const here = on && (busyRoom === null || busyRoom === room);
+  sendButton.replaceChildren(icon(here ? "stop" : "send"));
+  sendButton.setAttribute("aria-label", here ? "返事を止める" : "送る");
+  sendButton.classList.toggle("stop", here);
+  sendButton.disabled = on && !here;
+  sendButton.title = on && !here ? `${busyRoom === "group" ? "グループ" : NAMES[busyRoom as Speaker]}の返事を考えています` : "";
+}
+
+async function send(text: string, photo: string | null = null) {
+  const to = room;
+  // 写真は先に写真のフォルダに置いて、名前で記録する（ブラウザのダミーでは data: の URL のまま）
+  let name: string | null = photo;
+  if (photo && desktop) {
+    try {
+      name = await invoke<string>("chat_attach", { data: photo });
+    } catch (error) {
+      push(to, { from: to === "group" ? "nemu" : to, text: error instanceof Error ? error.message : String(error), failed: true });
+      save();
+      render();
+      return;
+    }
+  }
+  if (name) push(to, { from: "user", text: "", photo: name });
+  if (text) push(to, { from: "user", text });
+  save();
+  partial = "";
+  busyRoom = to;
+  busySpeaker = null;
+  showWaiting(true);
+  render();
+  try {
+    if (desktop) {
+      // 返事は chat-done のあとに chat_status で受け取る（画面を閉じても届くように）
+      const brain = chosenBrain();
+      await invoke("chat_send", { room: to, brain: brain?.id ?? null, ...chosenSetup(brain), text, photo: name });
+    } else {
+      // ブラウザのダミー：グループでは、ネムとネルカが 1 回ずつ答える
+      const speakers: Speaker[] = to === "group" ? (/ネルカ/.test(text) ? ["nelka", "nemu"] : ["nemu", "nelka"]) : [to];
+      for (const who of speakers) {
+        busySpeaker = who;
+        partial = "";
+        render();
+        let sent = "";
+        // ダミーでも、ときどきリアクションを付ける（！や？の入った文に）。本物と同じく、返事を書く前に出す
+        if (/[！!？?]/.test(text) && Math.random() < 0.5) react(to, who, who === "nemu" ? "👀" : "👍");
+        const reply = await mockReply(text || "（写真）", (delta) => onDelta((sent += delta)), who);
+        if (reply.text || !reply.stopped) {
+          push(to, { from: who, text: reply.text, stopped: reply.stopped });
+        }
+        if (reply.stopped) break;
+      }
+      // 操作を頼まれたら（PC の操作は NEMU. が自分で判断して任せる。#187）、少しして「送っていい？」の確認を出す
+      if (/送|押|かけ|開い/.test(text)) {
+        window.setTimeout(() => {
+          mockQuestion = "「送信」を押していい？";
+          void showConfirm();
+        }, 1500);
+      }
+    }
+  } catch (error) {
+    console.error(error);
+    push(to, { from: to === "group" ? "nemu" : to, text: error instanceof Error ? error.message : String(error), failed: true });
+  } finally {
+    if (desktop) {
+      await collect();
+    } else {
+      partial = "";
+      busyRoom = null;
+      busySpeaker = null;
+      showWaiting(false);
+      save();
+      render();
+    }
+  }
+}
+
+/** バックエンドから、届いた返事と、いま考えているかを受け取って出す */
+async function collect() {
+  const status = await invoke<ChatStatus>("chat_status").catch((error) => {
+    console.error(error);
+    return { busy: false, room: null, speaker: null, partial: "", done: [], forgot: [], heard: [] } as ChatStatus;
+  });
+  // 忘れたこと（閉じているあいだに忘れた分も）を先に記録から消す（外部監査⑬）
+  if (status.forgot.length > 0) forgetTurns(status.forgot);
+  // 声で話しかけられたことばは、返事より先に出す
+  for (const heard of status.heard ?? []) {
+    push(ROOMS.includes(heard.room) ? heard.room : "nemu", { from: "user", text: heard.text });
+  }
+  for (const answer of status.done) {
+    const to = ROOMS.includes(answer.room) ? answer.room : "nemu";
+    const from = answer.speaker ?? "nemu";
+    if (answer.reaction) react(to, from, answer.reaction);
+    // リアクションだけの返事は、発言を足さない
+    if (answer.text || answer.failed || answer.stopped || !answer.reaction) {
+      const id = push(to, {
+        from,
+        text: answer.text,
+        stopped: answer.stopped,
+        failed: answer.failed,
+        scene: answer.scene ?? undefined,
+        photo: answer.photo ?? undefined,
+      });
+      if (answer.speech && !answer.failed && !answer.stopped) unspoken.answered(id, answer.speech);
+    }
+  }
+  partial = status.busy ? status.partial : "";
+  // ルーティンのひとことを考えているあいだ（部屋の知らせがない）は、どの部屋にも「考え中」を出さない
+  busyRoom = status.busy ? status.room : null;
+  busySpeaker = status.busy ? status.speaker : null;
+  showWaiting(status.busy);
+  save();
+  render();
+}
+
+/** 返事の途中。all はそこまでに届いた全部。本物では、どの部屋のだれの返事かも届く */
+function onDelta(all: string, from?: { room: Room; speaker: Speaker; reaction?: string | null }) {
+  if (!waiting) return;
+  if (from) {
+    busyRoom = from.room;
+    busySpeaker = from.speaker;
+    // リアクションは、返事を書き終わるのを待たずに、決まったらすぐ出す
+    const target = [...turns(from.room)].reverse().find((turn) => turn.from !== from.speaker && !turn.failed);
+    if (from.reaction && !target?.reactions?.some((x) => x.from === from.speaker && x.emoji === from.reaction)) {
+      react(from.room, from.speaker, from.reaction);
+      save();
+    }
+  }
+  partial = all;
+  render();
+}
+
+/** いまカードに出している確認の番号 */
+let confirmId: number | null = null;
+
+/** 取り消せない操作の前の確認（#164）。待っている質問があれば、カードを出す */
+async function showConfirm() {
+  const pending = desktop
+    ? await invoke<{ id: number; question: string } | null>("ai_confirm_status").catch(() => null)
+    : mockQuestion ? { id: 0, question: mockQuestion } : null;
+  confirmCard.hidden = !pending;
+  confirmText.textContent = pending?.question ?? "";
+  // 答えは、いまカードに出している確認の番号に返す（同時に別の確認が来ても取り違えない）
+  confirmId = pending?.id ?? null;
+  if (pending) document.querySelector<HTMLButtonElement>("#confirm-ok")!.focus();
+}
+
+async function answerConfirm(ok: boolean) {
+  const question = confirmText.textContent;
+  const id = confirmId;
+  confirmCard.hidden = true;
+  confirmId = null;
+  push(room, { from: "user", text: ok ? `OK（${question}）` : `やめて（${question}）` });
+  save();
+  render();
+  if (desktop) {
+    if (id !== null) await invoke("ai_confirm", { id, ok }).catch(console.error);
+    // ほかにも待っている確認があれば、次のカードを出す
+    await showConfirm();
+  } else {
+    mockQuestion = null;
+    push(room, { from: room === "group" ? "nemu" : room, text: ok ? "（ブラウザのダミー）押したよ！" : "（ブラウザのダミー）押さずにやめたよ" });
+    save();
+    render();
+  }
+}
+
+/** 返事の途中で止める */
+function stop() {
+  if (desktop) void invoke("chat_stop").catch(console.error);
+  else mockStop();
+}
+
+/** 入力欄の高さを、中の文字に合わせる（5 行まで） */
+function fitInput() {
+  input.style.height = "auto";
+  // scrollHeight は枠線をふくまないので、上下の枠線（1px ずつ）を足す。足さないとスクロールバーが出る
+  const height = input.scrollHeight + 2;
+  input.style.height = `${Math.min(height, 120)}px`;
+  input.style.overflowY = height > 120 ? "auto" : "hidden";
+}
+
+const inputFocused = () => document.hasFocus() && document.activeElement === input;
+const ime = desktop ? createChatIme((action) => invoke("chat_ime", { action }), inputFocused) : null;
+let composing = false;
+input.addEventListener("compositionstart", () => {
+  composing = true;
+  ime?.interact();
+});
+input.addEventListener("compositionend", () => {
+  composing = false;
+});
+if (ime) {
+  input.addEventListener("focus", ime.focus);
+  input.addEventListener("blur", ime.cancel);
+  window.addEventListener("blur", ime.cancel);
+  input.addEventListener("keydown", ime.interact);
+  input.addEventListener("input", ime.interact);
+}
+
+// マウスで送るときも、入力欄からボタンにフォーカスを移さない。Tab での操作はそのまま。
+sendButton.addEventListener("mousedown", (event) => {
+  if (event.button === 0 && inputFocused() && !waiting && !composing) event.preventDefault();
+});
+
+let submitting = false;
+form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (submitting) return;
+  if (waiting) {
+    stop();
+    return;
+  }
+  if (composing) return;
+  const draft = input.value;
+  const text = draft.trim();
+  const photo = pending;
+  if (!text && !photo) return;
+  const to = room;
+  submitting = true;
+  const restore = ime && inputFocused() ? await ime.beforeSend() : undefined;
+  submitting = false;
+  // IME の応答待ちに編集した下書きを消したり、別の部屋へ送ったりしない。
+  if (waiting || composing || room !== to || input.value !== draft || pending !== photo) return;
+  input.value = "";
+  pending = null;
+  showAttachment();
+  fitInput();
+  if (document.activeElement === sendButton) input.focus();
+  void send(text, photo);
+  void restore?.();
+});
+attachButton.addEventListener("click", () => attachFile.click());
+attachFile.addEventListener("change", () => {
+  const file = attachFile.files?.[0];
+  attachFile.value = "";
+  if (file) void attach(file);
+});
+// 写真を貼り付けても添付する
+input.addEventListener("paste", (event) => {
+  const file = [...(event.clipboardData?.files ?? [])].find((f) => f.type.startsWith("image/"));
+  if (!file) return;
+  event.preventDefault();
+  void attach(file);
+});
+input.addEventListener("input", fitInput);
+document.querySelector("#confirm-ok")!.addEventListener("click", () => void answerConfirm(true));
+document.querySelector("#confirm-cancel")!.addEventListener("click", () => void answerConfirm(false));
+modelButton.addEventListener("click", () => openMenu(modelMenu.hidden));
+// リアクションの一覧は、ピルの位置に置いているので、発言が動いたら閉じる
+list.addEventListener("scroll", closeReactionCard);
+window.addEventListener("resize", closeReactionCard);
+// メニューの外を押すか Esc で閉じる
+document.addEventListener("pointerdown", (event) => {
+  if (reactionCard && !(event.target instanceof Node && (reactionCard.contains(event.target) || reactionAnchor?.contains(event.target)))) {
+    closeReactionCard();
+  }
+  if (!modelMenu.hidden && !(event.target instanceof Node && modelButton.parentElement!.contains(event.target))) {
+    openMenu(false);
+  }
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && reactionCard) {
+    const pill = reactionAnchor;
+    closeReactionCard();
+    pill?.focus();
+    return;
+  }
+  if (event.key === "Escape" && !modelMenu.hidden) {
+    openMenu(false);
+    modelButton.focus();
+  }
+});
+input.addEventListener("keydown", (event) => {
+  // Enter で送る。Shift+Enter で改行。日本語入力の変換を決める Enter では送らない
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    form.requestSubmit();
+  }
+});
+
+/**
+ * NEMU. が忘れたこと（chat/ の forgot。chat_status の forgot で届く）を、チャットの記録からも消す（外部監査⑬）。
+ * そのことばをふくむやりとりを消し、忘れたことと、会話の流れを新しくしたことを 1 行残す
+ */
+function forgetTurns(words: string[]) {
+  let gone = 0;
+  for (const r of ROOMS) {
+    const kept = turns(r).filter((turn) => !words.some((word) => turn.text.includes(word)));
+    gone += turns(r).length - kept.length;
+    histories.set(r, kept);
+  }
+  push(room, {
+    from: room === "group" ? "nemu" : room,
+    text: `（忘れたよ。${gone > 0 ? `チャットの記録から ${gone} 件消して、` : ""}話の流れも新しくしたよ）`,
+  });
+  save();
+  render();
+}
+
+/** チャットの記録（全部の部屋）と NEMU. の記憶を消す（設定画面のボタン）。消せなかったらエラーを投げる */
+export async function clearChat() {
+  if (desktop) await invoke("chat_forget");
+  for (const r of ROOMS) histories.set(r, []);
+  unread.clear();
+  save();
+  render();
+}
+
+export async function setupChat() {
+  openRoom(room);
+  if (desktop) {
+    await listen<{ all: string; room: Room; speaker: Speaker; reaction: string | null }>("chat-delta", (event) =>
+      onDelta(event.payload.all, { room: event.payload.room, speaker: event.payload.speaker, reaction: event.payload.reaction }),
+    );
+    await listen("chat-done", () => void collect());
+    await listen<Skipped>("voice-skipped", (event) => {
+      unspoken.skipped(event.payload);
+      render();
+    });
+    await listen("ai-confirm", () => void showConfirm());
+    // デスクトップ通知を押した（#621、src-tauri/src/notify.rs）：その部屋を開く
+    await listen<Room>("chat-open-room", (event) => {
+      if (ROOMS.includes(event.payload)) openRoom(event.payload);
+    });
+    // ほかの PC の発言が同期で届いた
+    await listen("chat-history", () => {
+      if (fileReady) void saveToFile();
+    });
+    await loadFromFile();
+    await showConfirm();
+    await setupTasks();
+    // 閉じているあいだに届いた返事と、考えている途中なら、その続き
+    await collect();
+  } else {
+    render();
+  }
+  input.focus();
+  brains = desktop ? await invoke<BrainInfo[]>("chat_brains").catch(() => []) : mockBrains();
+  showBrains();
+}

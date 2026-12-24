@@ -1,0 +1,553 @@
+import assert from "node:assert/strict";
+import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { Scene, Vector3 } from "three";
+import { createServer } from "vite";
+
+// 覚えた踊り（Issue 101、決定 052）：動きから踊りを覚える・拍に合わせて踊る・ほかの動きが来たらやめる
+const vite = await createServer({
+  root: fileURLToPath(new URL("../", import.meta.url)),
+  configFile: false,
+  server: { middlewareMode: true, ws: false },
+  appType: "custom",
+});
+after(() => vite.close());
+const { allDances, CHANNELS, danceAt, danceRate, parseDance, PER_BEAT } = await vite.ssrLoadModule("/src/dance/dance.ts");
+const { beatOfMotion, beatOfSound, learnDance } = await vite.ssrLoadModule("/src/dance/learn.ts");
+const { readBvh } = await vite.ssrLoadModule("/src/dance/bvh.ts");
+const { readVmd } = await vite.ssrLoadModule("/src/dance/vmd.ts");
+const stock = (await vite.ssrLoadModule("/src/dance/stock-dances.json")).default;
+const { fillGaps, fromLandmarks, standOnFloor } = await vite.ssrLoadModule("/src/dance/video.ts");
+const { fitArm } = await vite.ssrLoadModule("/src/characters/dance-pose.ts");
+const { GrooveClock } = await vite.ssrLoadModule("/src/actor/groove.ts");
+const { Actor } = await vite.ssrLoadModule("/src/actor.ts");
+const { createPlaceholderBody } = await vite.ssrLoadModule("/src/characters/placeholder.ts");
+const { PX_PER_METER } = await vite.ssrLoadModule("/src/stage.ts");
+const first = (await vite.ssrLoadModule("/src/dance/first-dances.json")).default;
+const { watchedDances } = await vite.ssrLoadModule("/src/dance/watched.ts");
+const { builtInDances } = await vite.ssrLoadModule("/src/dance/built-in.ts");
+const DT = 1 / 60;
+
+/** 2 拍で 1 往復、腰を左右に出して腕を振る人（y が上。脚の長さ 0.9 m）。拍ちょうどで動きが止まる */
+function dancer({ bpm = 120, seconds = 20, fps = 60, turn = 0, walk = 0, size = 1 } = {}) {
+  const frames = Array.from({ length: seconds * fps }, (_, i) => {
+    const t = i / fps;
+    const s = Math.cos((Math.PI * t * bpm) / 60);
+    const a = turn * t;
+    const at = (x, y, z) => [size * (x * Math.cos(a) + z * Math.sin(a) + walk * t), size * y, size * (-x * Math.sin(a) + z * Math.cos(a))];
+    const hip = 0.09 * s;
+    const swing = 0.6 * s;
+    const arm = (side) => ({ shoulder: at(hip + side * 0.18, 1.4, 0), elbow: at(hip + side * 0.28, 1.4 - 0.28 * Math.cos(swing), 0.28 * Math.sin(swing)), wrist: at(hip + side * 0.32, 1.4 - 0.53 * Math.cos(swing), 0.53 * Math.sin(swing)) });
+    const [l, r] = [arm(1), arm(-1)];
+    return {
+      head: at(hip, 1.65, 0),
+      leftShoulder: l.shoulder, leftElbow: l.elbow, leftWrist: l.wrist, rightShoulder: r.shoulder, rightElbow: r.elbow, rightWrist: r.wrist,
+      leftHip: at(hip + 0.09, 0.95, 0), leftKnee: at(0.09 + hip / 2, 0.5, 0.02), leftAnkle: at(0.09, 0.06, 0),
+      rightHip: at(hip - 0.09, 0.95, 0), rightKnee: at(-0.09 + hip / 2, 0.5, 0.02), rightAnkle: at(-0.09, 0.06, 0),
+    };
+  });
+  return { fps, frames };
+}
+const made = (learned, more = {}) => parseDance({ version: 1, id: "test", name: "試し", songs: [], source: "test", ...learned, ...more });
+const span = (dance, channel) => {
+  const v = dance.frames.map((f) => f[CHANNELS.indexOf(channel)]);
+  return Math.max(...v) - Math.min(...v);
+};
+
+for (const bpm of [84, 100, 120, 138]) {
+  test(`踊りの動きから、テンポと拍の位置を読む（${bpm} BPM）`, () => {
+    const beat = beatOfMotion(dancer({ bpm }));
+    assert.ok(Math.abs(beat.bpm - bpm) < 1, `${beat.bpm}`);
+    const period = 60 / bpm;
+    const off = Math.abs(beat.first - period * Math.round(beat.first / period));
+    assert.ok(off < period * 0.1, `拍から ${off.toFixed(3)} 秒ずれた`);
+  });
+}
+
+test("動画の音から、テンポと拍の位置を読む", () => {
+  const rate = 16000;
+  const samples = Float32Array.from({ length: rate * 16 }, (_, i) => {
+    const t = i / rate - 0.2;
+    const since = t < 0 ? 1 : t % (60 / 128);
+    return 0.6 * Math.exp(-since / 0.05) * Math.sin(2 * Math.PI * 60 * since) + 0.02 * Math.sin(2 * Math.PI * 440 * t);
+  });
+  const beat = beatOfSound(samples, rate);
+  assert.ok(Math.abs(beat.bpm - 128) < 1, `${beat.bpm}`);
+  const period = 60 / 128;
+  const off = beat.first - 0.2;
+  assert.ok(Math.abs(off - period * Math.round(off / period)) < 0.05, `${off}`);
+  assert.ok(beat.sure > 0.1);
+});
+
+test("踊りを覚える：腰と腕の動きが残り、終わりがはじめにつながる", () => {
+  const dance = made(learnDance(dancer()));
+  assert.ok(dance.beats >= 32);
+  assert.ok(Math.abs(span(dance, "x") - 0.18 / 0.9) < 0.04, `腰の幅 ${span(dance, "x")}`);
+  assert.ok(span(dance, "leftArmZ") > 0.8);
+  // 継ぎ目の 1 区切りの動きが、途中の 1 区切りの動きより大きく飛ばない
+  const jump = (a, b) => Math.max(...a.map((v, i) => Math.abs(v - b[i])));
+  const inside = Math.max(...dance.frames.slice(1).map((f, i) => jump(f, dance.frames[i])));
+  assert.ok(jump(dance.frames[0], dance.frames.at(-1)) < inside * 1.3);
+});
+
+test("歩き回る・回る・体の大きさ・長さの単位がちがっても、その場の同じ踊りになる", () => {
+  const plain = made(learnDance(dancer()));
+  const other = made(learnDance(dancer({ turn: 0.3, walk: 0.2, size: 39 })));
+  for (const c of ["x", "leftArmY", "leftArmZ", "down"]) assert.ok(Math.abs(span(plain, c) - span(other, c)) < 0.06, c);
+  assert.ok(span(other, "yaw") < 0.1);
+});
+
+test("短すぎる踊りは、分かることばで断る", () => {
+  assert.throws(() => learnDance(dancer({ seconds: 3 })), /短すぎます/);
+});
+
+test("動きの記録（BVH）を読む。骨の名前のちがい・z が上のファイルも読める", () => {
+  const bvh = (name, up) => {
+    const v = (x, y, z) => (up === "y" ? `${x} ${y} ${z}` : `${x} ${-z} ${y}`);
+    const joint = (n, at, inner) => `JOINT ${name(n)}\n{\nOFFSET ${at}\nCHANNELS 3 Zrotation Yrotation Xrotation\n${inner}\n}`;
+    const end = (at) => `End Site\n{\nOFFSET ${at}\n}`;
+    const leg = (s, x) => joint(`${s}UpLeg`, v(x, 0, 0), joint(`${s}Leg`, v(0, -4, 0), joint(`${s}Foot`, v(0, -4, 0), end(v(0, 0, 1)))));
+    const arm = (s, x) => joint(`${s}Arm`, v(x, 5, 0), joint(`${s}ForeArm`, v(x, 0, 0), joint(`${s}Hand`, v(x, 0, 0), end(v(x / 4, 0, 0)))));
+    const body = [leg("Left", 1), leg("Right", -1), joint("Spine", v(0, 1, 0), [arm("Left", 2), arm("Right", -2), joint("Head", v(0, 6, 0), end(v(0, 2, 0)))].join("\n"))].join("\n");
+    const count = (body.match(/CHANNELS/g) ?? []).length * 3;
+    return `HIERARCHY\nROOT ${name("Hips")}\n{\nOFFSET 0 0 0\nCHANNELS 6 Xposition Yposition Zposition Zrotation Yrotation Xrotation\n${body}\n}\nMOTION\nFrames: 2\nFrame Time: 0.033333\n${`${v(0, 8, 0)} ${Array(count + 3).fill(0).join(" ")}\n`.repeat(2)}`;
+  };
+  for (const name of [(n) => n, (n) => `mixamorig:${n}`]) {
+    for (const up of ["y", "z"]) {
+      const { fps, frames } = readBvh(bvh(name, up));
+      assert.equal(Math.round(fps), 30);
+      const near = (joint, want) => frames[0][joint].forEach((value, i) => assert.ok(Math.abs(value - want[i]) < 1e-6, `${up} ${joint} ${frames[0][joint]}`));
+      near("leftWrist", [6, 14, 0]);
+      near("rightAnkle", [-1, 0, 0]);
+      near("head", [0, 17, 0]);
+    }
+  }
+  assert.throws(() => readBvh("ただの文"), /読めません/);
+});
+
+test("動画から読んだ場所：沈んだ・横へ動いた腰を、床についた足から戻す", () => {
+  const { frames } = dancer({ seconds: 4 });
+  // MediaPipe と同じ形にする：腰がいつも原点
+  const centered = frames.map((f, i) => {
+    const sink = 0.1 * Math.sin(i / 20) ** 2;
+    const hip = [(f.leftHip[0] + f.rightHip[0]) / 2, 0.95 - sink, 0];
+    return Object.fromEntries(Object.entries(f).map(([j, p]) => [j, /Ankle/.test(j) ? p.map((v, k) => v - hip[k]) : p.map((v, k) => v - [hip[0], 0.95, 0][k])]));
+  });
+  const back = standOnFloor(centered);
+  const hipX = back.map((f) => (f.leftHip[0] + f.rightHip[0]) / 2);
+  assert.ok(Math.abs(Math.max(...hipX) - Math.min(...hipX) - 0.18) < 0.01);
+  const hipY = back.map((f) => f.leftHip[1]);
+  assert.ok(Math.abs(Math.max(...hipY) - Math.min(...hipY) - 0.1) < 0.01);
+  for (const f of back) assert.ok(Math.abs(f.leftAnkle[1]) < 1e-9);
+});
+
+test("動画のコマ：左右と上下の向き、見つからなかったコマのつなぎ", () => {
+  const points = Array.from({ length: 33 }, () => ({ x: 0, y: 0, z: 0 }));
+  points[15] = { x: 0.4, y: -0.5, z: -0.2 }; // 正面を向いた人の左手：画面の右・上・手前
+  const f = fromLandmarks(points);
+  assert.deepEqual(f.leftWrist, [0.4, 0.5, 0.2]);
+  const g = { ...f, leftWrist: [0.8, 0.5, 0.2] };
+  const filled = fillGaps([null, f, null, g, g]);
+  assert.ok(Math.abs(filled[2].leftWrist[0] - 0.6) < 1e-9);
+  assert.equal(filled[0].leftWrist[0], 0.4);
+  assert.throws(() => fillGaps([null, null, f]), /見つけられません/);
+});
+
+test("こわれた・知らない形の踊りは使わない。保存した踊りは、同じ id のはじめからの踊りより先", () => {
+  const dance = first[0];
+  assert.ok(parseDance(dance));
+  for (const bad of [null, {}, { ...dance, version: 2 }, { ...dance, id: "../a" }, { ...dance, beats: 7 }, { ...dance, frames: dance.frames.slice(1) }, { ...dance, frames: dance.frames.map((f, i) => (i === 3 ? [...f.slice(1), NaN] : f)) }]) assert.equal(parseDance(bad), null);
+  const all = allDances([{ ...dance, name: "替えた" }, { broken: true }], first);
+  assert.equal(all.length, first.length);
+  assert.equal(all.find((d) => d.id === dance.id).name, "替えた");
+});
+
+test("踊りは、最後まで行くとはじめに戻る。曲のテンポが離れていれば、半分か倍で進める", () => {
+  const dance = parseDance(first[0]);
+  assert.deepEqual(danceAt(dance, 0), danceAt(dance, dance.beats));
+  const near = (at) => Object.values(danceAt(dance, at));
+  assert.ok(near(-1 / PER_BEAT / 10).every((v, i) => Math.abs(v - near(0)[i]) < 0.1));
+  assert.equal(danceRate({ bpm: 120 }, 126), 1);
+  assert.equal(danceRate({ bpm: 80 }, 160), 0.5);
+  assert.equal(danceRate({ bpm: 160 }, 75), 2);
+});
+
+/** 曲を流して、コマごとの様子を渡す */
+function listen(clock, seconds, { bpm = 120, dance = null, confidence = 0.6, free = () => true, allowed = () => true } = {}, each) {
+  let sent = -1;
+  for (let t = 0; t < seconds; t += DT) {
+    if (t - sent >= 0.1) {
+      sent = t;
+      clock.setMusic({ playing: true, song: 1, bpm, phase: ((t * bpm) / 60) % 1, confidence, energy: 1, dance });
+    }
+    each?.(t, clock.update(DT, allowed(t), free(t)), clock);
+  }
+}
+
+test("その曲で踊ると決めてある踊りは、数拍で拍ちょうどから始まり、曲が終わるまで続き、自然に終わる", () => {
+  const dance = made(learnDance(dancer()));
+  const c = new GrooveClock();
+  c.setDances([dance]);
+  let since = null;
+  let gap = false;
+  listen(c, 120, { dance: "test" }, (t, g) => {
+    const k = g?.dance?.k ?? 0;
+    if (k > 0.9) since ??= t;
+    if (since !== null && k < 0.9) gap = true;
+    // 踊りの拍と、曲の拍がそろっている
+    if (g?.dance) assert.ok(Math.abs(g.dance.at - g.beat - Math.round(g.dance.at - g.beat)) < 1e-6);
+  });
+  assert.ok(since !== null && since < 8, `踊り始め ${since} 秒`);
+  assert.ok(!gap);
+  c.setMusic({ playing: false, song: 1, bpm: 0, phase: 0, confidence: 0, energy: 0, dance: null });
+  const ks = [];
+  for (let t = 0; t < 5; t += DT) ks.push(c.update(DT, true)?.dance?.k ?? 0);
+  assert.ok(ks.every((k, i) => i === 0 || ks[i - 1] - k < 0.05), "急に止まらない");
+  assert.equal(ks.at(-1), 0);
+});
+
+test("曲名があとから分かったときも、踊りに移る", () => {
+  const c = new GrooveClock();
+  c.setDances([made(learnDance(dancer()))]);
+  listen(c, 30);
+  let k = 0;
+  listen(c, 8, { dance: "test" }, (_t, g) => (k = g?.dance?.k ?? 0));
+  assert.ok(k > 0.9);
+});
+
+test("話しているあいだは踊りをやめてうなずき、終わるとまた踊る。ほかの動きが来たら、0.5 秒以内にやめる", () => {
+  const c = new GrooveClock();
+  c.setDances([made(learnDance(dancer()))]);
+  const at = {};
+  listen(c, 50, { dance: "test", free: (t) => t < 20 || t > 26, allowed: (t) => t < 40 }, (t, g) => {
+    for (const mark of [19, 25, 35, 40.5]) if (Math.abs(t - mark) < DT / 2) at[mark] = { k: g?.dance?.k ?? 0, nod: g?.nod ?? 0 };
+  });
+  assert.ok(at[19].k > 0.9 && at[35].k > 0.9);
+  assert.ok(at[25].k === 0 && at[25].nod > 0.2);
+  assert.equal(at[40.5].k, 0);
+});
+
+test("腕：手がコートの中に入らず、向きが急に飛ばない", () => {
+  const body = { half: 0.05, front: 0, shoulder: 0.1, arm: 0.3 };
+  for (const side of [1, -1]) {
+    let last = null;
+    for (let i = 0; i <= 400; i++) {
+      const a = (i / 400) * Math.PI;
+      // 下ろした腕の前腕が、体の前を、片側から反対の側まで回る
+      const upper = new Vector3(side * 0.1, -1, 0.2 * Math.sin(a));
+      const fore = new Vector3(Math.cos(a), -0.3, Math.sin(a));
+      fitArm(upper, fore, side, body);
+      assert.ok(Math.abs(upper.length() - 1) < 1e-6 && Math.abs(fore.length() - 1) < 1e-6);
+      assert.ok(side * upper.x > 0.3, "下ろした腕は体から離す");
+      const x = side * body.shoulder + (upper.x + fore.x) * 0.15;
+      const z = (upper.z + fore.z) * 0.15;
+      assert.ok(Math.hypot(x, z) > 0.05, `手が体の中にある（${x.toFixed(3)}, ${z.toFixed(3)}）`);
+      if (last) assert.ok(last.distanceTo(fore) < 0.35, `前腕が飛んだ ${last.distanceTo(fore).toFixed(2)}`);
+      last = fore.clone();
+    }
+  }
+});
+
+function stand() {
+  const stage = { width: 1600, height: 900, floorY: 850, scene: new Scene(), clipInside() {}, toWorld: (x, y) => new Vector3(x / PX_PER_METER, (900 - y) / PX_PER_METER, 0) };
+  const actor = new Actor(stage, createPlaceholderBody());
+  for (let t = 0; t < 1; t += DT) actor.update(DT);
+  return actor;
+}
+const play = (actor, t, bpm, dance) => actor.setMusic({ playing: true, song: 7, bpm, phase: ((t * bpm) / 60) % 1, confidence: 0.6, energy: 1, dance });
+
+for (const raw of [...first, ...stock, ...watchedDances]) {
+  test(`体で踊る（${raw.name}）：足が床に沈まず、形が飛ばない`, () => {
+    const actor = stand();
+    actor.setDances([parseDance(raw)]);
+    const bones = actor.body.poseObjects.filter((o) => o.children.length > 0);
+    const rig = actor.body.rig.bones;
+    const at = (bone) => bone.getWorldPosition(new Vector3());
+    actor.root.updateWorldMatrix(true, true);
+    const floor = at(rig.leftFoot).y;
+    let danced = 0;
+    let last = null;
+    let low = Infinity;
+    let jump = 0;
+    const total = 8 + (raw.beats * 60) / raw.bpm;
+    for (let t = 0; t < total; t += DT) {
+      play(actor, t, raw.bpm, raw.id);
+      actor.update(DT);
+      actor.root.updateWorldMatrix(true, true);
+      const now = { left: at(rig.leftFoot), right: at(rig.rightFoot), bones: bones.map(at) };
+      if (actor.grooveClock.inDance) danced += DT;
+      if (last && t > 1) {
+        for (const side of ["left", "right"]) {
+          low = Math.min(low, now[side].y - floor);
+        }
+        jump = Math.max(jump, ...now.bones.map((p, i) => p.distanceTo(last.bones[i])));
+      }
+      last = now;
+    }
+    assert.ok(danced > (raw.beats * 60) / raw.bpm - 1);
+    assert.ok(low > -0.015, `足が ${low.toFixed(3)} m 沈んだ`);
+    assert.ok(jump < 0.12, `1 コマで ${jump.toFixed(3)} m 飛んだ`);
+    actor.dispose?.();
+  });
+}
+
+test("本物の曲が流れていても、「踊ってみる」で 1 回り踊り、終わったら曲に戻る", () => {
+  const actor = stand();
+  const dance = parseDance(first[0]);
+  const length = ((dance.beats + 6) * 60) / dance.bpm;
+  let danced = 0;
+  let t = 0;
+  for (; t < 5; t += DT) { play(actor, t, 100); actor.update(DT); }
+  actor.sampleDance(dance);
+  for (const end = t + length; t < end; t += DT) { play(actor, t, 100); actor.update(DT); if (actor.grooveClock.inDance) danced += DT; }
+  assert.ok(danced > length * 0.6, `${danced.toFixed(1)} 秒しか踊らなかった`);
+  for (const end = t + 3; t < end; t += DT) { play(actor, t, 100); actor.update(DT); }
+  assert.ok(Math.abs(actor.grooveClock.bpm - 100) < 1);
+});
+
+test("ヘッドホンを着けていなくても、踊っているときに話しかけられたら、踊りをやめて聞く", () => {
+  const actor = stand();
+  actor.setDances([parseDance(first[0])]);
+  actor.headphoneClock.put(false);
+  let t = 0;
+  for (; t < 10; t += DT) { play(actor, t, 120, first[0].id); actor.update(DT); actor.headphoneClock.worn = false; }
+  assert.ok(actor.grooveClock.inDance);
+  actor.askBack();
+  for (const end = t + 2; t < end; t += DT) { play(actor, t, 120, first[0].id); actor.update(DT); }
+  assert.ok(!actor.grooveClock.inDance);
+});
+
+test("踊っているときにつかまれたら、すぐ踊りをやめて応じる", () => {
+  const actor = stand();
+  actor.setDances([parseDance(first[0])]);
+  let t = 0;
+  for (; t < 10; t += DT) { play(actor, t, 120, first[0].id); actor.update(DT); }
+  assert.ok(actor.grooveClock.inDance);
+  actor.grab(actor.x, (actor.groundY + actor.headY) / 2);
+  actor.dragTo(actor.x + 40, actor.groundY - 150);
+  for (let end = t + 0.6; t < end; t += DT) { play(actor, t, 120, first[0].id); actor.update(DT); }
+  assert.ok(actor.holding);
+  assert.ok(!actor.grooveClock.inDance);
+});
+
+const SJIS = {
+  センター: [0x83, 0x5a, 0x83, 0x93, 0x83, 0x5e, 0x81, 0x5b],
+  上半身: [0x8f, 0xe3, 0x94, 0xbc, 0x90, 0x67],
+  左腕: [0x8d, 0xb6, 0x98, 0x72],
+  右腕: [0x89, 0x45, 0x98, 0x72],
+  "左足ＩＫ": [0x8d, 0xb6, 0x91, 0xab, 0x82, 0x68, 0x82, 0x6a],
+  "右足ＩＫ": [0x89, 0x45, 0x91, 0xab, 0x82, 0x68, 0x82, 0x6a],
+};
+/** MMD のモーションを作る。keys は [骨, コマ, 動き, 回転] */
+function vmd(keys) {
+  const out = new Uint8Array(54 + keys.length * 111);
+  const view = new DataView(out.buffer);
+  out.set(new TextEncoder().encode("Vocaloid Motion Data 0002"));
+  view.setUint32(50, keys.length, true);
+  keys.forEach(([bone, frame, move = [0, 0, 0], turn = [0, 0, 0, 1]], i) => {
+    const at = 54 + i * 111;
+    out.set(SJIS[bone], at);
+    view.setUint32(at + 15, frame, true);
+    [...move, ...turn].forEach((v, k) => view.setFloat32(at + 19 + k * 4, v, true));
+    // 補間：MMD のはじめの形（まっすぐ）と、ゆっくり動き出してゆっくり止まる形
+    for (let row = 0; row < 4; row++) for (let k = 0; k < 16; k++) out[at + 47 + row * 16 + k] = k + row < 16 ? [50, 0, 77, 127][Math.floor((k + row) / 4)] : 0;
+  });
+  return out.buffer;
+}
+const spin = (angle) => [0, 0, Math.sin(angle / 2), Math.cos(angle / 2)];
+
+test("MMD のモーション（VMD）を読む：左右・前後・腕・足ＩＫ", () => {
+  const s = readVmd(vmd([
+    ["上半身", 0], ["上半身", 60],
+    ["左腕", 0], ["左腕", 30, undefined, spin(0.7)], ["左腕", 60, undefined, spin(0.7)],
+    ["左足ＩＫ", 0], ["左足ＩＫ", 30, [0, 3, 0]], ["左足ＩＫ", 60, [0, 3, 0]],
+    ["右足ＩＫ", 0], ["右足ＩＫ", 60],
+  ]));
+  assert.equal(s.fps, 30);
+  assert.equal(s.frames.length, 61);
+  const [a, b] = [s.frames[0], s.frames[45]];
+  assert.ok(a.leftShoulder[0] > a.rightShoulder[0], "体の左が +X");
+  assert.ok(a.leftWrist[1] < a.leftShoulder[1] - 2, "立っているときの腕は、ななめ下");
+  assert.ok(b.leftWrist[1] > a.leftWrist[1] + 2, "腕が上がる");
+  assert.ok(Math.abs(b.rightWrist[1] - a.rightWrist[1]) < 1e-6);
+  assert.ok(b.leftAnkle[1] > a.leftAnkle[1] + 2.9, "足が上がる");
+  assert.ok(b.leftKnee[2] > b.leftHip[2] + 1.5, "膝は前へ曲がる");
+  assert.ok(Math.abs(b.rightKnee[2] - b.rightHip[2]) < 0.6);
+});
+
+test("MMD のモーションから踊りを覚え、テンポも読む", () => {
+  const keys = [];
+  for (let beat = 0; beat <= 40; beat++) {
+    const side = beat % 2 ? 1 : -1;
+    const frame = beat * 15;
+    keys.push(["センター", frame, [side * 0.8, 0, 0]], ["上半身", frame, undefined, spin(side * 0.1)], ["左腕", frame, undefined, spin(0.4 + side * 0.4)], ["右腕", frame, undefined, spin(-0.4 + side * 0.4)]);
+    keys.push(["左足ＩＫ", frame], ["右足ＩＫ", frame]);
+  }
+  const learned = learnDance(readVmd(vmd(keys)));
+  assert.ok(Math.abs(learned.bpm - 120) < 1, `${learned.bpm} BPM`);
+  assert.ok(parseDance({ version: 1, id: "mmd", name: "MMD", songs: [], source: "", ...learned }));
+  const x = learned.frames.map((f) => f[CHANNELS.indexOf("x")]);
+  assert.ok(Math.max(...x) - Math.min(...x) > 0.1, "左右に動く");
+});
+
+test("カメラだけの VMD や、VMD でないファイルは、わけを言って断る", () => {
+  assert.throws(() => readVmd(vmd([])), /体の動きが入っていない/);
+  assert.throws(() => readVmd(new ArrayBuffer(10)), /読めませんでした/);
+  assert.throws(() => readVmd(vmd([["センター", 0], ["センター", 90]])), /体の動きが入っていない/);
+});
+
+test("練習用の踊りは、どれも出どころを書いてあり、はじめからの踊りと id が重ならない", () => {
+  assert.ok(stock.length >= 8);
+  for (const raw of stock) {
+    const dance = parseDance(raw);
+    assert.ok(dance, raw.id);
+    assert.match(dance.source, /CMU.*0196217/);
+    assert.ok(!first.some((f) => f.id === raw.id));
+  }
+});
+
+test("ネムが自分で選んだ曲のしるしは、読み直しても残る", () => {
+  const dance = parseDance({ ...first[0], songs: [{ title: "a", artist: "", own: true }, { title: "b", artist: "" }] });
+  assert.deepEqual(dance.songs, [{ title: "a", artist: "", own: true }, { title: "b", artist: "" }]);
+});
+
+/** 曲を流して、踊っていた割合を返す。energy は時刻から大きさを決める */
+function danceFor(seconds, music, energy = () => 1) {
+  const actor = stand();
+  actor.setDances(first.map(parseDance));
+  const danced = [];
+  for (let t = 0; t < seconds; t += DT) {
+    const bpm = first[0].bpm;
+    actor.setMusic({ playing: true, song: 7, bpm, phase: ((t * bpm) / 60) % 1, confidence: 0.6, energy: energy(t), ...music });
+    actor.update(DT);
+    const names = actor.motionNames;
+    const name = { hype: "ani_曲に合わせてサビだけ踊る", some: "ani_曲に合わせて一部だけ踊る" }[music.part] ?? "ani_曲に合わせてフルで踊る";
+    assert.deepEqual(names.filter((n) => n.endsWith("踊る")), actor.grooveClock.inDance ? [name] : []);
+    if (actor.grooveClock.inDance) {
+      assert.ok(!names.includes("ani_曲に乗る"), "踊っているあいだは「曲にノル」ではない");
+      danced.push(t);
+    }
+  }
+  return danced;
+}
+
+test("踊りを覚えていない曲では踊らず、曲に乗るだけにする", () => {
+  assert.equal(danceFor(150, {}).length, 0);
+});
+
+test("フル・サビだけ・一部だけ：踊るところが変わる", () => {
+  const dance = first[0].id;
+  const share = (danced, seconds) => (danced.length * DT) / seconds;
+  assert.ok(share(danceFor(60, { dance }), 60) > 0.8);
+  // サビだけ：盛り上がるまでは踊らず、サビのあいだは踊り続け、終わったらやめる。
+  // 届く大きさは、ここ 12 秒の平均との比（src-tauri/src/music/beat.rs）なので、サビが続くと 1 に戻っていく
+  for (const loud of [1.25, 1.5]) {
+    let mean = 1;
+    const energy = (t) => {
+      const now = t > 60 && t < 90 ? loud : 1;
+      mean += (now - mean) * (DT / 12);
+      return now / mean;
+    };
+    const hype = danceFor(130, { dance, part: "hype" }, energy);
+    assert.ok(hype[0] > 60 && hype[0] < 74, `${hype[0]} 秒から踊った`);
+    assert.ok(share(hype.filter((t) => t > hype[0] && t < 90), 90 - hype[0]) > 0.95, "サビの途中でやめた");
+    assert.ok(hype.at(-1) < 120, `${hype.at(-1)} 秒まで踊った`);
+  }
+  // 一部だけ：踊るところと、踊らないところがある
+  const some = share(danceFor(400, { dance, part: "some" }), 400);
+  assert.ok(some > 0.02 && some < 0.75, `${some.toFixed(2)}`);
+});
+
+test("サビだけ・一部だけの見本は、踊るところと曲に乗るところの両方を見せ、終わるとふつうに戻る", () => {
+  for (const [part, name] of [["hype", "ani_曲に合わせてサビだけ踊る"], ["some", "ani_曲に合わせて一部だけ踊る"]]) {
+    for (const raw of first) {
+      const actor = stand();
+      actor.sampleDancePart(parseDance(raw), part);
+      const seen = { [name]: 0, "ani_曲に乗る": 0 };
+      for (let t = 0; t < 40; t += DT) {
+        actor.update(DT);
+        for (const n of actor.motionNames) if (n in seen) seen[n] += DT;
+      }
+      for (const [n, time] of Object.entries(seen)) assert.ok(time > 4, `${raw.id} ${part}：${n} が ${time.toFixed(1)} 秒`);
+    }
+  }
+});
+
+test("サビだけの見本は、サビのあとで曲に乗るへ戻り、終わると見本の跡が残らない", () => {
+  for (const raw of first) {
+    const actor = stand();
+    actor.sampleDancePart(parseDance(raw), "hype");
+    const seen = [];
+    let t = 0;
+    for (; actor.grooveClock.trial && t < 90; t += DT) {
+      const now = actor.grooveClock.dancePart ?? "groove";
+      if (seen.at(-1)?.now !== now) seen.push({ now, t });
+      actor.update(DT);
+    }
+    assert.deepEqual(seen.map((s) => s.now), ["groove", "hype", "groove"], raw.id);
+    assert.ok(seen[1].t > 14 && t - seen[2].t > 2 && t < 90, `${raw.id}：${seen.map((s) => s.t.toFixed(1))} / ${t.toFixed(1)}`);
+  }
+});
+
+test("踊りの見本の途中で別の見本を押すと、すぐに新しい見本に替わる", () => {
+  const dance = parseDance(first[0]);
+  const starts = [(a) => a.sampleDance(dance), (a) => a.sampleDancePart(dance, "hype"), (a) => a.sampleDancePart(dance, "some")];
+  for (const start of starts) {
+    const actor = stand();
+    const run = (seconds) => { for (let t = 0; t < seconds; t += DT) actor.update(DT); };
+    start(actor);
+    for (let t = 0; t < 40 && !actor.grooveClock.inDance; t += DT) actor.update(DT);
+    run(1);
+    actor.sampleGroove("twist", 150);
+    run(3);
+    assert.ok(!actor.grooveClock.inDance && actor.motionNames.includes("ani_曲に乗る"));
+    start(actor);
+    run(3);
+    actor.sampleDancePart(dance, "hype");
+    run(3);
+    assert.ok(!actor.grooveClock.inDance, "サビの前から踊った");
+  }
+});
+
+test("踊るところ・テンポがはっきり読めなかったしるしは、読み直しても残る。知らない値は捨てる", () => {
+  const dance = parseDance({ ...first[0], unsure: true, songs: [{ title: "a", artist: "", part: "hype" }, { title: "b", artist: "", part: "x" }] });
+  assert.equal(dance.unsure, true);
+  assert.deepEqual(dance.songs, [{ title: "a", artist: "", part: "hype" }, { title: "b", artist: "" }]);
+});
+
+test("踊っている途中で曲から外されたら、早めにやめて曲に乗る", () => {
+  const actor = stand();
+  actor.setDances(first.map(parseDance));
+  let t = 0;
+  for (; t < 20; t += DT) { play(actor, t, first[0].bpm, first[0].id); actor.update(DT); }
+  assert.ok(actor.grooveClock.inDance);
+  for (const end = t + 6; t < end; t += DT) { play(actor, t, first[0].bpm); actor.update(DT); }
+  assert.ok(!actor.grooveClock.inDance);
+});
+
+test("踊っているあいだは、自分からヘッドホンに手をやらない（片手が踊りから外れない）", () => {
+  const actor = stand();
+  actor.setDances([parseDance(first[0])]);
+  actor.wearHeadphones();
+  let danced = 0;
+  for (let t = 0; t < 90; t += DT) {
+    play(actor, t, first[0].bpm, first[0].id);
+    actor.update(DT);
+    if (!actor.grooveClock.inDance || (danced += DT) < 3) continue;
+    assert.ok(!actor.headphoneClock.active, `${t.toFixed(1)} 秒に手をやった`);
+  }
+  assert.ok(danced > 60);
+});
+
+test("動画を見て作った踊りは、2 本の曲で別々にあり、出どころを書いてあり、曲は使う人が決めるまで空", () => {
+  assert.equal(allDances([], builtInDances).length, first.length + watchedDances.length, "読めない踊り・重なった id がある");
+  const from = (name) => watchedDances.filter((d) => d.source.includes(name));
+  assert.ok(from("心予報").length >= 4 && from("快晴").length >= 4);
+  assert.equal(from("心予報").length + from("快晴").length, watchedDances.length);
+  assert.ok(watchedDances.every((d) => d.songs.length === 0));
+  // 腕の向きは、いつも長さ 1（手が届かない場所を書いても、腕が伸び縮みしない）
+  for (const d of watchedDances) for (const f of d.frames) for (const bone of ["leftArm", "leftFore", "rightArm", "rightFore"]) {
+    const size = Math.hypot(...["X", "Y", "Z"].map((axis) => f[CHANNELS.indexOf(bone + axis)]));
+    assert.ok(Math.abs(size - 1) < 0.01, `${d.id} の ${bone} が ${size.toFixed(3)}`);
+  }
+});

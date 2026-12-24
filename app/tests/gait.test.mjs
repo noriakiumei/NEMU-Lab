@@ -1,0 +1,180 @@
+import assert from "node:assert/strict";
+import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { Scene, Vector3 } from "three";
+import { createServer } from "vite";
+
+const vite = await createServer({
+  root: fileURLToPath(new URL("../", import.meta.url)),
+  configFile: false,
+  server: { middlewareMode: true, ws: false },
+  appType: "custom",
+});
+after(() => vite.close());
+
+const { Actor } = await vite.ssrLoadModule("/src/actor.ts");
+const { planWalk } = await vite.ssrLoadModule("/src/actor/curves.ts");
+const { createPlaceholderBody } = await vite.ssrLoadModule("/src/characters/placeholder.ts");
+const { PX_PER_METER } = await vite.ssrLoadModule("/src/stage.ts");
+
+const DT = 1 / 60;
+
+function stand() {
+  const stage = {
+    width: 1600,
+    height: 900,
+    floorY: 850,
+    scene: new Scene(),
+    clipInside() {},
+    toWorld: (x, y) => new Vector3(x / PX_PER_METER, (900 - y) / PX_PER_METER, 0),
+  };
+  const body = createPlaceholderBody();
+  const actor = new Actor(stage, body);
+  actor.update(DT);
+  const feet = ["leftFoot", "rightFoot"].map((name) => body.rig.bones[name]);
+  const rest = feet.map((foot) => foot.getWorldPosition(new Vector3()).y);
+  return { actor, body, feet, rest };
+}
+
+/** x まで歩かせて、床についている足（足首が立っているときの高さにある足）が横へ動いた距離の合計と、体の向きを返す */
+function walk({ actor, body, feet, rest }, x, after = 0) {
+  let done;
+  actor.walkTo(x, (interrupted) => { done = interrupted; });
+  let last = feet.map((foot) => foot.getWorldPosition(new Vector3()));
+  let slide = 0;
+  let extra = 0;
+  const yaws = [];
+  for (let i = 0; i < 1200 && extra <= after; i++) {
+    actor.update(DT);
+    if (done !== undefined) extra += DT;
+    const now = feet.map((foot) => foot.getWorldPosition(new Vector3()));
+    now.forEach((point, index) => {
+      const planted = Math.abs(point.y - rest[index]) < 0.004 && Math.abs(last[index].y - rest[index]) < 0.004;
+      if (planted) slide += Math.hypot(point.x - last[index].x, point.z - last[index].z);
+    });
+    last = now;
+    yaws.push(body.yaw);
+  }
+  return { done, slide, yaws };
+}
+
+test("walk plan: covers the distance, never goes backward, and stays under the cruise speed", () => {
+  for (const [dist, v0] of [[900, 0], [60, 0], [8, 0], [400, 300], [30, 300]]) {
+    const plan = planWalk(dist, 300, v0, 0.6, 0.6);
+    assert.ok(plan.time > 0);
+    assert.equal(plan.at(0), 0);
+    assert.equal(plan.at(plan.time), dist);
+    let previous = 0;
+    for (let t = DT; t < plan.time; t += DT) {
+      const at = plan.at(t);
+      assert.ok(at >= previous - 1e-9, `went backward at ${t} (${dist}, ${v0})`);
+      assert.ok((at - previous) / DT <= 300 * 1.02, `faster than cruise at ${t} (${dist}, ${v0})`);
+      previous = at;
+    }
+    assert.ok(dist - previous <= 300 * DT * 1.02, `jumped to the goal (${dist}, ${v0})`);
+  }
+});
+
+test("walk: planted feet do not slide on the floor", () => {
+  const s = stand();
+  try {
+    const from = s.actor.x;
+    const { done, slide } = walk(s, from + 700, 1);
+    assert.equal(done, false);
+    // 撮った歩き（walk-clip）は足を床に留めずに脚を回すので、gait の足の運び（15 cm まで）より少し滑る。歩いた距離の 6% まで
+    assert.ok(slide < 0.2, `planted feet slid ${(slide * 100).toFixed(1)} cm over a ${(700 / PX_PER_METER).toFixed(1)} m walk`);
+  } finally {
+    s.body.dispose();
+  }
+});
+
+test("walk: faces the way it walks and keeps that facing after stopping", () => {
+  const s = stand();
+  try {
+    const { yaws } = walk(s, s.actor.x + 700, 1.5);
+    const end = yaws[yaws.length - 1];
+    assert.ok(Math.abs(end) > 1.2, `turned back toward the front after stopping (yaw ${end.toFixed(2)})`);
+    let jump = 0;
+    for (let i = 1; i < yaws.length; i++) jump = Math.max(jump, Math.abs(yaws[i] - yaws[i - 1]));
+    assert.ok(jump < 0.2, `yaw jumped ${jump.toFixed(2)} rad in one frame`);
+  } finally {
+    s.body.dispose();
+  }
+});
+
+test("walk: keeps the walking direction after stopping, whatever the distance", () => {
+  // 着く直前に残りの距離が 0 になったり符号が変わったりしても、歩き出す前の向きへ戻らない
+  const s = stand();
+  try {
+    for (const move of [-350, 650, -123.4, 501.3, -777, 160.5, -200, 333.3]) {
+      const { done, yaws } = walk(s, s.actor.x + move, 1.5);
+      assert.equal(done, false);
+      const end = yaws[yaws.length - 1];
+      // 待機の動きで体を少しひねる分は見ない
+      // 体の向きは -π〜π に丸めずに持っている（後ろ回りで向くこともある）ので、向きの差で比べる
+      const off = Math.atan2(Math.sin(end - Math.sign(move) * Math.PI / 2), Math.cos(end - Math.sign(move) * Math.PI / 2));
+      assert.ok(Math.abs(off) < 0.5, `after walking ${move} px, turned to ${end.toFixed(2)} rad`);
+    }
+  } finally {
+    s.body.dispose();
+  }
+});
+
+test("walk: a short move nearby keeps the current facing", () => {
+  const s = stand();
+  try {
+    const first = walk(s, s.actor.x + 700, 0.5);
+    const facing = first.yaws[first.yaws.length - 1];
+    const { done, slide, yaws } = walk(s, s.actor.x - 0.3 * PX_PER_METER, 0.5);
+    assert.equal(done, false);
+    for (const yaw of yaws) assert.ok(Math.abs(yaw - facing) < 0.35, `turned for a short move (yaw ${yaw.toFixed(2)}, was ${facing.toFixed(2)})`);
+    assert.ok(slide < 0.08, `planted feet slid ${(slide * 100).toFixed(1)} cm on a short move`);
+  } finally {
+    s.body.dispose();
+  }
+});
+
+/** 歩いているあいだ、同じ側の手と足がいっしょに前へ出ているコマの数と、脚が開いているコマの数を数える */
+function watchLimbs({ actor, body }) {
+  const at = (name) => body.rig.bones[name].getWorldPosition(new Vector3());
+  let same = 0;
+  let open = 0;
+  return {
+    step() {
+      actor.update(DT);
+      const front = new Vector3(Math.sin(body.yaw), 0, Math.cos(body.yaw));
+      const ahead = (name, from) => at(name).sub(at(from)).dot(front);
+      const foot = ahead("leftFoot", "rightFoot");
+      const hand = ahead("leftHand", "leftUpperArm") - ahead("rightHand", "rightUpperArm");
+      // 手や足が入れ替わるところ（そろっている）と、立ち止まっているときの待機の腕のずれは数えない
+      if (Math.abs(foot) > 0.06) open++;
+      // 撮った歩き（walk-clip）は、人の歩きと同じく、腕が脚より少し早く振り返す。振り返しはじめの小さなずれは数えない
+      const loose = body.clipWalk ? 0.15 : body.gait.speed >= 0.08 ? 0.03 : 0.05;
+      if (Math.abs(foot) > 0.06 && Math.abs(hand) > loose && foot * hand > 0) same++;
+    },
+    get same() { return same; },
+    get open() { return open; },
+  };
+}
+
+for (const first of [-1, 1]) {
+  test(`walk: the hand and foot on the same side never go forward together (starting toward ${first})`, () => {
+    const scene = stand();
+    const { actor } = scene;
+    actor.x = 800;
+    const limbs = watchLimbs(scene);
+    // 歩き出して止まる → 向きを変えて歩き出す → 歩いている途中で引き返す
+    const go = (x, stopEarly) => {
+      let done = false;
+      actor.walkTo(x, () => { done = true; });
+      for (let i = 0; i < (stopEarly ?? 1800) && !done; i++) limbs.step();
+      if (!stopEarly) for (let i = 0; i < 60; i++) limbs.step();
+    };
+    go(800 + first * 400);
+    go(800 - first * 300);
+    go(800 + first * 300, 90);
+    go(800 - first * 300);
+    assert.ok(limbs.open > 100, `feet apart in ${limbs.open} frames`);
+    assert.equal(limbs.same, 0);
+  });
+}
