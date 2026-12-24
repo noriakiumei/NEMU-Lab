@@ -304,15 +304,14 @@
               <div id="memory-list" class="memory-list stack"></div>
             </section>
 
-            <section class="card" data-ui="tension" aria-labelledby="tension-title">
-              <div class="slider-head">
-                <h3 id="tension-title" class="card-title"><label for="tension">ネムのテンション</label></h3>
-                <output id="tension-value" class="slider-value" for="tension">ふだん</output>
+            <section class="card" data-ui="dials" aria-labelledby="dials-title">
+              <h3 id="dials-title" class="card-title">ネムの性格</h3>
+              <p class="card-note">ネムの話し方の度合いを、項目ごとに選べます。まん中が、キャラ設定のままの「ふだん」です。次の返事から変わります。一人称や口調は変わりません。</p>
+              <div id="dials" class="stack"></div>
+              <div class="button-row">
+                <button id="dials-reset" class="button is-text" type="button">ぜんぶ「ふだん」に戻す</button>
               </div>
-              <input id="tension" class="slider" type="range" min="-2" max="2" step="1" value="0" />
-              <div class="slider-scale" aria-hidden="true"><span>低い</span><span>高い</span></div>
-              <p id="tension-note" class="card-note"></p>
-              <p id="tension-status" class="row-note" role="status"></p>
+              <p id="dials-status" class="row-note" role="status"></p>
             </section>
 
             <section class="card" data-ui="persona" aria-labelledby="persona-title">
