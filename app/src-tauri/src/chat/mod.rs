@@ -1086,6 +1086,7 @@ pub fn chat_forget(app: AppHandle) -> Result<(), String> {
         *forgot = None;
     }
     crate::talk::clear();
+    crate::music::clear();
     crate::tasks::drop_chat(&app);
     memory::clear()
 }
@@ -1122,6 +1123,7 @@ pub fn forgot(app: &AppHandle, words: Vec<String>) {
     crate::tasks::forget(app, &words);
     crate::life::forget(&words);
     crate::talk::forget(&words);
+    crate::music::forget(&words);
     crate::tasks::refresh(app);
     if let Ok(mut forgot) = FORGOT.lock() {
         forgot.get_or_insert_with(Vec::new).extend(words);
@@ -1214,7 +1216,8 @@ fn speak(app: &AppHandle, slot: &mut Option<Agent>, room: Room, prompt: &str, sa
         inner
     } else {
         let toast = request.and_then(|_| crate::tasks::toasted(room)).map(|(_, text)| text);
-        inner + &crate::talk::for_chat(owner, room, agent.conversation, agent.fresh, toast.as_deref())
+        // 使う人が聞いている曲・最近聞いた曲（決定 050）。曲の話についていけるように
+        inner + &crate::talk::for_chat(owner, room, agent.conversation, agent.fresh, toast.as_deref()) + &crate::music::for_chat(owner, agent.conversation)
     };
     // 性格のつまみ（設定）：ネムだけ。ふだんのまま・前に渡したのと同じなら空
     let inner = if owner == Owner::Nemu { inner + &crate::dials::for_chat(app, agent.conversation) } else { inner };

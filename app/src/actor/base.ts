@@ -7,7 +7,7 @@ import type { AgentState, Emotion, PressStyle } from "../messages";
 import { clamp, PX_PER_METER, Stage } from "../stage";
 import { GAITS } from "../characters/gait-kinds";
 import { EDGE, GRAVITY, TRANSITION_RISE, TRANSITION_TIME, WALK_ACCEL, WALK_DECEL, WALK_LEAD, WALK_SPEED } from "./timing";
-import { type LowPress, type WalkPlan, castShadow, planWalk } from "./curves";
+import { type LowPress, type WalkPlan, castShadow, planBeatWalk, planWalk } from "./curves";
 import { PatClock } from "./pat";
 import { type Ledge, SitClock } from "./sit";
 
@@ -445,11 +445,20 @@ export class ActorBase {
   /** pace は WalkPace。kind は変わった歩き方。own は、指示のない歩き（自分から歩く）で、lead は歩き出す前に行き先を見る時間（秒。省くと、つなぎ方から決める） */
   protected startWalk(x: number, onArrive?: (interrupted: boolean) => void, pace: WalkPace = "instructed", kind?: GaitKind, own?: { lead: number }) {
     this.atHome = false;
-    const to = this.clampX(x);
+    let to = this.clampX(x);
     // 同じ向きへ歩いている途中なら、いまの速さのまま続ける（いったん止まらない）
     const going = Math.sign(this.walkV) === Math.sign(to - this.x) ? Math.abs(this.walkV) : 0;
-    const cruise = kind === "beat" ? (GAITS.beat.step / this.beatSeconds) * PX_PER_METER : WALK_SPEED;
-    const plan = planWalk(Math.abs(to - this.x), cruise, going, WALK_ACCEL, WALK_DECEL);
+    let plan: WalkPlan;
+    if (kind === "beat") {
+      // 拍に合わせて進むときは、1 拍に 1 歩で、歩数ちょうどの場所まで（足が拍で着くように）
+      const step = GAITS.beat.step * PX_PER_METER;
+      const steps = Math.max(1, Math.floor(Math.abs(to - this.x) / step + 0.5));
+      const far = this.x + Math.sign(to - this.x) * steps * step;
+      to = this.clampX(far) === far ? far : this.x + Math.sign(to - this.x) * Math.max(0, steps - 1) * step;
+      plan = planBeatWalk(Math.round(Math.abs(to - this.x) / step), step, this.beatSeconds);
+    } else {
+      plan = planWalk(Math.abs(to - this.x), WALK_SPEED, going, WALK_ACCEL, WALK_DECEL);
+    }
     // しゃがんだところから歩き出すときは、立ち上がってから歩く（立ちながら足がすべらないように）
     const rise = this.transition ? Math.max(0, this.transition.heightTime - TRANSITION_TIME) : 0;
     // 立っているところから歩き出すときは、先に行き先を見て、体を向けはじめる
