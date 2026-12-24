@@ -20,6 +20,8 @@ import UI_LIST from "./ui.json";
 import { readStrollLevel, STROLL_KEY } from "./stroll";
 import { setupVoiceSettings } from "./voice";
 import { setupNotifySettings } from "./notify-settings";
+import { setupDialSettings } from "./dial-settings";
+import { setupScreenSettings } from "./screen-settings";
 import { setupConsent } from "./consent";
 
 setupTheme();
@@ -367,6 +369,8 @@ idleFrequencyReset.addEventListener("click", () => {
 
 void setupVoiceSettings();
 void setupNotifySettings();
+void setupDialSettings();
+void setupScreenSettings();
 setupConsent();
 
 // ---- 散歩。NEMU. のウィンドウ（main.ts の StrollDirector）が storage のイベントで合わせる ----
