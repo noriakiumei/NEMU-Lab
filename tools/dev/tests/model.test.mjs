@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { areasOf, config, parseConfig } from "../lib/config.mjs";
 import { bodyDeps, build, byTurn, cycles } from "../lib/model.mjs";
-import { BASE_MS, HANG_MS, LIMIT, check } from "./perf.mjs";
+import { BASE, HANG_MS, LIMIT, check } from "./perf.mjs";
 
 const REPO = config.repo, NOW = Date.parse("2026-12-20T00:00:00Z");
 const issue = (number, o = {}) => ({ number, title: `t${number}`, state: "OPEN", stateReason: null, body: "- [ ] 動く", labels: ["機能", "領域:画面"], blockedBy: [], createdAt: "", updatedAt: "", ...o });
@@ -89,9 +89,12 @@ test("開発領域は 1 件足すだけで、ラベルと絞り込みに出る�
   assert.throws(() => parseConfig(JSON.stringify({ areas: [{ key: "a", name: "A", color: "red" }] })));
   assert.throws(() => parseConfig(JSON.stringify({ areas: [{ key: "a", name: "A", color: "112233" }, { key: "a", name: "B", color: "112233" }] })));
 });
-test("速さの測定（perf.mjs --check）：10 倍遅い退行は見つけ、1 回だけ遅いのは見逃す", () => {
-  const at = (list) => { let k = 0; return check({ runs: list.length, run: () => ({ ms: list[k++ % list.length] }) }); };
-  assert.ok(at([BASE_MS * 50, BASE_MS]).every((r) => r.ok), "ほかの処理に割り込まれた回");
-  assert.ok(at([BASE_MS * LIMIT + 1, BASE_MS * 50]).every((r) => !r.ok), "どの回も遅い");
+test("速さの測定（perf.mjs --check）：形ごとに 10 倍遅い退行を見つけ、1 回だけ遅い・PC ごと遅いのでは落ちない", () => {
+  // times：決まった計算を 10 ms としたとき、ふだんの何倍かかるか（回ごと）。pc：PC そのものの遅さ
+  const at = (times, pc = 1) => { const k = {}; return check({ runs: times.length, ref: () => 10 * pc, run: (_, shape) => ({ ms: BASE[shape] * 10 * pc * times[(k[shape] = (k[shape] ?? -1) + 1)] }) }); };
+  assert.ok(at([50, 1]).every((r) => r.ok), "ほかの処理に割り込まれた回");
+  assert.ok(at([1, 1], 20).every((r) => r.ok), "PC ごと遅い");
+  assert.ok(at([10, 50]).every((r) => !r.ok), "どの回も 10 倍遅い");
+  assert.ok(LIMIT < 10);
   assert.ok(HANG_MS >= 30_000, "ふつうのテストの上限は、PC の重さで届かない大きさ");
 });
