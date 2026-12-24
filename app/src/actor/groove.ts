@@ -1,5 +1,5 @@
 import type { Groove } from "../character";
-import type { Music } from "../backend";
+import type { Music, SongFeel } from "../backend";
 import { type Dance, danceRate } from "../dance/dance";
 import { clamp } from "../stage";
 
@@ -16,6 +16,8 @@ import { clamp } from "../stage";
 // - 覚えた踊り（dance/dance.ts）は、その曲で踊ると決めてあるときだけ踊る（フルなら鳴り始めから曲の終わりまで。サビだけ・一部だけにもできる）。
 //   決めていない曲では踊らず、曲に乗るだけにする（本人の指定、2026-12-24）。
 //   踊りは拍ちょうどから始め、立っている形からなめらかに移る。話しているあいだは踊りをやめて、軽くうなずくだけにする
+// - 曲やその場面の雰囲気（使う人が貼ったコメントから読んだもの。決定 053）が分かっていれば、合う乗り方を選びやすくし、大きさも少し変える。
+//   場面が変わったら、次の 8 拍の区切りで乗り方を選び直す
 // 時間の単位は、書いていなければ秒。拍は、体を揺らすテンポでの拍の数
 
 /**
@@ -100,6 +102,17 @@ const STYLES: [Style, number, number][] = [
   [style({ nod: 0.5, bounce: 0.4, swing: 1 }), 2, 1], // 腰を左右に出して、両腕を振る
   [style({ nod: 0.6, bounce: 0.3, march: 1 }), 2, 0.5], // その場で足踏み
 ];
+/** 雰囲気に合う乗り方か */
+const SUITS: Record<SongFeel, (s: Style) => boolean> = {
+  bouncy: (s) => s.sway >= 0.9 || s.twist + s.swing + s.march > 0,
+  gentle: (s) => s.drift > 0,
+  intense: (s) => s.nod >= 0.85 || s.march > 0,
+};
+/** 雰囲気が分かっているとき、合う乗り方だけから選ぶ割合と、そのときのいちばん小さい選ばれやすさ */
+const SUIT_CHANCE = 0.85;
+const SUIT_LEAST = 1;
+/** 雰囲気ごとの、乗る大きさ（何倍か）。踊りには使わない */
+const FEEL_SIZE: Record<SongFeel, number> = { bouncy: 1, gentle: 0.8, intense: 1.1 };
 const INTRO = style({ nod: 0.9, bounce: 0.75, sway: 0.7 });
 /** ゆっくりの曲の鳴り始めと、テンポがまだ分からないとき */
 const INTRO_SLOW = style({ nod: 0.4, bounce: 0.15, drift: 1 });
@@ -150,6 +163,9 @@ export class GrooveClock {
   private march = 0;
   private bliss = 0;
   private noticeT = -1;
+  /** いまの場面の雰囲気と、それに合わせた大きさ */
+  private feel: SongFeel | null = null;
+  private feelSize = 1;
   /** 覚えた踊り */
   private dances: readonly Dance[] = [];
   /** いま体に出している踊りと、その度合い・始めた拍・1 拍に進める踊りの拍 */
@@ -229,6 +245,12 @@ export class GrooveClock {
       this.startSong();
     }
     if (!music.playing) this.stopSong();
+    const feel = music.feel ?? null;
+    if (feel !== this.feel) {
+      this.feel = feel;
+      // 場面が変わった。合わない乗り方をしていたら、次の区切りで選び直す（踊っているときは続ける）
+      if (feel && this.phase === "groove" && !this.style.dance && !SUITS[feel](this.style)) this.left = Math.min(this.left, BAR - (((this.beat % BAR) + BAR) % BAR));
+    }
     this.music = music;
     this.heardAt = this.time;
   }
@@ -313,7 +335,8 @@ export class GrooveClock {
     const s = chosen.dance && !free ? LISTENING : chosen;
     // 拍に合わせられないときは、うなずきとひざを控えめに
     const sure = locked ? 1 : 0.4;
-    const loud = clamp(0.75 + 0.25 * this.energy, 0.7, 1.1);
+    this.feelSize += ((this.feel ? FEEL_SIZE[this.feel] : 1) - this.feelSize) * Math.min(1, dt);
+    const loud = clamp((0.75 + 0.25 * this.energy) * this.feelSize, 0.6, 1.1);
     // 鳴り始めは、頭から入り、ひざ・左右の揺れがあとから加わる
     const layer = this.phase === "intro" ? this.into : Infinity;
     // 拍に合わせられないときは、拍で揺れる代わりに、横にゆったり揺れる
@@ -402,7 +425,7 @@ export class GrooveClock {
       return;
     }
     const only = this.only as HumanGroove | null;
-    const next = (only && STYLES.find((e) => e[0][only] === 1)?.[0]) || pick(this.slow, this.style);
+    const next = (only && STYLES.find((e) => e[0][only] === 1)?.[0]) || pick(this.slow, this.style, this.feel);
     this.begin("groove", next, beats + rest, wait);
   }
 
@@ -422,9 +445,14 @@ export class GrooveClock {
   }
 }
 
-/** 次の乗り方を選ぶ。ゆっくりの曲では、横にゆったり揺れる乗り方が選ばれやすい。いまの乗り方（not）は選ばない */
-function pick(slow: boolean, not?: Style): Style {
-  const weight = (entry: (typeof STYLES)[number]) => (entry[0] === not ? 0 : slow ? entry[2] : entry[1]);
+/** 次の乗り方を選ぶ。ゆっくりの曲では、横にゆったり揺れる乗り方が選ばれやすい。雰囲気が分かっていれば、合うものが選ばれやすい。いまの乗り方（not）は選ばない */
+function pick(slow: boolean, not: Style, feel: SongFeel | null): Style {
+  const suits = feel && Math.random() < SUIT_CHANCE ? SUITS[feel] : null;
+  const weight = (entry: (typeof STYLES)[number]) => {
+    if (entry[0] === not || (suits && !suits(entry[0]))) return 0;
+    const usual = slow ? entry[2] : entry[1];
+    return suits ? Math.max(usual, SUIT_LEAST) : usual;
+  };
   const total = STYLES.reduce((sum, e) => sum + weight(e), 0);
   let r = Math.random() * total;
   for (const e of STYLES) {

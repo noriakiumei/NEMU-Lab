@@ -16,6 +16,7 @@
     {"id": "memory", "kind": "user", "label": "NEMU. の記憶"},
     {"id": "dials", "kind": "user", "label": "ネムの性格"},
     {"id": "dances", "kind": "user", "label": "ネムの踊り"},
+    {"id": "song-feel", "kind": "user", "label": "曲の雰囲気"},
     {"id": "persona", "kind": "user", "label": "記憶・人格"},
     {"id": "cloud", "kind": "user", "label": "ほかの PC とそろえる"},
     {"id": "ai", "kind": "user", "label": "AI に任せる"},

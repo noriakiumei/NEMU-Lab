@@ -20,6 +20,8 @@ export interface FrameRect {
 }
 
 /** 使う人が聞いている曲の様子（src-tauri/src/music/ の MusicPayload と同じ形） */
+export type SongFeel = "bouncy" | "gentle" | "intense";
+
 export interface Music {
   /** 曲を聞いているか */
   playing: boolean;
@@ -37,6 +39,8 @@ export interface Music {
   dance?: string | null;
   /** その踊りを踊るところ（dance/dance.ts の DancePart）。フルなら null */
   part?: "hype" | "some" | null;
+  /** いまの場面の雰囲気（はねる・ゆったり・激しい。設定の「曲の雰囲気」）。分からなければ null */
+  feel?: SongFeel | null;
 }
 
 /**

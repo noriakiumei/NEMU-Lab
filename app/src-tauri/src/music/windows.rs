@@ -3,6 +3,7 @@
 use std::time::{Duration, Instant};
 
 use windows::Media::Control::{
+    GlobalSystemMediaTransportControlsSession as Session,
     GlobalSystemMediaTransportControlsSessionManager as Manager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
 };
@@ -197,8 +198,29 @@ impl Smtc {
                 )
             })
             .unwrap_or_default();
-        Media { playing: true, track: format!("{app}\n{title}\n{artist}"), title, artist }
+        let (position, length) = timeline(&session).unwrap_or_default();
+        Media { playing: true, track: format!("{app}\n{title}\n{artist}"), title, artist, position, length }
     }
+}
+
+/// 1601 年（Windows の時刻の始まり）から 1970 年までの秒
+const EPOCH_1601: f64 = 11_644_473_600.0;
+/// Windows の時間の単位（100 ナノ秒）が、1 秒にいくつあるか
+const TICKS: f64 = 1e7;
+
+/// 曲の何秒目か・曲の長さ（秒）。教えてくれないアプリは、長さが 0 で届く
+fn timeline(session: &Session) -> Option<(Option<f64>, Option<f64>)> {
+    let line = session.GetTimelineProperties().ok()?;
+    let length = line.EndTime().ok()?.Duration as f64 / TICKS;
+    if length <= 0.0 {
+        return None;
+    }
+    // 届くのは、アプリが最後に知らせたときの場所。そこから進んだ分を足す
+    let told = line.LastUpdatedTime().ok()?.UniversalTime as f64 / TICKS - EPOCH_1601;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs_f64();
+    let rate = session.GetPlaybackInfo().and_then(|p| p.PlaybackRate()).and_then(|r| r.Value()).unwrap_or(1.0);
+    let position = line.Position().ok()?.Duration as f64 / TICKS + (now - told).max(0.0) * rate;
+    Some(((position <= length).then_some(position), Some(length)))
 }
 
 /// このスレッドで COM を使えるようにする（スレッドが終わるまで片づけない）
