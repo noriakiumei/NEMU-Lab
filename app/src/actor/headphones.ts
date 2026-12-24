@@ -98,7 +98,7 @@ export class HeadphoneClock {
       if (this.auto && this.worn && !this.action && (this.quiet += dt) > 4) this.put(false);
       return;
     }
-    if (!grooving || this.action || this.handsFull || dancing) return;
+    if (!grooving || this.action || dancing || this.handsFull) return;
     if (!this.worn && this.song > this.wish) {
       // 着けない曲もある。次の曲か、1 分後にまた考える
       this.wish = this.song + 60;
