@@ -124,6 +124,40 @@ class PatternTests(unittest.TestCase):
             said.append(first.choose(text, delivery.Context(previous=tuple(said))))
         self.assertEqual(said, ["joy", "joy"])
 
+    # --- NEMU._voice_2 ------------------------------------------------------------------------------------------
+
+    def test_voice_2_is_sleepy_whatever_it_feels_and_is_made_on_this_pc_alone(self):
+        second = patterns.get("voice2")
+        self.assertEqual((second.name, second.reference, second.recorded, second.cloud), ("NEMU._voice_2", "voice2.wav", False, False))
+        self.assertEqual(second.engines, ("speechcpp",))
+        self.assertTrue((Path(voice.__file__).with_name(second.reference)).is_file())
+        for style, (tag, caption, length) in second.styles.items():
+            self.assertRegex(tag, "sleepy|drowsy|asleep", style)  # she stays sleepy in every feeling
+            self.assertEqual(caption, "", style)  # asked for by its tag alone
+            self.assertTrue(0.95 <= length <= 1.12, style)
+        # every feeling the shared rules and the bubbles can ask for has a way of its own
+        self.assertLessEqual(set(delivery.FEELINGS) | {"sleepy", "happy", "awkward"}, set(second.styles))
+        self.assertLessEqual({feeling for feeling, _ in second.rules} | {style for _, style in second.levels}, set(second.styles))
+
+    def test_voice_2_reads_more_feelings_from_the_words_and_follows_her_sleepiness(self):
+        second = patterns.get("voice2")
+        said = {text: second.choose(text) for text in (
+            "おかえり。", "ガチャで大当たり、すごいね。", "もうちょっとだけ、一緒にいて。", "ひとりで待ってたんだよ。",
+            "ネムにまかせて。", "あれ？どこいったんだろ。", "大丈夫？無理しないでね。", "えへへ、照れるなぁ。")}
+        self.assertEqual(list(said.values()), ["neutral", "excited", "sweet", "lonely", "proud", "puzzled", "worry", "shy"])
+        # a plain sentence gets sleepier with her; a feeling the words show is still said
+        levels = [second.choose("おかえり。", delivery.Context(sleepiness=value)) for value in (0.2, 0.5, 0.7, 0.9)]
+        self.assertEqual(levels, ["neutral", "drowsy", "dozing", "asleep"])
+        self.assertEqual(second.choose("大丈夫？無理しないでね。", delivery.Context(sleepiness=0.9)), "worry")
+        # the app's word on her mood colours a plain sentence
+        self.assertEqual(second.choose("おかえり。", delivery.Context(mood="shy")), "shy")
+        # her heart leaps for one sentence, and the next is the usual NEMU. again
+        self.assertEqual([second.choose(t, delivery.Context(previous=("excited",))) for t in ("やった、できたね！",)], ["neutral"])
+        # the first voice knows none of this: it is as it was
+        first = patterns.get(patterns.DEFAULT)
+        self.assertEqual(first.choose("ガチャで大当たり、すごいね。"), "joy")
+        self.assertEqual(first.choose("ネムにまかせて。"), "neutral")
+
     # --- the clips of one voice are never heard in another -----------------------------------------------------
 
     def test_a_clip_is_kept_under_its_voice(self):

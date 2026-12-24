@@ -167,12 +167,11 @@
               </div>
             </section>
             <section class="card" data-ui="voice-pattern" aria-labelledby="voice-pattern-title">
-              <h3 id="voice-pattern-title" class="card-title">声のパターン</h3>
+              <h3 id="voice-pattern-title" class="card-title">声を選ぶ</h3>
               <p class="card-note">NEMU. の声を選びます。選ぶと、次の文からその声で話します（話している途中の文は止まります）。アプリを開き直しても、選んだ声のままです。</p>
-              <div id="voice-pattern" class="segmented" role="radiogroup" aria-labelledby="voice-pattern-title"></div>
+              <label class="field"><span class="field-label">「聞く」で読む文</span><select id="voice-pattern-line" class="select"></select><span class="field-note">同じ文で聞き比べられます。聞くだけでは、選んである声は変わりません。どの声も、この PC で作って読みます。</span></label>
+              <div id="voice-pattern" role="group" aria-labelledby="voice-pattern-title"></div>
               <p id="voice-pattern-note" class="row-note" role="status"></p>
-              <label class="field"><span class="field-label">同じ文で聞き比べる</span><select id="voice-pattern-line" class="select"></select><span class="field-note">聞くだけでは、選んである声は変わりません。どの声も、この PC で作って読みます。</span></label>
-              <div id="voice-pattern-try" class="button-row"></div>
             </section>
             <section class="card" data-ui="voice-engine" aria-labelledby="voice-engine-title">
               <h3 id="voice-engine-title" class="card-title">この PC で声を作るところ</h3>

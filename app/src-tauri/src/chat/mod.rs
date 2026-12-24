@@ -561,7 +561,7 @@ fn answer(
     *SPEAKING.lock().unwrap_or_else(|e| e.into_inner()) = Some((room, owner, may_pass));
     let aloud = !QUIET.load(Ordering::SeqCst);
     if aloud {
-        begin_speech(app, owner);
+        begin_speech(app, owner, room);
     }
     let result = speak(app, slot, room, &prompt, &said, request);
     *SPEAKING.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -839,7 +839,7 @@ pub fn follow_up(app: &AppHandle, origin: Origin, brain: Brain, setup: Setup, ta
         *SPEAKING.lock().unwrap_or_else(|e| e.into_inner()) = Some((origin.room, owner, false));
         // チャットの画面に「考え中」を出してもらう（chat_status の busy が true になる）
         let _ = app.emit_to("settings", "chat-done", ());
-        begin_speech(&app, owner);
+        begin_speech(&app, owner, origin.room);
         let answer = speak(&app, &mut agents[index], origin.room, &text, &said, None);
         *SPEAKING.lock().unwrap_or_else(|e| e.into_inner()) = None;
         drop(agents);
@@ -1351,9 +1351,13 @@ fn emit_delta(app: Option<&AppHandle>, text: &str) {
 static SPEECH: Mutex<(String, usize)> = Mutex::new((String::new(), 0));
 
 /// `owner` の返事の読み上げを始める
-fn begin_speech(app: &AppHandle, owner: Owner) {
+fn begin_speech(app: &AppHandle, owner: Owner, room: Room) {
     *SPEECH.lock().unwrap_or_else(|e| e.into_inner()) = (String::new(), 0);
-    voice::chat(app, owner, VoiceRequest::ChatNext { nelka: false });
+    // NEMU. のいまの気分と眠さを、声に渡す（声のパターンによっては、話し方に出る。docs/voice.md）
+    let (mood, activation) = crate::persona::feeling(room).unwrap_or(("平常", 0.0));
+    let sleepiness = voice::sleepiness_at(chrono::Timelike::hour(&chrono::Local::now()), activation);
+    let mood = voice::feeling_of(mood).map(String::from);
+    voice::chat(app, owner, VoiceRequest::ChatNext { nelka: false, mood, sleepiness: Some(sleepiness) });
 }
 
 /// 返事の本文を渡して、残りを読み上げる。止めた・失敗したときは、読み上げもやめる

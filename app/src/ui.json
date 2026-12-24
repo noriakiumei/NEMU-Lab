@@ -23,7 +23,7 @@
     {"id": "dynamic-idle", "kind": "user", "label": "動的待機アニメーション"},
     {"id": "stroll", "kind": "user", "label": "散歩"},
     {"id": "voice", "kind": "user", "label": "NEMU. の声"},
-    {"id": "voice-pattern", "kind": "user", "label": "声のパターン"},
+    {"id": "voice-pattern", "kind": "user", "label": "声を選ぶ"},
     {"id": "voice-engine", "kind": "user", "label": "この PC で声を作るところ"},
     {"id": "hear", "kind": "user", "label": "声で話しかける"},
     {"id": "voice-cloud", "kind": "user", "label": "ElevenLabs ですぐ話す"},

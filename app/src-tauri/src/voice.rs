@@ -100,9 +100,14 @@ pub enum VoiceRequest {
     /// 使う人がチャットで話しかけた（前の読み上げを止め、モデルの用意を始める）
     ChatStart,
     /// 次の返事が始まる（前の返事の読み上げは続ける）。ネルカの返事なら nelka が true
+    /// mood と sleepiness は、NEMU. のいまの気分（voice/delivery.py の感情の名前）と眠さ（0〜1）。バックエンドが入れる
     ChatNext {
         #[serde(default)]
         nelka: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mood: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sleepiness: Option<f32>,
     },
     ChatDelta { text: String },
     ChatFinish { text: String },
@@ -438,6 +443,8 @@ impl Voice {
                     VoiceRequest::Stop
                 }
             }
+            // はじめの声には、気分と眠さを渡さない（これまでと同じ合図にする。文のことばだけで話し方が決まる）
+            VoiceRequest::ChatNext { nelka, .. } if !local_pattern(&state.pattern) => VoiceRequest::ChatNext { nelka, mood: None, sleepiness: None },
             other => other,
         };
         let quiet = matches!(request, VoiceRequest::Stop | VoiceRequest::Forget | VoiceRequest::ChatStop);
@@ -740,16 +747,66 @@ pub fn send(app: &AppHandle, request: VoiceRequest) {
 /// チャットの返事を声のワーカーに送る。ネルカの返事は、ネルカの声があるときだけワーカーが読む
 pub fn chat(app: &AppHandle, owner: Owner, request: VoiceRequest) {
     let request = match request {
-        VoiceRequest::ChatNext { .. } => VoiceRequest::ChatNext { nelka: owner == Owner::Nelka },
+        VoiceRequest::ChatNext { mood, sleepiness, .. } if owner != Owner::Nelka => VoiceRequest::ChatNext { nelka: false, mood, sleepiness },
+        VoiceRequest::ChatNext { .. } => VoiceRequest::ChatNext { nelka: true, mood: None, sleepiness: None },
         other => other,
     };
     send(app, request);
+}
+
+/// 人格（V2）の気分の名前を、声の感情の名前（voice/delivery.py の FEELINGS）にする。平常・知らない名前は None（文のことばで決める）
+pub fn feeling_of(mood: &str) -> Option<&'static str> {
+    Some(match mood {
+        "喜び" | "達成感" => "joy",
+        "悲しみ" => "sad",
+        "不安" => "worry",
+        "驚き" => "surprise",
+        "照れ" => "shy",
+        "怒り" => "pout",
+        "退屈" => "drowsy",
+        _ => return None,
+    })
+}
+
+/// 返事を読むときの眠さ（0〜1）。時刻（夜ふけと昼すぎは眠い）から決め、気持ちが高ぶっていれば下げ、沈んでいれば上げる。
+/// activation は人格（V2）の気分の高ぶり（-1〜1）
+pub fn sleepiness_at(hour: u32, activation: f64) -> f32 {
+    let base = match hour {
+        0..=4 => 0.75,
+        5..=6 | 23 => 0.6,
+        22 => 0.5,
+        13..=14 => 0.4,
+        _ => 0.25,
+    };
+    (base - 0.35 * activation).clamp(0.0, 1.0) as f32
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_mood_and_the_hour_become_a_feeling_and_a_sleepiness_for_the_voice() {
+        assert_eq!(feeling_of("喜び"), Some("joy"));
+        assert_eq!(feeling_of("照れ"), Some("shy"));
+        assert_eq!(feeling_of("平常"), None);
+        assert_eq!(feeling_of("知らない気分"), None);
+        // 夜ふけは眠く、昼は眠くない。高ぶっていれば下がり、0〜1 に収まる
+        assert!(sleepiness_at(2, 0.0) >= 0.7);
+        assert!(sleepiness_at(10, 0.0) < 0.5);
+        assert!(sleepiness_at(2, 1.0) < sleepiness_at(2, 0.0));
+        assert_eq!(sleepiness_at(10, 1.0), 0.0);
+        assert_eq!(sleepiness_at(2, -1.0), 1.0);
+    }
+
+    #[test]
+    fn a_chat_says_the_mood_only_in_the_words_the_worker_reads() {
+        let plain = serde_json::to_value(VoiceRequest::ChatNext { nelka: false, mood: None, sleepiness: None }).unwrap();
+        assert_eq!(plain, json!({"type": "chatNext", "nelka": false})); // はじめの声には、これまでと同じ合図
+        let felt = serde_json::to_value(VoiceRequest::ChatNext { nelka: false, mood: Some("joy".into()), sleepiness: Some(0.5) }).unwrap();
+        assert_eq!(felt, json!({"type": "chatNext", "nelka": false, "mood": "joy", "sleepiness": 0.5}));
+    }
 
     #[test]
     fn worker_reports_cloud_failures_and_recovery() {

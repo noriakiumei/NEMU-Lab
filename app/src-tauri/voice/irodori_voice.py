@@ -777,6 +777,8 @@ class Reader:
                      volume=message.get("volume") if kind == "volume" else None,
                      chars=len(message["text"]) if kind in ("bubble", "chatFinish") else None,
                      pieces=self.deltas if kind == "chatFinish" else None,
+                     mood=message.get("mood") if kind == "chatNext" else None,
+                     sleepiness=message.get("sleepiness") if kind == "chatNext" else None,
                      cloud=("yes" if message.get("key") else "no") if kind == "cloud" else None)
             if kind == "bubble" and not self.chat:
                 self.reset(why="bubble")
@@ -789,7 +791,9 @@ class Reader:
                     heard = self.pattern
                 parts = [text] if text in self.presets and heard.recorded else speech_parts(text, True)
                 # A newer utterance supersedes the next bubble. The deadline also drops cold results.
-                self.add(parts, style, time.monotonic() + 15, direct=True, pattern=heard, local=bool(message.get("pattern")))
+                # A voice heard for the first time is made first (some 20 s): "listen" waits for it, a bubble does not.
+                wait = 90 if message.get("pattern") else 15
+                self.add(parts, style, time.monotonic() + wait, direct=True, pattern=heard, local=bool(message.get("pattern")))
             elif kind == "bubble":
                 # An answer is being read or prepared: it goes first. A recorded line may still play in the quiet.
                 if message.get("pattern") or not self.aside(message["text"].strip(), message["style"]):
@@ -1148,7 +1152,7 @@ class Reader:
             if "speechcpp" not in pattern.engines:
                 continue
             recording = self.reference.with_name(pattern.reference)
-            if pattern.id in (patterns.DEFAULT, wanted.id) or speech_voice_path(
+            if pattern.id in (patterns.DEFAULT, wanted.id) or recording.is_file() and speech_voice_path(
                     self.speech["model"], recording, self.speech.get("cache"), pattern.voice).is_file():
                 found[pattern.voice] = self.voice_file(pattern)
         return found
