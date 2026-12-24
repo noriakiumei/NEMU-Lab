@@ -345,6 +345,8 @@ pub enum SampleMotion {
     GroovePoint,
     GrooveWave,
     GrooveRock,
+    /// 踊りの振り付けから切り出した乗り方を、順に全部
+    GrooveParts,
     /// はじめから入っている踊りを 1 回り踊る
     Dance,
     /// 起動したときの、下から出てくる動き

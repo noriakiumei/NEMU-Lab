@@ -111,15 +111,15 @@ function poseFingers(pose: Pose, hands: Dance["hands"], k: number) {
   }
 }
 
-/** 足と腰。体の動く量（メートル）を返す */
-function poseLegs(pose: Pose, rig: Rig, d: DancePose, k: number, body: DanceBody): GrooveResult {
+/** 足と腰。体の動く量（メートル）を返す。stay なら、足は立っている場所から前後左右に動かさない（床の上を滑らせない） */
+function poseLegs(pose: Pose, rig: Rig, d: DancePose, k: number, body: DanceBody, stay: boolean): GrooveResult {
   const leg = rig.thigh + rig.shin;
   const x = soft(d.x * AMP.shift, MAX.shift) * k;
   const z = soft(d.z * AMP.shift, MAX.shift) * k;
   const feet = (["left", "right"] as const).map((side) => ({
     side,
-    x: soft(d[`${side}FootX`] * AMP.foot, MAX.foot) * k - x,
-    z: soft(d[`${side}FootZ`] * AMP.foot, MAX.foot) * k - z,
+    x: (stay ? 0 : soft(d[`${side}FootX`] * AMP.foot, MAX.foot) * k) - x,
+    z: (stay ? 0 : soft(d[`${side}FootZ`] * AMP.foot, MAX.foot) * k) - z,
     up: soft(Math.max(0, d[`${side}FootY`]) * AMP.lift, MAX.lift) * k,
   }));
   // 両足が浮いていれば、跳んでいる
@@ -155,7 +155,7 @@ export function poseDance(pose: Pose, rig: Rig, groove: Groove, body: DanceBody)
   const { k } = now;
   const d = danceAt(now.dance, now.at);
   const legs = groove.legs > 0;
-  if (legs) Object.assign(out, poseLegs(pose, rig, d, k, body));
+  if (legs) Object.assign(out, poseLegs(pose, rig, d, k, body, now.stay ?? false));
   const small = legs ? 1 : 0.6;
   const yaw = legs ? soft(d.yaw * AMP.turn, MAX.yaw) : 0;
   const twist = soft(d.twist * AMP.turn, MAX.twist) * small;

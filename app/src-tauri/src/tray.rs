@@ -567,6 +567,7 @@ pub fn play_motion(app: &AppHandle, id: &str) -> bool {
         "groove-point" => sample(app, SampleMotion::GroovePoint),
         "groove-wave" => sample(app, SampleMotion::GrooveWave),
         "groove-rock" => sample(app, SampleMotion::GrooveRock),
+        "groove-parts" => sample(app, SampleMotion::GrooveParts),
         "groove-dance" => sample(app, SampleMotion::Dance),
         "motion-sit" => send_to_body(app, BodyCommand::Sit { on: Some(true) }),
         "motion-stand-up" => send_to_body(app, BodyCommand::Sit { on: Some(false) }),

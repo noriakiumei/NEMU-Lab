@@ -56,6 +56,7 @@ import { POCKET_TIME, POCKET_JOIN_UNTIL, POCKET_STORED, popTimeline, type Pocket
 import { FollowActor } from "./actor/follow";
 import type { WalkPace } from "./actor/base";
 import { CursorWatch } from "./actor/watch";
+import type { GroovePart } from "./actor/groove-parts";
 import { GrooveClock, type GrooveKind } from "./actor/groove";
 import { Links } from "./actor/links";
 import { linkNumber, SETTINGS } from "./behavior-record";
@@ -997,7 +998,7 @@ export class Actor extends FollowActor {
   private liveMusic: Music | null = null;
   private grooveSample: { t: number; time: number; bpm: number } | null = null;
   /** 乗り方 1 つの見本：曲が流れているふりをして、その乗り方だけをする（「動きを見る」・検証画面） */
-  sampleGroove(kind: GrooveKind, bpm = 120, time = 14) {
+  sampleGroove(kind: GrooveKind | GroovePart | "parts", bpm = 120, time = 14) {
     this.grooveClock.only = kind;
     this.grooveSample = { t: 0, time, bpm };
   }
