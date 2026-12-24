@@ -21,6 +21,9 @@ pub fn hold_back(_: &AppHandle, _: Room) {}
 pub fn mood(_: Room) -> Option<&'static str> {
     None
 }
+pub fn feeling(_: Room) -> Option<(&'static str, f64)> {
+    None
+}
 pub fn search(_: Owner, _: &str) -> Vec<String> {
     Vec::new()
 }

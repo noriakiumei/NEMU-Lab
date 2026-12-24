@@ -1,6 +1,6 @@
 # NEMU. ローカル発声方針
 
-**実装中**（2026-12-18：段階 0〜2 と、段階 3 のうち「モデルを保持する」まで実装。V01〜V04 のうち、アプリのウィンドウで見ることと、ネットワークを切っての確認は本人の実機確認待ち。決定は [045](../decisions/045-speech-cpp-local-voice.md)、結果は [`docs/voice.md`](../voice.md) の「速さ」と開発記録）。対象は speech.cpp ＋ Irodori-TTS v5-Small PDD4 ／ Q8_0 ／ w384-48k。始め方は [CLAUDE_CODE_VOICE](CLAUDE_CODE_VOICE.md)、今の声のしくみは [`docs/voice.md`](../voice.md)。
+**実装中**（2026-12-18：段階 0〜2 と、段階 3 のうち「モデルを保持する」まで実装。V01〜V04 のうち、アプリのウィンドウで見ることと、ネットワークを切っての確認は本人の実機確認待ち。決定は [045](../decisions/045-speech-cpp-local-voice.md)、結果は [`docs/voice.md`](../voice.md) の「速さ」と開発記録）。対象は speech.cpp ＋ Irodori-TTS v5-Small PDD4 ／ Q8_0 ／ w384-48k。2026-12-18 に、内蔵の GPU・PDD2・作りながら鳴らす形にして、鳴りはじめを 1 秒以内にした（NEMU-Lab #78、決定は [046](../decisions/046-voice-within-a-second.md)。声の質は本人の試聴待ち）。始め方は [CLAUDE_CODE_VOICE](CLAUDE_CODE_VOICE.md)、今の声のしくみは [`docs/voice.md`](../voice.md)。
 
 
 2026-12-17 ｜ VOICE-01 ｜ 方針決定、技術選定は暫定。新方式の安全性・音質・性能は未検証。
