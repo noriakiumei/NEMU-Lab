@@ -87,6 +87,22 @@ test("手元で確かめた SHA が先頭と違う・下書き・検査を変え
   assert.match(gate.problems.join(), /検査そのものを変える PR/);
 });
 
+test("下書きの PR：残りが Windows だけのときに限り、下書きを外してよいと言う。マージしてよいとは言わない", () => {
+  const files = ["app/src-tauri/src/voice.rs"], skipped = () => run("Windows のインストーラー", "skipped");
+  const judge1 = (runs, extra = {}, o = {}) => real({ pr: pr(files, { isDraft: true, ...extra }), runs, ...o });
+  const good = judge1([...green("動かすものを選ぶ", "check"), skipped()]);
+  assert.deepEqual([good.ready, good.ok], [true, false], good.problems.join());
+  assert.equal(judge1([run("動かすものを選ぶ"), run("check", "failure"), skipped()]).ready, false, "ほかの検査が落ちている");
+  assert.equal(judge1([run("動かすものを選ぶ"), run("check", null, { status: "in_progress" }), skipped()]).ready, false, "ほかの検査がまだ動いている");
+  assert.equal(judge1([...green("動かすものを選ぶ", "check"), run("Windows のインストーラー", "failure")]).ready, false, "同じ中身で Windows が落ちている");
+  assert.equal(judge1([...green("動かすものを選ぶ", "check"), skipped()], {}, { issues: null }).ready, false, "Issue を読めない");
+  assert.equal(judge1([...green("動かすものを選ぶ", "check"), skipped()], {}, { moved: () => ({ commits: 1, files }) }).ready, false, "main と重なった");
+  assert.equal(judge1(null).ready, false, "CI を読めない");
+  // 下書きを外した直後は、前の「飛ばされた」が残っている。新しい結果が出るまで合格にしない
+  const after = real({ pr: pr(files), runs: [...green("動かすものを選ぶ", "check"), skipped()] });
+  assert.deepEqual([after.ready, after.ok], [false, false]);
+});
+
 test("check run の状態の読み方と、ジョブの名前の対応", () => {
   assert.equal(stateOf(undefined), "missing");
   assert.equal(stateOf({ status: "queued" }), "pending");
