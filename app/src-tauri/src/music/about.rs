@@ -54,8 +54,12 @@ const WORDS: [(Feel, &[&str]); 3] = [
         ],
     ),
 ];
-/// ことばのすぐ後ろにあれば、数えない
-const DENIED: [&str; 6] = ["くない", "くはない", "ない", "が悪", "悪い", "が苦手"];
+/// ことばの後ろ、この文字数のうちにあれば、打ち消しとみなして数えない（「踊れない」「迫力がない」）
+const DENIED: [&str; 5] = ["ない", "なか", "ません", "悪", "苦手"];
+const DENIED_WITHIN: usize = 5;
+/// 「ない」が付いても、打ち消しではない言い方（「踊らずにいられない」「リズムがたまらない」「踊らないと損」）
+const NOT_DENIED: [&str; 7] = ["られな", "ずに", "仕方", "しかな", "たまらな", "止まらな", "ないと"];
+const NOT_DENIED_WITHIN: usize = 9;
 
 /// 読み取った雰囲気。`at` は曲の何秒目か（なければ曲全体）
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -238,6 +242,13 @@ fn times(line: &str) -> Vec<u32> {
         .collect()
 }
 
+/// 前後の文から、打ち消されているかを見る。句読点の先は見ない
+fn denied(before: &str, after: &str) -> bool {
+    let near = |n: usize| after.chars().take_while(|c| !"、。,.！!？?\n".contains(*c)).take(n).collect::<String>();
+    let has = |text: String, list: &[&str]| list.iter().any(|w| text.contains(w));
+    before.ends_with("not ") || (has(near(DENIED_WITHIN), &DENIED) && !has(near(NOT_DENIED_WITHIN), &NOT_DENIED))
+}
+
 /// 行に書かれている雰囲気（同じものは 1 つに）
 fn feels(line: &str) -> Vec<Feel> {
     let mut rest = line.to_lowercase();
@@ -246,8 +257,7 @@ fn feels(line: &str) -> Vec<Feel> {
         for word in words {
             let word = word.to_lowercase();
             while let Some(i) = rest.find(&word) {
-                let after = &rest[i + word.len()..];
-                if !DENIED.iter().any(|d| after.starts_with(d)) && !found.contains(&feel) {
+                if !denied(&rest[..i], &rest[i + word.len()..]) && !found.contains(&feel) {
                     found.push(feel);
                 }
                 rest.replace_range(i..i + word.len(), "\n");
@@ -281,8 +291,12 @@ mod tests {
     #[test]
     fn words_are_not_counted_twice_or_when_denied() {
         assert_eq!(read("縦ノリ最高"), [note(None, Feel::Intense, 1)]);
-        assert!(read("激しくない").is_empty());
-        assert!(read("ノリが悪い").is_empty());
+        for text in ["激しくない", "ノリが悪い", "踊れない", "盛り上がらない", "落ち着かない曲", "迫力がない", "静かじゃない", "not heavy"] {
+            assert!(read(text).is_empty(), "{text}");
+        }
+        for text in ["踊らずにいられない", "このリズムたまらない", "踊らないと損", "踊れる。間奏がない"] {
+            assert_eq!(read(text), [note(None, Feel::Bouncy, 1)], "{text}");
+        }
     }
 
     #[test]

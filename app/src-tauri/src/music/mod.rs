@@ -18,7 +18,7 @@ mod about;
 mod beat;
 mod heard;
 mod onset;
-pub mod search;
+mod search;
 #[cfg(windows)]
 mod windows;
 
@@ -340,22 +340,32 @@ pub fn for_chat(owner: crate::memory::Owner, conversation: u64) -> String {
     })
 }
 
-/// 雰囲気の記録からも忘れる。`FORGOTTEN` は、記録をにぎったまま進める（調べ終わったスレッドと入れちがわないように）
-fn forget_about(work: impl FnOnce(&mut About)) {
+/// 雰囲気の記録と、いま調べている曲から忘れる（None なら全部）
+fn forget_about(words: Option<&[String]>) {
     let kept = change_about(|about| {
-        FORGOTTEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        work(about);
+        looking(|l| match words {
+            Some(words) => l.retain(|(title, artist)| !named(words, title) && !named(words, artist)),
+            None => l.clear(),
+        });
+        match words {
+            Some(words) => {
+                about.forget(words);
+            }
+            None => about.songs.clear(),
+        }
     });
     if let Err(e) = kept {
         eprintln!("曲の雰囲気の記録から忘れられなかった: {e}");
     }
 }
 
+/// `text` に、`words` のどれかがふくまれるか
+fn named(words: &[String], text: &str) -> bool {
+    words.iter().any(|w| !w.trim().is_empty() && text.to_lowercase().contains(&w.trim().to_lowercase()))
+}
+
 /// `words` をふくむ曲を、聞いた曲の記録から忘れる（チャットで「〜は忘れて」・設定画面の「忘れる」）
 pub fn forget(words: &[String]) {
-    forget_about(|about| {
-        about.forget(words);
-    });
     with_shelf(|shelf| {
         if let Some(heard) = shelf.heard.as_mut() {
             if heard.forget(words) {
@@ -363,13 +373,14 @@ pub fn forget(words: &[String]) {
             }
         }
         // いま流れている曲も、言われた言葉を含んでいれば忘れる
-        let named = |text: &str| words.iter().any(|w| !w.trim().is_empty() && text.to_lowercase().contains(&w.trim().to_lowercase()));
-        if shelf.now.as_ref().is_some_and(|(title, artist, _)| named(title) || named(artist)) {
+        if shelf.now.as_ref().is_some_and(|(title, artist, _)| named(words, title) || named(words, artist)) {
             shelf.now = None;
             shelf.drop_now = true;
         }
         shelf.sent = Default::default();
     });
+    // いまの曲を忘れさせてから消す（先に消すと、そのあいだに、また調べ始めることがある）
+    forget_about(Some(words));
 }
 
 /// いま流れている曲と、聞いた曲（曲名, アーティスト名。新しい順）。設定の「ネムの踊り」で、踊る曲を選ぶのに使う
@@ -388,8 +399,13 @@ pub fn songs() -> Vec<(String, String)> {
 }
 
 static ABOUT: Mutex<Option<About>> = Mutex::new(None);
-/// 忘れた回数。調べているあいだに忘れた曲を、結果が届いたときに書き戻さないために見る
-static FORGOTTEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// いま調べている曲（曲名, アーティスト名）。「忘れて」と言われたら外す。外れた曲は、もう送らず、結果も残さない。
+/// `ABOUT` をにぎっているあいだだけ触る
+static LOOKING: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+fn looking<T>(work: impl FnOnce(&mut Vec<(String, String)>) -> T) -> T {
+    work(&mut LOOKING.lock().unwrap_or_else(|e| e.into_inner()))
+}
 
 fn about_path() -> std::path::PathBuf {
     crate::folder::root().join("music").join("about.json")
@@ -431,11 +447,6 @@ fn change_about<T>(work: impl FnOnce(&mut About) -> T) -> Result<T, String> {
         *about = next;
         Ok(out)
     })
-}
-
-/// 曲の情報をネットで調べてよいか（設定の「曲の雰囲気」）。曲名を外へ送る前に、必ず見る
-pub fn may_look_up() -> bool {
-    with_about(|about| about.look_up)
 }
 
 /// 設定画面に見せる、曲 1 つ
@@ -488,29 +499,35 @@ pub fn song_feel_clear(title: String, artist: String) -> Result<(), String> {
     change_about(|about| about.clear_notes(&title, &artist))
 }
 
-/// 調べていない曲なら、別のスレッドでテンポを調べて残す
+/// 調べていない曲なら、別のスレッドでテンポを調べて残す。スイッチが切なら何もせず false
 #[cfg(windows)]
-fn look_up(title: String, artist: String, length: Option<f64>) {
-    use std::sync::atomic::Ordering;
-    let (name, by) = (plain(&title), plain(&artist));
-    if !with_about(|about| about.look_up && !about.get(&name, &by).is_some_and(|s| s.looked)) {
-        return;
-    }
-    let forgotten = FORGOTTEN.load(Ordering::SeqCst);
-    std::thread::spawn(move || match search::tempo(&title, &artist, length) {
-        Ok(bpm) => {
-            let kept = change_about(|about| {
-                if FORGOTTEN.load(Ordering::SeqCst) == forgotten {
-                    about.looked(&name, &by, bpm);
-                }
-            });
-            if let Err(e) = kept {
-                eprintln!("調べた曲のテンポを残せなかった: {e}");
-            }
-        }
-        // 次に流れたときに、また調べる。曲名はログに出さない
-        Err(e) => eprintln!("曲のテンポを調べられなかった: {e}"),
+fn look_up(title: String, artist: String, length: Option<f64>) -> bool {
+    let song = (plain(&title), plain(&artist));
+    let (on, start) = with_about(|about| {
+        let known = about.get(&song.0, &song.1).is_some_and(|s| s.looked);
+        let start = about.look_up && !known && looking(|l| !l.contains(&song) && { l.push(song.clone()); true });
+        (about.look_up, start)
     });
+    if start {
+        std::thread::spawn(move || {
+            let wanted = || with_about(|about| about.look_up && looking(|l| l.contains(&song)));
+            let found = search::tempo(&title, &artist, length, &wanted);
+            let kept = match found {
+                Ok(bpm) => change_about(|about| {
+                    if looking(|l| l.contains(&song)) {
+                        about.looked(&song.0, &song.1, bpm);
+                    }
+                }),
+                // 次に流れたときに、また調べる。曲名はログに出さない
+                Err(e) => Err(e),
+            };
+            if let Err(e) = kept {
+                eprintln!("曲のテンポを調べられなかった: {e}");
+            }
+            looking(|l| l.retain(|s| *s != song));
+        });
+    }
+    on
 }
 
 /// 記録に残すときと同じ形にそろえた曲名（比べるため）
@@ -520,13 +537,13 @@ pub fn plain(name: &str) -> String {
 
 /// 聞いた曲の記録を全部消す（設定画面の「チャットの記録を消す」）
 pub fn clear() {
-    forget_about(|about| about.songs.clear());
     with_shelf(|shelf| {
         shelf.heard = Some(Heard::default());
         shelf.now = None;
         shelf.drop_now = true;
         shelf.sent = Default::default();
     });
+    forget_about(None);
     if let Err(e) = std::fs::remove_file(heard_path()) {
         if e.kind() != std::io::ErrorKind::NotFound {
             eprintln!("聞いた曲の記録を消せなかった: {e}");
@@ -549,7 +566,7 @@ fn note(finished: Vec<Listen>, now: Option<(&str, &str)>, shown: bool, bpm: f64)
         }
         // 調べたテンポがあれば、それを。なければ、前に自分で測ったもの
         let known = now.and_then(|(title, artist)| with_about(|about| about.get(&plain(title), &plain(artist)).and_then(|s| s.bpm)));
-        let hint = known.or_else(|| now.and_then(|(title, artist)| heard.bpm_of(title, artist)));
+        let hint = known.map(beat::fit).or_else(|| now.and_then(|(title, artist)| heard.bpm_of(title, artist)));
         let dropped = std::mem::take(&mut shelf.drop_now);
         shelf.now = now.filter(|_| shown && !dropped).map(|(title, artist)| (title.to_string(), artist.to_string(), bpm));
         (hint, dropped)
@@ -588,8 +605,8 @@ pub fn watch(window: tauri::WebviewWindow) {
         let mut wave_at = 0.0;
         let mut found: Vec<Attack> = Vec::new();
         let mut noted: Option<(String, String)> = None;
-        // 調べ始めた曲。同じ曲が続いているあいだは、調べ直さない
-        let mut asked: Option<(String, String)> = None;
+        // テンポを調べたか確かめた、曲の鳴り始めの番号と曲名。同じ曲が続いているあいだは、調べ直さない
+        let mut asked: Option<(u32, String, String)> = None;
         let start = Instant::now();
         loop {
             std::thread::sleep(SAMPLE);
@@ -642,10 +659,10 @@ pub fn watch(window: tauri::WebviewWindow) {
                 // 調べたテンポは、曲の途中で届く
                 listener.set_hint(hint);
                 noted = now;
-                if shown && !dropped && noted != asked {
-                    asked.clone_from(&noted);
-                    if let Some((title, artist)) = noted.clone() {
-                        look_up(title, artist, listener.media.length);
+                let current = noted.clone().filter(|_| shown && !dropped).map(|(title, artist)| (listener.song, title, artist));
+                if let Some((_, title, artist)) = current.clone().filter(|_| current != asked) {
+                    if look_up(title, artist, listener.media.length) {
+                        asked = current;
                     }
                 }
             }

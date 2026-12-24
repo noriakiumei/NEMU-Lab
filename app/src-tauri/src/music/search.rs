@@ -26,18 +26,19 @@ const SAME_TEMPO: f64 = 0.03;
 /// 1 度に 1 曲だけ調べる
 static ONE: Mutex<()> = Mutex::new(());
 
-/// 調べた結果のテンポ。見つからなければ Ok(None)、つながらなければ Err
-pub fn tempo(title: &str, artist: &str, length: Option<f64>) -> Result<Option<f64>, String> {
+/// 調べた結果のテンポ。見つからなければ Ok(None)、つながらない・途中でやめたら Err。
+/// `go` は、送るたびに、その直前に見る。false なら、もう何も送らない（スイッチを切った・「忘れて」と言われた）
+pub fn tempo(title: &str, artist: &str, length: Option<f64>, go: &dyn Fn() -> bool) -> Result<Option<f64>, String> {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(TIMEOUT)).http_status_as_error(false).https_only(true).build().into();
     for name in names(title) {
         std::thread::sleep(PAUSE);
-        let found = get(&agent, "https://musicbrainz.org/ws/2/recording", &[("query", &query(&name, title, artist)), ("fmt", "json"), ("limit", "25")])?;
+        let found = get(&agent, go, "https://musicbrainz.org/ws/2/recording", &[("query", &query(&name, title, artist)), ("fmt", "json"), ("limit", "25")])?;
         let ids = recordings(&found, &name, title, artist);
         if ids.is_empty() {
             continue;
         }
-        let measured = get(&agent, "https://acousticbrainz.org/api/v1/low-level", &[("recording_ids", &ids.join(";")), ("features", "rhythm.bpm;metadata.audio_properties.length")])?;
+        let measured = get(&agent, go, "https://acousticbrainz.org/api/v1/low-level", &[("recording_ids", &ids.join(";")), ("features", "rhythm.bpm;metadata.audio_properties.length")])?;
         if let Some(bpm) = choose(&tempos(&measured), length) {
             return Ok(Some(bpm));
         }
@@ -46,11 +47,14 @@ pub fn tempo(title: &str, artist: &str, length: Option<f64>) -> Result<Option<f6
 }
 
 /// 混んでいたら待って聞き直しながら、JSON を取る
-pub fn get(agent: &ureq::Agent, url: &str, query: &[(&str, &str)]) -> Result<Value, String> {
+fn get(agent: &ureq::Agent, go: &dyn Fn() -> bool, url: &str, query: &[(&str, &str)]) -> Result<Value, String> {
     let mut last = String::new();
     for i in 0..TRIES {
         if i > 0 {
             std::thread::sleep(BUSY);
+        }
+        if !go() {
+            return Err("途中でやめた".into());
         }
         let sent = agent.get(url).query_pairs(query.iter().copied()).header("User-Agent", concat!("NEMU/", env!("CARGO_PKG_VERSION"))).call();
         match sent {
@@ -88,7 +92,7 @@ fn without_brackets(text: &str) -> String {
 }
 
 /// 動画の題名などから、曲名らしいところを順に出す（「だれか - 曲名 (Official Video)」「だれか MV「曲名」」）
-pub fn names(title: &str) -> Vec<String> {
+fn names(title: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     for (open, close) in [('「', '」'), ('『', '』')] {
         if let Some((_, rest)) = title.split_once(open) {
@@ -214,10 +218,15 @@ mod tests {
         assert_eq!(choose(&[], None), None);
     }
 
+    #[test]
+    fn nothing_is_sent_after_it_is_switched_off() {
+        assert_eq!(tempo("夜の歌", "だれか", None, &|| false), Err("途中でやめた".into()));
+    }
+
     /// 本物のサイトに聞く。`cargo test -- --ignored` のときだけ
     #[test]
     #[ignore]
     fn the_real_sites_answer() {
-        assert_eq!(tempo("Daft Punk - Get Lucky (Official Audio)", "Daft Punk", None).unwrap().map(f64::round), Some(116.0));
+        assert_eq!(tempo("Daft Punk - Get Lucky (Official Audio)", "Daft Punk", None, &|| true).unwrap().map(f64::round), Some(116.0));
     }
 }
