@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { CI_ONLY, classify, jobs, parseOutput, plan, union } from "../ci-plan.mjs";
 import { changedFiles, git } from "../lib/sh.mjs";
+import "./tmp.mjs";
 
 const on = (...files) => Object.entries(plan(files)).filter(([, v]) => v).map(([k]) => k).join(" ");
 test("変わったものに合うテストだけを選ぶ", () => {
@@ -19,7 +20,7 @@ test("変わったものに合うテストだけを選ぶ", () => {
   assert.equal(on("app/src/ui.json"), "light frontend windows");
   assert.equal(on("app/package-lock.json"), "light frontend windows");
   assert.equal(on("app/public/models/nemu.vrm"), "light frontend windows");
-  assert.equal(on(".github/workflows/app-build.yml"), "light frontend server core windows");
+  assert.equal(on(".github/workflows/app-build.yml"), "light frontend voice server core windows");
 });
 test("Rust のコードが読み込む画面側のファイルが変わったら、Windows で確かめる", () => {
   const top = fileURLToPath(new URL("../../../", import.meta.url)), src = join(top, "app/src-tauri/src"), missing = new Set();
@@ -34,12 +35,17 @@ test("Rust のコードが読み込む画面側のファイルが変わったら
 
 // INF-006（#38）：選び漏れを防ぐ。P08 への期待表は docs/records/2026/2026-12-17-2243-38-ci-supply.md
 const sel = (files) => Object.entries(plan(files)).filter(([, v]) => v).map(([k]) => k).join(" ");
-const ALL = "light frontend server core windows";
+const ALL = "light frontend voice server core windows";
 test("変更の種類ごとに、選ぶ検査の期待表どおりになる", () => {
   const table = [
     ["文書のみ", ["docs/voice.md", "README.md"], "light"],
     ["TypeScript のみ", ["app/src/house.ts"], "light frontend"],
     ["Rust のみ", ["app/src-tauri/src/voice.rs"], "light windows"],
+    ["声のワーカー（Python）", ["app/src-tauri/voice/irodori_voice.py"], "light voice windows"],
+    ["画面のテストも読む、声のワーカー", ["app/src-tauri/voice/patterns.py"], "light frontend voice windows"],
+    ["声のワーカーのテスト", ["app/tests/speech_cpp_test.py"], "light frontend voice"],
+    ["声のテストが使う numpy の版", ["app/tests/requirements.txt"], "light frontend voice"],
+    ["声の道具", ["tools/voice/acting.py"], "light voice"],
     ["中核", ["app/src-tauri/experience/src/db.rs"], "light core windows"],
     ["設定のみ（Tauri）", ["app/src-tauri/tauri.conf.json"], "light windows"],
     ["設定のみ（AI）", [".claude/settings.json", ".codex/hooks.json"], "light"],
