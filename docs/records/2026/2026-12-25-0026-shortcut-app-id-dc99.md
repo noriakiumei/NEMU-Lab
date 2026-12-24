@@ -8,12 +8,13 @@
 
 <!-- 自動：ここから（dev.mjs record が書き直す。手で直さない） -->
 - ブランチ：`fix/shortcut-app-id`
-- 基準：`24275de`（origin/main との分かれ目）
-- 変わった場所：app/src-tauri（3）（コミットしていないもの 3 件）
+- 基準：`24275de`（origin/main との分かれ目。手元の origin/main は 13 コミット先）
+- 変わった場所：app/src-tauri（3）、docs/records（1）
 - 試験（`dev.mjs test` が残したもの。動かしていないものは通ったことにしない）：
-  - 選ばれたが動かしていない：軽いチェック、アプリ全体（Windows・インストーラー）
-- 状態：作業中（最終保存 2026-12-25 00:26 JST）
-<!-- nemu-tests: [] -->
+  - 軽いチェック：通った（`c3c4ab5`、2026-12-25 00:28 JST）
+  - 選ばれたが動かしていない：アプリ全体（Windows・インストーラー）
+- 状態：作業中（最終保存 2026-12-25 00:28 JST）
+<!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"c3c4ab5194a507d6d1828b9fabaaf6186594161e","result":"passed","dirty":false}] -->
 <!-- 自動：ここまで -->
 
 ## 目的
