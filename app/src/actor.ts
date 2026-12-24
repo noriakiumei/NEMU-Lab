@@ -56,7 +56,7 @@ import { POCKET_TIME, POCKET_JOIN_UNTIL, POCKET_STORED, popTimeline, type Pocket
 import { FollowActor } from "./actor/follow";
 import type { WalkPace } from "./actor/base";
 import { CursorWatch } from "./actor/watch";
-import { GrooveClock, type HumanGroove } from "./actor/groove";
+import { GrooveClock, type GrooveKind } from "./actor/groove";
 import { Links } from "./actor/links";
 import { linkNumber, SETTINGS } from "./behavior-record";
 import type { DeskWindow } from "./desk";
@@ -199,6 +199,9 @@ export class Actor extends FollowActor {
   private readonly watch = new CursorWatch();
   /** 曲に合わせて揺れる（groove）の時間割 */
   private readonly grooveClock = new GrooveClock();
+  /** 曲に乗るのに脚と腕を使うか（1）、腰かけて上半身だけか（0） */
+  private grooveLegs: 0 | 1 = 1;
+  private grooveWasOk = false;
   /** 中間アニメーションのルール（指示のないあいだに、何を気にして、次に何をするか） */
   readonly links: Links;
   /**
@@ -993,8 +996,8 @@ export class Actor extends FollowActor {
   /** 本物の曲の、最後に届いた様子 */
   private liveMusic: Music | null = null;
   private grooveSample: { t: number; time: number; bpm: number } | null = null;
-  /** 人の動きから取った乗り方の見本：曲が流れているふりをして、その乗り方だけをする（「動きを見る」・検証画面） */
-  sampleGroove(kind: HumanGroove, bpm = 120, time = 14) {
+  /** 乗り方 1 つの見本：曲が流れているふりをして、その乗り方だけをする（「動きを見る」・検証画面） */
+  sampleGroove(kind: GrooveKind, bpm = 120, time = 14) {
     this.grooveClock.only = kind;
     this.grooveSample = { t: 0, time, bpm };
   }
@@ -1752,9 +1755,15 @@ export class Actor extends FollowActor {
       this.listening <= 0;
     this.updateListening(dt);
     this.feedGrooveSample(dt);
+    // 跳んでいる途中で別の動きが始まったら、宙の高さと形からなめらかにつなぐ（一瞬で床へ落ちないように）
+    if (this.grooveWasOk && !grooveOk && this.grooveClock.hopping) this.beginTransition();
+    this.grooveWasOk = grooveOk;
     const groove = this.grooveClock.update(dt, grooveOk, !this.talking);
-    // 腰かけきっているときは、脚を使わずに上半身だけで揺れる（腰かける・立つ途中は揺れない）
-    if (groove) groove.legs = this.sitClock.seated ? 0 : 1;
+    // 腰かけきっているときは、脚を使わずに上半身だけで揺れる（腰かける・立つ途中は揺れない）。
+    // 立ち上がるときは、揺れが収まりきるまで上半身だけのままにする（手が、ふちから乗り方の形へ一瞬で飛ばないように）
+    if (this.sitClock.seated) this.grooveLegs = 0;
+    else if (!groove || (!this.sitClock.active && grooveOk)) this.grooveLegs = 1;
+    if (groove) groove.legs = this.grooveLegs;
     // ほかの動きをしていなければ、待機の動きをする。何か始まったら、すぐやめる（重ねない。#146）
     const idleBusy =
       activeCue !== null ||
@@ -1830,6 +1839,7 @@ export class Actor extends FollowActor {
     this.maybeBeatWalk(dt, groove !== null);
     // 話しかけられて外すあいだは、聞き返すひとことを話していても、手を止めない
     const takingOff = this.listening > 0 && patOk && !pat && !this.busy && !this.dodge && !sitMoving;
+    this.headphoneClock.handsFull = this.grooveClock.usesHands;
     const headphones = this.headphoneClock.update(dt, ((grooveOk || this.walk?.gait === "beat") && !this.talking) || takingOff, groove !== null, this.grooveClock.wants);
     const calmState = this.state === "idle" || this.state === "done";
     const canLook =
