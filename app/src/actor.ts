@@ -64,7 +64,7 @@ import { HeadphoneClock } from "./actor/headphones";
 import type { Music } from "./backend";
 import type { Dance } from "./dance/dance";
 import type { PatEvent } from "./actor/pat";
-import { AIR_LEDGE, FLOOR_LEDGE, type Ledge } from "./actor/sit";
+import { AIR_LEDGE, FLOOR_LEDGE, type Ledge, SeatTurns } from "./actor/sit";
 
 // アプリ側の共通の口。指示（歩く・押す・しゃべる・表情など）を受け取り、いつ・どこへ・何をしているかを決める。
 // 見せ方（骨を回す・形を変える）は、キャラの体（character.ts の CharacterBody）に任せる。
@@ -312,6 +312,10 @@ export class Actor extends FollowActor {
   private returnQuiet = 0;
   /** 腰かけきったら見せる待機の動き（座り専用の動きを、立っているときに頼まれた） */
   private idleAfterSit: IdleAct | null = null;
+  /** 指示がないあいだに、自分から座る・立つ */
+  private readonly seatTurns = new SeatTurns(this.random);
+  /** 自分から座った（使う人が座らせた・置いたのではない）。自分から立ち上がる途中も */
+  private seatOwn = false;
   /** AI に任せた操作のあとの動き（#171）として見せている待機の動き。終わったら null */
   private reaction: IdleAct | null = null;
   private headBumpTime: number | null = null;
@@ -685,6 +689,7 @@ export class Actor extends FollowActor {
   sit(on = !this.sitClock.active || this.sitClock.rising) {
     if (this.drag) return;
     this.returnSeat = null;
+    this.seatOwn = false;
     if (!on) {
       this.sitClock.stand(false);
       return;
@@ -694,6 +699,22 @@ export class Actor extends FollowActor {
     this.setFollow(null);
     this.sitClock.sit(this.ledgeAt(this.x, this.groundY), false);
     notify();
+  }
+
+  /**
+   * 指示がないあいだに、自分から座る・立つ。カーソルが近くで動いていても、する。
+   * free は、指示・会話・曲・考え中などがないか。宙に置かれているとき（支えがない）と、眠い・眠っているあいだはしない
+   */
+  private updateSeatTurns(dt: number, free: boolean) {
+    const seated = this.sitClock.active;
+    const ledge = this.sitClock.ledge ?? this.ledgeAt(this.x, this.groundY);
+    const ok = free && this.dynamicIdle && this.body.idleActs.includes("swing") && ledge.id !== AIR_LEDGE &&
+      (this.state === "idle" || this.state === "done") && !this.follow && !this.gaze && !this.spinDrag &&
+      !this.grooveClock.wants && !this.grooveClock.moving && !this.returnSeat && !this.idleAfterSit && this.leanSoon === 0;
+    const ready = !this.idle && !this.links.attending && !this.idleClock.sleepy;
+    if (!this.seatTurns.update(dt, seated, ok, ready)) return;
+    this.sit(!seated);
+    this.seatOwn = true;
   }
 
   /**
@@ -1085,7 +1106,16 @@ export class Actor extends FollowActor {
 
   /** 散歩（stroll.ts）を始めてよいか：何もしていない・座っていない・つかまれていない・作業中でない・マウスとあそんでいない */
   get canStroll(): boolean {
-    return this.dynamicIdle && !this.busy && !this.links.attending && !this.sitClock.active && this.held <= 0.01 && this.state === "idle" && !this.follow && !this.patted;
+    return !this.sitClock.active && this.canLeave;
+  }
+
+  /** 使う人が作業しているところから、よけてよいか：散歩と同じ。自分から座ったところなら、立ってよける（使う人が座らせたところからは、よけない） */
+  get canStepAside(): boolean {
+    return (!this.sitClock.active || (this.seatOwn && this.sitClock.seated)) && this.canLeave;
+  }
+
+  private get canLeave(): boolean {
+    return this.dynamicIdle && !this.busy && !this.links.attending && this.held <= 0.01 && this.state === "idle" && !this.follow && !this.patted;
   }
 
   /** 床に立っているか（ウィンドウの上や宙ではない） */
@@ -1405,6 +1435,7 @@ export class Actor extends FollowActor {
       this.x = this.clampX(clamp(this.x, ledge.left + SIT_MARGIN * PX_PER_METER, ledge.right - SIT_MARGIN * PX_PER_METER));
       this.ground = ledge.id === FLOOR_LEDGE ? null : ledge.y;
       this.beginTransition();
+      this.seatOwn = false;
       this.sitClock.sit(ledge, true);
       return true;
     }
@@ -1757,8 +1788,8 @@ export class Actor extends FollowActor {
     // 考え中・作業中は、待機の動き（あくび・スマホなど）をしない。立って待つ体重の乗せかえだけは続ける
     // 話しかけられて聞いているあいだも、待機の動きをしないで聞く
     const quiet = !reacting && (this.state === "thinking" || this.state === "working" || think !== null || this.listening > 0);
-    // 指示なしで歩いているだけなら、待ち時間は数えつづける
-    const own = ownWalk && !this.commandActive && !this.dragging && pat === null && !this.talking;
+    // 指示なしで歩いている・自分から座る（立つ）だけなら、待ち時間は数えつづける
+    const own = (ownWalk || (sitMoving && this.seatOwn)) && !this.commandActive && !this.dragging && pat === null && !this.talking;
     const idlePose = this.idleClock.update(dt, idleBusy, idleActs, quiet, own);
     const idleBefore = this.idle;
     const idleHidden = this.commandActive || this.dragging || activeCue !== null;
@@ -2053,6 +2084,7 @@ export class Actor extends FollowActor {
       if (this.leanSoon === 0 && !idleBusy) this.idleClock.play("wallLean");
     }
     this.updateReturn(dt);
+    this.updateSeatTurns(dt, !idleBusy && !quiet);
     // 眠くなった：立ったままでは眠らず、まず腰を下ろす（要望40）。宙に置かれているときは支えがないので眠らない
     if (this.dynamicIdle && this.idleClock.sleepy && !idleBusy && !quiet && !this.idle && !this.sitClock.active &&
       this.ledgeAt(this.x, this.groundY).id !== AIR_LEDGE && this.body.idleActs.includes("nodOff")) {

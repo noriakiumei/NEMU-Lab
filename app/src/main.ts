@@ -118,7 +118,7 @@ nemu.clearWay = (x) => {
 };
 function keepClear(dt: number) {
   const working = work.typing || workPlace.clickedNear(performance.now(), nemu.x, bodySpan(), SIZE);
-  const may = working && !inRoom && !clickThrough.hit && !bubble.shown && script === null && nemu.onFloor && nemu.canStroll;
+  const may = working && !inRoom && !clickThrough.hit && !bubble.shown && script === null && nemu.onFloor && nemu.canStepAside;
   const to = stepAside.tick(dt, may, nemu.x, bodySpan(), workZones);
   if (to === null) return;
   stroll.cancel("作業の場所からよける");
