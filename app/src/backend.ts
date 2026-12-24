@@ -51,6 +51,12 @@ export interface Backend {
   neighbors(): Promise<[boolean, boolean]>;
   /** 画面の端から、となりのモニターへ移る。移したら true */
   walkOver(dir: 1 | -1): Promise<boolean>;
+  /** ふだんいる別の画面へ戻る（設定の「ふだんいる画面」）。移ったら true */
+  goHome(): Promise<boolean>;
+  /** 別の画面へ戻ってよくなった（頼まれた作業が終わった・別の画面がつながった・設定を替えた）ときに true、取り消す（次の作業が始まった）ときに false で呼ばれる */
+  onGoHome(handler: (go: boolean) => void): Promise<void>;
+  /** いま別の画面へ戻れるか（作業中・もう別の画面にいるなら false） */
+  mayGoHome(): Promise<boolean>;
   /** モニターを外したなどで、ウィンドウが別のモニターへ移されたときに呼ばれる */
   onStageMoved(handler: () => void): Promise<void>;
   /**
