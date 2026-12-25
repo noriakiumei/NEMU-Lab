@@ -12,7 +12,7 @@ const vite = await createServer({
 });
 after(() => vite.close());
 
-const { coughAt, gestureAt, lookAt, yawnAt } = await vite.ssrLoadModule("/src/characters/gesture/play.ts");
+const { coughAt, gestureAt, lookAt, reachEase, yawnAt } = await vite.ssrLoadModule("/src/characters/gesture/play.ts");
 const { IdleClock } = await vite.ssrLoadModule("/src/idle.ts");
 const { takeOf } = await vite.ssrLoadModule("/src/characters/gesture/script.ts");
 const { SCRIPTS } = await vite.ssrLoadModule("/src/characters/gesture/scripts.ts");
@@ -112,4 +112,10 @@ test("cough: every cough comes after the hand has reached the mouth", () => {
     const take = takeOf(SCRIPTS.cough, random);
     for (const h of take.hits) assert.ok(gestureAt(take, h.at).hand > 0.99);
   }
+});
+
+test("reachEase: rounding never takes the hand past the end (the arm turns to NaN and its sleeve disappears)", () => {
+  const u = 0.9999981499812566;
+  assert.ok(u * u * u * (10 - 15 * u + 6 * u * u) > 1, "この値は、式のままだと丸めで 1 を超える");
+  assert.equal(reachEase(u), 1);
 });
