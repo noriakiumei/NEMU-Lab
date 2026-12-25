@@ -12,7 +12,7 @@ import { gestureAt } from "./gesture/play";
 import { HeadSurface } from "./gesture/surface";
 import { posePat } from "./pat-pose";
 import { poseDance } from "./dance-pose";
-import { applyTake, sizeOf, takeAmount } from "./dance-take";
+import { applyTake, landing, sizeOf, takeAmount } from "./dance-take";
 import { grooveAmount, poseGroove } from "./groove-pose";
 import { fitArms } from "./arm-fit";
 import { poseSit, SEAT_PAD, seatDepthOf, SIT_YAW, sitSwingBody, swingBody } from "./sit-pose";
@@ -1009,7 +1009,15 @@ export class HumanoidBody implements CharacterBody {
       if (tap && (tapFeet || !this.gait.active)) this.drop += this.leapFeet.applyClick(this.object.parent, tapYaw, tap.turn, up, this.tapPitch, this.turnFrom, 1 - this.gait.hold);
     }
     if (this.hipsRest) {
-      if (take > 0) applyTake(this.rig, m.groove!.dance!.dance, m.groove!.dance!.at, take, this.hipsRest);
+      if (take > 0) {
+        const { dance, at } = m.groove!.dance!;
+        // drop は上で (1 - take) を掛けてあるので、混ぜる前の分へ戻す
+        const land = take < 1 && this.object.parent
+          ? landing(this.rig, dance, at, take, this.hipsRest, this.leapFeet.feet(), (this.drop - this.rise) / (1 - take))
+          : null;
+        applyTake(this.rig, dance, at, take, this.hipsRest);
+        if (land) this.leapFeet.putFeet(land.spots, this.yaw, this.object.parent!, land.weight);
+      }
       else this.rig.bones.hips!.position.copy(this.hipsRest);
     }
     this.tappingHand = null;

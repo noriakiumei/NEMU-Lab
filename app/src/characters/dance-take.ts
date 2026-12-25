@@ -87,3 +87,32 @@ export function applyTake(rig: Rig, dance: Dance, at: number, k: number, hips: T
   if (seam > 0) spot.lerp(nextSpot.fromArray(last), seam);
   rig.bones.hips?.position.copy(hips).addScaledVector(spot, (legOf(rig) / TAKE_UNIT) * k);
 }
+
+/** 踊りの足が床からこれだけ上がっていたら、入り・抜けで足の置き方を直しはじめる高さと、すっかり直す高さ（メートル） */
+const RAISED = [0.03, 0.1] as const;
+const LEG_BONES = ["hips", "leftUpperLeg", "leftLowerLeg", "leftFoot", "rightUpperLeg", "rightLowerLeg", "rightFoot"] as const;
+
+/**
+ * 踊りへ入る・踊りから抜けるあいだ（k が 0〜1 のあいだ）の、足首を置く場所（左・右の順）と、置く度合い。
+ * 骨の向きを混ぜるだけだと、上げた足が、横へ動いているうちに床へ着いてすべる。先に横を寄せて、立つ場所の真上から下ろす。
+ * from は、混ぜる前の足首の場所（画面の中）、floor は、混ぜる前の形で腰を下げている分。床についている足は null（混ぜたまま）
+ */
+export function landing(rig: Rig, dance: Dance, at: number, k: number, hips: THREE.Vector3, from: readonly THREE.Vector3[], floor: number): { spots: (THREE.Vector3 | null)[]; weight: number } {
+  const bones = Object.fromEntries(LEG_BONES.flatMap((name) => (rig.bones[name] ? [[name, rig.bones[name]]] : []))) as Rig["bones"];
+  const kept = Object.values(bones).map((bone) => ({ bone: bone!, q: bone!.quaternion.clone(), p: bone!.position.clone() }));
+  applyTake({ ...rig, bones }, dance, at, 1, hips);
+  const spots = [bones.leftFoot, bones.rightFoot].map((foot, i) => {
+    const start = from[i];
+    if (!foot || !start) return null;
+    const full = foot.getWorldPosition(new THREE.Vector3());
+    const raised = THREE.MathUtils.smoothstep(full.y - start.y + floor, RAISED[0], RAISED[1]);
+    if (raised === 0) return null;
+    const side = k * THREE.MathUtils.lerp(1, k, raised);
+    return new THREE.Vector3(THREE.MathUtils.lerp(start.x, full.x, side), THREE.MathUtils.lerp(start.y, full.y, k), THREE.MathUtils.lerp(start.z, full.z, side));
+  });
+  for (const { bone, q, p } of kept) {
+    bone.quaternion.copy(q);
+    bone.position.copy(p);
+  }
+  return { spots, weight: THREE.MathUtils.smoothstep(1 - k, 0, 0.2) };
+}
