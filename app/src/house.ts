@@ -10,6 +10,8 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Effects, type EffectKind } from "./effects";
 import { createHouseCamera } from "./house-camera";
+import { icon } from "./icons";
+import { improved, watchImprovements } from "./improvements";
 import { daylight, glow, setThemeHour } from "./theme";
 
 /** ネムがしていること（src-tauri/src/life/sim.rs の Act と同じ名前） */
@@ -616,9 +618,44 @@ export async function setupHouse(container: HTMLElement, options: HouseOptions):
       zoomCursor = zoomIn ? [event.clientX, event.clientY] : null;
       camera.zoom(width, height, zoomIn ? toHouse(event) : null);
       canvas.classList.toggle("is-zoomed", zoomIn);
+      showZoom();
     },
     { passive: false },
   );
+  // 寄るボタン（改善の切り替え house-zoom）。ホイールのないタッチパッドとキーボードでも寄れるようにする
+  const zoomButton = document.createElement("button");
+  zoomButton.type = "button";
+  zoomButton.className = "icon-button is-tonal house-zoom";
+  zoomButton.append(icon("search"));
+  container.append(zoomButton);
+  const showZoom = () => {
+    const near = canvas.classList.contains("is-zoomed");
+    zoomButton.hidden = !improved("house-zoom");
+    zoomButton.title = near ? "家全体を見る（矢印キーで動かす）" : "ネムに寄る";
+    zoomButton.setAttribute("aria-label", near ? "家全体を見る" : "ネムに寄る");
+    zoomButton.setAttribute("aria-pressed", String(near));
+  };
+  zoomButton.addEventListener("click", () => {
+    const width = container.clientWidth;
+    const height = container.clientHeight;
+    if (!width || !height || activePointer !== null) return;
+    const near = !canvas.classList.contains("is-zoomed");
+    zoomCursor = null;
+    // ネムが家にいなければネルカ、どちらもいなければ家のまん中に寄る
+    const who = nemu.visible ? nemu : nelka.visible ? nelka : null;
+    camera.zoom(width, height, near ? (who ? [who.x, who.y - 60] : [W / 2, H / 2]) : null);
+    canvas.classList.toggle("is-zoomed", near);
+    showZoom();
+  });
+  zoomButton.addEventListener("keydown", (event) => {
+    const step = 60;
+    const move = { ArrowLeft: [step, 0], ArrowRight: [-step, 0], ArrowUp: [0, step], ArrowDown: [0, -step] }[event.key];
+    if (!move || !camera.canPan || activePointer !== null) return;
+    event.preventDefault();
+    zoomCursor = null;
+    camera.pan(move[0], move[1]);
+  });
+  watchImprovements(showZoom);
   /** 前に描いた絵を決めていたもの（pictureKey）。空にすると、次のフレームで必ず描く */
   let drawnKey = "";
   function frame(dt: number) {

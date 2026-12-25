@@ -10,9 +10,9 @@ export const IMPROVEMENTS_KEY = "nemu.improvements";
 export type ImprovementId =
   | "confirm-safe" | "keep-reading" | "light-stream" | "copy" | "retry" | "drafts" | "recall" | "chat-search" | "task-result"
   | "ask-before-delete" | "settings-search" | "memory-search"
-  | "esc-stop" | "thinking-time"
-  | "long-bubble" | "drop-reply"
-  | "night-voice" | "quiet-night" | "memory-fuzzy" | "routine-sync" | "safe-save";
+  | "esc-stop" | "thinking-time" | "text-size" | "room-keys" | "queue"
+  | "long-bubble" | "drop-reply" | "bubble-hold" | "house-zoom" | "window-place" | "start-place"
+  | "night-voice" | "night-toast" | "quiet-night" | "memory-fuzzy" | "routine-sync" | "safe-save";
 export type Improvement = { id: ImprovementId; area: string; label: string; now: string; look: string };
 
 export const IMPROVEMENTS = LIST.items as Improvement[];
@@ -26,6 +26,12 @@ export function readImprovements(text: string | null): Set<ImprovementId> {
   } catch {
     return new Set();
   }
+}
+
+/** 残してある、前にいたところ（舞台の幅に対する 0〜1）。読めなければ null */
+export function readStartPlace(text: string | null): number | null {
+  const place = Number(text);
+  return text && place >= 0 && place <= 1 ? place : null;
 }
 
 const listeners = new Set<() => void>();

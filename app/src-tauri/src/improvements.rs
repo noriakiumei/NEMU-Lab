@@ -14,6 +14,12 @@ pub const QUIET_NIGHT: &str = "quiet-night";
 /// 設定のファイルを、書き終えてから置きかえる
 pub const SAFE_SAVE: &str = "safe-save";
 
+/// 家のウィンドウを、前に閉じた大きさと場所で開く（`home_window.rs`）
+pub const WINDOW_PLACE: &str = "window-place";
+
+/// 夜は、通知の音を鳴らさない
+pub const NIGHT_TOAST: &str = "night-toast";
+
 static ON: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// その改善がオンか
@@ -23,8 +29,11 @@ pub fn on(id: &str) -> bool {
 
 /// オンの改善を、丸ごと入れ替える
 #[tauri::command]
-pub fn improvements_set(ids: Vec<String>) {
+pub fn improvements_set(app: tauri::AppHandle, ids: Vec<String>) {
     *ON.lock().unwrap_or_else(|e| e.into_inner()) = ids;
+    if !on(WINDOW_PLACE) {
+        crate::home_window::forget(&app);
+    }
 }
 
 /// 設定などのファイルを書く。`SAFE_SAVE` がオンなら、一時ファイルに書き終えてから置きかえる（途中で落ちても、前の中身が残る）
@@ -78,7 +87,7 @@ mod tests {
     fn every_id_is_in_the_list() {
         let list: serde_json::Value = serde_json::from_str(include_str!("../../src/improvements.json")).unwrap();
         let ids: Vec<&str> = list["items"].as_array().unwrap().iter().filter_map(|x| x["id"].as_str()).collect();
-        for id in [MEMORY_FUZZY, QUIET_NIGHT, SAFE_SAVE] {
+        for id in [MEMORY_FUZZY, QUIET_NIGHT, SAFE_SAVE, WINDOW_PLACE, NIGHT_TOAST] {
             assert!(ids.contains(&id), "improvements.json に {id} がない");
             assert!(!on(id), "{id} が、はじめからオンになっている");
         }

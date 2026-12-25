@@ -251,6 +251,19 @@ fn open(app: &AppHandle, room: Room) {
     });
 }
 
+/// 夜（22 時〜7 時）か。声を小さくする時間（`voice.ts` の isNight）と同じ
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_night(hour: u32) -> bool {
+    !(7..22).contains(&hour)
+}
+
+/// 音を鳴らすか。改善の切り替えの `NIGHT_TOAST` がオンなら、夜は鳴らさない
+#[cfg_attr(not(windows), allow(dead_code))]
+fn rings(sound: bool) -> bool {
+    use chrono::Timelike;
+    sound && !(crate::improvements::on(crate::improvements::NIGHT_TOAST) && is_night(chrono::Local::now().hour()))
+}
+
 #[cfg(windows)]
 fn show(app: &AppHandle, toast: Toast) {
     use tauri_winrt_notification::{Duration as Shown, IconCrop, Sound, Toast as WinToast};
@@ -264,7 +277,7 @@ fn show(app: &AppHandle, toast: Toast) {
         let mut win = WinToast::new(&id)
             .title(&toast.title)
             .text1(&toast.body)
-            .sound(toast.sound.then_some(Sound::Default))
+            .sound(rings(toast.sound).then_some(Sound::Default))
             .duration(if toast.long { Shown::Long } else { Shown::Short })
             .on_activated(move |_| {
                 open(&opener, room);
@@ -359,6 +372,14 @@ pub fn notify_try(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn night_is_from_ten_to_seven() {
+        let night: Vec<u32> = (0..24).filter(|h| is_night(*h)).collect();
+        assert_eq!(night, [0, 1, 2, 3, 4, 5, 6, 22, 23]);
+        // 切り替えがオフなら、夜でも鳴らす
+        assert!(rings(true) && !rings(false));
+    }
 
     #[test]
     fn levels_let_through_what_they_say() {

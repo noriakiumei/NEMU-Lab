@@ -24,7 +24,7 @@ import {
 } from "./characters";
 import { createPlaceholderBody } from "./characters/placeholder";
 import { loadVrmBody } from "./characters/vrm";
-import { improved, improvementsOn, watchImprovements } from "./improvements";
+import { improved, improvementsOn, readStartPlace, watchImprovements } from "./improvements";
 import { ClickThrough } from "./click-through";
 import { watchDesktopStatus } from "./desktop-status";
 import { interruptForCommand } from "./command-interruptions";
@@ -71,7 +71,11 @@ const stage = new Stage(canvas, readAntialias());
 const nemu = new Actor(stage, createPlaceholderBody());
 const shadow = new Shadow(stage);
 const bubbleElement = document.querySelector<HTMLDivElement>("#bubble")!;
-const bubble = new Bubble(bubbleElement);
+const bubble = new Bubble(
+  bubbleElement,
+  // 読んでいるあいだは残す（改善の切り替え）。終わるとき・AI が操作しているとき（カーソルを動かすのは AI）は、いつもどおり消す
+  () => improved("bubble-hold") && !quitting && stateMark.current !== "working" && clickThrough.hit,
+);
 const stateMark = new StateMark(document.querySelector<HTMLDivElement>("#agent-state")!, () => {
   nemu.setState("idle");
   if (!bubble.shown) nemu.setEmotion("neutral");
@@ -1817,6 +1821,13 @@ function frame(now: number) {
 }
 
 await useCharacter(localStorage.getItem(CHARACTER_KEY) ?? DEFAULT_CHARACTER);
+// 前にいたところ（舞台の幅に対する割合）から出てくる（改善の切り替え）
+const PLACE_KEY = "nemu.start-place";
+const startPlace = improved("start-place") ? readStartPlace(localStorage.getItem(PLACE_KEY)) : null;
+if (startPlace !== null) nemu.startAt(startPlace * stage.width);
+window.setInterval(() => {
+  if (improved("start-place") && !inRoom && !quitting && nemu.onFloor && !nemu.holding) localStorage.setItem(PLACE_KEY, (nemu.x / stage.width).toFixed(3));
+}, 5000);
 useShadow(localStorage.getItem(SHADOW_KEY) !== "off");
 await clickThrough.start();
 await backend.onCursor((x, y, inside, button) => {
