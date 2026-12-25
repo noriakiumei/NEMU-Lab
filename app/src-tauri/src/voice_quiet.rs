@@ -46,11 +46,11 @@ fn read() -> Option<Quiet> {
             let volume: IAudioEndpointVolume = devices.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate(CLSCTX_ALL, None)?;
             Ok((volume.GetMasterVolumeLevelScalar()?, volume.GetMute()?.as_bool()))
         };
-        let found = look();
+        let found = look().ok();
         if ready {
             CoUninitialize();
         }
-        found.ok().and_then(|(volume, muted)| reason(volume, muted))
+        found.and_then(|(volume, muted)| reason(volume, muted))
     }
 }
 

@@ -9,13 +9,15 @@
 <!-- 自動：ここから（dev.mjs record が書き直す。手で直さない） -->
 - ブランチ：`feature/quiet-volume-notice`
 - 基準：`03088eb`（origin/main との分かれ目）
-- 変わった場所：app（1）、app/src-tauri（4）、app/src（2）、docs（1）、app/tests（1）（コミットしていないもの 9 件）
+- 変わった場所：app/src-tauri（4）、app/src（3）、app/tests（1）、docs/records（1）、docs（1）、app（1）（コミットしていないもの 6 件）
 - 変えた共通の境目：Tauri の IPC、音声の入出力
 - 領域の仕様：docs/voice.md、DESIGN.md、docs/ui.md、docs/decisions/037-ai-consent-and-copilot-key.md
 - 試験（`dev.mjs test` が残したもの。動かしていないものは通ったことにしない）：
-  - 選ばれたが動かしていない：軽いチェック、フロントエンド、アプリ全体（Windows・インストーラー）
-- 状態：作業中（最終保存 2026-12-26 08:18 JST）
-<!-- nemu-tests: [] -->
+  - 軽いチェック：通った（`26453ce`＋コミットしていない変更、2026-12-26 08:23 JST）
+  - フロントエンド：通った（`26453ce`＋コミットしていない変更、2026-12-26 08:23 JST）
+  - 選ばれたが動かしていない：アプリ全体（Windows・インストーラー）
+- 状態：作業中（最終保存 2026-12-26 08:23 JST）
+<!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"26453ce70856c3c6ad641aae49d7c7daecccbb44","result":"passed","dirty":true},{"job":"frontend","name":"フロントエンド","sha":"26453ce70856c3c6ad641aae49d7c7daecccbb44","result":"passed","dirty":true}] -->
 <!-- 自動：ここまで -->
 
 ## 目的
@@ -34,6 +36,7 @@ Windows の音量が 0 かミュートで声が聞こえないとき、壊れて
 
 ## 確かめたこと
 
+- 独立レビュー：別の Claude に差分を見せた。指摘 4 件（軽い）を、すべて直した。知らせがないときも行の区切り線が消える、読めなかったときの COM の片づけの順、消えることの試験がない、最小化の判定が効かない（判定をやめた）
 - 受け入れ条件：2/2（Windows の実機では見ていない）。読む関数だけを呼び、音量・ミュート・出力先を変える関数は呼ばない
 - 設定の画面を、模擬の返事でブラウザに出し、押した「聞く」の下に出ること・直すと消えることを、幅 380 px と 760 px で見た
 

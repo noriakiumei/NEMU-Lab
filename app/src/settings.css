@@ -186,6 +186,7 @@ html,
   user-select: all;
 }
 .row-note.is-error { color: var(--color-danger); }
+#voice-quiet + .row { border-top: 1px solid var(--color-outline-variant); }
 
 /* ---- セットアップ（AI との接続の同意。consent.ts。設定の「AI との接続」から開く）：画面いっぱいに重ねて、同意か「今は接続しない」を選ぶまで出す ---- */
 .setup-backdrop {

@@ -13,21 +13,26 @@ export function quietNote(quiet: Quiet): string {
 }
 
 let timer = 0;
+let note: HTMLElement | null = null;
 
 /** 「聞く」を押したとき、その行（row）のすぐ下に知らせる。音が出るようになったら消す */
 export async function noticeQuiet(row: Element) {
   if (!isTauri()) return;
-  const note = document.querySelector<HTMLElement>("#voice-quiet")!;
-  if (row.nextElementSibling !== note) row.after(note);
   const look = async () => {
     window.clearTimeout(timer);
     const text = quietNote(await invoke<Quiet>("voice_quiet").catch(() => null));
-    if (note.textContent !== text) note.textContent = text;
-    note.hidden = !text;
     window.clearTimeout(timer);
-    // 設定を閉じている（見えていない）あいだは、見に行くだけ飛ばす
-    const again = () => (document.hidden ? (timer = window.setTimeout(again, RECHECK)) : void look());
-    if (text) timer = window.setTimeout(again, RECHECK);
+    // 知らせがないあいだは、行の並び（区切り線・余白）に何も足さない
+    if (!text) return note?.remove();
+    if (!note) {
+      note = document.createElement("p");
+      note.id = "voice-quiet";
+      note.className = "row-note is-error";
+      note.setAttribute("role", "alert");
+    }
+    if (note.textContent !== text) note.textContent = text;
+    if (row.nextElementSibling !== note) row.after(note);
+    timer = window.setTimeout(() => void look(), RECHECK);
   };
   await look();
 }
