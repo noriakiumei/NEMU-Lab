@@ -217,3 +217,19 @@ test("となりの画面に移っても、使う人が作業しているとこ�
   assert.equal(director.phase, "off");
   assert.equal(body.walks.length, 1);
 });
+
+test("眺めている途中で曲に乗り始めたら、歩き出さずにやめる", async () => {
+  const body = fakeBody();
+  const director = new StrollDirector(body, async () => [frame(1000, 300)], () => 1920, () => 1, () => "high", () => 0);
+  director.tick(1);
+  await settle();
+  director.tick(1);
+  body.arrive();
+  assert.equal(director.phase, "watch");
+  body.inMusic = true;
+  body.canStroll = false;
+  for (let i = 0; i < 20; i++) director.tick(1);
+  await settle();
+  assert.equal(director.phase, "off");
+  assert.equal(body.walks.length, 1);
+});

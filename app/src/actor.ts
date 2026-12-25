@@ -732,7 +732,7 @@ export class Actor extends FollowActor {
     const ledge = this.sitClock.ledge ?? this.ledgeAt(this.x, this.groundY);
     const ok = free && this.scene !== "together" && this.dynamicIdle && this.body.idleActs.includes("swing") && ledge.id !== AIR_LEDGE &&
       (this.state === "idle" || this.state === "done") && !this.follow && !this.gaze && !this.spinDrag &&
-      !this.grooveClock.wants && !this.grooveClock.moving && !this.returnSeat && !this.idleAfterSit && this.leanSoon === 0;
+      !this.inMusic && !this.returnSeat && !this.idleAfterSit && this.leanSoon === 0;
     const ready = !this.idle && !this.links.attending && !this.idleClock.sleepy;
     if (!this.seatTurns.update(dt, seated, ok, ready)) return;
     this.sit(!seated);
@@ -1129,9 +1129,14 @@ export class Actor extends FollowActor {
   }
 
 
-  /** 散歩（stroll.ts）を始めてよいか：何もしていない・座っていない・つかまれていない・作業中でない・マウスとあそんでいない */
+  /** 散歩（stroll.ts）を始めてよいか：何もしていない・曲に乗っていない・座っていない・つかまれていない・作業中でない・マウスとあそんでいない */
   get canStroll(): boolean {
-    return !this.sitClock.active && this.canLeave && this.scene !== "together";
+    return !this.sitClock.active && this.canLeave && this.scene !== "together" && !this.inMusic;
+  }
+
+  /** 曲に乗っている（乗ろうとしている・曲が静かで、待機の動きにゆずっているときも）。そのあいだは、その場で乗り、自分からは歩き出さない（本人の指定、2026-12-25） */
+  get inMusic(): boolean {
+    return this.grooveClock.wants || this.grooveClock.yields || this.grooveClock.moving;
   }
 
   /** 使う人が作業しているところから、よけてよいか：散歩と同じ。自分から座ったところなら、立ってよける（使う人が座らせたところからは、よけない） */
@@ -1892,7 +1897,7 @@ export class Actor extends FollowActor {
       free: !idleBusy && calmState && canLook && !seatedIdle,
       acting: !!idle && !calm,
       canLook,
-      canMove: this.dynamicIdle && this.scene !== "together" && calmState && !seatedIdle && !this.grooveClock.moving,
+      canMove: this.dynamicIdle && this.scene !== "together" && calmState && !seatedIdle && !this.inMusic,
       canTurn: this.dynamicIdle,
       talking: this.talking,
       // かまわれているあいだは、返事を待つときと同じように、使う人のほうへ体と顔を向ける
