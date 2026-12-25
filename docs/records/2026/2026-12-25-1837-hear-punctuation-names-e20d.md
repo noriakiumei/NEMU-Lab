@@ -9,14 +9,14 @@
 <!-- 自動：ここから（dev.mjs record が書き直す。手で直さない） -->
 - ブランチ：`feature/hear-punctuation-names`
 - 基準：`151971e`（origin/main との分かれ目）
-- 変わった場所：app（1）、app/src-tauri（2）、docs/decisions（1）
+- 変わった場所：app（1）、app/src-tauri（2）、docs/decisions（1）、docs/records（1）
 - 変えた共通の境目：音声の入出力
 - 領域の仕様：docs/voice.md
 - 試験（`dev.mjs test` が残したもの。動かしていないものは通ったことにしない）：
-  - 軽いチェック：落ちた（`4c3ef04`、2026-12-25 18:35 JST）
+  - 軽いチェック：通った（`7746072`、2026-12-25 18:39 JST）
   - 選ばれたが動かしていない：アプリ全体（Windows・インストーラー）
-- 状態：作業中（最終保存 2026-12-25 18:37 JST）
-<!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"4c3ef04726f8811c34bfcf555c96b8ef628ead57","result":"failed","dirty":false}] -->
+- 状態：作業中（最終保存 2026-12-25 18:39 JST）
+<!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"77460723e6a3f33a9cb45f5cb619970f496c1b74","result":"passed","dirty":false}] -->
 <!-- 自動：ここまで -->
 
 ## 目的
