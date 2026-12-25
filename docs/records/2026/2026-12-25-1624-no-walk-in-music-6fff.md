@@ -9,12 +9,13 @@
 <!-- 自動：ここから（dev.mjs record が書き直す。手で直さない） -->
 - ブランチ：`fix/no-walk-in-music`
 - 基準：`0237ddb`（origin/main との分かれ目）
-- 変わった場所：app/src（2）、app/tests（2）（コミットしていないもの 4 件）
+- 変わった場所：app/src（2）、app/tests（2）、docs（1）、docs/records（1）
 - 領域の仕様：docs/motions.md、app/src/behavior-record/README.md
 - 試験（`dev.mjs test` が残したもの。動かしていないものは通ったことにしない）：
-  - 選ばれたが動かしていない：軽いチェック、フロントエンド
-- 状態：作業中（最終保存 2026-12-25 16:24 JST）
-<!-- nemu-tests: [] -->
+  - 軽いチェック：通った（`ae30977`、2026-12-25 16:26 JST）
+  - フロントエンド：通った（`ae30977`、2026-12-25 16:26 JST）
+- 状態：作業中（最終保存 2026-12-25 16:26 JST）
+<!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"ae30977bf4a26654c4ab2a91f961ba91e95dfb3f","result":"passed","dirty":false},{"job":"frontend","name":"フロントエンド","sha":"ae30977bf4a26654c4ab2a91f961ba91e95dfb3f","result":"passed","dirty":false}] -->
 <!-- 自動：ここまで -->
 
 ## 目的
