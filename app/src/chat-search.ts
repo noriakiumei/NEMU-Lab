@@ -68,7 +68,10 @@ export function setupChatSearch(list: HTMLElement) {
     if (event.key === "Enter") {
       event.preventDefault();
       step(event.shiftKey ? 1 : -1);
-    } else if (event.key === "Escape") leave();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      leave();
+    }
   });
   $("chat-search-older").addEventListener("click", () => step(-1));
   $("chat-search-newer").addEventListener("click", () => step(1));

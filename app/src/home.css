@@ -169,6 +169,7 @@
 .md:hover > .copy-button,
 .copy-code:hover > .copy-button,
 .copy-button:focus-visible { opacity: 1; }
+.thinking small { margin-left: var(--space-xs); color: var(--color-on-surface-variant); font: var(--type-body-sm); font-variant-numeric: tabular-nums; }
 .retry { display: flex; margin-top: var(--space-sm); }
 .task-result { max-height: 8em; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 

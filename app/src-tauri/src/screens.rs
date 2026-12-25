@@ -148,7 +148,7 @@ pub fn set_screen_mode(app: AppHandle, usual: Usual) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let text = serde_json::to_string(&Settings { usual }).map_err(|e| e.to_string())?;
-    std::fs::write(path, text).map_err(|e| e.to_string())?;
+    crate::improvements::write(&path, &text).map_err(|e| e.to_string())?;
     let before = USUAL.lock().unwrap_or_else(|e| e.into_inner()).replace(usual);
     match usual {
         Usual::Away => ask_home(&app),

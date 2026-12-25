@@ -104,6 +104,7 @@ fn main() {
             "hear_copilot_set",
             "consent_get",
             "consent_set",
+            "improvements_set",
             "notify_level",
             "set_notify_level",
             "dials_get",

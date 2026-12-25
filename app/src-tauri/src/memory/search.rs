@@ -78,7 +78,10 @@ pub struct Hit {
 }
 
 /// `query` に合うまとまりを、点数の高い順に `max` 個まで
-pub fn search(chunks: &[Chunk], query: &str, max: usize) -> Vec<Hit> {
+///
+/// `fuzzy` なら、ひらがなとカタカナ・全角と半角を区別しない（改善の切り替え）
+pub fn search(chunks: &[Chunk], query: &str, max: usize, fuzzy: bool) -> Vec<Hit> {
+    let tokens = |text: &str| if fuzzy { tokens(&fold(text)) } else { tokens(text) };
     let query: HashSet<String> = tokens(query).into_iter().collect();
     if query.is_empty() || chunks.is_empty() {
         return Vec::new();
@@ -160,6 +163,30 @@ pub fn tokens(text: &str) -> Vec<String> {
     out
 }
 
+/// カタカナをひらがなに、全角の英数字と半角のカタカナを、ふつうの幅にそろえる
+fn fold(text: &str) -> String {
+    /// 半角の「ｦ」（U+FF66）から「ﾝ」（U+FF9D）までに合うひらがな
+    const HALF: &str = "をぁぃぅぇぉゃゅょっーあいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわん";
+    let shift = |c: char, by: i32| char::from_u32((c as i32 + by) as u32).unwrap_or(c);
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\u{ff01}'..='\u{ff5e}' => out.push(shift(c, -0xfee0)),
+            '\u{30a1}'..='\u{30f6}' => out.push(shift(c, -0x60)),
+            '\u{ff66}'..='\u{ff9d}' => out.push(HALF.chars().nth(c as usize - 0xff66).unwrap_or(c)),
+            // 半角の濁点・半濁点は、前の文字と合わせる（か → が、は → ぱ）
+            '\u{ff9e}' | '\u{ff9f}' => match (out.pop(), c) {
+                (Some('う'), '\u{ff9e}') => out.push('ゔ'),
+                (Some(b), '\u{ff9e}') if "かきくけこさしすせそたちつてとはひふへほ".contains(b) => out.push(shift(b, 1)),
+                (Some(b), '\u{ff9f}') if "はひふへほ".contains(b) => out.push(shift(b, 2)),
+                (before, _) => out.extend(before),
+            },
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 /// ひらがな・カタカナ・漢字（と長音「ー」）
 pub fn is_cjk(c: char) -> bool {
     matches!(c, '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{ff66}'..='\u{ff9f}')
@@ -195,13 +222,24 @@ mod tests {
     #[test]
     fn finds_japanese_words_of_two_letters() {
         let c = chunks("MEMORY.md", "- プリンが好き\n- 名前はこうのすけ\n- TypeScript をよく使う\n");
-        let hits = search(&c, "好きなおやつ", MAX_RESULTS);
+        let hits = search(&c, "好きなおやつ", MAX_RESULTS, false);
         assert_eq!(hits[0].chunk.snippet, "プリンが好き");
         assert!(hits[0].score > 0.0 && hits[0].score < 1.0);
-        let hits = search(&c, "typescript", MAX_RESULTS);
+        let hits = search(&c, "typescript", MAX_RESULTS, false);
         assert_eq!(hits.len(), 1);
-        assert!(search(&c, "ゼリー", MAX_RESULTS).is_empty());
-        assert!(search(&c, "   ", MAX_RESULTS).is_empty());
+        assert!(search(&c, "ゼリー", MAX_RESULTS, false).is_empty());
+        assert!(search(&c, "   ", MAX_RESULTS, false).is_empty());
+    }
+
+    #[test]
+    fn fuzzy_ignores_kana_and_width() {
+        let c = chunks("MEMORY.md", "- プリンが好き\n- ギターを買った\n- ＡＰＩ の勉強をしている\n");
+        for (query, found) in [("ぷりん", "プリンが好き"), ("ﾌﾟﾘﾝ", "プリンが好き"), ("ぎたー", "ギターを買った"), ("api", "ＡＰＩ の勉強をしている")] {
+            assert!(search(&c, query, MAX_RESULTS, false).is_empty(), "{query}");
+            assert_eq!(search(&c, query, MAX_RESULTS, true)[0].chunk.snippet, found, "{query}");
+        }
+        assert!(search(&c, "ゼリー", MAX_RESULTS, true).is_empty());
+        assert_eq!(fold("ｶﾞｷﾞｸﾞ ｳﾞ ﾊﾞﾊﾟ ﾜｦﾝ ｯｬ ﾞ"), "がぎぐ ゔ ばぱ わをん っゃ ");
     }
 
     #[test]

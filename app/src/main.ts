@@ -24,7 +24,7 @@ import {
 } from "./characters";
 import { createPlaceholderBody } from "./characters/placeholder";
 import { loadVrmBody } from "./characters/vrm";
-import { improved } from "./improvements";
+import { improved, improvementsOn, watchImprovements } from "./improvements";
 import { ClickThrough } from "./click-through";
 import { watchDesktopStatus } from "./desktop-status";
 import { interruptForCommand } from "./command-interruptions";
@@ -45,7 +45,7 @@ import { deskWindows, setDesk, type DeskWindow } from "./desk";
 import { GroundView } from "./ground-view";
 import { Shadow } from "./shadow";
 import { PX_PER_METER, SIZE, SIZE_DEFAULT, Stage } from "./stage";
-import { configureVoice, sayBubble, speakText, VOICE_KEYS, voiceOn, type BubbleQueue } from "./voice";
+import { configureVoice, isNight, sayBubble, speakText, VOICE_KEYS, voiceOn, type BubbleQueue } from "./voice";
 import { lipSpeakerFits, type LipReport } from "./lip-sync";
 import { placeVoiceLabel, setupVoiceLabel } from "./voice-label";
 import { GoingHome } from "./going-home";
@@ -488,6 +488,19 @@ function sayFarewell(line: string): number {
 window.addEventListener("storage", (event) => {
   if (event.key === null || VOICE_KEYS.includes(event.key)) void configureVoice();
 });
+// 改善の切り替え：バックエンドで使うものを渡す。夜だけ声を小さくする改善は、時刻をまたいだら渡し直す
+let nightVoice = improved("night-voice") && isNight();
+function useNightVoice() {
+  const next = improved("night-voice") && isNight();
+  if (next === nightVoice) return;
+  nightVoice = next;
+  void configureVoice();
+}
+watchImprovements(() => {
+  useNightVoice();
+  if (backend.name === "tauri") void invoke("improvements_set", { ids: improvementsOn() }).catch(console.error);
+});
+window.setInterval(useNightVoice, 60_000);
 
 // ---- 声に合わせて口を動かす（リップシンク。lip-sync.ts）----
 // 声のワーカーが、鳴らし始めに口の形を、鳴っているあいだは場所を、止めたら null を送ってくる（src-tauri/src/voice.rs）。

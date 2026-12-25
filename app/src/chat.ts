@@ -236,7 +236,9 @@ let filing: Promise<void> = Promise.resolve();
 
 /** 記録をファイルに残し、同期で届いた発言と混ぜた記録に置き換える */
 function saveToFile(): Promise<void> {
-  filing = filing.then(async () => {
+  // 前の回が失敗しても、次は残す（safe-save）
+  const before = improved("safe-save") ? filing.catch(() => {}) : filing;
+  filing = before.then(async () => {
     let changed = false;
     for (const r of ROOMS) {
       for (const turn of turns(r)) turn.id ??= newId();
@@ -750,6 +752,7 @@ function render() {
     }
   }
   drawn = room;
+  showThinkingTime();
   search.refresh();
   settle();
 }
@@ -970,6 +973,7 @@ function chosenSetup(brain: BrainInfo | undefined): Setup {
 
 /** 送るボタンと止めるボタンを切り替える。ほかの部屋の返事を作っているあいだは、送れない（返事は 1 つずつ） */
 function showWaiting(on: boolean) {
+  if (on && !waiting) thinkingSince = performance.now();
   waiting = on;
   const here = on && (busyRoom === null || busyRoom === room);
   sendButton.replaceChildren(icon(here ? "stop" : "send"));
@@ -1163,6 +1167,25 @@ async function answerConfirm(ok: boolean) {
   }
 }
 
+/** 考え始めた時刻（thinking-time） */
+let thinkingSince = 0;
+/** これより長く待ったら、時間を出す（秒） */
+const THINKING_SHOWN = 10;
+function showThinkingTime() {
+  const dots = list.querySelector<HTMLElement>(".message.thinking > p");
+  const seconds = Math.floor((performance.now() - thinkingSince) / 1000);
+  if (!dots || !waiting || !improved("thinking-time") || seconds < THINKING_SHOWN) return;
+  let label = dots.querySelector("small");
+  if (!label) {
+    label = document.createElement("small");
+    // 1 秒ごとに読み上げない
+    label.setAttribute("aria-hidden", "true");
+    dots.append(label);
+  }
+  label.textContent = seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
+}
+window.setInterval(showThinkingTime, 1000);
+
 /** 返事の途中で止める */
 function stop() {
   if (desktop) void invoke("chat_stop").catch(console.error);
@@ -1313,7 +1336,10 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !modelMenu.hidden) {
     openMenu(false);
     modelButton.focus();
+    return;
   }
+  // 日本語の変換を消す Esc では止めない。ほかの部屋・設定を見ているときも止めない
+  if (event.key === "Escape" && !event.isComposing && !event.defaultPrevented && waiting && busyRoom === room && list.offsetParent && improved("esc-stop")) stop();
 });
 input.addEventListener("keydown", (event) => {
   // Enter で送る。Shift+Enter で改行。日本語入力の変換を決める Enter では送らない

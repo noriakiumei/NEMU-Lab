@@ -3,7 +3,9 @@
 // ブラウザで開いたとき（npm run dev）は localStorage に残し、「試す」はダミーのひとことを返す。
 
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { onDelete } from "./ask-twice";
+import { improved } from "./improvements";
 
 /** routine.rs の When と同じ */
 type When =
@@ -228,9 +230,23 @@ export async function setupRoutines(status: HTMLElement, brain: () => string | n
     saveSoon(0);
   });
 
-  routines = await load().catch((error) => {
-    status.textContent = String(error);
-    return [];
+  async function reload() {
+    routines = await load().catch((error) => {
+      status.textContent = String(error);
+      return routines;
+    });
+    render();
+  }
+  await reload();
+  if (!desktop) return;
+  // 同期で、ほかの PC で変えた一覧が届いた。直している途中なら、欄を離れて、その分の保存が済むまで待つ
+  let waiting = 0;
+  function reloadWhenIdle() {
+    window.clearTimeout(waiting);
+    if (list.contains(document.activeElement)) waiting = window.setTimeout(reloadWhenIdle, 1000);
+    else void reload();
+  }
+  await listen("routines", () => {
+    if (improved("routine-sync")) reloadWhenIdle();
   });
-  render();
 }

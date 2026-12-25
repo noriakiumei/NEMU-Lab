@@ -1,6 +1,7 @@
 // NEMU. の声（#343）。読み上げるのはバックエンド（src-tauri/src/voice.rs）。ここは、頼むところと設定の欄。docs/voice.md
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { improved } from "./improvements";
 import type { Emotion } from "./messages";
 import { syncSlider } from "./ui";
 import { copilotSeenNote, copilotWindowsNote, type CopilotState } from "./consent";
@@ -81,6 +82,11 @@ export function voiceVolume(): number {
   return Number.isFinite(percent) ? Math.min(100, Math.max(0, percent)) / 100 : 1;
 }
 
+/** 夜（22 時〜7 時）か（改善の切り替えの night-voice） */
+export function isNight(hour = new Date().getHours()): boolean {
+  return hour >= 22 || hour < 7;
+}
+
 /** 設定で選んだ、声を作るところ。選んでいなければ（おまかせ）undefined */
 export function voiceEngine(): VoiceEngine | undefined {
   const saved = localStorage.getItem(VOICE_ENGINE_KEY);
@@ -110,7 +116,7 @@ export function voiceConfig(): Extract<VoiceRequest, { type: "configure" }> {
   const pattern = voicePattern();
   const restMinutes = voiceRestMinutes();
   return {
-    type: "configure", enabled: voiceOn(), volume: voiceVolume(), ...(engine ? { engine } : {}), localOnly: voiceLocalOnly(),
+    type: "configure", enabled: voiceOn(), volume: voiceVolume() * (improved("night-voice") && isNight() ? 0.5 : 1), ...(engine ? { engine } : {}), localOnly: voiceLocalOnly(),
     ...(pattern === VOICE_PATTERNS[0].id ? {} : { pattern }),
     ...(restMinutes === null ? {} : { restMinutes }),
   };
