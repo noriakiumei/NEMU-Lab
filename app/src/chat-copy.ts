@@ -1,10 +1,10 @@
-// 返事とコードの「コピー」のボタン（改善の切り替えの copy）。chat.ts から使う。
+// 返事とコードの「コピー」のボタン（改善の切り替えの copy）。chat.ts と、クラウドのコード（cloud-view.ts）で使う。
 
 /** 押すと text をコピーするボタン。コピーできたかどうかを、少しのあいだ名前で見せる */
-function copyButton(label: string, text: () => string): HTMLButtonElement {
+export function copyButton(label: string, text: () => string, className = "copy-button"): HTMLButtonElement {
   const button = document.createElement("button");
   button.type = "button";
-  button.className = "copy-button";
+  button.className = className;
   button.textContent = "コピー";
   button.setAttribute("aria-label", label);
   button.addEventListener("click", async () => {

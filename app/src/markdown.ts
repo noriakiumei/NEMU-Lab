@@ -12,6 +12,8 @@ import { marked } from "marked";
 import { createBoard } from "./board";
 import { splitBoards } from "./board-script";
 import { bareLinks, wireLink } from "./chat-links";
+import { looksLikeMoney } from "./dollar-text";
+import { improved } from "./improvements";
 import "./markdown.css";
 
 marked.use({ gfm: true, breaks: true }, bareLinks);
@@ -49,7 +51,8 @@ export function renderMarkdown(element: HTMLElement, text: string, live = false)
     .map((part, i) =>
       i % 2 === 1
         ? part
-        : part.replace(MATH, (_all, block, bracket, paren, inline) => {
+        : part.replace(MATH, (all, block, bracket, paren, inline, at, whole) => {
+            if (inline !== undefined && improved("dollar-text") && looksLikeMoney(inline, whole, at)) return all;
             const display = block !== undefined || bracket !== undefined;
             formulas.push(renderMath(block ?? bracket ?? paren ?? inline, display));
             return `NEMUMATH${formulas.length - 1}X`;

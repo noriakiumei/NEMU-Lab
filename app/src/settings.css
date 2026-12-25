@@ -107,7 +107,8 @@ html,
 .routine-row .grow { flex: 1; min-width: 0; }
 .routine input[type="number"] { width: 84px; }
 .routine input[type="time"] { width: auto; }
-.routine-buttons { display: flex; justify-content: flex-end; }
+.routine-buttons { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-sm); }
+.routine-next { flex: 1; color: var(--color-on-surface-variant); font: var(--type-body-sm); }
 .routine-tries > li { justify-content: flex-start; }
 
 /* ---- 記憶（#165） ---- */
@@ -174,6 +175,7 @@ html,
 .cloud-connected > .row:first-child { padding-top: 0; }
 .cloud-connected .row > .button { flex: none; }
 /* 作ったつなぐコード：読み上げて打ち写しやすいように、大きく・すきまを空けて出す。押すと全部選べる */
+.cloud-code + .button { align-self: flex-start; }
 .cloud-code {
   width: fit-content;
   margin-top: var(--space-xs);

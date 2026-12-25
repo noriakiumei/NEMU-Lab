@@ -5,8 +5,9 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { onDelete } from "./ask-twice";
-import { improved } from "./improvements";
+import { improved, watchImprovements } from "./improvements";
 import { mergeRoutines } from "./routine-merge";
+import { routineNote } from "./routine-next";
 
 /** routine.rs の When と同じ */
 type When =
@@ -195,7 +196,14 @@ export async function setupRoutines(status: HTMLElement, brain: () => string | n
       render();
       saveSoon(0);
     });
-    buttons.append(remove);
+    const note = document.createElement("small");
+    note.className = "routine-next";
+    const showNote = () => (note.textContent = improved("routine-next") ? routineNote(routine) : "");
+    showNote();
+    // 直した値が入ったあとに書き直す
+    for (const kind of ["input", "change"]) item.addEventListener(kind, showNote);
+    notes.push(showNote);
+    buttons.append(note, remove);
 
     item.append(top, ask, buttons);
     return item;
@@ -235,7 +243,14 @@ export async function setupRoutines(status: HTMLElement, brain: () => string | n
     return item;
   }
 
+  /** 次に動くときの表示を、時刻が進んだとき・切り替えたときに書き直す */
+  let notes: (() => void)[] = [];
+  const showNotes = () => notes.forEach((show) => show());
+  watchImprovements(showNotes);
+  window.setInterval(showNotes, 60_000);
+
   function render() {
+    notes = [];
     list.replaceChildren(...routines.map(row));
     tries.replaceChildren(...routines.map(tryRow));
   }
