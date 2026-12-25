@@ -5,6 +5,7 @@
 
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { onDelete } from "./ask-twice";
+import { foldList } from "./fold";
 import { improved, watchImprovements } from "./improvements";
 import { matches } from "./search-text";
 
@@ -142,6 +143,8 @@ export async function setupMemoryView(status: HTMLElement) {
         list.append(item);
       }
       container.append(list);
+      // 探しているあいだは、合うものを全部見せる
+      if (!query) foldList(list, `memory-${layer}`);
     }
   }
 

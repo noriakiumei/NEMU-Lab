@@ -80,8 +80,36 @@ html,
 .settings.is-searching .tab-title { display: block; }
 .settings-none { max-width: var(--space-content); margin: var(--space-lg) auto; color: var(--color-on-surface-variant); }
 
-/* ---- 改善の切り替え ---- */
-.improvement-area { margin-top: var(--space-lg); color: var(--color-primary); font: var(--type-label-md); }
+/* ---- 畳む（fold.ts）：欄は見出しだけに、長い一覧ははじめの 5 行だけにする。探しているあいだは全部見せる ---- */
+.fold-all { justify-self: end; margin-block: calc(var(--space-sm) * -1); }
+.settings.is-searching :is(.fold-all, .list-more, .card-toggle .icon) { display: none; }
+.card-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-md);
+  width: 100%;
+  min-height: var(--space-control);
+  margin-block: calc(var(--space-sm) * -1);
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  cursor: pointer;
+}
+.card-toggle:hover { color: var(--color-primary); }
+.card-toggle .icon { color: var(--color-on-surface-variant); transition: rotate var(--motion-state-change); }
+.card-toggle[aria-expanded="true"] .icon { rotate: 180deg; }
+.settings.is-searching .card-toggle { color: inherit; cursor: default; }
+.settings:not(.is-searching) .card.is-folded > :not(.card-title) { display: none; }
+.settings:not(.is-searching) .is-short > :nth-child(n + 6) { display: none; }
+.list-more { justify-self: start; }
+/* カードの中のまとまり（改善の切り替えの場所ごとなど） */
+.fold-group + .fold-group { border-top: 1px solid var(--color-outline-variant); }
+.fold-group > summary { padding: var(--space-md) 0; color: var(--color-primary); font: var(--type-label-md); cursor: pointer; }
 
 /* ---- 声を選ぶ：声ごとに 1 行。左に名前・特徴・応答時間、右に「聞く」と「この声にする」 ---- */
 .voice-choice > .button-row { flex: none; }
@@ -94,7 +122,7 @@ html,
 
 /* ---- ルーティン（#162）：1 つが 1 行。上にスイッチと「いつ」、下に「してほしいこと」 ---- */
 .routines, .routine-tries { display: grid; gap: var(--space-sm); margin: var(--space-md) 0 0; padding: 0; list-style: none; }
-.routines:not(:empty) + .button { margin-top: var(--space-md); }
+.routines:not(:empty) ~ .button { margin-top: var(--space-md); }
 .routine {
   display: grid;
   gap: var(--space-sm);
