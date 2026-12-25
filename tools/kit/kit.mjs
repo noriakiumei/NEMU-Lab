@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 親（study-plan）の共通のファイルを、子のリポジトリに配る。子では、配られたものが親と同じままかを確かめる。使い方は README.md。
-//   check          配られたファイルが、変えられていないか（子の CI と dev.mjs test が使う）
+//   check          配られたファイルが、変えられていないか。Skills の写し・大きさ・道具の許可も見る（子の CI と dev.mjs test が使う）
 //   sync <フォルダ>  子のフォルダに配る（親だけ）。子で直されたファイルがあれば、上書きせずに止まる
 //   init <フォルダ>  まだない設定のひな形（start/）を置いてから、配る（親だけ）
 //   status         子がどこまで新しいかと、「親へ」のラベルの Issue を出す（親だけ。gh で読むだけ）
@@ -113,7 +113,10 @@ if (process.argv[1] && fileURLToPath(import.meta.url).toLowerCase() === resolve(
     if (action === "check") {
       const bad = isParent ? checkParent() : drift(top);
       for (const b of bad) console.log(`${process.env.GITHUB_ACTIONS ? "::error::" : "✗ "}${isParent ? b : `${b} が、親の study-plan から配られたものと違う。ここでは直さず、親で直して配り直す`}`);
-      if (bad.length) process.exitCode = 1; else console.log("共通のファイル：問題なし");
+      // Skills は、そのリポジトリだけのものも見る。読み込みは、上のずれを出したあと（skills.mjs が壊れていても、ずれは伝わる）
+      const { problems } = await import("../dev/lib/skills.mjs"), skills = problems(top, (await import("../dev/local.mjs")).CLAUDE_ONLY_SKILLS);
+      for (const s of skills) console.log(`${process.env.GITHUB_ACTIONS ? "::error::" : "✗ "}${s}`);
+      if (bad.length || skills.length) process.exitCode = 1; else console.log("共通のファイルと Skills：問題なし");
     } else if (!isParent) throw new Stop("これは子のリポジトリ。使えるのは check だけ。配るのは親の study-plan から");
     else if (action === "self") { write(top, "AGENTS.md", withBlock(read(top, "AGENTS.md"), read(top, "tools/kit/AGENTS.common.md"))); console.log("AGENTS.md に写した"); }
     else if (action === "status") status();
