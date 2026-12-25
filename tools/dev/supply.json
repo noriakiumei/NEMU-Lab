@@ -6,9 +6,14 @@
       "size": 8720908,
       "sha256": "895a0160132486804490370626028fc97eac9c2fa3fcf6284b838ebbe4d15050",
       "lib": "sherpa-onnx-v2.0.4-win-x64-shared-MT-Release-lib/lib",
-      "dlls": ["onnxruntime.dll", "onnxruntime_providers_shared.dll", "sherpa-onnx-c-api.dll", "sherpa-onnx-cxx-api.dll"],
+      "dlls": {
+        "onnxruntime.dll": "7f66f939a881baf4f46a2216496798edf4a1429878b646d12674aa62f27d8a25",
+        "onnxruntime_providers_shared.dll": "551d0e1fe4c227d8542314ba718d52f4379e0c7bfe729a37c59833a884e27b4d",
+        "sherpa-onnx-c-api.dll": "31e8f5556639c8688dee865499f7684f40751bf4b7ffbc506bfdd5d1181991e4",
+        "sherpa-onnx-cxx-api.dll": "2d5fe0c4ce08d9ef5d605580fa59d0a0bc0cb1b504ab1b65d50b2ab3efe98cee"
+      },
       "license": "Apache-2.0（sherpa-onnx）。同梱の onnxruntime は MIT",
-      "trust": "2026-12-17 に、GitHub がアップロード時に計算した値（Releases API の assets[].digest、2026-12-09 アップロード）と、同じリリースの checksum.txt の値が一致したことを確かめた。取ったその場のファイルから計算した値ではない"
+      "trust": "2026-12-17 に、GitHub がアップロード時に計算した値（Releases API の assets[].digest、2026-12-09 アップロード）と、同じリリースの checksum.txt の値が一致したことを確かめた。取ったその場のファイルから計算した値ではない。dlls の値は、そのアーカイブの SHA-256 が上の値と合うことを確かめてから、展開して計算した（2026-12-26）"
     }
   },
   "models": {

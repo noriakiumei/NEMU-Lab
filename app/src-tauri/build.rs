@@ -148,39 +148,60 @@ fn main() {
     .expect("tauri-build に失敗した");
 }
 
-/// sherpa-onnx（Cargo.toml と同じ版）の Windows 用の DLL を `sherpa-dlls/` に置く。もうあれば何もしない。
+/// sherpa-onnx（Cargo.toml と同じ版）の Windows 用の DLL を `sherpa-dlls/` に置く。
+/// もうあるものは中身を確かめ、期待と違えば（版を上げた・壊れた）取り直す。
 /// どの OS で check しても tauri.conf.json の resources が見つかるように、Windows 用のものを置く
 fn sherpa_dlls() {
-    use sha2::Digest;
     use std::io::Read;
-    // 版・大きさ・SHA-256・DLL の名前は tools/dev/supply.json と同じ（tools/dev/tests/supply.test.mjs が比べる）。
-    // 期待の値はリリースの digest と checksum.txt で確かめたもの。取ったその場のファイルから計算した値ではない（INF-006）
-    const VERSION: &str = "2.0.4";
-    const SIZE: usize = 8720908;
-    const SHA256: &str = "895a0160132486804490370626028fc97eac9c2fa3fcf6284b838ebbe4d15050";
-    const DLLS: [&str; 4] = ["onnxruntime.dll", "onnxruntime_providers_shared.dll", "sherpa-onnx-c-api.dll", "sherpa-onnx-cxx-api.dll"];
-    let dir = std::path::Path::new("sherpa-dlls");
+    // 期待の値は supply.json の 1 か所だけに書く（ここには書き写さない。tools/dev/tests/supply.test.mjs が見る）
+    const SUPPLY: &str = "../../tools/dev/supply.json";
     println!("cargo:rerun-if-changed=sherpa-dlls");
-    if DLLS.iter().all(|name| dir.join(name).is_file()) {
+    println!("cargo:rerun-if-changed={SUPPLY}");
+    let text = std::fs::read_to_string(SUPPLY).unwrap_or_else(|e| panic!("{SUPPLY} を読めなかった: {e}"));
+    let supply: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{SUPPLY} の形がおかしい: {e}"));
+    let spec = &supply["archives"]["sherpa-onnx"];
+    let need = |key: &str| spec[key].as_str().unwrap_or_else(|| panic!("{SUPPLY} の sherpa-onnx に {key} がない"));
+    let (url, want) = (need("url"), need("sha256"));
+    let size = spec["size"].as_u64().unwrap_or_else(|| panic!("{SUPPLY} の sherpa-onnx に size がない"));
+    let dlls = spec["dlls"].as_object().filter(|d| !d.is_empty()).unwrap_or_else(|| panic!("{SUPPLY} の sherpa-onnx に dlls がない"));
+    let dir = std::path::Path::new("sherpa-dlls");
+    // 期待と違う DLL の名前と理由
+    let problems = || -> Vec<String> {
+        dlls.iter()
+            .filter_map(|(name, hash)| match std::fs::read(dir.join(name)) {
+                Ok(bytes) if Some(sha256(&bytes).as_str()) == hash.as_str() => None,
+                Ok(_) => Some(format!("{name}（中身が期待と違う）")),
+                Err(e) => Some(format!("{name}（{e}）")),
+            })
+            .collect()
+    };
+    if problems().is_empty() {
         return;
     }
-    let stem = format!("sherpa-onnx-v{VERSION}-win-x64-shared-MT-Release-lib");
-    let url = format!("https://github.com/k2-fsa/sherpa-onnx/releases/download/v{VERSION}/{stem}.tar.bz2");
-    let response = ureq::get(&url).call().unwrap_or_else(|e| panic!("sherpa-onnx の DLL をダウンロードできなかった（{url}）: {e}"));
+    let response = ureq::get(url).call().unwrap_or_else(|e| panic!("sherpa-onnx の DLL をダウンロードできなかった（{url}）: {e}"));
     // 全部を読んでから確かめ、合ったときだけ展開する
-    let mut bytes = Vec::with_capacity(SIZE);
-    response.into_reader().take(SIZE as u64 + 1).read_to_end(&mut bytes).unwrap_or_else(|e| panic!("sherpa-onnx の DLL を読めなかった（{url}）: {e}"));
-    let got: String = sha2::Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
-    if bytes.len() != SIZE || got != SHA256 {
-        panic!("sherpa-onnx の DLL のアーカイブが期待と違うので、展開しないで止めた（{url}。大きさ {} / 期待 {SIZE}、SHA-256 {got} / 期待 {SHA256}）", bytes.len());
+    let mut bytes = Vec::with_capacity(size as usize);
+    response.into_reader().take(size + 1).read_to_end(&mut bytes).unwrap_or_else(|e| panic!("sherpa-onnx の DLL を読めなかった（{url}）: {e}"));
+    let got = sha256(&bytes);
+    if bytes.len() as u64 != size || got != want {
+        panic!("sherpa-onnx の DLL のアーカイブが期待と違うので、展開しないで止めた（{url}。大きさ {} / 期待 {size}、SHA-256 {got} / 期待 {want}）", bytes.len());
     }
     let mut archive = tar::Archive::new(bzip2::read::BzDecoder::new(&bytes[..]));
     std::fs::create_dir_all(dir).expect("sherpa-dlls を作れなかった");
     for entry in archive.entries().expect("sherpa-onnx の DLL の tar を読めなかった") {
         let mut entry = entry.expect("sherpa-onnx の DLL の tar を読めなかった");
         let path = entry.path().expect("tar の名前を読めなかった").into_owned();
-        if let Some(name) = path.file_name().and_then(|n| n.to_str()).filter(|n| DLLS.contains(n)) {
+        if let Some(name) = path.file_name().and_then(|n| n.to_str()).filter(|n| dlls.contains_key(*n)) {
             entry.unpack(dir.join(name)).expect("DLL を書けなかった");
         }
     }
+    let left = problems();
+    if !left.is_empty() {
+        panic!("取り直した sherpa-onnx の DLL が期待と違うので、ビルドを止めた：{}", left.join("、"));
+    }
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }

@@ -77,6 +77,15 @@ export function archiveProblem(bytes, a) {
   return got === a.sha256 ? null : `SHA-256 が期待と違う（期待 ${a.sha256}、取れたもの ${got}）`;
 }
 
+/** 展開した DLL が、supply.json の dlls（名前 → SHA-256）と合うか。合わないものの名前と理由。手元のビルドでは build.rs が同じことをする */
+export function dllProblems(dir, dlls = {}) {
+  return Object.entries(dlls).flatMap(([d, want]) => {
+    const file = join(dir, d);
+    if (!existsSync(file)) return [`${d} がない`];
+    return sha256(readFileSync(file)) === want ? [] : [`${d} の中身が違う`];
+  });
+}
+
 /** 取る → 確かめる → 展開する。確かめる前は、展開もファイルの書き出しもしない。返り値はライブラリの置き場所 */
 export async function fetchArchive(name, { to, dlls = null, fetchImpl = fetch, archives = spec.archives, untar = untarBz2 } = {}) {
   const a = archives[name];
@@ -92,9 +101,9 @@ export async function fetchArchive(name, { to, dlls = null, fetchImpl = fetch, a
   writeFileSync(file, bytes);
   untar(file, to);
   const lib = join(to, a.lib);
-  const missing = (a.dlls ?? []).filter((d) => !existsSync(join(lib, d)));
-  if (missing.length) throw new Error(`${name}：展開したものに ${missing.join("、")} がない`);
-  if (dlls) { mkdirSync(dlls, { recursive: true }); for (const d of a.dlls) copyFileSync(join(lib, d), join(dlls, d)); }
+  const wrong = dllProblems(lib, a.dlls);
+  if (wrong.length) throw new Error(`${name}：展開したものが期待と違う（${wrong.join("、")}）`);
+  if (dlls) { mkdirSync(dlls, { recursive: true }); for (const d of Object.keys(a.dlls)) copyFileSync(join(lib, d), join(dlls, d)); }
   return lib;
 }
 
