@@ -21,11 +21,11 @@ const LABEL: Record<TaskState, string> = {
   interrupted: "途中で終わった",
 };
 
-/** 自動で閉じる状態と、それまでの時間。改善の切り替えの task-result がオンなら、結果を読めるだけ長く出し、うまくいかなかった作業は残す */
+/** 自動で閉じる状態と、それまでの時間。改善の切り替えの task-result がオンなら、結果を読めるだけ長く出す */
 function closesIn(state: TaskState): number | null {
   if (!AUTO_CLOSE.includes(state)) return null;
   if (!improved("task-result")) return SHOW_MS;
-  return state === "done" ? SHOW_RESULT_MS : null;
+  return state === "done" ? SHOW_RESULT_MS : SHOW_TROUBLE_MS;
 }
 
 const desktop = isTauri();
@@ -102,6 +102,8 @@ function row(task: Task): HTMLElement {
  * うまくいかなかった作業は、チャットで頼み直せばよいので残さない。「止めた」「確認待ち」などは人が続きを選ぶので残す */
 const SHOW_MS = 2000;
 const SHOW_RESULT_MS = 10000;
+/** 一覧は 5 件までなので、残しつづけると、続きを選ぶ作業が押し出される */
+const SHOW_TROUBLE_MS = 60000;
 /** 自動で閉じる状態 */
 const AUTO_CLOSE: TaskState[] = ["done", "trouble", "unconfirmed"];
 /** 自動で閉じる予定の作業の番号（同じ作業に何度も予定を入れない） */

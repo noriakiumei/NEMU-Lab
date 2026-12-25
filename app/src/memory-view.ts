@@ -148,7 +148,7 @@ export async function setupMemoryView(status: HTMLElement) {
   search.addEventListener("input", () => show(shown));
   watchImprovements(() => {
     search.hidden = !improved("memory-search");
-    show(shown);
+    if (shown.length > 0) show(shown);
   });
 
   // チャットで覚えたり忘れたりしたあとに設定を開いたときも、新しい一覧にする

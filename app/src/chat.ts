@@ -1004,7 +1004,8 @@ async function send(to: Room, text: string, photo: string | null = null, files: 
     if (files.length > 0) push(to, { from: "user", text: "", files });
     if (text) push(to, { from: "user", text });
   }
-  lastSent = { to, text, photo: name, files, filed: true };
+  const sent: Sent = { to, text, photo: name, files, filed: true };
+  lastSent = sent;
   // 送ったら、読み返していても、いちばん下を見せる
   drawn = null;
   save();
@@ -1049,6 +1050,8 @@ async function send(to: Room, text: string, photo: string | null = null, files: 
   } finally {
     if (desktop) {
       await collect();
+      // ここまでに失敗と分からなければ、あとから届く別の失敗（任せた作業の報告など）と取り違えないように忘れる
+      if (lastSent === sent) lastSent = null;
     } else {
       partial = "";
       busyRoom = null;
@@ -1093,7 +1096,8 @@ async function collect() {
         photo: answer.photo ?? undefined,
       });
       if (answer.failed) failed(to, id);
-      else if (lastSent?.to === to) lastSent = null;
+      // グループで 1 人でも答えていたら、もう一度は頼まない（同じことに 2 回答えるため）
+      else if (to === "group" && lastSent?.to === to) lastSent = null;
       if (answer.files?.length) push(to, { from, text: "", files: answer.files });
       if (answer.speech && !answer.failed && !answer.stopped) unspoken.answered(id, answer.speech);
     }
@@ -1143,7 +1147,8 @@ async function showConfirm() {
   if (!pending) return;
   // 打っている途中の Enter で OK にならないように（confirm-safe）
   if (improved("confirm-safe")) {
-    if (!inputFocused()) document.querySelector<HTMLButtonElement>("#confirm-cancel")!.focus();
+    const typing = document.hasFocus() && document.activeElement?.matches("textarea, input:not([type=checkbox], [type=radio])");
+    if (!typing) document.querySelector<HTMLButtonElement>("#confirm-cancel")!.focus();
   } else document.querySelector<HTMLButtonElement>("#confirm-ok")!.focus();
 }
 
@@ -1259,7 +1264,8 @@ form.addEventListener("submit", async (event) => {
       showWaiting(waiting);
     }
   }
-  input.value = "";
+  // ファイルを写すあいだに部屋を替えていたら、入力欄はその部屋の書きかけ（drafts）
+  if (room === to || !improved("drafts")) input.value = "";
   recall.reset();
   if (improved("drafts")) drafts.set(to, "");
   pending = null;
@@ -1348,7 +1354,8 @@ input.addEventListener("keydown", (event) => {
     form.requestSubmit();
   }
   if ((event.key === "ArrowUp" || event.key === "ArrowDown") && !event.shiftKey && !event.isComposing && improved("recall")) {
-    const sent = turns().filter((turn) => turn.from === "user" && turn.text).map((turn) => turn.text);
+    // 確認カードの答えは、送った文ではないので出さない
+    const sent = turns().filter((turn) => turn.from === "user" && turn.text && !/^(OK|やめて)（.*）$/s.test(turn.text)).map((turn) => turn.text);
     const text = recall.move(sent, input.value, event.key === "ArrowUp" ? 1 : -1);
     if (text === null) return;
     event.preventDefault();
@@ -1390,9 +1397,12 @@ export async function clearChat() {
 export async function setupChat() {
   openRoom(room);
   watchImprovements(() => {
-    // 切ったら、残した書きかけも消す
-    if (improved("drafts")) drafts.set(room, input.value);
-    else drafts.clear();
+    // 切っているあいだは使わないだけで、残した書きかけは消さない（オン・オフをくり返して見比べるため）
+    if (improved("drafts")) {
+      if (input.value) drafts.set(room, input.value);
+      else input.value = drafts.get(room);
+      fitInput();
+    }
     render();
   });
   if (desktop) {
