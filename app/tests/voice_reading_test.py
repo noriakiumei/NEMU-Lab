@@ -1,0 +1,73 @@
+"""How a line's English, symbols and numbers are read (reading.py). No model and no sound."""
+import importlib.util
+from pathlib import Path
+import unittest
+
+VOICE = Path(__file__).resolve().parent.parent / "src-tauri/voice"
+spec = importlib.util.spec_from_file_location("reading", VOICE / "reading.py")
+reading = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(reading)
+
+
+class Reading(unittest.TestCase):
+    def read(self, **lines):
+        for name, pairs in lines.items():
+            for text, said in pairs.items():
+                with self.subTest(name, text=text):
+                    self.assertEqual(reading.spoken(text), said)
+
+    def test_japanese_stays_as_it_is(self):
+        for text in ("そうだよ。", "うーん……、どうかな？", "「ねえ、聞いて」って言ったの。", "今日 は いい 天気", "これ（たぶん）あってる",
+                     "3月は、9日に2人で行こう。", "ありがとー！", "え、ほんと!?"):
+            self.assertEqual(reading.spoken(text), text)
+
+    def test_english(self):
+        self.read(words={
+            "ミーティングはZoomでやるんだって。": "ミーティングはズームでやるんだって。",
+            "Google Driveに置いたよ。": "グーグルドライブに置いたよ。",
+            "Thank you！助かったよ。": "サンクユー！助かったよ。",
+            "I love this song so much!": "アイ ラブ ディス ソング ソー マッチ!",
+            "Tシャツ、A型": "ティーシャツ、エー型",
+        }, letters={
+            "APIがJSONで返るよ": "エーピーアイがジェイソンで返るよ",
+            "USB-CとWi-Fi": "ユーエスビーシーとワイファイ",
+        }, code={
+            "main.pyのgetUserName()を直した": "メインドットパイのゲットユーザーネームを直した",
+            "C++とC#とNode.js": "シープラスプラスとシーシャープとノードジェーエス",
+        }, names={"NEMU.とnemukoさん": "ネムとネムコさん"})
+
+    def test_symbols(self):
+        self.read(math={"1+1=2だよ": "1プラス1イコール2だよ", "A→B": "エー、ビー", "2×3": "2かける3"}, links={
+            "https://example.com/a?b=c を見て": "リンク を見て",
+        }, silent={
+            "そうなのwww": "そうなの", "えへへ(笑) うれしい♪😊": "えへへ、うれしい", "ねむい(´・ω・｀)": "ねむい", "すごい！！！": "すごい！",
+        })
+
+    def test_the_models_own_tags_never_come_from_the_text(self):
+        for text in ("[重要] これ", "<b>大事</b>だよ", "a < b > c", "配列[0]だよ"):
+            self.assertFalse(set("[]<>") & set(reading.spoken(text)), text)
+
+    def test_numbers(self):
+        self.read(numbers={
+            "¥2,400と$16": "2400円と16ドル", "3〜5分": "3から5分", "15:30": "15時30分", "9:00から": "9時から", "10:30-11:45": "10時30分から11時45分",
+            "12/25": "12月25日", "2026/12/25": "2026年12月25日", "1/2": "2分の1", "-3.5℃": "マイナス3点5度", "0.5秒": "れい点5秒",
+            "40%": "40パーセント", "5GB": "5ギガバイト", "#108": "108番", "No.1": "ナンバー1",
+        })
+
+    def test_a_line_with_nothing_to_read_is_left(self):
+        for text in ("", "…。", "😊", "!?"):
+            self.assertEqual(reading.spoken(text), text)
+
+    def test_without_the_dictionary_file_the_own_words_still_read(self):
+        reading.english.cache_clear()
+        kept, reading.__file__ = reading.__file__, str(VOICE / "nowhere" / "reading.py")
+        try:
+            self.assertEqual(reading.spoken("Zoomのzebra"), "ズームのzebra")
+        finally:
+            reading.__file__ = kept
+            reading.english.cache_clear()
+        self.assertEqual(reading.spoken("zebra"), "ジーブラ")
+
+
+if __name__ == "__main__":
+    unittest.main()

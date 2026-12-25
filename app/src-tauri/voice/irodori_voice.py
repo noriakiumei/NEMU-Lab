@@ -38,6 +38,7 @@ def sibling(name):
 
 delivery = sibling("delivery")
 patterns = sibling("patterns")  # after delivery, which it uses
+reading = sibling("reading")
 
 MODEL = "Aratako/Irodori-TTS-v5-Small"
 # The distilled model is made for 4 steps. The normal one sounds robotic with so few, so it gets more on a GPU.
@@ -1043,7 +1044,7 @@ class Reader:
                 self.lips.move_to_end(key)
                 return found[1]
         try:
-            shapes = lip_sync().track(wave, "nelka" if key[1] == NELKA else "nemu", key[0])
+            shapes = lip_sync().track(wave, "nelka" if key[1] == NELKA else "nemu", reading.spoken(key[0]))
         except Exception as error:
             print(f"lip sync error: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
             shapes = None
@@ -1518,7 +1519,7 @@ class SynthesisProcess:
         )
 
     def render(self, text, style):
-        self.child.stdin.write(json.dumps({"text": text, "style": style}, ensure_ascii=False) + "\n")
+        self.child.stdin.write(json.dumps({"text": reading.spoken(text), "style": style}, ensure_ascii=False) + "\n")
         self.child.stdin.flush()
         for line in self.child.stdout:
             response = json.loads(line)
@@ -1747,6 +1748,7 @@ class SpeechCppProcess:
         if pattern.voice not in self.voices:
             raise RuntimeError(f"speech.cpp has no voice {pattern.voice}")  # never said in another voice instead
         tag, caption, length = pattern.styles[style]
+        text = reading.spoken(text)
         self.count += 1
         request = str(self.count)
         stream = None
