@@ -106,6 +106,8 @@ export class ActorBase {
      * このあいだは腰かけたまま（タップなら立たない）。押した場所から離れたら、立ってつかまれる
      */
     seatedPress?: { x: number; y: number };
+    /** つかむ前の returnSeat。クリックしただけなら、はなしたときに戻す */
+    returnSeat?: { ledge: Ledge; x: number } | null;
   } | null = null;
   /** 使う人が回した向き（ラジアン）。足もとの真ん中を通る縦の軸で、体の入れ物ごと回す */
   protected spin = 0;
@@ -298,6 +300,11 @@ export class ActorBase {
    */
   protected returnSeat: { ledge: Ledge; x: number } | null = null;
 
+  /** 別の場所へ行くように指示された：タスクの途中でなければ、もとの席（タスクバーが前に出て立ったときのもの）へは戻らない */
+  protected forgetSeat() {
+    if (this.state === "idle" || this.state === "done") this.returnSeat = null;
+  }
+
   constructor(
     protected readonly stage: Pick<Stage, "scene" | "width" | "height" | "floorY" | "toWorld" | "clipInside">,
     protected body: CharacterBody,
@@ -440,6 +447,7 @@ export class ActorBase {
   /** pace は WalkPace。own は、指示のない歩き（自分から歩く）で、lead は歩き出す前に行き先を見る時間（秒。省くと、つなぎ方から決める） */
   protected startWalk(x: number, onArrive?: (interrupted: boolean) => void, pace: WalkPace = "instructed", own?: { lead: number }) {
     this.atHome = false;
+    if (!own && pace !== "free") this.forgetSeat();
     const to = this.clampX(x);
     // 同じ向きへ歩いている途中なら、いまの速さのまま続ける（いったん止まらない）
     const going = Math.sign(this.walkV) === Math.sign(to - this.x) ? Math.abs(this.walkV) : 0;

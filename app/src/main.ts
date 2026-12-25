@@ -1606,6 +1606,7 @@ void backend.onDesk((map) => {
   }
   useLedges();
 });
+void backend.onTaskbarOver((over) => nemu.setTaskbarOver(over));
 /** 前に知らせが来たときの、ウィンドウの左上（id ごと） */
 let windowSpots = new Map<number, { left: number; top: number }>();
 /**
