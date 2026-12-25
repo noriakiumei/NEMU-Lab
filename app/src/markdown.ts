@@ -11,13 +11,13 @@ import "katex/dist/katex.min.css";
 import { marked } from "marked";
 import { createBoard } from "./board";
 import { splitBoards } from "./board-script";
-import { bareLinks, webAddress } from "./chat-links";
+import { bareLinks, wireLink } from "./chat-links";
 import "./markdown.css";
 
 marked.use({ gfm: true, breaks: true }, bareLinks);
 
-/** コード（``` で囲んだところと `…`）と、それ以外に分ける。数式に変えるのはコードの外だけ */
-const CODE = /(```[\s\S]*?(?:```|$)|`[^`\n]*`)/g;
+/** コード（``` で囲んだところと `…`）・URL と、それ以外に分ける。数式に変えるのはその外だけ（URL の中の $ で、リンク先を壊さない） */
+const CODE = /(```[\s\S]*?(?:```|$)|`[^`\n]*`|https?:\/\/[!-;=?-~]+)/g;
 /** 数式。長い区切り（$$）を先に見る */
 const MATH = /\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|\$(?!\s)((?:\\\$|[^$\n])+?)(?<!\s)\$/g;
 
@@ -25,29 +25,10 @@ function renderMath(tex: string, display: boolean): string {
   return katex.renderToString(tex.trim(), { displayMode: display, throwOnError: false, output: "htmlAndMathml" });
 }
 
-/** リンクを押したら、ふだんのブラウザで開く。真ん中のボタンでも同じ */
-function openInBrowser(link: HTMLAnchorElement, url: string) {
-  link.title = url;
-  const open = (event: MouseEvent) => {
-    if (event.button > 1) return;
-    event.preventDefault();
-    if (!isTauri()) {
-      window.open(url, "_blank", "noopener");
-      return;
-    }
-    const before = link.nextElementSibling;
-    if (before?.classList.contains("link-problem")) before.remove();
-    void invoke("chat_open_link", { url }).catch((error) => {
-      console.error(error);
-      const note = document.createElement("small");
-      note.className = "link-problem";
-      note.setAttribute("role", "status");
-      note.textContent = "（ページを開けませんでした）";
-      link.after(note);
-    });
-  };
-  link.addEventListener("click", open);
-  link.addEventListener("auxclick", open);
+/** ふだんのブラウザで開く。画面だけをブラウザで開いているとき（npm run dev）は、別のタブで */
+async function openPage(url: string) {
+  if (isTauri()) await invoke("chat_open_link", { url });
+  else window.open(url, "_blank", "noopener");
 }
 
 /** text を Markdown と数式として、element の中身にする。live は、返事がまだ届いている途中か（黒板を届いた順に描く） */
@@ -75,16 +56,13 @@ export function renderMarkdown(element: HTMLElement, text: string, live = false)
           }),
     )
     .join("");
-  // 画像やフォームは出さない（外のサーバーに勝手に読みに行かないように）
+  // 画像やフォームは出さない（外のサーバーに勝手に読みに行かないように）。svg と math は中に別の形のリンクを書ける（数式と黒板の図は、このあとで入る）
   const html = DOMPurify.sanitize(marked.parse(source, { async: false }), {
-    FORBID_TAGS: ["img", "form", "input", "button", "textarea", "select", "style"],
+    FORBID_TAGS: ["img", "form", "input", "button", "textarea", "select", "style", "svg", "math"],
   });
   element.innerHTML = html.replace(/NEMUMATH(\d+)X/g, (_all, n) => formulas[Number(n)] ?? "");
   for (const link of element.querySelectorAll("a")) {
-    const url = webAddress(link.getAttribute("href"));
-    if (url) openInBrowser(link, url);
-    // 開けないもの（ファイル・相対の場所など）は、押せるように見せない
-    else link.removeAttribute("href");
+    wireLink(link, openPage);
   }
   if (boards.length === 0) return;
   for (const mark of element.querySelectorAll("p")) {
