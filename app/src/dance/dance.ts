@@ -3,6 +3,8 @@
 //
 // 1 つの踊りは JSON 1 つ（ドキュメント\NEMU\dances\<id>.json）。アプリのコードを足さずに、踊りを増やせる。
 
+import type { LipShape } from "../lip-sync";
+
 /** 1 拍をいくつに区切って覚えるか */
 export const PER_BEAT = 8;
 
@@ -92,6 +94,31 @@ export function parseSound(raw: unknown): DanceSound | null {
   return { version: 1, start: s.start, frames: s.frames };
 }
 
+/**
+ * 骨ごとの動き（決定 059）。立体の動きを NEMU. の体に合わせて解いてあるもの。あれば、体つきの同じモデルでは frames の代わりにこれで踊る。
+ * 長さは、つけ根から足首までの脚の長さ = 1
+ */
+export interface DanceTake {
+  /** 合わせてある体つき（characters/dance-take.ts の sizeOf）。モデルがこれと違えば使わない */
+  size: number[];
+  bones: string[];
+  /** 1 拍のコマ数（元の動きのコマのまま持つので、整数とは限らない）と、はじめのコマが踊りの何拍めか（踊りより少し前からあれば負） */
+  perBeat: number;
+  first: number;
+  /** コマごとの形。終わりのコマのあとは、その形のまま。はじめの 3 つは、立っている形からの腰のずれ。あとは bones の順に、親の骨から見た回転（x・y・z・w）。どれも TAKE_UNIT 倍の整数 */
+  frames: number[][];
+}
+export const TAKE_UNIT = 1e4;
+
+/** 踊りの途中の表情。at 拍めから次の表情まで続く */
+export interface DanceFace {
+  at: number;
+  /** モデルの表情の名前（characters/face.ts）。空なら、ふだんの目 */
+  expression: string;
+  /** 口だけを替えるときの、リップシンクの口。なければ、表情の口のまま */
+  mouth?: LipShape;
+}
+
 export interface Dance {
   version: 1;
   /** ファイルの名前にもなる（英小文字・数字・ハイフン） */
@@ -114,6 +141,54 @@ export interface Dance {
   frames: number[][];
   /** 動画から覚えた踊りの、サビの音の特徴。あれば、サビの始まりを書かなくても、音で聞き分けて踊り出す */
   sound?: DanceSound;
+  /** 骨ごとの動き。ないとき・体つきの違うモデルでは、frames で踊る */
+  take?: DanceTake;
+  /** 表情。なければ、目を輝かせる */
+  faces?: DanceFace[];
+}
+
+const TAKE_BONES = 80;
+const TAKE_PER_BEAT = [4, 64] as const;
+/** はじめのコマの場所（拍）と、終わりのコマが踊りの終わりより何拍前までならよいか */
+const TAKE_FIRST = [-4, 0] as const;
+const TAKE_SHORT = 1;
+const MAX_FACES = 400;
+
+/** 骨ごとの動きを読む。形が合わなければ捨てる（踊りは frames で踊れる） */
+export function parseTake(raw: unknown, beats: number): DanceTake | null {
+  if (!raw || typeof raw !== "object") return null;
+  const { size, bones, perBeat, first, frames } = raw as Partial<DanceTake>;
+  if (!Array.isArray(size) || size.length === 0 || size.length > 20 || !size.every(Number.isFinite)) return null;
+  if (!Array.isArray(bones) || !bones.includes("hips") || bones.length > TAKE_BONES || new Set(bones).size !== bones.length || !bones.every((b) => typeof b === "string")) return null;
+  const within = (v: unknown, [min, max]: readonly [number, number]) => typeof v === "number" && v >= min && v <= max;
+  if (!within(perBeat, TAKE_PER_BEAT) || !within(first, TAKE_FIRST)) return null;
+  if (!Array.isArray(frames) || !within(first! + (frames.length - 1) / perBeat!, [beats - TAKE_SHORT, beats + TAKE_SHORT])) return null;
+  const width = 3 + bones.length * 4;
+  if (!frames.every((f) => Array.isArray(f) && f.length === width && f.every((v) => Number.isInteger(v) && Math.abs(v) <= TAKE_UNIT * LIMIT))) return null;
+  // 長さが 0 に近い回転は、向きが決まらない
+  if (!frames.every((f) => bones.every((_, b) => Math.hypot(...f.slice(3 + b * 4, 7 + b * 4)) > TAKE_UNIT / 2))) return null;
+  return { size, bones, perBeat: perBeat!, first: first!, frames };
+}
+
+const isMouth = (v: unknown): v is LipShape => {
+  const m = v as LipShape | null;
+  return !!m && typeof m === "object" && (m.vowel === "n" ? m.level === 0 : ["a", "i", "u", "e", "o"].includes(m.vowel) && (m.level === 1 || m.level === 2));
+};
+
+/** 表情の並びを読む。読めないものだけを捨て、早い順に並べる */
+export function parseFaces(raw: unknown, beats: number): DanceFace[] {
+  return (Array.isArray(raw) ? raw : []).slice(0, MAX_FACES)
+    .filter((f) => Number.isFinite(f?.at) && f.at >= 0 && f.at < beats && typeof f.expression === "string" && /^[A-Za-z]{0,20}$/.test(f.expression))
+    .map((f): DanceFace => ({ at: f.at, expression: f.expression, ...(isMouth(f.mouth) ? { mouth: { vowel: f.mouth.vowel, level: f.mouth.level } as LipShape } : {}) }))
+    .sort((a, b) => a.at - b.at);
+}
+
+/** 踊りの at 拍めの表情。踊りのはじめの拍より前は、はじめの表情。表情のない踊りは null */
+export function faceAt(dance: Dance, at: number): DanceFace | null {
+  const faces = dance.faces;
+  if (!faces?.length) return null;
+  const now = Math.max(0, at) % dance.beats;
+  return faces.filter((f) => f.at <= now).at(-1) ?? faces[0]!;
 }
 
 const text = (v: unknown, max: number) => (typeof v === "string" ? v.slice(0, max) : "");
@@ -147,8 +222,10 @@ export function parseDance(raw: unknown): Dance | null {
     if (!Array.isArray(frame) || frame.length !== width || !frame.every((v) => Number.isFinite(v) && Math.abs(v) <= LIMIT)) return null;
   }
   const sound = parseSound(d.sound);
+  const take = parseTake(d.take, beats);
+  const faces = parseFaces(d.faces, beats);
   const songs = (Array.isArray(d.songs) ? d.songs : []).map((s) => ({ title: text(s?.title, 200), artist: text(s?.artist, 200), ...(s?.own === true ? { own: true as const } : {}), ...(s?.part === "hype" || s?.part === "some" ? { part: s.part } : {}), ...(starts(s?.at).length > 0 ? { at: starts(s?.at) } : {}) })).filter((s) => s.title);
-  return { version: 1, id: d.id, name: text(d.name, 60) || d.id, ...(d.unsure === true ? { unsure: true as const } : {}), ...(d.hands === "point" || d.hands === "grip" ? { hands: d.hands } : {}), ...(typeof d.shoulder === "number" && d.shoulder >= 0.15 && d.shoulder <= 0.7 ? { shoulder: d.shoulder } : {}), songs, bpm, beats, source: text(d.source, 300), frames, ...(sound ? { sound } : {}) };
+  return { version: 1, id: d.id, name: text(d.name, 60) || d.id, ...(d.unsure === true ? { unsure: true as const } : {}), ...(d.hands === "point" || d.hands === "grip" ? { hands: d.hands } : {}), ...(typeof d.shoulder === "number" && d.shoulder >= 0.15 && d.shoulder <= 0.7 ? { shoulder: d.shoulder } : {}), songs, bpm, beats, source: text(d.source, 300), frames, ...(sound ? { sound } : {}), ...(take ? { take } : {}), ...(faces.length > 0 ? { faces } : {}) };
 }
 
 /** 踊りの at 拍めの形。最後まで行ったら、はじめに戻って続ける */

@@ -113,6 +113,9 @@ const EMOTIONS = ["happy", "angry", "sad", "relaxed", "surprised"] as const;
 const EXTRA_EXPRESSIONS = ["yawn", "drowsy", "squeeze", "laugh", "teary", "cat", "sparkle", "pout", "dizzy"] as const;
 /** ほおを赤くする表情の名前（NEMU. のモデルに足してある。ほかの表情に重ねられる） */
 const BLUSH = "blush";
+/** 笑って閉じた目を開けるとき、半目をはさむ長さ（秒）。踊りの表情は次々に替わるので、眠そうに見えないように短くする */
+const EYE_EASE = 0.18;
+const DANCE_EYE_EASE = 0.06;
 /** 目を閉じる表情。NEMU. のモデルでは、上へ広くぼかしたほおの赤み（別の板）を自分で出すので、BLUSH を重ねない（重ねると赤みが濃くなる） */
 const CLOSED_EYE_BLUSH = ["happy", "laugh", "yawn"];
 /** 目を閉じている（ほとんど閉じている）表情。まばたきを重ねない */
@@ -420,7 +423,7 @@ function vrmModel(loaded: VRM, random: () => number): HumanoidModel {
     const ownEyes = shown !== null && shown !== MOUTH_ONLY && shown !== HALF_CLOSED;
     // 笑顔の終わり（要望49）：笑った目の絵からふだんの目へ、ぱっと替えず、半目を一瞬はさむ
     if (shown !== lastShown) {
-      if (flatFace && !ownEyes && lastShown && CLOSED_EYE_BLUSH.includes(lastShown)) easing = 0.18;
+      if (flatFace && !ownEyes && lastShown && CLOSED_EYE_BLUSH.includes(lastShown)) easing = want.face?.mouth ? DANCE_EYE_EASE : EYE_EASE;
       lastShown = shown;
     }
     easing = ownEyes ? 0 : Math.max(0, easing - m.dt);
@@ -429,7 +432,7 @@ function vrmModel(loaded: VRM, random: () => number): HumanoidModel {
     if (em.getExpression(BLUSH)) em.setValue(BLUSH, ownBlush ? 0 : want.face?.blush ?? 0);
 
     // 声に合わせた口（リップシンク）。しゃべっているあいだは、表情の口の代わりに出す（目は表情のまま）
-    const lip = m.lip ?? null;
+    const lip = m.lip ?? want.face?.mouth ?? null;
     if (lips) {
       const mouth = lip ? lipExpression(lip) : null;
       for (const name of lips) em.setValue(name, name === mouth ? 1 : 0);

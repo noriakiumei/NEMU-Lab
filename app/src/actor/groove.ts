@@ -79,6 +79,10 @@ const DANCE_CHANCE = 0.4;
 /** 踊りに入る・抜ける速さ（1 拍あたり） */
 const DANCE_IN = 0.6;
 const DANCE_OUT = 0.8;
+/** 踊りの終わりをこの割合（1 回りの長さ = 1）だけ過ぎてから抜けるときも、終わりまで踊ったとみなす */
+const END_LATE = 0.02;
+/** 1 回りの終わりの形とみなす所（終わりからの拍。ちょうど終わりは、次の回りのはじめになる） */
+const LAST = 1e-3;
 /** 拍が分からなくなっても、この秒数までは踊り続ける */
 const DANCE_HOLD = 5;
 
@@ -214,7 +218,8 @@ export class GrooveClock {
   /** 覚えた踊り */
   private dances: readonly Dance[] = [];
   /** いま体に出している踊り（part は、踊りから切り出した乗り方か）と、その度合い・始めた拍・1 拍に進める踊りの拍 */
-  private dancing: { dance: Dance; from: number; rate: number; part: boolean } | null = null;
+  /** until は、抜けはじめたときの、1 回りの終わり（拍） */
+  private dancing: { dance: Dance; from: number; rate: number; part: boolean; until: number | null } | null = null;
   private danceK = 0;
   /** 最後に拍が分かっていた時刻 */
   private lockedAt = -Infinity;
@@ -506,11 +511,19 @@ export class GrooveClock {
       rock: this.rock,
       waveArm: this.waveArm,
       waveBig: this.waveBig,
-      dance: this.dancing && this.danceShown ? { stay: this.dancing.part, dance: this.dancing.dance, k: smooth(this.danceK), at: (this.beat - this.dancing.from) * this.dancing.rate } : null,
+      dance: this.dancing && this.danceShown ? { stay: this.dancing.part, dance: this.dancing.dance, k: smooth(this.danceK), at: this.danceAt } : null,
       notice,
       bliss: this.bliss,
       legs: 1,
     };
+  }
+
+  /** 踊りの何拍めか。骨ごとの動きのある踊りは、はじめのコマまでは、その形で待つ（終わりの形を混ぜない）。終わりまで踊って抜けるあいだは、終わりの形のままにする */
+  private get danceAt(): number {
+    const { dance, from, rate, until } = this.dancing!;
+    const at = (this.beat - from) * rate;
+    if (!dance.take) return at;
+    return Math.max(dance.take.first, until !== null ? Math.min(at, until - LAST) : at);
   }
 
   /** 踊りの度合いを進める。別の踊りへは、いまの踊りから抜けてから移る。拍が分からないあいだは始めない */
@@ -525,7 +538,7 @@ export class GrooveClock {
       if (part && this.tempo * rate > want.bpm * PART_HURRY) rate /= 2;
       // サビのどこかを音で聞き分けた曲では、拍に丸めず、聞き分けたとおりに合わせる
       const snap = (v: number) => (this.music?.chorusHeard ? v : Math.round(v));
-      this.dancing = { dance: want, from: at === null ? Math.round(this.beat) : snap(this.beat * Math.max(1, rate) - at / Math.min(1, rate)) / Math.max(1, rate), rate, part };
+      this.dancing = { dance: want, from: at === null ? Math.round(this.beat) : snap(this.beat * Math.max(1, rate) - at / Math.min(1, rate)) / Math.max(1, rate), rate, part, until: null };
     }
     const now = this.dancing;
     const apart = at === null || !now ? 0 : (this.beat - now.from) * now.rate - at;
@@ -534,6 +547,9 @@ export class GrooveClock {
     // 音で聞き分けているあいだは、聞き分けた所へ少しずつ寄せる（踊っている途中で聞き分けられたとき・曲のテンポを測り違えているとき。大きくずれていれば、下で合わせ直す）
     if (now && at !== null && !slipped && this.music?.chorusHeard) now.from += (off / now.rate) * Math.min(1, dt * PULL);
     const on = want !== null && sure && now?.dance === want && !slipped;
+    // 抜けはじめたら、いまの 1 回りの終わりを覚えておく（終わりを少し過ぎてから抜けるときは、その終わり）
+    if (now && on) now.until = null;
+    else if (now) now.until ??= Math.max(1, Math.ceil(((this.beat - now.from) * now.rate) / now.dance.beats - END_LATE)) * now.dance.beats;
     const step = on ? perBeat * DANCE_IN : allowed ? perBeat * DANCE_OUT : dt * EASE_AWAY * 0.6;
     this.danceK = clamp(this.danceK + (on ? step : -step), 0, 1);
     if (this.danceK <= 0 && !on) this.dancing = null;

@@ -12,7 +12,8 @@ const vite = await createServer({
   appType: "custom",
 });
 after(() => vite.close());
-const { allDances, CHANNELS, danceAt, danceRate, HANDS_TOUCH, heelBob, LEG_CHANNELS, MORE_CHANNELS, parseDance, parseSound, PER_BEAT, readStarts, writeStarts } = await vite.ssrLoadModule("/src/dance/dance.ts");
+const { applyTake, landing, takeAmount } = await vite.ssrLoadModule("/src/characters/dance-take.ts");
+const { allDances, CHANNELS, danceAt, danceRate, faceAt, HANDS_TOUCH, heelBob, LEG_CHANNELS, MORE_CHANNELS, parseDance, parseSound, PER_BEAT, readStarts, TAKE_UNIT, writeStarts } = await vite.ssrLoadModule("/src/dance/dance.ts");
 const { beatOfMotion, beatOfSound, findClaps, learnDance, shapeClaps, toChannels } = await vite.ssrLoadModule("/src/dance/learn.ts");
 const { cutSound } = await vite.ssrLoadModule("/src/dance/learn-file.ts");
 const { readBvh } = await vite.ssrLoadModule("/src/dance/bvh.ts");
@@ -1133,4 +1134,119 @@ test("動画：同じ高さの両足のうち、画面の中で止まってい�
   assert.ok(right(standOnFloor(frames, [], seen, 24)) < 0.02, `止まっている右足が ${right(standOnFloor(frames, [], seen, 24)).toFixed(3)} m 動いた`);
   // 画面の中の場所がなければ、半分ずつ（これまでどおり）
   assert.ok(Math.abs(right(standOnFloor(frames)) - (0.03 * 8) / 2) < 0.01);
+});
+
+/** 骨ごとの動きのある踊り。腰を左右に出し、左の上腕を上げ下げするだけの、試験用の動き（1 拍 12.5 コマ。踊りの 0.5 拍前から、終わりの 0.3 拍前まで） */
+function withTake(size, change = {}) {
+  const learned = learnDance(dancer());
+  const [perBeat, first] = [12.5, -0.5];
+  const frames = Array.from({ length: Math.round((learned.beats - 0.3 - first) * perBeat) }, (_, i) => {
+    const s = Math.sin((Math.PI * (first + i / perBeat)) / 2);
+    const half = 0.4 + 0.3 * s;
+    return [0.1 * s, -0.05, 0, 0, 0, 0, 1, 0, 0, Math.sin(half), Math.cos(half)].map((v) => Math.round(v * TAKE_UNIT));
+  });
+  return { version: 1, id: "test", name: "試し", songs: [], source: "test", ...learned, take: { size, bones: ["hips", "leftUpperArm"], perBeat, first, frames, ...change } };
+}
+
+test("骨ごとの動きと表情：形の合うものだけを残し、合わなければ、これまでの動きで踊れる", () => {
+  const raw = withTake([1, 0.5]);
+  const read = JSON.parse(JSON.stringify(parseDance(raw)));
+  assert.deepEqual(read.take, raw.take);
+  assert.deepEqual(parseDance(read), read, "保存して読み直しても同じ");
+  const short = raw.take.frames.slice(0, -40);
+  const flat = raw.take.frames.map((f) => f.with(6, 0));
+  for (const change of [{ frames: short }, { frames: flat }, { bones: ["leftUpperArm", "hips", "head"] }, { bones: ["head", "leftUpperArm"] }, { bones: ["hips", "hips"] }, { perBeat: 0 }, { perBeat: NaN }, { first: 3 }, { size: [] }, { frames: raw.take.frames.map((f) => f.with(0, 0.5)) }]) {
+    const dance = parseDance(withTake([1, 0.5], change));
+    assert.ok(dance && dance.take === undefined, JSON.stringify(Object.keys(change)));
+  }
+  const faces = parseDance({ ...raw, faces: [{ at: 4, expression: "laugh" }, { at: 0, expression: "", mouth: { vowel: "a", level: 2, more: 1 } }, { at: 2, expression: "../x" }, { at: -1, expression: "cat" }, { at: 6, expression: "cat", mouth: { vowel: "x", level: 1 } }, null] }).faces;
+  assert.deepEqual(faces, [{ at: 0, expression: "", mouth: { vowel: "a", level: 2 } }, { at: 4, expression: "laugh" }, { at: 6, expression: "cat" }]);
+  const dance = { ...read, faces };
+  assert.deepEqual([-1, 0, 3.9, 4, 100 * read.beats + 4.5].map((at) => faceAt(dance, at).expression), ["", "", "", "laugh", "laugh"]);
+  assert.equal(faceAt(read, 1), null);
+});
+
+test("骨ごとの動き：体つきの同じモデルでは、その形のとおりに踊り、終わりの形から自然に抜けて、腰が元の場所へ戻る", () => {
+  const actor = stand();
+  const { rig, danceSize } = actor.body;
+  assert.ok(danceSize.length > 0);
+  const raw = withTake(danceSize);
+  const dance = parseDance(raw);
+  actor.setDances([dance]);
+  const { hips, leftUpperArm } = rig.bones;
+  const home = hips.position.clone();
+  const leg = rig.bones.leftLowerLeg.position.length() + rig.bones.leftFoot.position.length();
+  const seconds = (dance.beats * 60) / dance.bpm;
+  let [seen, jump, last, end] = [0, 0, null, 0];
+  for (let t = -4; t < seconds + 4; t += DT) {
+    actor.setMusic({ playing: true, song: 7, bpm: dance.bpm, phase: ((((t * dance.bpm) / 60) % 1) + 1) % 1, confidence: 0.6, energy: 1, dance: "test", part: "hype", chorus: t });
+    actor.update(DT);
+    // サビのあとに出ることのある、踊りから切り出した乗り方（part）は数えない
+    const now = actor.grooveClock.dancing?.part ? null : actor.grooveClock.dancing;
+    if (last) jump = Math.max(jump, hips.position.distanceTo(last));
+    last = hips.position.clone();
+    if (!now || actor.grooveClock.danceK < 1) {
+      if (now && actor.grooveClock.danceK > 0 && t > 4) end = Math.max(end, t);
+      continue;
+    }
+    seen++;
+    const at = actor.grooveClock.danceAt;
+    const x = 0.1 * Math.sin((Math.PI * Math.min(at, dance.beats - 0.3)) / 2);
+    assert.ok(Math.abs((hips.position.x - home.x) / leg - x) < 0.003, `${at.toFixed(2)} 拍め：腰 ${((hips.position.x - home.x) / leg).toFixed(3)}（${x.toFixed(3)}）`);
+    assert.ok(Math.abs(2 * Math.asin(leftUpperArm.quaternion.z) - (0.8 + 6 * x)) < 0.02, `${at.toFixed(2)} 拍め：腕`);
+  }
+  assert.ok(seen > (seconds - 3) / DT, `踊っていたのは ${(seen * DT).toFixed(1)} 秒`);
+  assert.ok(end > seconds - 1 && end < seconds + 1.5, `抜け終わり ${end.toFixed(1)} 秒`);
+  assert.ok(jump < leg * 0.03, `腰が 1 コマで ${jump.toFixed(3)} m 飛んだ`);
+  assert.ok(hips.position.distanceTo(home) < 1e-9);
+  actor.dispose?.();
+});
+
+test("骨ごとの動き：体つきの違うモデル・踊りから切り出した乗り方・座っているときは使わない", () => {
+  const { danceSize } = stand().body;
+  const dance = parseDance(withTake(danceSize));
+  const groove = (more = {}, legs = 1) => ({ legs, dance: { dance, k: 0.6, at: 1, ...more } });
+  assert.equal(takeAmount(groove(), danceSize), 0.6);
+  assert.equal(takeAmount(groove({ stay: true }), danceSize), 0);
+  assert.equal(takeAmount(groove({}, 0), danceSize), 0);
+  assert.equal(takeAmount(groove(), danceSize.map((v, i) => (i === 3 ? v + 0.1 : v))), 0);
+  assert.equal(takeAmount(groove(), []), 0);
+  assert.equal(takeAmount(null, danceSize), 0);
+});
+
+test("骨ごとの動き：続けてもう 1 回りするとき、終わりの形からはじめの形へなめらかに移る", () => {
+  const { rig, danceSize } = stand().body;
+  const dance = parseDance(withTake(danceSize));
+  const home = rig.bones.hips.position.clone();
+  let [last, jump] = [null, 0];
+  for (let at = dance.beats - 1; at < dance.beats + 2; at += 1 / 30) {
+    applyTake(rig, dance, at, 1, home);
+    if (last) jump = Math.max(jump, rig.bones.hips.position.distanceTo(last));
+    last = rig.bones.hips.position.clone();
+  }
+  assert.ok(jump < 0.02, `${jump.toFixed(3)} m`);
+});
+
+test("骨ごとの動き：上げた足は、抜けるとき、横を先に寄せてから真上から下ろす。床についている足は、そのままにする", () => {
+  const { rig, danceSize } = stand().body;
+  const raw = withTake(danceSize);
+  // 左のももを横へ 0.9 rad 上げたままの動き
+  const half = 0.45;
+  const frames = raw.take.frames.map(() => [0, 0, 0, 0, 0, 0, 1, 0, 0, Math.sin(half), Math.cos(half)].map((v) => Math.round(v * TAKE_UNIT)));
+  const dance = parseDance(withTake(danceSize, { bones: ["hips", "leftUpperLeg"], frames }));
+  const { hips, leftFoot, rightFoot, leftUpperLeg } = rig.bones;
+  const home = hips.position.clone();
+  const spot = (bone) => bone.getWorldPosition(new Vector3());
+  const from = [spot(leftFoot), spot(rightFoot)];
+  const before = leftUpperLeg.quaternion.clone();
+  const at = (k) => landing(rig, dance, 4, k, home, from, 0);
+  const full = at(1).spots[0];
+  assert.ok(full.y - from[0].y > 0.1, `${(full.y - from[0].y).toFixed(3)} m`);
+  assert.equal(at(1).weight, 0);
+  assert.equal(at(0.5).weight, 1);
+  assert.equal(at(0.5).spots[1], null);
+  const part = (k, axis) => (at(k).spots[0][axis] - from[0][axis]) / (full[axis] - from[0][axis]);
+  assert.ok(Math.abs(part(0.2, "y") - 0.2) < 1e-6);
+  assert.ok(Math.abs(part(0.2, "x") - 0.04) < 1e-6);
+  assert.ok(leftUpperLeg.quaternion.angleTo(before) < 1e-6 && hips.position.distanceTo(home) < 1e-9, "骨は動かさない");
 });
