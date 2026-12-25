@@ -14,6 +14,7 @@ mod cursor;
 mod demo;
 mod desk;
 mod dances;
+mod download;
 mod dials;
 #[cfg(test)]
 mod eval;
@@ -62,6 +63,7 @@ mod typing;
 mod ui;
 mod vdesk;
 mod voice;
+mod voice_setup;
 
 use tauri::Manager;
 
@@ -153,6 +155,9 @@ pub fn run() {
             sync::sync_set_main,
             voice::voice_available,
             voice::voice_engines,
+            voice_setup::voice_setup_state,
+            voice_setup::voice_setup_start,
+            voice_setup::voice_setup_stop,
             voice::voice_pattern_state,
             voice::voice_request,
             voice::voice_cloud_get,

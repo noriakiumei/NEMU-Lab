@@ -28,6 +28,7 @@
     {"id": "stroll", "kind": "user", "label": "散歩"},
     {"id": "usual-screen", "kind": "user", "label": "ふだんいる画面"},
     {"id": "voice", "kind": "user", "label": "NEMU. の声"},
+    {"id": "voice-setup", "kind": "user", "label": "この PC の声を入れる"},
     {"id": "voice-pattern", "kind": "user", "label": "声を選ぶ"},
     {"id": "voice-engine", "kind": "user", "label": "この PC で声を作るところ"},
     {"id": "hear", "kind": "user", "label": "声で話しかける"},

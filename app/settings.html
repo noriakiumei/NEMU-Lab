@@ -197,6 +197,17 @@
                 <button id="voice-try" class="button" type="button"><span data-icon="voice"></span>聞く</button>
               </div>
             </section>
+            <section id="voice-setup" class="card" data-ui="voice-setup" aria-labelledby="voice-setup-title" hidden>
+              <h3 id="voice-setup-title" class="card-title">この PC の声を入れる</h3>
+              <p class="card-note">NEMU. の声をこの PC の中で作るために、次のものを取って入れます。押すまでは何も取りません。取ったものは、決まった中身と同じかを確かめてから使います。取ったあとは、ネットにつながずに声を作れます。話しているあいだはメモリを約 2 GB 使います。</p>
+              <div id="voice-setup-items"></div>
+              <div id="voice-setup-bar" class="care-usage-bar" hidden></div>
+              <p id="voice-setup-note" class="card-note voice-setup-source" role="status"></p>
+              <div class="cue-actions">
+                <button id="voice-setup-start" class="button is-primary" type="button">入れる</button>
+                <button id="voice-setup-stop" class="button is-text" type="button" hidden>やめる</button>
+              </div>
+            </section>
             <section class="card" data-ui="voice-pattern" aria-labelledby="voice-pattern-title">
               <h3 id="voice-pattern-title" class="card-title">声を選ぶ</h3>
               <p class="card-note">NEMU. の声を選びます。選ぶと、次の文からその声で話します（話している途中の文は止まります）。アプリを開き直しても、選んだ声のままです。</p>

@@ -7,7 +7,7 @@ NEMU.（ネム）のチャットの返事を、[Irodori-TTS](https://github.com/
 - **speech.cpp**：Irodori-TTS v5 Small PDD4 を C++ で動かす。CPU だけの PC でも、短い文なら 1〜3 秒で声が出はじめる。入れ方は下の「speech.cpp を入れる」
 - **Irodori**（前の方式）：Irodori-TTS の Python。入れ方は下の「Irodori の環境を入れる」
 
-「おまかせ」は、speech.cpp が入っていれば speech.cpp、なければ Irodori で作ります。どちらもない PC では、声は出ません（吹き出しとチャットは、今までどおり文字で出ます）。
+「おまかせ」は、speech.cpp が入っていれば speech.cpp、なければ Irodori で作ります。どちらもない PC では、声は出ません（吹き出しとチャットは、今までどおり文字で出ます）。speech.cpp は、設定の「声」のタブの「この PC の声を入れる」から入れられます。
 
 ## しくみ
 
@@ -255,7 +255,20 @@ voice 14:06:50.902 played id=6.2 seconds=0.89 heard=0.84 end=whole
 
 ## speech.cpp を入れる
 
-環境変数 `NEMU_SPEECH_HOME` のフォルダか、`%APPDATA%\dev.oyasumidopatec.nemu\speech` に、次のものを置く。アプリにもリポジトリにも入っていない（自分で取る）。
+### 設定から入れる（NEMU-Lab #71）
+
+足りないものがある PC では、設定の「声」のタブに「この PC の声を入れる」が出る。取るもの・大きさ・ライセンス・配布元・置き場所を見て、「入れる」を押すと、下の手作業と同じものを取って同じ場所に置く。押すまで何も取らない。入れ終わると、アプリを開き直さなくても声が出る。
+
+- 取るもの・版・大きさ・SHA-256・ライセンスは `app/src-tauri/voice-supply.json` の 1 か所だけに書く。SHA-256 が合わなければ置かない。版を上げるときは、配布元の値と見比べてから直し、確かめ方を `trust` に書く
+- 3 つ：speech.cpp、声のモデル（2 ステップ版。4 ステップ版が置いてあれば取らない）、ワーカーを動かす Python と numpy（Irodori の環境の Python があれば取らない）。合わせて約 1.7 GB
+- 途中でやめると、取りかけのものは消える。ネットが切れたときは残り、もう一度押すと続きから取る
+- 取っているあいだのものは、置き場所の `setup` フォルダにある。全部そろって展開し終えてから移すので、途中で終わっても「入っている」とは数えない
+- **再配布してよい範囲**：NEMU. のインストーラーには入れず、使う人の PC が、それぞれの配布元から直接取る。なので NEMU. は再配布していない。インストーラーに入れるなら、どれも再配布を許すライセンスだが、条文を一緒に配る必要がある：speech.cpp とモデルは MIT、コーデックの元は Apache-2.0、numpy は BSD-3-Clause、Python は PSF License
+- コード：`app/src-tauri/src/voice_setup.rs`（入れる）・`download.rs`（取って確かめる。音声入力のモデルと共通）・`app/src/voice-setup.ts`（画面）
+
+### 手で入れる
+
+環境変数 `NEMU_SPEECH_HOME` のフォルダか、`%APPDATA%\dev.oyasumidopatec.nemu\speech` に、次のものを置く。アプリにもリポジトリにも入っていない（上の「設定から入れる」か、自分で取る）。
 
 | 場所 | 中身 |
 | --- | --- |
