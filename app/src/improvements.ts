@@ -10,9 +10,9 @@ export const IMPROVEMENTS_KEY = "nemu.improvements";
 export type ImprovementId =
   | "confirm-safe" | "keep-reading" | "light-stream" | "copy" | "retry" | "drafts" | "recall" | "chat-search" | "task-result"
   | "ask-before-delete" | "settings-search" | "memory-search"
-  | "esc-stop" | "thinking-time" | "text-size" | "room-keys"
+  | "esc-stop" | "thinking-time" | "text-size" | "room-keys" | "queue"
   | "long-bubble" | "drop-reply" | "bubble-hold" | "house-zoom" | "window-place" | "start-place"
-  | "night-voice" | "quiet-night" | "memory-fuzzy" | "routine-sync" | "safe-save";
+  | "night-voice" | "night-toast" | "quiet-night" | "memory-fuzzy" | "routine-sync" | "safe-save";
 export type Improvement = { id: ImprovementId; area: string; label: string; now: string; look: string };
 
 export const IMPROVEMENTS = LIST.items as Improvement[];

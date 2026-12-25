@@ -17,6 +17,9 @@ pub const SAFE_SAVE: &str = "safe-save";
 /// 家のウィンドウを、前に閉じた大きさと場所で開く（`home_window.rs`）
 pub const WINDOW_PLACE: &str = "window-place";
 
+/// 夜は、通知の音を鳴らさない
+pub const NIGHT_TOAST: &str = "night-toast";
+
 static ON: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// その改善がオンか
@@ -84,7 +87,7 @@ mod tests {
     fn every_id_is_in_the_list() {
         let list: serde_json::Value = serde_json::from_str(include_str!("../../src/improvements.json")).unwrap();
         let ids: Vec<&str> = list["items"].as_array().unwrap().iter().filter_map(|x| x["id"].as_str()).collect();
-        for id in [MEMORY_FUZZY, QUIET_NIGHT, SAFE_SAVE, WINDOW_PLACE] {
+        for id in [MEMORY_FUZZY, QUIET_NIGHT, SAFE_SAVE, WINDOW_PLACE, NIGHT_TOAST] {
             assert!(ids.contains(&id), "improvements.json に {id} がない");
             assert!(!on(id), "{id} が、はじめからオンになっている");
         }

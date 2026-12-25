@@ -752,6 +752,7 @@ function render() {
       liveItem = item;
     }
   }
+  for (const item of queued) if (item.to === room) list.append(queuedBubble(item));
   drawn = room;
   showThinkingTime();
   search.refresh();
@@ -975,6 +976,8 @@ function chosenSetup(brain: BrainInfo | undefined): Setup {
 /** 送るボタンと止めるボタンを切り替える。ほかの部屋の返事を作っているあいだは、送れない（返事は 1 つずつ） */
 function showWaiting(on: boolean) {
   if (on && !waiting) thinkingSince = performance.now();
+  // 終わったときの後始末（記録に足す・描き直す）が済んでから送る
+  if (!on && waiting && queued.length > 0) window.setTimeout(sendQueued, 0);
   waiting = on;
   const here = on && (busyRoom === null || busyRoom === room);
   sendButton.replaceChildren(icon(here ? "stop" : "send"));
@@ -1064,9 +1067,75 @@ async function send(to: Room, text: string, photo: string | null = null, files: 
   }
 }
 
+/** 返事が終わったら送る文（queue）。写真とファイルは取っておけないので、文だけ */
+let queued: { to: Room; text: string }[] = [];
+
+/** 入力欄の文を、返事が終わるまで取っておく */
+function queueInput() {
+  const text = input.value.trim();
+  if (!text || composing || pending !== null || pendingFiles.length > 0) return;
+  queued.push({ to: room, text });
+  input.value = "";
+  recall.reset();
+  if (improved("drafts")) drafts.set(room, "");
+  fitInput();
+  drawn = null;
+  render();
+}
+
+/** 返事が終わったので、取っておいた文を 1 つ送る。送ると、その返事が終わったときに次を送る */
+function sendQueued() {
+  if (waiting || queued.length === 0) return;
+  // ファイルを渡している途中なら、終わるのを待つ
+  if (submitting) {
+    window.setTimeout(sendQueued, 300);
+    return;
+  }
+  const { to, text } = queued.shift()!;
+  void send(to, text);
+}
+
+/** 返事に失敗したら、続けて送っても失敗しやすい。取っておいた文は送らずに、入力欄か書きかけに戻す */
+function returnQueued() {
+  for (const r of ROOMS) {
+    const texts = queued.filter((item) => item.to === r).map((item) => item.text);
+    if (texts.length === 0) continue;
+    if (r === room) {
+      input.value = [...texts, input.value].filter(Boolean).join("\n");
+      fitInput();
+    } else {
+      drafts.set(r, [...texts, drafts.get(r)].filter(Boolean).join("\n"));
+    }
+  }
+  queued = [];
+}
+
+/** 取っておいた文の見た目。取り消すと、入力欄が空ならそこに戻す */
+function queuedBubble(item: { to: Room; text: string }): HTMLLIElement {
+  const li = bubble({ from: "user", text: item.text });
+  li.classList.add("is-queued");
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.className = "button is-text is-small";
+  cancel.textContent = "送るのをやめる";
+  cancel.addEventListener("click", () => {
+    queued = queued.filter((other) => other !== item);
+    if (!input.value) input.value = item.text;
+    fitInput();
+    render();
+    input.focus();
+  });
+  const note = document.createElement("small");
+  note.className = "queued-note";
+  note.append("返事が終わったら送ります", cancel);
+  li.append(note);
+  return li;
+}
+
 /** 部屋 to の返事が失敗した。id はその発言。最後に送ったものへの返事なら、もう一度頼めるようにする */
 function failed(to: Room, id: string) {
   if (lastSent?.to === to) retryable = { id, sent: lastSent };
+  returnQueued();
   lastSent = null;
 }
 
@@ -1234,6 +1303,11 @@ let submitting = false;
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (submitting) return;
+  // Enter で送ったとき（ボタンでは送っていない）は、返事を止めずに、終わるまで取っておく（queue）
+  if (waiting && improved("queue") && event instanceof SubmitEvent && event.submitter !== sendButton) {
+    queueInput();
+    return;
+  }
   if (waiting) {
     stop();
     return;
