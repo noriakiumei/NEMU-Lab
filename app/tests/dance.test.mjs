@@ -1148,6 +1148,19 @@ function withTake(size, change = {}) {
   return { version: 1, id: "test", name: "試し", songs: [], source: "test", ...learned, take: { size, bones: ["hips", "leftUpperArm"], perBeat, first, frames, ...change } };
 }
 
+test("1 曲まるごとの踊り：速い曲の 624 拍・5 分の音の特徴も読める。長すぎるものは読まない", () => {
+  const row = first[0].frames[0];
+  const whole = (beats) => ({ ...first[0], id: "whole", bpm: 170, beats, frames: Array.from({ length: beats * PER_BEAT }, () => row) });
+  const sound = (n) => ({ version: 1, start: 0.24, frames: Array.from({ length: n }, (_, i) => Array.from({ length: 16 }, (_, b) => ((i * 7 + b * 3) % 40) - 20)) });
+  const read = parseDance({ ...whole(624), sound: sound(6000) });
+  assert.equal(read?.beats, 624);
+  assert.equal(read.sound?.frames.length, 6000);
+  assert.equal(parseDance(whole(1032)), null, "長すぎる踊り");
+  assert.equal(parseSound(sound(7241)), null, "長すぎる音の特徴");
+  // 動画から覚える踊りの長さは、これまでどおり 64 拍まで
+  assert.ok(learnDance(dancer({ seconds: 90 })).beats <= 64);
+});
+
 test("骨ごとの動きと表情：形の合うものだけを残し、合わなければ、これまでの動きで踊れる", () => {
   const raw = withTake([1, 0.5]);
   const read = JSON.parse(JSON.stringify(parseDance(raw)));

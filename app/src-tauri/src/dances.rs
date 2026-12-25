@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tauri::{AppHandle, Emitter};
 
-/// 踊り 1 つの大きさの上限（バイト）と、置いておく数の上限
-const MAX_BYTES: u64 = 1024 * 1024;
+/// 踊り 1 つの大きさの上限（バイト。骨ごとの動きが 1 曲ぶん入る大きさ）と、置いておく数の上限
+const MAX_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_DANCES: usize = 200;
 /// 踊りの布（前もって計算した服の動き）1 つの大きさの上限（バイト）
 const MAX_CLOTH: u64 = 16 * 1024 * 1024;
