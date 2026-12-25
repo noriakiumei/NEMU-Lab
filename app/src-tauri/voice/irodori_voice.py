@@ -385,7 +385,7 @@ def speech_parts(text, finished):
             cut = max(span.rfind(mark, 20, 88) for mark in "、，, ") + 1 or 88
             yield span[:cut].strip()
             span = span[cut:].strip()
-        if any(char.isalnum() for char in span):
+        if reading.sayable(span):  # not a lone "</div>"
             yield span
 
 

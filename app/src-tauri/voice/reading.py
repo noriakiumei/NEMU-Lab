@@ -11,6 +11,7 @@ from functools import lru_cache
 import gzip
 from pathlib import Path
 import re
+import unicodedata
 
 LETTERS = dict(zip("ABCDEFGHIJKLMNOPQRSTUVWXYZ", (
     "エー ビー シー ディー イー エフ ジー エイチ アイ ジェー ケー エル エム エヌ オー ピー キュー アール エス ティー ユー ブイ "
@@ -70,21 +71,27 @@ prompt プロンプト  agent エージェント  plugin プラグイン  refact
 py パイ  js ジェーエス  ts ティーエス  md エムディー  cpp シーピーピー  kubernetes クバネティス
 dev デヴ  run ラン  tokyo トウキョウ  sushi スシ  didn't ディドント  doesn't ダズント  can't キャント  won't ウォント  isn't イズント
 you're ユア  that's ザッツ  i'll アイル  i've アイブ
+readme リードミー  toeic トーイック  toefl トーフル  sim シム  zip ジップ  http エイチティーティーピー  https エイチティーティーピーエス  asap エーサップ
+covid コビッド  vercel バーセル  mario マリオ  kyoto キョウト  osaka オオサカ  fukuoka フクオカ  nagoya ナゴヤ  sony ソニー  toyota トヨタ  honda ホンダ
+host ホスト  localhost ローカルホスト  nvidia エヌビディア  intel インテル  here ヒア  january ジャニュアリー  february フェブラリー  qiita キータ
+suica スイカ  redis レディス  ollama オラマ  splatoon スプラトゥーン  ryzen ライゼン  numpy ナムパイ  grep グレップ  stdout エスティーディーアウト
+hololive ホロライブ  async エイシンク  await アウェイト  postgresql ポストグレスキューエル  cafe カフェ  resume レジュメ  naive ナイーブ  vol ボリューム
 nasa ナサ  gif ジフ  png ピング  jpeg ジェイペグ  jpg ジェイペグ  ram ラム  rom ロム  led エルイーディー  vtuber ブイチューバー  vs バーサス
 etc エトセトラ  feat フィーチャリング  ver バージョン  mr ミスター  ms ミズ  dr ドクター  bgm ビージーエム  bpm ビーピーエム
 """)
 # Said as one, whatever stands between: looked for before anything else.
+ACRONYMS = {"IT", "WHO", "US"}  # in capitals these are not the words it, who, us
 PHRASES = [(re.compile(rf"(?<![A-Za-z0-9]){words}(?![A-Za-z0-9])", re.I), said) for words, said in (
     (r"wi-?fi", "ワイファイ"), (r"node\.js", "ノードジェーエス"), (r"three\.js", "スリージェーエス"), (r"next\.js", "ネクストジェーエス"),
     (r"vs ?code", "ブイエスコード"), (r"c\+\+", "シープラスプラス"), (r"c#", "シーシャープ"), (r"f#", "エフシャープ"), (r"\.net", "ドットネット"),
     (r"speech\.cpp", "スピーチシーピーピー"), (r"q ?& ?a", "キューアンドエー"), (r"r ?& ?b", "アールアンドビー"), (r"e-?mail", "イーメール"),
-    (r"24/7", "24時間いつでも"), (r"a\.?m\.", "エーエム"), (r"p\.m\.", "ピーエム"), (r"nemu\.", "ネム"),
+    (r"24/7", "24時間いつでも"), (r"5g", "ファイブジー"), (r"4g", "フォージー"), (r"1st", "ファースト"), (r"2nd", "セカンド"), (r"3rd", "サード"), (r"a\.?m\.", "エーエム"), (r"p\.m\.", "ピーエム"), (r"nemu\.", "ネム"),
     (r"nemu-lab", "ネムラボ"),
 )]
 UNITS = table("""
 km キロメートル  cm センチ  mm ミリ  m メートル  kg キログラム  mg ミリグラム  g グラム  ml ミリリットル  l リットル  gb ギガバイト  mb メガバイト
 kb キロバイト  tb テラバイト  ghz ギガヘルツ  mhz メガヘルツ  khz キロヘルツ  hz ヘルツ  ms ミリ秒  s 秒  sec 秒  min 分  h 時間  w ワット  kw キロワット
-db デシベル  px ピクセル  fps エフピーエス  km/h キロ
+db デシベル  px ピクセル  fps エフピーエス  km/h キロ  m/s メートル毎秒  mbps メガビーピーエス  gbps ギガビーピーエス
 """)
 UNIT = re.compile(rf"(?<=\d) ?({'|'.join(sorted(map(re.escape, UNITS), key=len, reverse=True))})(?![A-Za-z0-9])", re.I)
 JAPANESE = "ぁ-ゖァ-ヺー一-龠々"
@@ -96,6 +103,9 @@ FACE = re.compile(rf"[（(][^（()）\n]{{1,20}}[)）]")
 EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D\u20E3\U000E0000-\U000E007F♪♫♬♡♥★☆※]")
 
 # Kana for a word written in romaji that no English dictionary has (names, mostly).
+TAG = re.compile(r"</?(?:a|b|i|u|s|p|br|hr|div|span|code|pre|em|strong|small|sub|sup|img|h[1-6]|ul|ol|li|table|tr|td|th|details|summary|think|kbd|mark)"
+                 r"(?:\s[ -;=?-~]*)?/?>", re.I)
+COUNTER = r"(?=\s?(?:[人個回日月年時分秒枚本件度歳才円点冊台匹番ページ週か%％℃]|[a-zA-Z]))"
 ROMAJI = {}
 for row, kana in {
     "": "アイウエオ", "k": "カキクケコ", "s": "サシスセソ", "t": "タチツテト", "n": "ナニヌネノ", "h": "ハヒフヘホ", "m": "マミムメモ",
@@ -144,8 +154,8 @@ def known(word):
 def word_reading(word):
     """One run of letters in katakana, or as it is when nothing tells how to say it."""
     lower = word.lower()
-    if len(word) == 1 and word.isupper():
-        return spelled(word)  # A型
+    if len(word) == 1 and word.isupper() or word in ACRONYMS or len(word) > 1 and len(set(lower)) == 1:
+        return spelled(word)  # A型, aaa
     if lower in WORDS:
         return WORDS[lower]
     if len(word) == 1 or word.isupper() and (len(word) <= 3 or not known(lower)) and len(word) <= 6:
@@ -160,7 +170,7 @@ def word_reading(word):
     if found := romaji(lower):
         return found
     for cut in range(len(lower) - 3, 2, -1):  # two words in one: screenshot
-        if (head := known(lower[:cut])) and (rest := known(lower[cut:])):
+        if lower[:cut] not in ("ver", "vol", "etc") and (head := known(lower[:cut])) and (rest := known(lower[cut:])):
             return head + rest
     return spelled(word) if len(word) <= 3 or not re.search(r"[aeiouy]", lower) else word
 
@@ -170,9 +180,16 @@ def clock(match):
     return f"{int(hour)}時" + (f"{int(minute)}分" if int(minute) or second else "") + (f"{int(second)}秒" if second else "")
 
 
+def ratio(match):
+    """1:10 beside a word for a ratio or a score, which is not a time."""
+    return re.sub(r"(?<=\d):(?=\d)", "対", match[0])
+
+
 def fraction(match):
-    first, second = match.groups()
-    if 1 <= int(first) <= 12 and len(second) == 2 and 1 <= int(second) <= 31:
+    """12/5 and 3/4に are days; 3/4 alone is three quarters."""
+    first, second, after = match.groups()
+    day = len(second) == 2 or int(first) >= int(second) or after
+    if 1 <= int(first) <= 12 and 1 <= int(second) <= 31 and day:
         return f"{int(first)}月{int(second)}日"
     return f"{second}分の{first}"
 
@@ -186,16 +203,26 @@ def face(match):
 
 def numbers(text):
     text = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", text)
+    text = re.sub(r"(?<=\d)：(?=\d)", ":", text)
+    text = re.sub(r"(?:比|率|スコア|対戦|得点)[^\d。、]{0,6}\d+:\d+(?::\d+)*", ratio, text)
+    text = re.sub(r"(\d+)h ?(\d+)m(?:in)?(?![A-Za-z])", r"\1時間\2分", text)
+    # ranges first, while the marks that tell them are still there
+    text = re.sub(r"(?<=[\d%℃円度)）]) ?[〜～~] ?(?=[\d¥$€])", "から", text)
+    text = re.sub(r"(?<=[%℃円度]) ?[-−] ?(?=[\d¥$€])|(?<=\d) ?[-−] ?(?=[¥$€])", "から", text)
+    text = re.sub(r"([¥$€]\d+(?:\.\d+)?) ?[-−] ?(?=\d)", r"\1から", text)
+    text = re.sub(r"(?<![\d-])(\d{1,4})[-−](\d{1,4})(?![\d-])" + COUNTER, r"\1から\2", text)
+    text = re.sub(r"(?<=\d) ?[-−] ?(?=\d+ ?=)", "ひく", text)
+    text = re.sub(r"(\d)\^(\d+)", r"\1の\2乗", text)
+    text = re.sub(r"(\d+)th(?![A-Za-z])", r"\1番目", text)
     text = re.sub(r"[¥]\s?(\d+(?:\.\d+)?)", r"\1円", text)
     text = re.sub(r"\$\s?(\d+(?:\.\d+)?)", r"\1ドル", text)
     text = re.sub(r"€\s?(\d+(?:\.\d+)?)", r"\1ユーロ", text)
     text = re.sub(r"(?<![\d:])([01]?\d|2[0-4]):([0-5]\d)(?::([0-5]\d))?(?![\d:])", clock, text)
     text = re.sub(r"(?<![\d/])(\d{4})[/-](0?[1-9]|1[0-2])[/-](0?[1-9]|[12]\d|3[01])(?![\d/])",
                   lambda found: f"{found[1]}年{int(found[2])}月{int(found[3])}日", text)
-    text = UNIT.sub(lambda found: UNITS[found[1].lower()], text)
-    text = re.sub(r"(?<![\d/A-Za-z])(\d{1,3})/(\d{1,3})(?![\d/])", fraction, text)
+    text = UNIT.sub(lambda found: UNITS.get(found[1].lower(), found[0]) if len(found[1]) > 1 or found[1].islower() or found[1] in "LW" else found[0], text)
+    text = re.sub(r"(?<![\d/A-Za-z])(\d{1,3})/(\d{1,3})(?![\d/])(?=(に|は|から|まで|頃|ごろ|[(（][月火水木金土日][)）])?)", fraction, text)
     text = re.sub(r"(?<=[時分日]) ?[-−〜～~] ?(?=\d)", "から", text)
-    text = re.sub(r"(?<=\d) ?[〜～~] ?(?=[\d¥$])", "から", text)
     text = re.sub(r"(?<![\dA-Za-z)])[-−](?=\d)", "マイナス", text)
     text = re.sub(r"(?<=\d)[-−](?=\d)", "の", text)
     text = re.sub(r"#(\d+)", r"\1番", text)
@@ -216,20 +243,50 @@ def words(text):
     return re.sub(r"[A-Za-z]+(?:'[A-Za-z]+)?(?: +[A-Za-z]+(?:'[A-Za-z]+)?)*", run, text)
 
 
+def plain_letter(match):
+    """é as e, ß as ss."""
+    base = "".join(char for char in unicodedata.normalize("NFKD", match[0]) if char.isascii())
+    return base or {"ß": "ss", "æ": "ae", "Æ": "Ae", "ø": "o", "Ø": "O", "œ": "oe"}.get(match[0], match[0])
+
+
+def bare(text):
+    """The line without what the model would take as its own tags."""
+    return re.sub(r"[\[\]<>]", "", TAG.sub("", text))
+
+
+def sayable(text):
+    """Whether anything of the line is read at all."""
+    return any(char.isalnum() for char in spoken(text))
+
+
 def spoken(text):
-    """The line as the voice reads it."""
-    out = text.translate(HALF).replace("’", "'")
+    """The line as the voice reads it. A line this cannot handle is read as it was: the voice never stops for it."""
+    try:
+        out = read(text)
+    except Exception:
+        out = ""
+    return out if any(char.isalnum() for char in out) else bare(text)
+
+
+def read(text):
+    out = re.sub("[\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u024f\u212a]", plain_letter, text.translate(HALF)).replace("’", "'")
     out = re.sub(r"https?://[^\s、。」』）)]+|www\.[^\s、。」』）)]+", "リンク", out)
     out = re.sub(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", "メールアドレス", out, flags=re.A)
-    out = re.sub(r"</?[A-Za-z][^<>]*>|\(\)", "", out)
+    out = re.sub(r"\(\)", "", TAG.sub("", out))
     out = EMOJI.sub(GONE, FACE.sub(face, out))
     out = re.sub(rf"(?<=[{JAPANESE}A-Za-z0-9])[\0\s]*\0[\0\s]*(?=[{JAPANESE}A-Za-z0-9])", "、", out).replace(GONE, "")
     out = re.sub(rf"(?<=[{JAPANESE}。！？!?…])[wW]+(?![A-Za-z0-9'])", "", out)  # laughter: そうなのwww
+    out = re.sub(r"(?<![A-Za-z])(?:[A-Za-z]\.){2,}(?![A-Za-z])", lambda found: spelled(found[0]), out)  # U.S.
+    out = re.sub(r"(?<![A-Za-z])p\. ?(\d+)", r"\1ページ", out)
+    out = re.sub(r"(?<![A-Za-z])(mr|ms|mrs|dr|vol|ver)\. ?(?=\w)", r"\1 ", out, flags=re.I)
+    out = re.sub(r"°\s?C(?![A-Za-z])", "度", out)
     for pattern, said in PHRASES:
         out = pattern.sub(said, out)
     out = re.sub(r"(?<![A-Za-z])no\. ?(?=\d)", "ナンバー", out, flags=re.I)
     out = numbers(out)
     out = re.sub(r"\s*(?:->|=>|[→⇒➡])\s*", "、", out)
+    out = re.sub(r"(?<=\w)\s*<(=?)\s*(?=[\w-])", lambda found: "小なり" + ("イコール" if found[1] else ""), out)
+    out = re.sub(r"(?<=\w)\s*>(=?)\s*(?=[\w-])", lambda found: "大なり" + ("イコール" if found[1] else ""), out)
     out = re.sub(r"(?<=\w)\s*\+\s*(?=\w)", "プラス", out)
     out = re.sub(r"(?<=\w)\s*={1,3}\s*(?=\w)", "イコール", out)
     out = "".join(SYMBOLS.get(char, char) for char in out)
@@ -242,4 +299,4 @@ def spoken(text):
     out = re.sub(r"([！？!?])\1+", r"\1", out)
     out = re.sub(r"、{2,}", "、", out)
     out = re.sub(r"、(?=[。！？!?」』）)])|^[、\s]+|[、\s]+$", "", out)
-    return out if any(char.isalnum() for char in out) else text
+    return out

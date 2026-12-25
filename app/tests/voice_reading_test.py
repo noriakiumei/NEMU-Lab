@@ -1,6 +1,7 @@
 """How a line's English, symbols and numbers are read (reading.py). No model and no sound."""
 import importlib.util
 from pathlib import Path
+import random
 import unittest
 
 VOICE = Path(__file__).resolve().parent.parent / "src-tauri/voice"
@@ -53,6 +54,25 @@ class Reading(unittest.TestCase):
             "12/25": "12月25日", "2026/12/25": "2026年12月25日", "1/2": "2分の1", "-3.5℃": "マイナス3点5度", "0.5秒": "れい点5秒",
             "40%": "40パーセント", "5GB": "5ギガバイト", "#108": "108番", "No.1": "ナンバー1",
         })
+
+    def test_what_the_review_found(self):
+        self.read(days={"予定は12/5だよ": "予定は12月5日だよ", "3/4に行く": "3月4日に行く", "3/4くらい": "4分の3くらい",
+                        "8/31(月)〜9/2(水)": "8月31日(月)から9月2日(水)"},
+                  capitals={"IT業界": "アイティー業界", "5Gの電波": "ファイブジーの電波", "1M": "1エム"},
+                  compared={"a<b だよ。次は c>d だよ": "エー小なりビー だよ。次は シー大なりディー だよ".replace("エー", "ア"), "2<3 だよ": "2小なり3 だよ", "10^3": "10の3乗"},
+                  ratios={"比率は1:10": "比率は1対10", "18：30に": "18時30分に"},
+                  ranges={"5-6人": "5から6人", "10%〜20%": "10パーセントから20パーセント", "$5〜$10": "5ドルから10ドル", "10-3=7": "10ひく3イコール7"},
+                  accents={"café": "カフェ", "5ſ": "5秒"},
+                  order={"1st": "ファースト", "5th": "5番目"})
+
+    def test_no_line_stops_the_voice(self):
+        pool = "あ漢カー、。〜-−:：/<>[]()（）0123456789abcXYZſé%℃¥$€#=+^ .,!?_*|\0😊'\"wK"
+        pick = random.Random(1)
+        for _ in range(5000):
+            text = "".join(pick.choice(pool) for _ in range(pick.randint(1, 25)))
+            reading.read(text)  # raises nothing
+            self.assertFalse(set("[]<>") & set(reading.spoken(text)), text)
+        self.assertFalse(reading.sayable("</div>"))
 
     def test_a_line_with_nothing_to_read_is_left(self):
         for text in ("", "…。", "😊", "!?"):
