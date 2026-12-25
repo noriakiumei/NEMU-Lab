@@ -98,7 +98,9 @@ test("眠っているあいだは立たない", () => {
 
 test("自分から座ったところからはよけるが、使う人が座らせたところからはよけない", () => {
   const own = makeActor();
-  run(own, STAND_FOR[1] + SLACK);
+  // 座ったら 3 秒で見る。決まった長さだけ進めると、早く座ったときに、もう立っていることがある
+  for (let t = 0; !own.sitting && t < STAND_FOR[1] + SLACK; t += DT) own.update(DT);
+  run(own, 3);
   assert.equal(own.sitting, true);
   assert.equal(own.canStepAside, true);
   assert.equal(own.canStroll, false);
