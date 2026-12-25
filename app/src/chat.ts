@@ -13,11 +13,15 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { addFiles, sortPicked, type FileCard } from "./chat-files";
 import { rebase, same } from "./chat-history";
+import { addCopyButtons } from "./chat-copy";
+import { Drafts, Recall } from "./chat-drafts";
 import { createChatIme } from "./chat-ime";
 import { mockBrains, mockModels, mockReply, mockStop } from "./chat-mock";
+import { setupChatSearch } from "./chat-search";
 import { Unspoken, type Skipped } from "./chat-unspoken";
 import { fileCards } from "./file-cards";
 import { icon, type IconName } from "./icons";
+import { improved, watchImprovements } from "./improvements";
 import { renderMarkdown } from "./markdown";
 import { setupTasks } from "./tasks";
 
@@ -143,6 +147,25 @@ let partial = "";
 /** 声を出せなかった返事 */
 const unspoken = new Unspoken();
 
+// ---- 改善の切り替え（improvements.ts）で、オンのときだけ使うもの ----
+const jumpButton = document.querySelector<HTMLButtonElement>("#jump-latest")!;
+/** いちばん下からこれだけ離れていたら、読み返しているとみなす（px） */
+const READING_GAP = 80;
+/** 部屋ごとの書きかけ（drafts） */
+const DRAFTS_KEY = "nemu.chat.drafts";
+const drafts = new Drafts(DRAFTS_KEY, localStorage);
+/** ↑ で呼び出す、前に送った文（recall） */
+const recall = new Recall();
+/** 会話の中を探す（chat-search） */
+const search = setupChatSearch(list);
+type Sent = { to: Room; text: string; photo: string | null; files: FileCard[]; filed: boolean };
+/** まだ返事が届いていない、最後に送ったもの。filed は、記録に出し終えたか */
+let lastSent: Sent | null = null;
+/** もう一度頼める、失敗した返事の id と、頼むもの（retry。開いているあいだだけ） */
+let retryable: { id: string; sent: Sent } | null = null;
+/** いま届いている返事の発言 */
+let liveItem: HTMLLIElement | null = null;
+
 function firstRoom(): Room {
   const saved = localStorage.getItem(ROOM_KEY);
   if (ROOMS.includes(saved as Room)) return saved as Room;
@@ -266,6 +289,14 @@ function adopt(r: Room, sent: Turn[], merged: Turn[]): boolean {
 /** 部屋を切り替える（上のタブ） */
 function openRoom(next: Room) {
   closeReactionCard();
+  if (next !== room) search.close();
+  if (improved("drafts")) {
+    if (next !== room) drafts.set(room, input.value);
+    if (next !== room || input.value === "") input.value = drafts.get(next);
+    fitInput();
+  }
+  recall.reset();
+  drawn = null;
   room = next;
   unread.delete(next);
   localStorage.setItem(ROOM_KEY, next);
@@ -321,6 +352,7 @@ function bubble(turn: Turn, prev?: Turn, live = false): HTMLLIElement {
   const character = turn.from !== "user";
   // グループで同じ子が続けて言ったら、LINE のように名前とアイコンを 2 つ目から省く
   const continued = character && room === "group" && prev?.from === turn.from;
+  if (turn.id) item.dataset.id = turn.id;
   item.className = `message from-${character ? "character" : "user"} is-${turn.from}${turn.failed ? " failed" : ""}${continued ? " is-continued" : ""}`;
   if (character) {
     const face = document.createElement("span");
@@ -344,6 +376,7 @@ function bubble(turn: Turn, prev?: Turn, live = false): HTMLLIElement {
   } else if (rich) {
     text.className = "md";
     renderMarkdown(text, turn.text, live);
+    if (!live && improved("copy")) addCopyButtons(text, turn.text);
   } else {
     text.textContent = turn.text;
   }
@@ -359,6 +392,18 @@ function bubble(turn: Turn, prev?: Turn, live = false): HTMLLIElement {
     note.className = "stopped-note";
     note.textContent = silent;
     text.append(note);
+  }
+  if (retryable && retryable.id === turn.id && improved("retry")) {
+    const { sent } = retryable;
+    const again = document.createElement("button");
+    again.type = "button";
+    again.className = "button is-tonal is-small retry";
+    again.textContent = "もう一度頼む";
+    again.disabled = waiting;
+    again.addEventListener("click", () => {
+      if (!waiting) void send(sent.to, sent.text, sent.photo, sent.files, sent.filed);
+    });
+    text.append(again);
   }
   // リアクションは、LINE のように発言の下のすみに絵文字だけ重ねて出す（同じ絵文字は 1 つにまとめて数を付ける）
   if (turn.reactions?.length) {
@@ -641,8 +686,25 @@ function toggleReactionCard(pill: HTMLElement, reactions: Reaction[]) {
   reactionAnchor = pill;
 }
 
+/** いちばん下を見ているか */
+const atBottom = () => list.scrollHeight - list.scrollTop - list.clientHeight < READING_GAP;
+/** 最後に描いた部屋（部屋を替えたら、いちばん下から見せる） */
+let drawn: Room | null = null;
+
+/** 描く前に呼ぶ。返した関数を描いたあとに呼ぶと、いちばん下か、読み返していたところを見せる */
+function keepPlace(): () => void {
+  const top = list.scrollTop;
+  const reading = drawn === room && (search.open || (improved("keep-reading") && !atBottom()));
+  return () => {
+    list.scrollTop = reading ? top : list.scrollHeight;
+    jumpButton.hidden = !improved("keep-reading") || atBottom();
+  };
+}
+
 function render() {
+  const settle = keepPlace();
   renderTabs();
+  liveItem = null;
   list.replaceChildren();
   const history = turns();
   if (history.length === 0) {
@@ -676,16 +738,31 @@ function render() {
     const who = busySpeaker ?? (room === "group" ? "nemu" : room);
     if (partial) {
       // 届いたところまで出す
-      list.append(bubble({ from: who, text: partial }, history.at(-1), true));
+      liveItem = bubble({ from: who, text: partial }, history.at(-1), true);
+      list.append(liveItem);
     } else {
       const item = bubble({ from: who, text: "" }, history.at(-1));
       item.classList.add("thinking");
       item.querySelector("p")!.innerHTML = "<span></span><span></span><span></span>";
       item.setAttribute("aria-label", `${NAMES[who]}が考えています`);
       list.append(item);
+      liveItem = item;
     }
   }
-  list.scrollTop = list.scrollHeight;
+  drawn = room;
+  search.refresh();
+  settle();
+}
+
+/** 届いている返事の発言だけを描き直す（light-stream・keep-reading）。できなければ false */
+function renderLive(): boolean {
+  if (!liveItem?.isConnected || !partial || busyRoom !== room) return false;
+  const settle = keepPlace();
+  const next = bubble({ from: busySpeaker ?? (room === "group" ? "nemu" : room), text: partial }, turns().at(-1), true);
+  liveItem.replaceWith(next);
+  liveItem = next;
+  settle();
+  return true;
 }
 
 /** 選ばれている頭脳。選んでいなければ、入っているものの最初 */
@@ -902,22 +979,30 @@ function showWaiting(on: boolean) {
   sendButton.title = on && !here ? `${busyRoom === "group" ? "グループ" : NAMES[busyRoom as Speaker]}の返事を考えています` : "";
 }
 
-async function send(to: Room, text: string, photo: string | null = null, files: FileCard[] = []) {
+/** again は、もう一度頼むとき（使う人の発言は、もう記録に出ている） */
+async function send(to: Room, text: string, photo: string | null = null, files: FileCard[] = [], again = false) {
+  retryable = null;
+  lastSent = { to, text, photo, files, filed: again };
   // 写真は先に写真のフォルダに置いて、名前で記録する（ブラウザのダミーでは data: の URL のまま）
   let name: string | null = photo;
-  if (photo && desktop) {
+  if (photo && desktop && !again) {
     try {
       name = await invoke<string>("chat_attach", { data: photo });
     } catch (error) {
-      push(to, { from: to === "group" ? "nemu" : to, text: error instanceof Error ? error.message : String(error), failed: true });
+      failed(to, push(to, { from: to === "group" ? "nemu" : to, text: error instanceof Error ? error.message : String(error), failed: true }));
       save();
       render();
       return;
     }
   }
-  if (name) push(to, { from: "user", text: "", photo: name });
-  if (files.length > 0) push(to, { from: "user", text: "", files });
-  if (text) push(to, { from: "user", text });
+  if (!again) {
+    if (name) push(to, { from: "user", text: "", photo: name });
+    if (files.length > 0) push(to, { from: "user", text: "", files });
+    if (text) push(to, { from: "user", text });
+  }
+  lastSent = { to, text, photo: name, files, filed: true };
+  // 送ったら、読み返していても、いちばん下を見せる
+  drawn = null;
   save();
   partial = "";
   busyRoom = to;
@@ -942,6 +1027,7 @@ async function send(to: Room, text: string, photo: string | null = null, files: 
         const reply = await mockReply(text || (name ? "（写真）" : "（ファイル）"), (delta) => onDelta((sent += delta)), who);
         if (reply.text || !reply.stopped) {
           push(to, { from: who, text: reply.text, stopped: reply.stopped });
+          lastSent = null;
         }
         if (reply.stopped) break;
       }
@@ -955,7 +1041,7 @@ async function send(to: Room, text: string, photo: string | null = null, files: 
     }
   } catch (error) {
     console.error(error);
-    push(to, { from: to === "group" ? "nemu" : to, text: error instanceof Error ? error.message : String(error), failed: true });
+    failed(to, push(to, { from: to === "group" ? "nemu" : to, text: error instanceof Error ? error.message : String(error), failed: true }));
   } finally {
     if (desktop) {
       await collect();
@@ -968,6 +1054,12 @@ async function send(to: Room, text: string, photo: string | null = null, files: 
       render();
     }
   }
+}
+
+/** 部屋 to の返事が失敗した。id はその発言。最後に送ったものへの返事なら、もう一度頼めるようにする */
+function failed(to: Room, id: string) {
+  if (lastSent?.to === to) retryable = { id, sent: lastSent };
+  lastSent = null;
 }
 
 /** バックエンドから、届いた返事と、いま考えているかを受け取って出す */
@@ -996,6 +1088,8 @@ async function collect() {
         scene: answer.scene ?? undefined,
         photo: answer.photo ?? undefined,
       });
+      if (answer.failed) failed(to, id);
+      else if (lastSent?.to === to) lastSent = null;
       if (answer.files?.length) push(to, { from, text: "", files: answer.files });
       if (answer.speech && !answer.failed && !answer.stopped) unspoken.answered(id, answer.speech);
     }
@@ -1012,6 +1106,8 @@ async function collect() {
 /** 返事の途中。all はそこまでに届いた全部。本物では、どの部屋のだれの返事かも届く */
 function onDelta(all: string, from?: { room: Room; speaker: Speaker; reaction?: string | null }) {
   if (!waiting) return;
+  const before = busyRoom;
+  let reacted = false;
   if (from) {
     busyRoom = from.room;
     busySpeaker = from.speaker;
@@ -1019,10 +1115,12 @@ function onDelta(all: string, from?: { room: Room; speaker: Speaker; reaction?: 
     const target = [...turns(from.room)].reverse().find((turn) => turn.from !== from.speaker && !turn.failed);
     if (from.reaction && !target?.reactions?.some((x) => x.from === from.speaker && x.emoji === from.reaction)) {
       react(from.room, from.speaker, from.reaction);
+      reacted = true;
       save();
     }
   }
   partial = all;
+  if (!reacted && before === busyRoom && (improved("light-stream") || improved("keep-reading")) && renderLive()) return;
   render();
 }
 
@@ -1038,7 +1136,11 @@ async function showConfirm() {
   confirmText.textContent = pending?.question ?? "";
   // 答えは、いまカードに出している確認の番号に返す（同時に別の確認が来ても取り違えない）
   confirmId = pending?.id ?? null;
-  if (pending) document.querySelector<HTMLButtonElement>("#confirm-ok")!.focus();
+  if (!pending) return;
+  // 打っている途中の Enter で OK にならないように（confirm-safe）
+  if (improved("confirm-safe")) {
+    if (!inputFocused()) document.querySelector<HTMLButtonElement>("#confirm-cancel")!.focus();
+  } else document.querySelector<HTMLButtonElement>("#confirm-ok")!.focus();
 }
 
 async function answerConfirm(ok: boolean) {
@@ -1135,6 +1237,8 @@ form.addEventListener("submit", async (event) => {
     }
   }
   input.value = "";
+  recall.reset();
+  if (improved("drafts")) drafts.set(to, "");
   pending = null;
   pendingFiles = pendingFiles.filter((file) => !files.includes(file));
   pendingProblem = null;
@@ -1177,9 +1281,16 @@ document.addEventListener("drop", (event) => {
   if (overChat(event)) void attachAll([...event.dataTransfer!.files]);
 });
 input.addEventListener("input", fitInput);
+input.addEventListener("input", () => {
+  if (improved("drafts")) drafts.set(room, input.value);
+});
 document.querySelector("#confirm-ok")!.addEventListener("click", () => void answerConfirm(true));
 document.querySelector("#confirm-cancel")!.addEventListener("click", () => void answerConfirm(false));
 modelButton.addEventListener("click", () => openMenu(modelMenu.hidden));
+jumpButton.addEventListener("click", () => (list.scrollTop = list.scrollHeight));
+list.addEventListener("scroll", () => {
+  if (improved("keep-reading")) jumpButton.hidden = atBottom();
+});
 // リアクションの一覧は、ピルの位置に置いているので、発言が動いたら閉じる
 list.addEventListener("scroll", closeReactionCard);
 window.addEventListener("resize", closeReactionCard);
@@ -1210,6 +1321,14 @@ input.addEventListener("keydown", (event) => {
     event.preventDefault();
     form.requestSubmit();
   }
+  if ((event.key === "ArrowUp" || event.key === "ArrowDown") && !event.shiftKey && !event.isComposing && improved("recall")) {
+    const sent = turns().filter((turn) => turn.from === "user" && turn.text).map((turn) => turn.text);
+    const text = recall.move(sent, input.value, event.key === "ArrowUp" ? 1 : -1);
+    if (text === null) return;
+    event.preventDefault();
+    input.value = text;
+    input.dispatchEvent(new Event("input"));
+  }
 });
 
 /**
@@ -1236,12 +1355,20 @@ export async function clearChat() {
   if (desktop) await invoke("chat_forget");
   for (const r of ROOMS) histories.set(r, []);
   unread.clear();
+  drafts.clear();
+  retryable = lastSent = null;
   save();
   render();
 }
 
 export async function setupChat() {
   openRoom(room);
+  watchImprovements(() => {
+    // 切ったら、残した書きかけも消す
+    if (improved("drafts")) drafts.set(room, input.value);
+    else drafts.clear();
+    render();
+  });
   if (desktop) {
     await listen<{ all: string; room: Room; speaker: Speaker; reaction: string | null }>("chat-delta", (event) =>
       onDelta(event.payload.all, { room: event.payload.room, speaker: event.payload.speaker, reaction: event.payload.reaction }),

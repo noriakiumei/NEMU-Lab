@@ -4,6 +4,9 @@
 // ブラウザで開いたとき（npm run dev）は、ダミーの記憶を localStorage に置く。
 
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { onDelete } from "./ask-twice";
+import { improved, watchImprovements } from "./improvements";
+import { matches } from "./search-text";
 
 /** memory/files.rs の Note と同じ */
 type Note = { layer: "long" | "daily"; text: string; at: number; path: string; line: string };
@@ -54,6 +57,7 @@ export async function setupMemoryView(status: HTMLElement) {
   const container = document.querySelector<HTMLElement>("#memory-list")!;
   const dreaming = document.querySelector<HTMLInputElement>("#dreaming")!;
   const dreamingStatus = document.querySelector<HTMLElement>("#dreaming-status")!;
+  const search = document.querySelector<HTMLInputElement>("#memory-search")!;
   const dreamingText = dreamingStatus.textContent ?? "";
 
   async function renderDreaming() {
@@ -79,17 +83,26 @@ export async function setupMemoryView(status: HTMLElement) {
     }
   });
 
+  /** いま見せている記憶（探す言葉を打つたびに読み直さない） */
+  let shown: Note[] = [];
+
   async function render() {
     const notes = await load().catch((error) => {
       status.textContent = String(error);
       return [] as Note[];
     });
+    show(notes);
+  }
+
+  function show(notes: Note[]) {
+    shown = notes;
+    const query = improved("memory-search") ? search.value.trim() : "";
     container.replaceChildren();
     for (const [layer, title] of [
       ["long", "長期記憶（MEMORY.md）"],
       ["daily", "日記（短期記憶）"],
     ] as const) {
-      const group = notes.filter((n) => n.layer === layer).sort((a, b) => b.at - a.at);
+      const group = notes.filter((n) => n.layer === layer && matches(n.text, query)).sort((a, b) => b.at - a.at);
       const heading = document.createElement("h3");
       heading.className = "memory-group";
       heading.textContent = `${title}（${group.length}）`;
@@ -97,7 +110,7 @@ export async function setupMemoryView(status: HTMLElement) {
       if (group.length === 0) {
         const empty = document.createElement("p");
         empty.className = "memory-empty";
-        empty.textContent = "まだ覚えていません";
+        empty.textContent = query ? "見つかりません" : "まだ覚えていません";
         container.append(empty);
         continue;
       }
@@ -116,7 +129,7 @@ export async function setupMemoryView(status: HTMLElement) {
         button.className = "button is-text is-small";
         button.textContent = "忘れる";
         button.setAttribute("aria-label", `「${note.text}」を忘れる`);
-        button.addEventListener("click", async () => {
+        onDelete(button, async () => {
           try {
             await forget(note, notes);
             status.textContent = `「${note.text}」を忘れました`;
@@ -131,6 +144,12 @@ export async function setupMemoryView(status: HTMLElement) {
       container.append(list);
     }
   }
+
+  search.addEventListener("input", () => show(shown));
+  watchImprovements(() => {
+    search.hidden = !improved("memory-search");
+    show(shown);
+  });
 
   // チャットで覚えたり忘れたりしたあとに設定を開いたときも、新しい一覧にする
   const refresh = () => void Promise.all([render(), renderDreaming()]);

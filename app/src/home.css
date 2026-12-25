@@ -140,6 +140,38 @@
 }
 .avatar.is-nelka { background-image: url("/nelka-avatar.png"); }
 
+/* ---- 改善の切り替え（improvements.ts）でオンにしたときだけ出るもの ---- */
+/* 会話の中を探す */
+.chat-search { display: flex; flex: none; align-items: center; gap: var(--space-xs); padding: 0 var(--space-md) var(--space-sm); }
+.chat-search .input { flex: 1; min-width: 0; }
+.chat-search-count { flex: none; color: var(--color-on-surface-variant); font: var(--type-body-sm); font-variant-numeric: tabular-nums; }
+.chat-search-count:empty { display: none; }
+.message.is-found > :is(p, .md, .files) { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+/* 読み返しているとき、発言の列の下のはしに重ねて出す */
+.jump-latest { z-index: 2; align-self: center; margin: -40px 0 var(--space-sm); box-shadow: var(--shadow-float); }
+/* コピー：マウスを乗せるか、Tab で選んだときに、右上に出す */
+.copy-code { position: relative; }
+.copy-button {
+  position: absolute;
+  top: calc(-1 * var(--space-md));
+  right: var(--space-sm);
+  min-height: 26px;
+  padding: 0 var(--space-sm);
+  color: var(--color-on-surface);
+  font: var(--type-label-sm);
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-full);
+  background: var(--color-surface);
+  opacity: 0;
+  transition: opacity var(--motion-state-change);
+}
+.copy-code > .copy-button { top: var(--space-xs); right: var(--space-xs); }
+.md:hover > .copy-button,
+.copy-code:hover > .copy-button,
+.copy-button:focus-visible { opacity: 1; }
+.retry { display: flex; margin-top: var(--space-sm); }
+.task-result { max-height: 8em; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+
 /* 考え中の点 */
 .thinking > p { display: flex; align-items: center; gap: 5px; min-height: 45px; }
 .thinking > p span {
