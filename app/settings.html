@@ -98,6 +98,16 @@
               </label>
               <div class="stack">
                 <span class="row-text">
+                  <span id="cloth-title" class="row-title">服の動き</span>
+                  <span class="row-note">「いまの服」は、いままでどおりです。「計算した布」は、服を布として動かし、踊るときは、前もって計算したきれいな動きを当てはめます。切りかえると、ネムを読みなおします。</span>
+                </span>
+                <div id="cloth" class="segmented" role="radiogroup" aria-labelledby="cloth-title">
+                  <label><input type="radio" name="cloth" value="now" />いまの服</label>
+                  <label><input type="radio" name="cloth" value="baked" />計算した布</label>
+                </div>
+              </div>
+              <div class="stack">
+                <span class="row-text">
                   <span id="smoothness-title" class="row-title">動きのなめらかさ</span>
                   <span class="row-note">体を 1 秒に何回描くかです。減らすと動きが少しかくかくしますが、PC が軽くなります。</span>
                 </span>
