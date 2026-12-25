@@ -178,3 +178,17 @@ for (const first of [-1, 1]) {
     assert.equal(limbs.same, 0);
   });
 }
+
+test("walk: each body uses the walk computed for it, and the debug choice wins", async () => {
+  const { walkClip } = await vite.ssrLoadModule("/src/characters/walk-clip.ts");
+  const nemu = walkClip(), nelka = walkClip("nelka");
+  assert.ok(nemu && nelka && nemu !== nelka);
+  assert.equal(walkClip(undefined), nemu);
+  const before = globalThis.localStorage;
+  globalThis.localStorage = { getItem: () => "normal" };
+  try {
+    assert.ok(walkClip("nelka") === walkClip() && walkClip() !== nemu && walkClip() !== nelka);
+  } finally {
+    globalThis.localStorage = before;
+  }
+});

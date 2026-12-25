@@ -91,6 +91,7 @@ const BODIES: Record<string, Body> = {
     create: () => loadVrmBody(`${import.meta.env.BASE_URL}models/nelka.vrm`, NELKA_ARM_FIT).then((body) => {
       body.mocapJump = MOCAP_JUMP;
       body.useMocapSwing = true;
+      body.ownWalk = "nelka";
       return body;
     }).catch(() => createPlaceholderBody()),
   },

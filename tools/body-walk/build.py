@@ -1,7 +1,9 @@
-# 骨格・足の支え・重心から、NEMU. の体つきに合わせた歩き 1 周期（2 歩）を作る。
+# 骨格・足の支え・重心から、キャラの体つきに合わせた歩き 1 周期（2 歩）を作る。体つきは VRM のファイル名で選ぶ（BODIES）。
 #   python3 tools/body-walk/build.py app/public/models/nemu.vrm app/src/characters/clips/body-walk.json
+#   python3 tools/body-walk/build.py app/public/models/nelka.vrm app/src/characters/clips/body-walk-nelka.json
 # 決め方の順番（README.md）：足の裏のどこを床に残すか → 骨盤 → 両脚（逆運動学）→ 上半身と腕 → 重心が支える足に乗るまで骨盤を直す
 import json, struct, sys
+from pathlib import Path
 import numpy as np
 from scipy.interpolate import CubicSpline, PchipInterpolator
 from scipy.spatial.transform import Rotation as R
@@ -15,7 +17,13 @@ MID = 0.262  # 足首が体の真下を通るところ
 WIDTH = 0.060  # 体の真ん中から足首まで（靴どうしが当たらない幅）
 SWING_OUT = 0.006
 TOE_OUT = np.radians(5)
-SOLE = {'toe': 0.16255, 'heel': 0.08906, 'ankle': 0.12849}  # アプリが測った靴の形（vrm.ts の measureSole）
+# キャラごとの体つき。scale：アプリは背の高さをそろえて使う（vrm.ts の scaleVrm）。sole：アプリが測った靴の形（vrm.ts の measureSole）
+BODIES = {
+    'nemu': dict(scale=1.28760, sole={'toe': 0.16255, 'heel': 0.08906, 'ankle': 0.12849}),
+    'nelka': dict(scale=0.92821, sole={'toe': 0.15653, 'heel': 0.09840, 'ankle': 0.07890}),
+}
+BODY = BODIES[Path(sys.argv[1]).stem]
+SOLE = BODY['sole']
 X, Y, Z = np.eye(3)
 u = np.arange(N) / N
 W2 = 2 * np.pi
@@ -37,8 +45,7 @@ def load_rest(path):
 
 
 rest = load_rest(sys.argv[1])
-scale = 1.28760  # アプリは背の高さをそろえて使う（vrm.ts の scaleVrm）
-rest = {k: v * scale for k, v in rest.items()}
+rest = {k: v * BODY['scale'] for k, v in rest.items()}
 off = lambda a, b: rest[b] - rest[a]
 leg = np.linalg.norm(off('leftUpperLeg', 'leftLowerLeg')) + np.linalg.norm(off('leftLowerLeg', 'leftFoot'))
 T = 2 * STEP / SPEED

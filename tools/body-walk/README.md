@@ -1,10 +1,13 @@
 # body-walk
 
-骨格・足の支え・重心から、NEMU. の体つきに合わせた歩き 1 周期（2 歩を 96 コマ）を作るスクリプト。撮った歩き（`tools/bn-walk`）は使わない。
+骨格・足の支え・重心から、キャラの体つきに合わせた歩き 1 周期（2 歩を 96 コマ）を作るスクリプト。撮った歩き（`tools/bn-walk`）は使わない。
 
 ```
 python3 tools/body-walk/build.py app/public/models/nemu.vrm app/src/characters/clips/body-walk.json
+python3 tools/body-walk/build.py app/public/models/nelka.vrm app/src/characters/clips/body-walk-nelka.json
 ```
+
+- 体つき（大きさの倍率と靴の形）は、VRM のファイル名で `BODIES` から選ぶ。モデルを替えたら、アプリが測る値（`vrm.ts` の `scaleVrm`・`measureSole`）に合わせて直す。どのキャラがどれを使うかは `characters/index.ts` の `ownWalk`。
 
 - numpy と scipy が要る。VRM は Git LFS の中身が要る。
 - 決める順番：足の裏のどこを床に残すか（かかと → 足の裏 → つま先の付け根）→ 骨盤 → 両脚（逆運動学）→ 上半身と腕 → 体重が床を押す点が、支えている足の裏を通るまで骨盤を直す。
