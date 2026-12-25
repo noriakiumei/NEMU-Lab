@@ -325,6 +325,8 @@ export class Actor extends FollowActor {
   private readonly seatTurns = new SeatTurns(this.random);
   /** 自分から座った（使う人が座らせた・置いたのではない）。自分から立ち上がる途中も */
   private seatOwn = false;
+  /** タスクバーが体より前に出ているか（スタートを開いているあいだなど）。床に腰かけると、下ろした脚が隠れる */
+  private taskbarOver = false;
   /** AI に任せた操作のあとの動き（#171）として見せている待機の動き。終わったら null */
   private reaction: IdleAct | null = null;
   private headBumpTime: number | null = null;
@@ -479,6 +481,14 @@ export class Actor extends FollowActor {
   get seatWindow(): Ledge | null {
     const ledge = this.sitClock.ledge;
     return ledge && ledge.id > 0 && ledge.bottom !== undefined && !this.sitClock.rising ? ledge : null;
+  }
+
+  /**
+   * タスクバーが体より前に出た・もとに戻ったのを知らせる。出ているあいだは、タスクバーに腰かけると脚が隠れるので、
+   * 立って待ち、戻ったら座り直す（updateTaskbarOver）
+   */
+  setTaskbarOver(over: boolean) {
+    this.taskbarOver = over;
   }
 
   /** 床（タスクバーの上の端）のふち */
@@ -704,9 +714,15 @@ export class Actor extends FollowActor {
       return;
     }
     if (this.sitClock.active && !this.sitClock.rising) return;
+    const ledge = this.ledgeAt(this.x, this.groundY);
+    // いま腰かけると脚がタスクバーに隠れる：タスクバーが戻ってから座る
+    if (this.taskbarOver && ledge.id === FLOOR_LEDGE) {
+      this.returnSeat = { ledge, x: this.x };
+      return;
+    }
     const notify = this.interruptMotion();
     this.setFollow(null);
-    this.sitClock.sit(this.ledgeAt(this.x, this.groundY), false);
+    this.sitClock.sit(ledge, false);
     notify();
   }
 
@@ -726,6 +742,14 @@ export class Actor extends FollowActor {
     this.seatOwn = true;
   }
 
+  /** タスクバーに腰かけているときに、タスクバーが前に出てきたら、脚が隠れないように立ち上がる。座り直すのは updateReturn */
+  private updateTaskbarOver() {
+    const ledge = this.sitClock.ledge;
+    if (!this.taskbarOver || ledge?.id !== FLOOR_LEDGE || this.sitClock.rising || this.drag || this.busy) return;
+    this.returnSeat = { ledge, x: this.x };
+    this.sitClock.stand(true);
+  }
+
   /**
    * タスクのために立ち上がったあと、タスクが終わって落ち着いたら（状態が「なし」か「できた」で、何も指示がない）、
    * もとのふちへ歩いて（跳び移って）戻り、座り直す
@@ -733,7 +757,7 @@ export class Actor extends FollowActor {
   private updateReturn(dt: number) {
     const r = this.returnSeat;
     if (!r || this.drag || this.follow || this.busy || this.dodge || this.sitClock.active ||
-      (this.state !== "idle" && this.state !== "done")) {
+      (this.taskbarOver && r.ledge.id === FLOOR_LEDGE) || (this.state !== "idle" && this.state !== "done")) {
       this.returnQuiet = 0;
       return;
     }
@@ -2104,6 +2128,7 @@ export class Actor extends FollowActor {
       this.leanSoon = idleBusy && this.leanSoon < 0.3 ? 0 : Math.max(0, this.leanSoon - dt);
       if (this.leanSoon === 0 && !idleBusy) this.idleClock.play("wallLean");
     }
+    this.updateTaskbarOver();
     this.updateReturn(dt);
     this.updateSeatTurns(dt, !idleBusy && !quiet);
     // 眠くなった：立ったままでは眠らず、まず腰を下ろす（要望40）。宙に置かれているときは支えがないので眠らない

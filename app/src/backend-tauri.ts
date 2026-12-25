@@ -28,6 +28,9 @@ export function connect(): Backend {
     async onDesk(handler) {
       await listen<DeskMap>("desk", ({ payload }) => handler(payload));
     },
+    async onTaskbarOver(handler) {
+      await listen<boolean>("taskbar-over", ({ payload }) => handler(payload));
+    },
     async onCommand(handler) {
       await listen<BodyCommand>("body-command", ({ payload }) => handler(payload));
     },

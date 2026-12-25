@@ -81,6 +81,8 @@ export interface Backend {
    * 届かないあいだ（古い版のバックエンド）は ledges() で聞き直す
    */
   onDesk(handler: (map: DeskMap) => void): Promise<void>;
+  /** タスクバーが NEMU. の体より前に出た（スタートを開いたなど。true）・もとに戻った（false）ときに呼ばれる */
+  onTaskbarOver(handler: (over: boolean) => void): Promise<void>;
   /** バックエンドからの指示を受け取る */
   onCommand(handler: (command: BodyCommand) => void): Promise<void>;
   /** 体で起きたことをバックエンドに知らせる */
