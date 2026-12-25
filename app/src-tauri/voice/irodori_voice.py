@@ -39,6 +39,7 @@ def sibling(name):
 delivery = sibling("delivery")
 patterns = sibling("patterns")  # after delivery, which it uses
 reading = sibling("reading")
+cited = sibling("cited")
 
 MODEL = "Aratako/Irodori-TTS-v5-Small"
 # The distilled model is made for 4 steps. The normal one sounds robotic with so few, so it gets more on a GPU.
@@ -370,9 +371,9 @@ def wave_seconds(data):
 
 
 def speech_parts(text, finished):
-    """Keep the words and remove Markdown decorations. Leave unfinished sentences buffered."""
+    """Keep the words and remove Markdown decorations and sources. Leave unfinished sentences buffered."""
+    text = cited.without(text, finished)
     text = re.sub(r"^\s*\x60{3,}[^\n]*|^\s*~{3,}[^\n]*", "", text, flags=re.M)
-    text = re.sub(r"!?\[([^\[\]\n]+)\]\([^\n)]*\)", r"\1", text)
     text = re.sub(r"^\s{0,3}(?:#{1,6}|[-*+]|>)\s+", "", text, flags=re.M)
     text = re.sub(r"(\*{1,3}|_{1,3})(?=\S)([^\n]+?)(?<=\S)\1", r"\2", text)
     text = re.sub(r"[\x00-\x08\x0b-\x1f\x60]", "", text)
