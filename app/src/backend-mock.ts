@@ -48,6 +48,8 @@ export function connect(): Backend {
     async onDesk(handler) {
       setInterval(() => handler({ windows: dummyDesk(), ledges: dummyLedges() }), 200);
     },
+    // ブラウザにはタスクバーがない
+    async onTaskbarOver() {},
     async onCommand(handler) {
       toBody = handler;
       window.setTimeout(() => toBody({ type: "notice", count: notices.length }), 1500);

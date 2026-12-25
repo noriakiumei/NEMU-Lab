@@ -2,6 +2,8 @@
 //! Windows の仕組み上、ゲームなどの排他的全画面には重ねられない。
 
 use std::time::Duration;
+#[cfg(windows)]
+use tauri::Emitter;
 use tauri::WebviewWindow;
 
 /// 重なりの順を見る間隔
@@ -27,14 +29,44 @@ fn should_raise(own: u32, above: Above<'_>) -> bool {
     above.pid != 0 && above.pid != own && above.visible && above.topmost && !popup
 }
 
+/// 前に戻しても、この回数続けてタスクバーに隠れていたら、戻せないとみなす（すぐ戻せるときに、体が立ったり座ったりしないように）
+#[cfg(any(windows, test))]
+const STUCK_AFTER: u32 = 2;
+
+/// タスクバーが体より前に出たままか。スタートを開くと、タスクバーは最前面のウィンドウより上の層に移り、体を前に戻せない
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct TaskbarOver {
+    seen: u32,
+    over: bool,
+}
+
+#[cfg(any(windows, test))]
+impl TaskbarOver {
+    /// 見張りのたびに、いま隠れているかを渡す。様子が変わったときだけ、新しい様子を返す
+    fn update(&mut self, covered: bool) -> Option<bool> {
+        self.seen = if covered { (self.seen + 1).min(STUCK_AFTER) } else { 0 };
+        let over = self.seen == STUCK_AFTER;
+        (std::mem::replace(&mut self.over, over) != over).then_some(over)
+    }
+}
+
 /// 体のウィンドウを最前面のいちばん上に保つ（裏で見張りを続ける）。
+/// 戻せないままタスクバーに隠れたら、フロントエンドに `taskbar-over` で知らせる。
 pub fn keep(window: &WebviewWindow) {
     #[cfg(windows)]
     if let Ok(hwnd) = window.hwnd() {
         let hwnd = hwnd.0 as isize;
-        std::thread::spawn(move || loop {
-            std::thread::sleep(INTERVAL);
-            win::raise_if_covered(hwnd);
+        let window = window.clone();
+        std::thread::spawn(move || {
+            let mut taskbar = TaskbarOver::default();
+            loop {
+                std::thread::sleep(INTERVAL);
+                if let Some(over) = taskbar.update(win::taskbar_covers(hwnd)) {
+                    let _ = window.emit_to(window.label(), "taskbar-over", over);
+                }
+                win::raise_if_covered(hwnd);
+            }
         });
     }
     #[cfg(not(windows))]
@@ -80,13 +112,17 @@ mod win {
         }
     }
 
+    fn class_of(hwnd: HWND) -> String {
+        let mut name = [0u16; 64];
+        let length = unsafe { GetClassNameW(hwnd, &mut name) };
+        String::from_utf16_lossy(&name[..length.max(0) as usize])
+    }
+
     fn external_topmost(hwnd: HWND, own: u32) -> bool {
         let style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
         let mut pid = 0;
-        let mut name = [0u16; 64];
         unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-        let length = unsafe { GetClassNameW(hwnd, &mut name) };
-        let class = String::from_utf16_lossy(&name[..length.max(0) as usize]);
+        let class = class_of(hwnd);
         super::should_raise(own, super::Above {
             pid,
             class: &class,
@@ -94,6 +130,21 @@ mod win {
             topmost: style & WS_EX_TOPMOST.0 != 0,
             tool_window: style & WS_EX_TOOLWINDOW.0 != 0,
             no_activate: style & WS_EX_NOACTIVATE.0 != 0,
+        })
+    }
+
+    /// タスクバーが体より前にあり、体のウィンドウに重なっているか。
+    /// 自動的に隠れたタスクバーは画面の端に 2px ほど残るだけなので、数えない
+    pub fn taskbar_covers(hwnd: isize) -> bool {
+        const EDGE: i32 = 8;
+        let body = HWND(hwnd as _);
+        let Some(me) = visible_rect(body) else { return false };
+        windows_above(body).any(|w| {
+            crate::desk::TASKBARS.contains(&class_of(w).as_str())
+                && visible_rect(w).is_some_and(|bar| {
+                    bar.right.min(me.right) - bar.left.max(me.left) > EDGE
+                        && bar.bottom.min(me.bottom) - bar.top.max(me.top) > EDGE
+                })
         })
     }
 
@@ -156,6 +207,16 @@ mod tests {
         assert!(!should_raise(OWN, Above { topmost: false, ..external() }));
         assert!(!should_raise(OWN, Above { visible: false, ..external() }));
         assert!(!should_raise(OWN, Above { visible: false, tool_window: true, ..external() }));
+    }
+
+    #[test]
+    fn tells_only_when_the_taskbar_stays_over() {
+        let mut taskbar = TaskbarOver::default();
+        // すぐ戻せたときは知らせない
+        assert_eq!([true, false, false, true, false].map(|c| taskbar.update(c)), [None; 5]);
+        // 出たままなら 1 回だけ知らせ、もとに戻ったらすぐ知らせる
+        assert_eq!([true, true, true].map(|c| taskbar.update(c)), [None, Some(true), None]);
+        assert_eq!([false, false].map(|c| taskbar.update(c)), [Some(false), None]);
     }
 
     #[test]
