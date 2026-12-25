@@ -5,12 +5,22 @@ export function bubbleMs(text: string, long = improved("long-bubble")): number {
   return Math.min(1200 + text.length * 120, long ? 15000 : 6000);
 }
 
+/** カーソルを重ねていても、吹き出しを出しておくのはここまで（ミリ秒。出してから数える） */
+export const HOLD_MS = 30_000;
+
 /** NEMU. の頭の上に出る吹き出し */
 export class Bubble {
   private timer = 0;
   private onHide: ((interrupted: boolean) => void) | undefined;
 
-  constructor(private readonly el: HTMLElement) {}
+  /** いまのセリフを、時間がきても残してよい時刻（performance.now）の終わり */
+  private holdUntil = 0;
+
+  /** held は、時間がきたときに、まだ消さずにおくか（カーソルを重ねて読んでいるあいだ） */
+  constructor(
+    private readonly el: HTMLElement,
+    private readonly held: () => boolean = () => false,
+  ) {}
 
   /**
    * セリフを出す。長さに合わせた時間がたつと消え、onHide(false) を呼ぶ。
@@ -22,7 +32,15 @@ export class Bubble {
     this.el.textContent = text;
     this.el.hidden = false;
     this.onHide = onHide;
-    this.timer = window.setTimeout(() => this.finish(false), bubbleMs(text) + extra);
+    const ms = bubbleMs(text) + extra;
+    this.holdUntil = performance.now() + Math.max(ms, HOLD_MS);
+    this.timer = window.setTimeout(() => this.expire(), ms);
+  }
+
+  /** 時間がきた。読んでいるあいだは、離すまで待つ（待つのは HOLD_MS まで） */
+  private expire() {
+    if (this.held() && performance.now() < this.holdUntil) this.timer = window.setTimeout(() => this.expire(), 300);
+    else this.finish(false);
   }
 
   /** 頭の上に出す。上に収まらず横に clearance の余白を取れるときは、顔を隠さないよう横に出す */

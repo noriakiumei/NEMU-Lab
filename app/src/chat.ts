@@ -17,6 +17,7 @@ import { addCopyButtons } from "./chat-copy";
 import { Drafts, Recall } from "./chat-drafts";
 import { createChatIme } from "./chat-ime";
 import { mockBrains, mockModels, mockReply, mockStop } from "./chat-mock";
+import { setupChatKeys } from "./chat-keys";
 import { setupChatSearch } from "./chat-search";
 import { Unspoken, type Skipped } from "./chat-unspoken";
 import { fileCards } from "./file-cards";
@@ -1323,6 +1324,11 @@ list.addEventListener("scroll", () => {
 // リアクションの一覧は、ピルの位置に置いているので、発言が動いたら閉じる
 list.addEventListener("scroll", closeReactionCard);
 window.addEventListener("resize", closeReactionCard);
+setupChatKeys(list, (index) => {
+  if (ROOMS[index] === room) return;
+  openRoom(ROOMS[index]);
+  input.focus();
+});
 // メニューの外を押すか Esc で閉じる
 document.addEventListener("pointerdown", (event) => {
   if (reactionCard && !(event.target instanceof Node && (reactionCard.contains(event.target) || reactionAnchor?.contains(event.target)))) {

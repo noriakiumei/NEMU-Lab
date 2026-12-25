@@ -71,7 +71,11 @@ const stage = new Stage(canvas, readAntialias());
 const nemu = new Actor(stage, createPlaceholderBody());
 const shadow = new Shadow(stage);
 const bubbleElement = document.querySelector<HTMLDivElement>("#bubble")!;
-const bubble = new Bubble(bubbleElement);
+const bubble = new Bubble(
+  bubbleElement,
+  // 読んでいるあいだは残す（改善の切り替え）。終わるとき・AI が操作しているとき（カーソルを動かすのは AI）は、いつもどおり消す
+  () => improved("bubble-hold") && !quitting && stateMark.current !== "working" && clickThrough.hit,
+);
 const stateMark = new StateMark(document.querySelector<HTMLDivElement>("#agent-state")!, () => {
   nemu.setState("idle");
   if (!bubble.shown) nemu.setEmotion("neutral");

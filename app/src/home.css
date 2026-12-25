@@ -363,6 +363,10 @@
 .house { position: relative; min-width: 0; overflow: hidden; }
 .house-canvas { display: block; width: 100%; height: 100%; }
 .house-canvas.is-zoomed { cursor: grab; touch-action: none; }
+.house-zoom { position: absolute; right: var(--space-lg); bottom: var(--space-lg); }
+/* ブラウザだけで開いたときは、下にダミーの操作（.house-debug）が出るので、その上に置く */
+.house:has(.house-debug) .house-zoom { bottom: 120px; }
+.house-zoom[hidden] { display: none; }
 .house-tags { position: absolute; inset: 0; pointer-events: none; }
 /* ネム・ネルカの上の札（house.ts が動かす） */
 .house-tag { position: absolute; top: 0; left: 0; }

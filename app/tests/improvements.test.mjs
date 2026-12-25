@@ -18,11 +18,12 @@ globalThis.localStorage = { getItem: (k) => saved.get(k) ?? null, setItem: (k, v
 globalThis.window ??= Object.assign(new EventTarget(), { setTimeout, clearTimeout });
 
 const { setImprovements, IMPROVEMENTS, IMPROVEMENT_AREAS, improved, readImprovements } = await vite.ssrLoadModule("/src/improvements.ts");
-const { bubbleMs } = await vite.ssrLoadModule("/src/bubble.ts");
+const { Bubble, bubbleMs, HOLD_MS } = await vite.ssrLoadModule("/src/bubble.ts");
 const { fold, matches } = await vite.ssrLoadModule("/src/search-text.ts");
 const { onDelete, DOUBLE_MS } = await vite.ssrLoadModule("/src/ask-twice.ts");
 const { voiceConfig, isNight } = await vite.ssrLoadModule("/src/voice.ts");
 const { mergeRoutines } = await vite.ssrLoadModule("/src/routine-merge.ts");
+const { readTextSize, nextTextSize } = await vite.ssrLoadModule("/src/chat-keys.ts");
 const { Drafts, Recall } = await vite.ssrLoadModule("/src/chat-drafts.ts");
 
 test("何も選んでいなければ、全部オフ", () => {
@@ -141,4 +142,47 @@ test("ルーティン：ほかの PC の変更と、こちらで直した分の�
   assert.deepEqual(mergeRoutines([r("a", "1")], [r("a", "2")], [r("a", "3")]), [r("a", "2")]);
   // こちらで消したものを、向こうで直していたら残す
   assert.deepEqual(mergeRoutines([r("a", "1")], [], [r("a", "3")]), [r("a", "3")]);
+});
+
+test("文字の大きさは 80〜200% の 10% きざみで、読めない値はふだんの大きさ", () => {
+  for (const [text, size] of [[null, 100], ["", 100], ["あ", 100], ["20", 80], ["999", 200], ["124", 120]]) assert.equal(readTextSize(text), size, String(text));
+  assert.equal(nextTextSize(";", 100), 110);
+  assert.equal(nextTextSize("+", 200), 200);
+  assert.equal(nextTextSize("-", 80), 80);
+  assert.equal(nextTextSize("0", 170), 100);
+  assert.equal(nextTextSize("a", 100), null);
+});
+
+test("吹き出しは、重ねているあいだ残り、離すか 30 秒で消える。重ねていなければ、いままでどおり", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const real = [window.setTimeout, window.clearTimeout];
+  Object.assign(window, { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout });
+  const tick = (ms) => {
+    for (let i = 0; i < ms; i += 100) {
+      now += 100;
+      t.mock.timers.tick(100);
+    }
+  };
+  let held = false;
+  const ends = [];
+  const bubble = new Bubble({ hidden: true, textContent: "" }, () => held);
+  const say = () => bubble.show("やあ", (cut) => ends.push(cut));
+  say();
+  tick(1500);
+  assert.equal(bubble.shown, false);
+  held = true;
+  say();
+  tick(10_000);
+  assert.equal(bubble.shown, true);
+  held = false;
+  tick(400);
+  assert.equal(bubble.shown, false);
+  held = true;
+  say();
+  tick(HOLD_MS + 500);
+  assert.equal(bubble.shown, false);
+  assert.deepEqual(ends, [false, false, false]);
+  Object.assign(window, { setTimeout: real[0], clearTimeout: real[1] });
 });
