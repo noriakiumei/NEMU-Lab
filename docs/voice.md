@@ -351,6 +351,15 @@ voice 14:06:50.902 played id=6.2 seconds=0.89 heard=0.84 end=whole
   - 探し方（2026-12-25、NEMU._voice_3、2 ステップ版、クラウドの CPU、1 文 1 回）：会話や開発で使う 550 語を短い文にしたものと、[常用漢字読みベンチマーク Parakeet Edition](https://github.com/Parakeet-Inc/Joyo-Kanji-Yomi-Benchmark-Parakeet-Edition)（MIT）の 4,512 通りから付表の 124 と、無作為の 800。声を [Kana Whisper](https://huggingface.co/sbintuitions/kana-whisper)（MIT）でカタカナに書き出し、読みと比べた。どちらもアプリには入れていない
   - ベンチマークの 924 文では、870 文（94%）で正しい読みに聞こえた。外れた 54 文には、聞き取りの間違いも混ざる
   - 直した言葉を含む文を、直す前と後で 3 回ずつ作ると、1 回も正しく聞こえなかった文は 48 文中 30 文から 3 文になった
+  - ほかの 2 つの声（2026-12-26、NEMU._voice_1・NEMU._voice_2、2 ステップ版、クラウドの CPU、1 文 1 回。同じく Kana Whisper で書き出した）：
+
+    | 文 | NEMU._voice_1 | NEMU._voice_2 |
+    | --- | --- | --- |
+    | NEMU. が話しそうな文に入れた 122 語（121 文。`tools/voice/kanji_lines.txt`） | 103（84%） | 119（98%） |
+    | [SpeechFreq-Yomi](https://huggingface.co/datasets/SakanaAI/speechfreq-yomi-bench)（Sakana AI）の 110 語。めずらしい言葉からよく使う言葉まで 100 段階から 1 文ずつと、話し言葉に出なかった言葉から 10 文。60 字まで | 104（95%） | 102（93%） |
+
+    - 外れた会話の言葉を、漢字のままと、その言葉だけかなにした形で 2 回ずつ作り直した。かなにするとはっきり変わったのは「最中（もなか）」（まなか に近く読む。食べ物の話のときだけ直した。2 つの声とも 4 回中 4 回正しい）と「紅葉」（こうよう と読む。間違いではない）だけ。NEMU._voice_1 のほかの言葉は、かなにしても同じように外れるか、作り直すと漢字のままでも合う。漢字の読みではなく、文のはじめの音がくずれている（「画面」→「ゴメン」、「居眠り」→「イネモリ」のように聞こえる。NEMU-Lab #199）
+    - SpeechFreq-Yomi は、評価にだけ使える。文と読みを、アプリ・辞書・学習に入れていない。外れた言葉も `KANJI` に足さない
 - 読み方が変なことばは、`WORDS` に 1 つ足す。`english.tsv.gz` は `python tools/voice/english_reading.py <cmudict.dict>` で作り直す（辞書のライセンスは `english-LICENSE.txt`）。テストは `app/tests/voice_reading_test.py`
 
 ## 速さ（speech.cpp、内蔵の GPU。NEMU-Lab #78）
