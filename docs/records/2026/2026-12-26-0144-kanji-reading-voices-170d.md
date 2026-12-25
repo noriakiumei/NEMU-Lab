@@ -13,10 +13,12 @@
 - 変えた共通の境目：音声の入出力
 - 領域の仕様：docs/voice.md
 - 試験（`dev.mjs test` が残したもの。動かしていないものは通ったことにしない）：
-  - 軽いチェック：落ちた（`f3cb925`、2026-12-26 01:45 JST）
-  - 選ばれたが動かしていない：フロントエンド、声のワーカー（Python）、アプリ全体（Windows・インストーラー）
-- 状態：作業中（最終保存 2026-12-26 01:45 JST）
-<!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"f3cb9252083ee837e82df34abb7ed2677fd2bba6","result":"failed","dirty":false}] -->
+  - 軽いチェック：通った（`83c3552`＋コミットしていない変更、2026-12-26 01:54 JST）
+  - フロントエンド：通った（`f3cb925`＋コミットしていない変更、2026-12-26 01:52 JST）。そのあとに変わった：app/src-tauri/voice/reading.py、app/tests/voice_reading_test.py（今の差分の証拠ではない）
+  - 声のワーカー（Python）：通った（`f3cb925`＋コミットしていない変更、2026-12-26 01:52 JST）。そのあとに変わった：app/src-tauri/voice/reading.py、app/tests/voice_reading_test.py（今の差分の証拠ではない）
+  - アプリ全体（Windows・インストーラー）：落ちた（`f3cb925`＋コミットしていない変更、2026-12-26 01:50 JST）
+- 状態：作業中（最終保存 2026-12-26 01:54 JST）
+<!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"83c3552d25bf4516b7e104a57976604f1a9f6270","result":"passed","dirty":true},{"job":"frontend","name":"フロントエンド","sha":"f3cb9252083ee837e82df34abb7ed2677fd2bba6","result":"passed","dirty":true},{"job":"voice","name":"声のワーカー（Python）","sha":"f3cb9252083ee837e82df34abb7ed2677fd2bba6","result":"passed","dirty":true},{"job":"windows","name":"アプリ全体（Windows・インストーラー）","sha":"f3cb9252083ee837e82df34abb7ed2677fd2bba6","result":"failed","dirty":true}] -->
 <!-- 自動：ここまで -->
 
 ## 目的
