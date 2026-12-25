@@ -1,0 +1,60 @@
+{
+  "items": [
+    {
+      "id": "speech",
+      "name": "speech.cpp（声を作る道具）",
+      "license": "MIT",
+      "source": "https://github.com/nyosegawa/speech.cpp/releases/tag/v0.19.0",
+      "to": "bin",
+      "ready": ["bin/speech.exe"],
+      "parts": [
+        {
+          "url": "https://github.com/nyosegawa/speech.cpp/releases/download/v0.19.0/speech-0.19.0-windows-x64-vulkan.zip",
+          "size": 21048629,
+          "sha256": "b9f5b6f25525c8cf1573e786a306d90568cae4e5e4518726a5474e55705f358b",
+          "unzip": { "from": "", "to": "" }
+        }
+      ],
+      "trust": "docs/voice.md の「speech.cpp を入れる」に 2026-12-18 に記録した値。2026-12-26 に取り直して一致した"
+    },
+    {
+      "id": "model",
+      "name": "声のモデル（Irodori-TTS v5 Small、2 ステップ版）",
+      "license": "MIT（コーデックの元は Apache-2.0）",
+      "source": "https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-PDD-2step-GGUF",
+      "to": "models",
+      "ready": ["models/Irodori-TTS-1.3B-PDD-2step-v5-Q8_0.gguf", "models/Irodori-TTS-1.3B-PDD-4step-v5-Q8_0.gguf"],
+      "parts": [
+        {
+          "url": "https://huggingface.co/sakasegawa/Irodori-TTS-v5-Small-PDD-2step-GGUF/resolve/e74afc94f947742e59ffbbcd85f5ce6c851b72a5/Irodori-TTS-1.3B-PDD-2step-v5-Q8_0.gguf",
+          "size": 1759669920,
+          "sha256": "de80a83609274d9808ea59ddcafdf5ec6208b5e7c73aa273493a7b4250f59976"
+        }
+      ],
+      "trust": "docs/voice.md に 2026-12-18 に記録した値。2026-12-26 に、Hugging Face が返す値（X-Linked-ETag・X-Linked-Size）と一致した"
+    },
+    {
+      "id": "python",
+      "name": "Python 3.13 と numpy（声を鳴らす部品を動かす）",
+      "license": "PSF License（Python）・BSD-3-Clause（numpy）",
+      "source": "https://www.nuget.org/packages/python/3.13.17",
+      "to": "python",
+      "ready": ["python/python.exe"],
+      "parts": [
+        {
+          "url": "https://api.nuget.org/v3-flatcontainer/python/3.13.17/python.3.13.17.nupkg",
+          "size": 14826465,
+          "sha256": "dce409744b088f94c6e37ba41f8100c384c27e029e843237364c602d30d475e5",
+          "unzip": { "from": "tools", "to": "" }
+        },
+        {
+          "url": "https://files.pythonhosted.org/packages/45/74/bb9161943fb65caf24e4bb04c788f5c7815e6cb78ac595e7f46781033c82/numpy-2.5.5-cp313-cp313-win_amd64.whl",
+          "size": 12573354,
+          "sha256": "e0608d1585557b68dcb6a70a41654f7536567960afad79d91752d2863b242b68",
+          "unzip": { "from": "", "to": "Lib/site-packages" }
+        }
+      ],
+      "trust": "2026-12-26 に確かめた。Python は、取ったものの SHA-512 が NuGet の目録（packageHash）と一致したのを見てから SHA-256 を計算した。numpy は PyPI の API の digests.sha256"
+    }
+  ]
+}

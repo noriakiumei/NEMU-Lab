@@ -379,12 +379,6 @@ fn listening_failed(app: &AppHandle) {
     let _ = app.emit_to("settings", "hear-settings", hear_settings());
 }
 
-/// モデルのダウンロード（curl.exe）の時間の上限。全体の時間で切ると、遅い回線で約 150 MB が終わらないので、
-/// 「つながらない（20 秒）」と「1 KB/秒 より遅いまま 60 秒進まない」で切る。上限がないと、ネットが途中で止まったとき
-/// 「準備をしているよ」のまま固まり、ダウンロードのロックも放さない
-#[cfg_attr(not(windows), allow(dead_code))]
-const CURL_LIMITS: [&str; 6] = ["--connect-timeout", "20", "--speed-limit", "1024", "--speed-time", "60"];
-
 /// 待ち受けで、いま取り出したマイクの音をどうするか
 #[derive(Debug, PartialEq)]
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -538,7 +532,6 @@ fn heard_audio(app: &AppHandle, audio: engine::Audio, key: bool) {
 mod engine {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use cpal::{FromSample, SampleFormat, SizedSample};
-    use sha2::{Digest, Sha256};
     use sherpa_onnx::{OfflineRecognizer, OfflineRecognizerConfig, OfflineTransducerModelConfig};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -778,22 +771,7 @@ mod engine {
         model_dir(app).is_some_and(|dir| FILES.iter().all(|(name, _)| dir.join(name).is_file()))
     }
 
-    fn sha256(path: &Path) -> Result<String, String> {
-        use std::io::Read;
-        let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-        let mut hasher = Sha256::new();
-        let mut chunk = vec![0u8; 1 << 20];
-        loop {
-            let read = file.read(&mut chunk).map_err(|e| e.to_string())?;
-            if read == 0 {
-                break;
-            }
-            hasher.update(&chunk[..read]);
-        }
-        Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
-    }
-
-    /// モデルをダウンロードする（Windows に入っている curl.exe）。途中のファイルは .part にしておき、sha256 が合ったものだけ名前を戻す
+    /// モデルをダウンロードする（download.rs。sha256 が合ったものだけを置く）
     pub fn download(app: &AppHandle) -> Result<(), String> {
         download_to(&model_dir(app).ok_or("アプリのデータのフォルダがない")?)?;
         let vad = vad_path(app).ok_or("アプリのデータのフォルダがない")?;
@@ -814,34 +792,12 @@ mod engine {
         Ok(())
     }
 
-    /// url を path にダウンロードする。途中は .part に置き、sha256 が合ったものだけ名前を戻す
     fn fetch(url: &str, path: &Path, hash: &str) -> Result<(), String> {
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        }
-        let part = path.with_file_name(format!("{name}.part"));
-        let mut command = std::process::Command::new("curl.exe");
-        command
-            .args(["--location", "--fail", "--silent", "--show-error", "--retry", "2"])
-            .args(super::CURL_LIMITS)
-            .arg("--output")
-            .arg(&part)
-            .arg(url);
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
-        let output = command.output().map_err(|e| format!("curl.exe を動かせない: {e}"))?;
-        if !output.status.success() {
-            let _ = std::fs::remove_file(&part);
-            return Err(format!("{name}: {}", String::from_utf8_lossy(&output.stderr).trim()));
-        }
-        if sha256(&part)? != hash {
-            let _ = std::fs::remove_file(&part);
-            return Err(format!("{name} の中身が合わない"));
-        }
-        std::fs::rename(&part, path).map_err(|e| e.to_string())
+        use crate::download::Trouble;
+        crate::download::fetch(url, path, hash, &AtomicBool::new(false)).map_err(|trouble| match trouble {
+            Trouble::Failed(why) => why,
+            Trouble::Stopped => "ダウンロードをやめた".into(),
+        })
     }
 
     /// 文字起こしの道具（はじめの 1 回だけ読み込み、あとは使い回す）
@@ -1019,15 +975,6 @@ mod key_tests {
 
     /// 表示するキーと、実際に登録するキーがずれないように（#569 で Ctrl+Alt+M に変えたとき、登録だけ古いままだった）。
     /// 声で話しかけるキーは、設定に書いた文字をそのまま読んで登録する（#624）
-    /// ダウンロードが止まったまま固まらないように、つながるまでと、進まないときの上限を curl.exe に渡す
-    #[test]
-    fn downloads_give_up_when_stalled() {
-        let value = |flag: &str| CURL_LIMITS.iter().position(|a| *a == flag).and_then(|i| CURL_LIMITS.get(i + 1)?.parse::<u32>().ok());
-        assert!(value("--connect-timeout").is_some_and(|s| (5..=60).contains(&s)));
-        assert!(value("--speed-limit").is_some_and(|b| b > 0));
-        assert!(value("--speed-time").is_some_and(|s| (10..=300).contains(&s)));
-    }
-
     /// 置き換えがオフで、Copilot キーがあると分かっている PC では、打つキーを NEMU. に通さない
     #[test]
     fn the_keyboard_hook_is_only_there_when_needed() {

@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import type { Emotion } from "./messages";
 import { syncSlider } from "./ui";
 import { copilotSeenNote, copilotWindowsNote, type CopilotState } from "./consent";
+import { setupVoiceInstall } from "./voice-setup";
 
 /** 声を出すか（"off" なら出さない）。NEMU. のウィンドウと設定の画面で同じものを使う */
 export const VOICE_ON_KEY = "nemu.voice.on";
@@ -175,14 +176,33 @@ export async function setupVoiceSettings() {
     void configureVoice();
   });
   tryButton.addEventListener("click", () => void speakText(TRY_LINE));
-  const available = isTauri() && (await invoke<boolean>("voice_available").catch(() => false));
-  on.disabled = !available;
-  tryButton.disabled = volume.disabled = !available || !on.checked;
-  setupCloudSettings(available);
+  const pc = await voicePc();
+  const note = document.querySelector<HTMLElement>("#voice-note")!;
+  const firstNote = note.textContent;
+  const showPc = () => {
+    on.disabled = !pc.available;
+    tryButton.disabled = volume.disabled = !pc.available || !on.checked;
+    note.textContent = pc.available ? firstNote : "この PC には、声を作るものがまだ入っていません。下の「この PC の声を入れる」から入れられます。";
+  };
+  showPc();
+  const shows = [showPc, setupCloudSettings(pc), setupEngineSettings(pc), await setupPatternSettings(pc, on)];
   setupHearSettings();
-  void setupEngineSettings(available);
-  void setupPatternSettings(available, on);
-  if (!available) document.querySelector("#voice-note")!.textContent = "この PC には、声を作るための speech.cpp も Irodori-TTS も入っていません（入れ方は docs/voice.md）。";
+  if (!isTauri()) return;
+  // 声を作るものを入れ終わったら、設定を開き直さなくても使えるようにする
+  await setupVoiceInstall(async () => {
+    Object.assign(pc, await voicePc());
+    for (const show of shows) show();
+    void configureVoice();
+  });
+}
+
+/** この PC で声を作れるか・どれで作れるか */
+type VoicePc = { available: boolean; found: VoiceEngines };
+
+async function voicePc(): Promise<VoicePc> {
+  const none: VoiceEngines = { speechcpp: false, irodori: false, auto: null };
+  const available = isTauri() && (await invoke<boolean>("voice_available").catch(() => false));
+  return { available, found: available ? await invoke<VoiceEngines>("voice_engines").catch(() => none) : none };
 }
 
 type VoiceEngines = { speechcpp: boolean; irodori: boolean; auto: VoiceEngine | null };
@@ -197,15 +217,18 @@ export function engineNote(chosen: VoiceEngine | undefined, found: VoiceEngines)
 }
 
 /** 設定の画面の「この PC で声を作るところ」の欄（NEMU-Lab #12）：speech.cpp と Irodori の切りかえ、この PC だけで作るか */
-async function setupEngineSettings(available: boolean) {
+function setupEngineSettings(pc: VoicePc) {
   const choices = [...document.querySelectorAll<HTMLInputElement>('input[name="voice-engine"]')];
   const note = document.querySelector<HTMLElement>("#voice-engine-note")!;
   const localOnly = document.querySelector<HTMLInputElement>("#voice-local-only")!;
-  const none: VoiceEngines = { speechcpp: false, irodori: false, auto: null };
-  const found = available ? await invoke<VoiceEngines>("voice_engines").catch(() => none) : none;
   const show = () => {
+    const { available, found } = pc;
     const chosen = voiceEngine();
-    for (const choice of choices) choice.checked = choice.value === (chosen ?? "auto");
+    for (const choice of choices) {
+      choice.checked = choice.value === (chosen ?? "auto");
+      choice.disabled = !available;
+    }
+    localOnly.disabled = !available;
     localOnly.checked = voiceLocalOnly();
     const rest = document.querySelector<HTMLSelectElement>("#voice-rest")!;
     rest.value = String(voiceRestMinutes() ?? "");
@@ -215,7 +238,6 @@ async function setupEngineSettings(available: boolean) {
   };
   show();
   for (const choice of choices) {
-    choice.disabled = !available;
     choice.addEventListener("change", () => {
       if (!choice.checked) return;
       if (choice.value === "auto") localStorage.removeItem(VOICE_ENGINE_KEY);
@@ -224,7 +246,6 @@ async function setupEngineSettings(available: boolean) {
       show();
     });
   }
-  localOnly.disabled = !available;
   localOnly.addEventListener("change", () => {
     localStorage.setItem(VOICE_LOCAL_ONLY_KEY, localOnly.checked ? "on" : "off");
     void configureVoice();
@@ -238,6 +259,7 @@ async function setupEngineSettings(available: boolean) {
   window.addEventListener("storage", (event) => {
     if (event.key === VOICE_ENGINE_KEY || event.key === VOICE_LOCAL_ONLY_KEY || event.key === VOICE_REST_KEY || event.key === null) show();
   });
+  return show;
 }
 
 export type PatternState = { id: string; state: "preparing" | "ready" | "failed"; reason?: "engine" | "start" | "stalled" };
@@ -262,7 +284,7 @@ export function patternTime(pattern: { time: string }): string {
 }
 
 /** 設定の画面の「声を選ぶ」の欄：声ごとに、名前・特徴・応答時間の目安・聞く・選ぶ。聞くだけでは、選んである声は変わらない */
-async function setupPatternSettings(available: boolean, on: HTMLInputElement) {
+async function setupPatternSettings(pc: VoicePc, on: HTMLInputElement) {
   const group = document.querySelector<HTMLElement>("#voice-pattern")!;
   const note = document.querySelector<HTMLElement>("#voice-pattern-note")!;
   const line = document.querySelector<HTMLSelectElement>("#voice-pattern-line")!;
@@ -308,10 +330,9 @@ async function setupPatternSettings(available: boolean, on: HTMLInputElement) {
     group.append(row);
     return { id: pattern.id, name: pattern.name, row, listen, choose };
   });
-  const none: VoiceEngines = { speechcpp: false, irodori: false, auto: null };
-  const found = available ? await invoke<VoiceEngines>("voice_engines").catch(() => none) : none;
-  let state = available ? await invoke<PatternState | null>("voice_pattern_state").catch(() => null) : null;
+  let state = pc.available ? await invoke<PatternState | null>("voice_pattern_state").catch(() => null) : null;
   const show = () => {
+    const { available, found } = pc;
     const chosen = voicePattern();
     const engine = voiceEngine();
     for (const { id, name, row, listen, choose } of choices) {
@@ -327,7 +348,7 @@ async function setupPatternSettings(available: boolean, on: HTMLInputElement) {
     line.disabled = !available || !on.checked;
     note.textContent = available
       ? patternNote(chosen, state, engine && found[engine] ? engine : found.auto)
-      : "この PC には、声を作る環境が入っていません（docs/voice.md の「speech.cpp を入れる」）。";
+      : "この PC には、声を作るものがまだ入っていません。上の「この PC の声を入れる」から入れられます。";
   };
   show();
   on.addEventListener("change", show);
@@ -341,6 +362,7 @@ async function setupPatternSettings(available: boolean, on: HTMLInputElement) {
       show();
     });
   }
+  return show;
 }
 
 type CloudFailure = { kind: "key" | "network" | "busy" | "credits"; reason: string };
@@ -359,7 +381,7 @@ export function cloudFailureText(failure: CloudFailure | null): string | null {
 }
 
 /** 設定の画面の「ElevenLabs ですぐ話す」の欄（#591）。キーはバックエンドが Windows の資格情報に置き、画面には戻さない */
-function setupCloudSettings(available: boolean) {
+function setupCloudSettings(pc: VoicePc) {
   const form = document.querySelector<HTMLFormElement>("#voice-cloud-form")!;
   const key = document.querySelector<HTMLInputElement>("#voice-cloud-key")!;
   const voice = document.querySelector<HTMLInputElement>("#voice-cloud-voice")!;
@@ -375,11 +397,14 @@ function setupCloudSettings(available: boolean) {
     const failed = cloudFailureText(state.lastError);
     if (failed) status.textContent = failed;
   };
-  for (const element of [key, voice, nelka, clear, form.querySelector("button[type=submit]")!] as HTMLInputElement[]) {
-    element.disabled = !available;
-  }
-  if (!available) return;
-  void invoke<CloudVoice>("voice_cloud_get").then(show).catch(console.error);
+  const showPc = () => {
+    for (const element of [key, voice, nelka, clear, form.querySelector("button[type=submit]")!] as HTMLInputElement[]) {
+      element.disabled = !pc.available;
+    }
+    if (pc.available) void invoke<CloudVoice>("voice_cloud_get").then(show).catch(console.error);
+  };
+  showPc();
+  if (!isTauri()) return showPc;
   // 読み上げの途中で ElevenLabs が失敗した・読めるようになったとき、バックエンドが知らせる
   void listen<CloudVoice>("voice-cloud", (event) => {
     // 入れかけのキーを消さないように、欄はそのままにして、知らせだけ替える
@@ -414,6 +439,7 @@ function setupCloudSettings(available: boolean) {
   });
   for (const field of [key, voice, nelka]) field.addEventListener("change", () => submit(true));
   clear.addEventListener("click", () => void save("", "", "", "キーを消しました。この PC の声で話します。"));
+  return showPc;
 }
 
 type HearSettings = { always: boolean; copilot: CopilotState; key: string; label: string; fallback: string };

@@ -222,13 +222,30 @@ fn runtime_at(irodori: &Path, speech: &Path) -> Option<Runtime> {
 
 /// Irodori の環境：環境変数 NEMU_IRODORI_HOME か、アプリのデータのフォルダの irodori。
 /// speech.cpp の環境：環境変数 NEMU_SPEECH_HOME か、アプリのデータのフォルダの speech
-fn runtime(app: &AppHandle) -> Option<Runtime> {
+fn homes(app: &AppHandle) -> Option<(PathBuf, PathBuf)> {
     if !cfg!(windows) {
         return None;
     }
     let data = app.path().app_data_dir().ok()?;
     let folder = |variable: &str, name: &str| std::env::var_os(variable).map(PathBuf::from).unwrap_or_else(|| data.join(name));
-    runtime_at(&folder("NEMU_IRODORI_HOME", "irodori"), &folder("NEMU_SPEECH_HOME", "speech"))
+    Some((folder("NEMU_IRODORI_HOME", "irodori"), folder("NEMU_SPEECH_HOME", "speech")))
+}
+
+fn runtime(app: &AppHandle) -> Option<Runtime> {
+    let (irodori, speech) = homes(app)?;
+    runtime_at(&irodori, &speech)
+}
+
+/// speech.cpp の環境を置くフォルダと、ワーカーを動かす Python が Irodori の環境にもうあるか（設定から入れるとき。voice_setup.rs）
+pub fn speech_home(app: &AppHandle) -> Option<(PathBuf, bool)> {
+    let (irodori, speech) = homes(app)?;
+    Some((speech, python(&irodori).is_some()))
+}
+
+/// speech.cpp の環境だけで声を作れるか
+#[cfg(test)]
+pub fn speech_ready(home: &Path) -> bool {
+    runtime_at(Path::new("none"), home).is_some_and(|found| found.speech.is_some())
 }
 
 /// デバッグ用の声の段階の表示（#595）。段階が変わるたびに、前の段階にかかった秒数と一緒に NEMU. のウィンドウへ送る。
