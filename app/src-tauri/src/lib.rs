@@ -163,6 +163,7 @@ pub fn run() {
             dials::dials_get,
             dials::dial_set,
             dances::dances_list,
+            dances::dance_cloth,
             dances::dance_save,
             dances::dance_remove,
             dances::dance_songs,

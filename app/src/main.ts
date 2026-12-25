@@ -8,6 +8,7 @@ import { Actor } from "./actor";
 import { JUMP_AIR, JUMP_CROUCH, JUMP_LAND, SPIN_PER_PX } from "./actor/timing";
 import { connectBackend } from "./backend";
 import { readAntialias } from "./graphics";
+import { CLOTH_KEY, clothChoice } from "./cloth-choice";
 import { DYNAMIC_IDLE_KEY, IDLE_FREQUENCY_KEY, readDynamicIdle, readIdleFrequency } from "./idle";
 import { StateMark } from "./agent-state";
 import { TaskChip } from "./task-chip";
@@ -417,8 +418,8 @@ async function useCharacter(id: string) {
 let waitingForCharacter: BodyCommand[] | null = null;
 
 /** キャラを替える。もう出ているキャラなら、読みなおさない */
-function switchCharacter(id: string) {
-  if (!waitingForCharacter && activeCharacter?.id === id) return;
+function switchCharacter(id: string, again = false) {
+  if (!again && !waitingForCharacter && activeCharacter?.id === id) return;
   waitingForCharacter ??= [];
   const load = useCharacter(id).catch(console.error);
   const loadNumber = characterLoads;
@@ -430,6 +431,12 @@ function switchCharacter(id: string) {
     for (const command of waiting) handle(command);
   });
 }
+
+// ---- 3D モデル（cloth-choice.ts）。設定で選びなおしたら、体を読みなおす。ネムのほかには関係ない ----
+window.addEventListener("storage", (event) => {
+  if (event.key !== CLOTH_KEY || clothChoice(event.oldValue) === clothChoice(event.newValue)) return;
+  if (activeCharacter?.id === DEFAULT_CHARACTER) switchCharacter(DEFAULT_CHARACTER, true);
+});
 
 /** バックエンドからの指示の入り口。キャラを読みこんでいるあいだは、読み終わるまで待たせる */
 function receive(command: BodyCommand) {
