@@ -25,17 +25,18 @@ struct Item {
     id: String,
     name: String,
     license: String,
-    source: String,
     /// 置き場所（speech のフォルダから見た場所）
     to: String,
-    /// このどれかがあれば、もう入っている
-    ready: Vec<String>,
+    /// このファイルがあれば、もう入っている。なければ（モデル）、声を作るところ（voice.rs）が使えるモデルを見つけられるか
+    ready: Option<String>,
     parts: Vec<Part>,
 }
 
 /// 取るファイル 1 つ
 #[derive(Debug, Deserialize)]
 struct Part {
+    /// 画面に出す配布元のページ
+    source: String,
     url: String,
     size: u64,
     sha256: String,
@@ -55,7 +56,10 @@ impl Item {
     }
 
     fn ready(&self, home: &Path) -> bool {
-        self.ready.iter().any(|file| home.join(file).is_file())
+        match &self.ready {
+            Some(file) => home.join(file).is_file(),
+            None => crate::voice::speech_model(home).is_some(),
+        }
     }
 }
 
@@ -93,7 +97,7 @@ pub struct SetupItem {
     id: &'static str,
     name: &'static str,
     license: &'static str,
-    source: &'static str,
+    sources: Vec<&'static str>,
     size: u64,
     ready: bool,
     /// 取り終えた大きさ（入れている途中だけ）
@@ -130,7 +134,7 @@ fn setup(home: &Path, has_python: bool) -> Setup {
             length(&file).max(length(&download::part_of(&file))).min(part.size)
         };
         let got = if ready { 0 } else { item.parts.iter().map(got).sum() };
-        SetupItem { id: &item.id, name: &item.name, license: &item.license, source: &item.source, size: item.size(), ready, got }
+        SetupItem { id: &item.id, name: &item.name, license: &item.license, sources: item.parts.iter().map(|part| part.source.as_str()).collect(), size: item.size(), ready, got }
     });
     Setup { place: home.to_string_lossy().into_owned(), items: items.collect(), running: run.now, placing: run.placing, error: run.error.clone() }
 }
@@ -204,7 +208,11 @@ fn install(home: &Path, item: &Item, stop: &AtomicBool, placing: impl Fn()) -> R
         let file = work.join(part.file());
         match &part.unzip {
             Some(unzip) => extract(&file, &unzip.from, &stage.join(&unzip.to), stop)?,
-            None => fs::rename(&file, stage.join(part.file()))?,
+            // 大きいので、途中で失敗しても取り直さずに済むよう、置き場所へ直接移す
+            None => {
+                fs::create_dir_all(home.join(&item.to))?;
+                download::move_to(&file, &home.join(&item.to).join(part.file()))?;
+            }
         }
     }
     place(&stage, &home.join(&item.to), item)?;
@@ -219,7 +227,7 @@ fn install(home: &Path, item: &Item, stop: &AtomicBool, placing: impl Fn()) -> R
 fn place(stage: &Path, to: &Path, item: &Item) -> Result<(), Trouble> {
     fs::create_dir_all(to)?;
     let mut entries = fs::read_dir(stage)?.collect::<io::Result<Vec<_>>>()?;
-    let mark = |name: &std::ffi::OsStr| item.ready.iter().any(|file| Path::new(file).file_name() == Some(name));
+    let mark = |name: &std::ffi::OsStr| item.ready.as_ref().is_some_and(|file| Path::new(file).file_name() == Some(name));
     entries.sort_by_key(|entry| mark(&entry.file_name()));
     for entry in entries {
         let target = to.join(entry.file_name());
@@ -227,7 +235,7 @@ fn place(stage: &Path, to: &Path, item: &Item) -> Result<(), Trouble> {
         if target.is_dir() {
             fs::remove_dir_all(&target)?;
         }
-        fs::rename(entry.path(), &target).map_err(|e| Trouble::Failed(format!("{} を置けなかった: {e}", target.display())))?;
+        download::move_to(&entry.path(), &target)?;
     }
     Ok(())
 }
@@ -282,21 +290,22 @@ mod tests {
             url: format!("file:///{}", path.to_string_lossy().replace('\\', "/").trim_start_matches('/')),
             size: length(path),
             sha256: download::sha256(path, &AtomicBool::new(false)).unwrap(),
+            source: String::new(),
             unzip: unzip.map(|(from, to)| Unzip { from: from.into(), to: to.into() }),
         }
     }
 
-    fn item(to: &str, ready: &str, parts: Vec<Part>) -> Item {
-        Item { id: "x".into(), name: String::new(), license: String::new(), source: String::new(), to: to.into(), ready: vec![ready.into()], parts }
+    fn item(to: &str, ready: Option<&str>, parts: Vec<Part>) -> Item {
+        Item { id: "x".into(), name: String::new(), license: String::new(), to: to.into(), ready: ready.map(String::from), parts }
     }
 
     #[test]
     fn supply_is_complete() {
         for item in &SUPPLY.items {
-            assert!(!item.name.is_empty() && !item.license.is_empty() && item.source.starts_with("https://"), "{}", item.id);
+            assert!(!item.name.is_empty() && !item.license.is_empty(), "{}", item.id);
             assert!(item.ready.iter().all(|file| Path::new(file).starts_with(&item.to)), "{}", item.id);
             for part in &item.parts {
-                assert!(part.url.starts_with("https://") && part.size > 0, "{}", part.url);
+                assert!(part.url.starts_with("https://") && part.source.starts_with("https://") && part.size > 0, "{}", part.url);
                 assert!(part.sha256.len() == 64 && part.sha256.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()), "{}", part.url);
             }
         }
@@ -309,7 +318,7 @@ mod tests {
     fn what_we_install_is_what_the_voice_looks_for() {
         let home = folder("runtime");
         for item in &SUPPLY.items {
-            let file = home.join(&item.ready[0]);
+            let file = home.join(item.ready.clone().unwrap_or_else(|| format!("{}/{}", item.to, item.parts[0].file())));
             fs::create_dir_all(file.parent().unwrap()).unwrap();
             fs::write(file, "").unwrap();
         }
@@ -328,7 +337,7 @@ mod tests {
         let home = dir.join("speech");
         // 前に途中で終わった残り
         fs::create_dir_all(home.join("python/Lib/old")).unwrap();
-        let item = item("python", "python/python.exe", vec![part(&main, Some(("tools", ""))), part(&extra, Some(("", "Lib/site-packages")))]);
+        let item = item("python", Some("python/python.exe"), vec![part(&main, Some(("tools", ""))), part(&extra, Some(("", "Lib/site-packages")))]);
         assert!(!item.ready(&home));
         install(&home, &item, &AtomicBool::new(false), || ()).unwrap();
         assert!(item.ready(&home));
@@ -346,7 +355,7 @@ mod tests {
         zipped(&main, &[("speech.exe", "x")]);
         let mut bad = part(&main, Some(("", "")));
         bad.sha256 = "0".repeat(64);
-        let (home, item) = (dir.join("speech"), item("bin", "bin/speech.exe", vec![bad]));
+        let (home, item) = (dir.join("speech"), item("bin", Some("bin/speech.exe"), vec![bad]));
         assert!(matches!(install(&home, &item, &AtomicBool::new(false), || ()), Err(Trouble::Failed(_))));
         assert!(!home.join("bin").exists());
         let _ = fs::remove_dir_all(dir);
@@ -357,7 +366,7 @@ mod tests {
         let dir = folder("plain");
         let model = dir.join("m.gguf");
         fs::write(&model, "model").unwrap();
-        let (home, item) = (dir.join("speech"), item("models", "models/m.gguf", vec![part(&model, None)]));
+        let (home, item) = (dir.join("speech"), item("models", Some("models/m.gguf"), vec![part(&model, None)]));
         assert_eq!(install(&home, &item, &AtomicBool::new(true), || ()), Err(Trouble::Stopped));
         assert!(!item.ready(&home));
         install(&home, &item, &AtomicBool::new(false), || ()).unwrap();

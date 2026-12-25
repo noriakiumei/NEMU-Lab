@@ -11,8 +11,8 @@ const MB = 1024 ** 2;
 const setup = (over = {}, items = {}) => ({
   place: "C:\\speech", running: null, placing: false, error: null, ...over,
   items: [
-    { id: "speech", name: "道具", license: "MIT", source: "https://a.example", size: 20 * MB, ready: false, got: 0, ...items.speech },
-    { id: "model", name: "モデル", license: "MIT", source: "https://b.example", size: 1000 * MB, ready: false, got: 0, ...items.model },
+    { id: "speech", name: "道具", license: "MIT", sources: ["https://a.example"], size: 20 * MB, ready: false, got: 0, ...items.speech },
+    { id: "model", name: "モデル", license: "MIT", sources: ["https://b.example"], size: 1000 * MB, ready: false, got: 0, ...items.model },
   ],
 });
 

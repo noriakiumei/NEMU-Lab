@@ -2,7 +2,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { formatSize } from "./pc-care-view";
 
-export type SetupItem = { id: string; name: string; license: string; source: string; size: number; ready: boolean; got: number };
+export type SetupItem = { id: string; name: string; license: string; sources: string[]; size: number; ready: boolean; got: number };
 export type Setup = { place: string; items: SetupItem[]; running: string | null; placing: boolean; error: string | null };
 
 /** 進み具合を見に行く間隔（ミリ秒） */
@@ -46,7 +46,7 @@ function row(item: SetupItem) {
   title.textContent = item.name;
   const note = document.createElement("span");
   note.className = "row-note voice-setup-source";
-  note.textContent = `${item.ready ? "入っています" : formatSize(item.size)}・ライセンス：${item.license}・配布元：${item.source}`;
+  note.textContent = `${item.ready ? "入っています" : formatSize(item.size)}・ライセンス：${item.license}・配布元：${item.sources.join("、")}`;
   text.append(title, note);
   line.append(text);
   return line;

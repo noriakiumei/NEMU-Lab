@@ -174,11 +174,20 @@ fn speech_present(home: &Path) -> Option<Speech> {
     speech_present_with(home, std::env::var("NEMU_SPEECH_MODEL_FILE").ok().as_deref())
 }
 
-fn speech_present_with(home: &Path, chosen: Option<&str>) -> Option<Speech> {
-    let exe = home.join("bin/speech.exe");
+/// `models\` にある、使うモデル
+pub fn speech_model(home: &Path) -> Option<PathBuf> {
+    speech_model_with(home, std::env::var("NEMU_SPEECH_MODEL_FILE").ok().as_deref())
+}
+
+fn speech_model_with(home: &Path, chosen: Option<&str>) -> Option<PathBuf> {
     // 選んだ名前はファイル名だけを使う（フォルダをまたがない）
     let chosen = chosen.and_then(|name| Path::new(name).file_name()).and_then(|name| name.to_str());
-    let model = chosen.into_iter().chain(SPEECH_MODELS).map(|name| home.join("models").join(name)).find(|model| model.is_file())?;
+    chosen.into_iter().chain(SPEECH_MODELS).map(|name| home.join("models").join(name)).find(|model| model.is_file())
+}
+
+fn speech_present_with(home: &Path, chosen: Option<&str>) -> Option<Speech> {
+    let exe = home.join("bin/speech.exe");
+    let model = speech_model_with(home, chosen)?;
     exe.is_file().then(|| Speech { home: home.to_path_buf(), exe, model })
 }
 

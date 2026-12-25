@@ -775,6 +775,8 @@ mod engine {
     pub fn download(app: &AppHandle) -> Result<(), String> {
         download_to(&model_dir(app).ok_or("アプリのデータのフォルダがない")?)?;
         let vad = vad_path(app).ok_or("アプリのデータのフォルダがない")?;
+        // 2 か所から同時に取ると、同じ途中のファイルに書き足して壊れる
+        let _only_one = DOWNLOADING.lock().unwrap_or_else(|e| e.into_inner());
         if !vad.is_file() {
             fetch(VAD_URL, &vad, VAD_FILE.1)?;
         }
