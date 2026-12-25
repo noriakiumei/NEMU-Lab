@@ -52,7 +52,7 @@ fn main() -> Result<()> {
                     snippet: sample(i),
                 })
                 .collect::<Vec<_>>();
-            measure("legacy", |q| Ok(legacy::search(&docs, q, 6).len()))?;
+            measure("legacy", |q| Ok(legacy::search(&docs, q, 6, false).len()))?;
         }
         db.check()?;
     }
