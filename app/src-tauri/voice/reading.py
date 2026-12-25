@@ -95,6 +95,25 @@ db デシベル  px ピクセル  fps エフピーエス  km/h キロ  m/s メ�
 """)
 UNIT = re.compile(rf"(?<=\d) ?({'|'.join(sorted(map(re.escape, UNITS), key=len, reverse=True))})(?![A-Za-z0-9])", re.I)
 JAPANESE = "ぁ-ゖァ-ヺー一-龠々"
+# Words written in kanji that the model reads wrong, and how they are said. Each was heard wrong in NEMU._voice_3
+# (docs/voice.md): the model reads most words right and with a better melody than their kana would have, so only
+# these are changed. A word with two readings is here only with the words around it that settle which one it is.
+KANJI = table("""
+凡例 はんれい  一段落 いちだんらく  閾値 しきいち  重複 ちょうふく  冗長 じょうちょう  乖離 かいり
+貼付 ちょうふ  出納 すいとう  月極 つきぎめ  漸く ようやく  烏賊 いか  回向 えこう  東海林 しょうじ  白髪 しらが  師走 しわす  時雨 しぐれ
+海女 あま  海士 あま  母家 おもや  五月闇 さつきやみ  伝馬船 てんません  投網 とあみ
+二十歳 はたち  逓信 ていしん  読本 とくほん  読点 とうてん  返戻 へんれい  庫裡 くり  庫裏 くり  生一本 きいっぽん
+緑青 ろくしょう  猿人 えんじん
+""")
+KANJI_PHRASES = [(re.compile(words), said) for words, said in (
+    ("|".join(sorted(map(re.escape, KANJI), key=len, reverse=True)), lambda found: KANJI[found[0]]),
+    (r"(?<![\d〇一二三四五六七八九十百])十分(?=前(?!向)|[後間]|おき|ごと|ほど|くらい|ぐらい|だけ待)", "じゅっぷん"),  # 十分がんばった is じゅうぶん
+    (r"覆(?=[さしすせそらりるれろ])|(?<=[決識想果定価提説論][がはも])覆(?=っ)", "くつがえ"),  # 雲が覆った is おおった
+    (r"愛(?=で(?:る|て|たい))", "め"),
+    (r"(?<![平片])仮名(?=[をがは]?[ふ振付]|で書|遣|文字)", "かな"),  # 仮名の人物 is かめい
+    (r"二十(?=前(?!後))", "はたち"),
+    (r"(?<![一-龠])上せ", "のぼせ"),
+)]
 SYMBOLS = {"&": "アンド", "@": "アット", "℃": "度", "%": "パーセント", "×": "かける", "÷": "わる", "±": "プラスマイナス", "°": "度",
            "≒": "ニアリーイコール", "≠": "ノットイコール"}
 HALF = {code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F) if chr(code) not in "！？，．（）～：；"} | {ord("￥"): ord("¥")}
@@ -283,6 +302,8 @@ def read(text):
     for pattern, said in PHRASES:
         out = pattern.sub(said, out)
     out = re.sub(r"(?<![A-Za-z])no\. ?(?=\d)", "ナンバー", out, flags=re.I)
+    for pattern, said in KANJI_PHRASES:
+        out = pattern.sub(said, out)
     out = numbers(out)
     out = re.sub(r"\s*(?:->|=>|[→⇒➡])\s*", "、", out)
     out = re.sub(r"(?<=\w)\s*<(=?)\s*(?=[\w-])", lambda found: "小なり" + ("イコール" if found[1] else ""), out)
