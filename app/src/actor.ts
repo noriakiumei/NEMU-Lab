@@ -715,14 +715,11 @@ export class Actor extends FollowActor {
     }
     if (this.sitClock.active && !this.sitClock.rising) return;
     const ledge = this.ledgeAt(this.x, this.groundY);
-    // いま腰かけると脚がタスクバーに隠れる：タスクバーが戻ってから座る
-    if (this.taskbarOver && ledge.id === FLOOR_LEDGE) {
-      this.returnSeat = { ledge, x: this.x };
-      return;
-    }
     const notify = this.interruptMotion();
     this.setFollow(null);
-    this.sitClock.sit(ledge, false);
+    // いま腰かけると脚がタスクバーに隠れる：タスクバーが戻ってから座る（updateReturn）
+    if (this.taskbarOver && ledge.id === FLOOR_LEDGE) this.returnSeat = { ledge, x: this.x };
+    else this.sitClock.sit(ledge, false);
     notify();
   }
 
@@ -1355,6 +1352,7 @@ export class Actor extends FollowActor {
     if (finishOnLanding && this.clampX(x) === this.x) {
       this.startMotion(onDone, () => {
         this.atHome = false;
+        this.forgetSeat();
         leap();
       });
     } else {
@@ -1402,7 +1400,9 @@ export class Actor extends FollowActor {
       return;
     }
     this.drag = { offX: x - this.x, offY: y - this.groundY, moved: 0, originalGround: this.ground, wantY: this.groundY };
+    const seat = this.returnSeat;
     this.takeHold();
+    this.drag.returnSeat = seat;
   }
 
   /** つかまれる：腰かけていたらやめ、していた動きを止める */
@@ -1455,6 +1455,8 @@ export class Actor extends FollowActor {
     // つかまれていた度合い（held）は、すぐ 0 にせず、ゆっくり下げて腕を下ろす（updateFollow が下げる）
     if (d.moved < DRAG_START) {
       this.ground = d.originalGround;
+      // クリックしただけなら、戻る席を忘れない
+      this.returnSeat = d.returnSeat ?? null;
       this.beginTransition();
       return false;
     }
@@ -2132,14 +2134,14 @@ export class Actor extends FollowActor {
     this.updateReturn(dt);
     this.updateSeatTurns(dt, !idleBusy && !quiet);
     // 眠くなった：立ったままでは眠らず、まず腰を下ろす（要望40）。宙に置かれているときは支えがないので眠らない
-    if (this.dynamicIdle && this.idleClock.sleepy && !idleBusy && !quiet && !this.idle && !this.sitClock.active &&
+    if (this.dynamicIdle && this.idleClock.sleepy && !idleBusy && !quiet && !this.idle && !this.sitClock.active && !this.returnSeat &&
       this.ledgeAt(this.x, this.groundY).id !== AIR_LEDGE && this.body.idleActs.includes("nodOff")) {
       this.sit(true);
       this.idleAfterSit = "nodOff";
     }
     if (this.idleAfterSit) {
       if (this.sitClock.seated) this.idleClock.play(this.idleAfterSit);
-      if (this.sitClock.seated || !this.sitClock.active) this.idleAfterSit = null;
+      if (this.sitClock.seated || !(this.sitClock.active || this.returnSeat || this.busy)) this.idleAfterSit = null;
     }
   }
 
