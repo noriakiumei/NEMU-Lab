@@ -68,10 +68,12 @@ PR を出す前に動かす。「終わった」を AI の申告で決めず、�
 
 | もの | 期待する値 | 見るところ |
 | --- | --- | --- |
-| sherpa-onnx の DLL（`k2-fsa/sherpa-onnx` のリリース） | `tools/dev/supply.json` の版・大きさ・SHA-256。`build.rs` にも同じ値（`supply.test.mjs` が比べる） | Windows のビルドは `supply.mjs fetch` で取り、合わなければ展開しないで止める。手元の `build.rs` も同じ |
+| sherpa-onnx の DLL（`k2-fsa/sherpa-onnx` のリリース） | `tools/dev/supply.json` の版・大きさ・SHA-256 と、展開した DLL ごとの SHA-256。`build.rs` も同じファイルを読む | Windows のビルドは `supply.mjs fetch` で取り、合わなければ展開しないで止める。手元の `build.rs` も同じで、置いてある DLL も中身を確かめ、違えば取り直す |
 | `nemu.vrm`・`nelka.vrm`（Git LFS） | Git に入ったポインターの OID と大きさ | 軽いチェックは 2 つともポインターか（`supply.mjs pointers`）。Windows のビルドは実体の SHA-256・VRM の形・ビルドの出力・アプリへの埋め込み・インストーラーの大きさ（`models`・`embedded`） |
 
 - 期待する値は、取ったその場のファイルから計算しない。版を上げるときは、リリースの `digest`（GitHub が計算した値）と `checksum.txt` など、取ったファイルとは別のところから読み、`supply.json` の `trust` に確かめ方を書く。確かめられないときは上げない。
+- DLL ごとの SHA-256 は、アーカイブが上の手順の値と合うことを確かめたあとに、展開して計算する。
+- GitHub Actions の部品：GitHub 公式（`actions/`）は版の名前（`@v7`）で、ほかは SHA で固定し、版をコメントに書く（`supply.test.mjs` が見る）。公式の部品を配っているのは、CI を動かしている GitHub 自身なので、SHA で止めても守れる範囲はあまり広がらず、直しが自動で届かなくなるほうが困る。ほかの部品は、版の名前が別の中身に付けかえられるおそれがあるので固定する。
 - 期待と違えば、ビルドは止まる。期待の値を直すのは、上の手順で別のところから確かめたときだけ。
 
 ## 検査を変える PR

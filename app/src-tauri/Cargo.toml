@@ -14,8 +14,9 @@ tauri-build = { version = "2", features = [] }
 ureq = { version = "2.12", features = ["proxy-from-env"] }
 bzip2 = "0.4"
 tar = "0.4"
-# 取った DLL のアーカイブを、展開の前に期待の SHA-256（tools/dev/supply.json と同じ値）で確かめる（INF-006）
+# 取った DLL のアーカイブと、置いてある DLL を、期待の SHA-256（tools/dev/supply.json）で確かめる（INF-006、#65）
 sha2 = "0.11"
+serde_json = "1"
 
 [dependencies]
 # 操作するウィンドウの画像を AI に渡すため（#187）
