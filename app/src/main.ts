@@ -683,9 +683,6 @@ function handle(command: BodyCommand) {
       if (command.action === "full") runHeadphones();
       else nemu.headphones(command.action);
       break;
-    case "gait":
-      nemu.sampleGait(command.kind);
-      break;
     case "spokenTo":
       // 曲を聞いている途中で話しかけられたら、ヘッドホンを外しながら聞き返す。返事が来たら、その吹き出しに替わる
       if (nemu.askBack()) speak([ASK_BACK_LINE], undefined, () => {});
@@ -1321,7 +1318,7 @@ function runScript(time: number, step: (k: number) => void, end: () => void) {
   script = { t: 0, time, step, end };
 }
 
-/** ヘッドホンの通し（指示書 G。デバッグ）：一定のテンポ（110 BPM）の曲が流れているふりをして、着ける → 片耳 → 乗って歩く → 止まる → 外す */
+/** ヘッドホンの通し（指示書 G。デバッグ）：一定のテンポ（110 BPM）の曲が流れているふりをして、着ける → 片耳 → 乗る → 止まる → 外す */
 function runHeadphones() {
   const bpm = 110;
   const time = 34;
@@ -1333,11 +1330,10 @@ function runHeadphones() {
       const t = k * time;
       if (t < 27) nemu.setMusic({ playing: true, song, bpm, phase: ((t * bpm) / 60) % 1, confidence: 0.6, energy: 1.2 });
       else nemu.setMusic({ playing: false, song, bpm: 0, phase: 0, confidence: 0, energy: 0 });
-      const at = [2, 7, 17, 29.5];
+      const at = [2, 7, 29.5];
       if (step < at.length && t >= at[step]!) {
         if (step === 0) nemu.headphones("on");
         else if (step === 1) nemu.headphones("press");
-        else if (step === 2) nemu.sampleGait("beat");
         else nemu.headphones("off");
         step++;
       }
@@ -1443,9 +1439,6 @@ function playSample(motion: SampleMotion) {
       break;
     case "groovePoint":
       nemu.sampleGroove("point", 126);
-      break;
-    case "grooveWave":
-      nemu.sampleGroove("wave", 120);
       break;
     case "grooveRock":
       nemu.sampleGroove("rock", 116);
