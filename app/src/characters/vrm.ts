@@ -365,7 +365,7 @@ function vrmModel(loaded: VRM, random: () => number, cloth: boolean): HumanoidMo
       hem.push({ joint, gravity: s.gravityPower, stiffness: s.stiffness, drag: s.dragForce });
     }
   }
-  // コートを布で動かす（設定の「服の動き」で選んだときだけ。cloth-choice.ts）。布にした骨は、VRM のゆれから外す
+  // コートを布で動かす（設定の「3D モデル」で新しいモデルを選んだときだけ。cloth-choice.ts）。布にした骨は、VRM のゆれから外す
   let coatCloth: CoatCloth | null = null;
   if (cloth) {
     coatCloth = new CoatCloth(loaded, [seatEdge]);

@@ -255,14 +255,14 @@ for (const input of smoothnessChoices) {
   });
 }
 
-// ---- 服の動き。選んだ値は localStorage に残し、NEMU. のウィンドウが storage のイベントで受け取って、体を読みなおす（cloth-choice.ts） ----
+// ---- 3D モデル。選んだ値は localStorage に残し、NEMU. のウィンドウが storage のイベントで受け取って、体を読みなおす（cloth-choice.ts） ----
 const clothChoices = [...document.querySelectorAll<HTMLInputElement>('input[name="cloth"]')];
 for (const input of clothChoices) {
   input.checked = input.value === clothChoice();
   input.addEventListener("change", () => {
     if (!input.checked) return;
     localStorage.setItem(CLOTH_KEY, clothChoice(input.value));
-    status.textContent = "服の動きを変えました。ネムを読みなおすので、少し待ってください";
+    status.textContent = "3D モデルを変えました。ネムを読みなおすので、少し待ってください";
   });
 }
 

@@ -35,7 +35,7 @@ const loadNemu = () => {
   const now = () => loadVrmBody(`${import.meta.env.BASE_URL}models/nemu.vrm`);
   if (clothChoice() === "now") return now();
   return loadVrmBody(`${import.meta.env.BASE_URL}models/nemu-next.vrm`, undefined, true).catch((error) => {
-    console.error("新しい服のモデルを読めなかった", error);
+    console.error("新しいモデルを読めなかった", error);
     return now();
   });
 };
@@ -61,7 +61,7 @@ const BODIES: Record<string, Body> = {
     },
     // public/models/nemu.vrm を読む。読めなければ（Git LFS から取っていないなど）仮の体。
     // BASE_URL は、NEMU. 図鑑（GitHub Pages の /pre-06/play/）に置くときのため。アプリと npm run dev では "/"
-    // 設定の「服の動き」で「前もって計算した布」を選んでいれば、布の骨が入ったモデルを読む。それが読めなければ、いままでのモデル
+    // 設定の「3D モデル」で「新しいモデル」を選んでいれば、布の骨が入ったモデルを読む。それが読めなければ、いままでのモデル
     create: () => loadNemu().then((body) => {
       body.mocapJump = MOCAP_JUMP;
       body.useMocapSwing = true;

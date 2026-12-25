@@ -432,7 +432,7 @@ function switchCharacter(id: string, again = false) {
   });
 }
 
-// ---- 服の動き（cloth-choice.ts）。設定で選びなおしたら、体を読みなおす。ネムのほかには関係ない ----
+// ---- 3D モデル（cloth-choice.ts）。設定で選びなおしたら、体を読みなおす。ネムのほかには関係ない ----
 window.addEventListener("storage", (event) => {
   if (event.key !== CLOTH_KEY || clothChoice(event.oldValue) === clothChoice(event.newValue)) return;
   if (activeCharacter?.id === DEFAULT_CHARACTER) switchCharacter(DEFAULT_CHARACTER, true);
