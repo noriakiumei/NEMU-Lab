@@ -6,6 +6,7 @@ import type { Emotion } from "./messages";
 import { syncSlider } from "./ui";
 import { copilotSeenNote, copilotWindowsNote, type CopilotState } from "./consent";
 import { setupHearModel } from "./hear-model";
+import { noticeQuiet } from "./voice-quiet";
 import { setupVoiceInstall } from "./voice-setup";
 
 /** 声を出すか（"off" なら出さない）。NEMU. のウィンドウと設定の画面で同じものを使う */
@@ -182,7 +183,10 @@ export async function setupVoiceSettings() {
     localStorage.setItem(VOICE_VOLUME_KEY, volume.value);
     void configureVoice();
   });
-  tryButton.addEventListener("click", () => void speakText(TRY_LINE));
+  tryButton.addEventListener("click", () => {
+    void speakText(TRY_LINE);
+    void noticeQuiet(tryButton.closest(".row")!);
+  });
   const pc = await voicePc();
   const note = document.querySelector<HTMLElement>("#voice-note")!;
   const firstNote = note.textContent;
@@ -320,7 +324,10 @@ async function setupPatternSettings(pc: VoicePc, on: HTMLInputElement) {
     listen.className = "button";
     listen.textContent = "聞く";
     listen.setAttribute("aria-label", `${pattern.name} を聞く`);
-    listen.addEventListener("click", () => void speakText(line.value, "neutral", pattern.id));
+    listen.addEventListener("click", () => {
+      void speakText(line.value, "neutral", pattern.id);
+      void noticeQuiet(row);
+    });
     const choose = document.createElement("button");
     choose.type = "button";
     choose.className = "button";

@@ -212,7 +212,7 @@ voice 14:06:50.902 played id=6.2 seconds=0.89 heard=0.84 end=whole
 | `failed` | 作れなかった。`error` はエラーの種類（`TimeoutError` は 決めた秒数のあいだ答えがなかった） |
 | `play_error` | Windows が音を受け取らなかった。`Windows wave output error 2 (waveOutOpen)` のように、Windows の番号と呼び出しが出る（2：出力がない、4：ほかが使っている、32：形式が合わない） |
 | `silent` | 音がほとんどない（作った音が無音か、「セリフの音量」が 0） |
-| `quiet_device` | Windows の既定の出力が、音量 0 かミュート。声は作れていて、Windows が鳴らしていない |
+| `quiet_device` | Windows の既定の出力が、音量 0 かミュート。声は作れていて、Windows が鳴らしていない。設定の「声」のタブの「聞く」を押すと、そのことを下に 1 行出す（`voice_quiet.rs`） |
 
 見方：
 
