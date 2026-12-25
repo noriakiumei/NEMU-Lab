@@ -26,6 +26,7 @@ mod front;
 mod hand;
 mod hear;
 mod ime;
+mod home_window;
 mod improvements;
 mod ledges;
 mod life;

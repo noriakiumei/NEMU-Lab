@@ -17,7 +17,7 @@ const saved = new Map();
 globalThis.localStorage = { getItem: (k) => saved.get(k) ?? null, setItem: (k, v) => saved.set(k, String(v)), removeItem: (k) => saved.delete(k) };
 globalThis.window ??= Object.assign(new EventTarget(), { setTimeout, clearTimeout });
 
-const { setImprovements, IMPROVEMENTS, IMPROVEMENT_AREAS, improved, readImprovements } = await vite.ssrLoadModule("/src/improvements.ts");
+const { setImprovements, IMPROVEMENTS, IMPROVEMENT_AREAS, improved, readImprovements, readStartPlace } = await vite.ssrLoadModule("/src/improvements.ts");
 const { Bubble, bubbleMs, HOLD_MS } = await vite.ssrLoadModule("/src/bubble.ts");
 const { fold, matches } = await vite.ssrLoadModule("/src/search-text.ts");
 const { onDelete, DOUBLE_MS } = await vite.ssrLoadModule("/src/ask-twice.ts");
@@ -185,4 +185,8 @@ test("吹き出しは、重ねているあいだ残り、離すか 30 秒で消�
   assert.equal(bubble.shown, false);
   assert.deepEqual(ends, [false, false, false]);
   Object.assign(window, { setTimeout: real[0], clearTimeout: real[1] });
+});
+
+test("前にいたところは 0〜1 だけを使い、読めなければ使わない", () => {
+  for (const [text, place] of [[null, null], ["", null], ["あ", null], ["1.4", null], ["-1", null], ["0", 0], ["0.25", 0.25]]) assert.equal(readStartPlace(text), place, String(text));
 });

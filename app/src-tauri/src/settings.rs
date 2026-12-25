@@ -67,7 +67,10 @@ pub async fn open_settings(app: AppHandle) -> Result<(), String> {
     // ふつうの（透明でない）ウィンドウ。タイトルバーの明るさは、フロントエンドの theme.ts が昼と夜に合わせる
     let window = window.build().map_err(|error| error.to_string())?;
     // NEMU. を別のモニターへ運んでいたら、そのモニターのまん中に開く（.center() はメインのモニター）
-    center_near_nemu(&app, &window);
+    // 前に閉じたところを残していれば、そこに開く（改善の切り替え。残していなければ、いままでどおり）
+    if !crate::home_window::restore(&app, &window) {
+        center_near_nemu(&app, &window);
+    }
     crate::app_icon::apply_to_window(&window);
     // × で閉じると、アプリも終わる（家のウィンドウがアプリの本体。こうのすけ 12/10）。デスクトップのネムはボフッと消える
     let handle = app.clone();

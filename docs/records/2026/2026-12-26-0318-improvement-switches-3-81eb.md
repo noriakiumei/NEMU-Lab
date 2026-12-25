@@ -8,19 +8,20 @@
 
 <!-- 自動：ここから（dev.mjs record が書き直す。手で直さない） -->
 - ブランチ：`feature/improvement-switches-3`
-- 基準：`2609826`（origin/main との分かれ目）
-- 変わった場所：app（1）、app/src-tauri（14）、app/src（26）、app/tests（1）、docs/records（2）、docs（1）（コミットしていないもの 9 件）
+- 基準：`e3e230e`（origin/main との分かれ目）
+- 変わった場所：app/src-tauri（17）、app/src（14）、app/tests（1）、docs/records（2）（コミットしていないもの 10 件）
 - 変えた共通の境目：Tauri の IPC、音声の入出力
-- 領域の仕様：docs/architecture-v2/README.md、docs/voice.md、docs/evals.md、docs/decisions/012-chat-with-cli.md、docs/house-art.md、docs/decisions/021-life-sim.md、DESIGN.md、docs/ui.md、docs/decisions/036-cloud-sync.md、server/README.md、docs/decisions/037-ai-consent-and-copilot-key.md
+- 領域の仕様：docs/architecture-v2/README.md、docs/voice.md、docs/evals.md、docs/decisions/012-chat-with-cli.md、docs/house-art.md、docs/decisions/021-life-sim.md、DESIGN.md、docs/ui.md、docs/decisions/037-ai-consent-and-copilot-key.md
 - 試験（`dev.mjs test` が残したもの。動かしていないものは通ったことにしない）：
-  - 選ばれたが動かしていない：軽いチェック、フロントエンド、アプリ全体（Windows・インストーラー）
-- 状態：作業中（最終保存 2026-12-26 03:18 JST）
-<!-- nemu-tests: [] -->
+  - 軽いチェック：通った（`fc79d05`＋コミットしていない変更、2026-12-26 03:21 JST）
+  - 選ばれたが動かしていない：フロントエンド、アプリ全体（Windows・インストーラー）
+- 状態：作業中（最終保存 2026-12-26 03:22 JST）
+<!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"fc79d05b7003591c0336181f601e55a9fbc145ec","result":"passed","dirty":true}] -->
 <!-- 自動：ここまで -->
 
 ## 目的
 
-本人の頼み「ネムアプリ全体の改善点を探して、切り替え式で入れる」の 3 つ目。家・吹き出し・チャットのキー操作を足す。
+本人の頼み「ネムアプリ全体の改善点を探して、切り替え式で入れる」の 3 つ目。家・吹き出し・チャットのキー操作・起動したときの場所を足す（6 個）。
 
 
 ## 判断と理由
@@ -28,6 +29,9 @@
 - 家に寄るボタンは、いまのホイールと同じ「寄る・全体」の 2 段にした。寄る先はネム（家にいなければネルカ）。寄っているあいだは矢印キーで動かせる
 - 吹き出しは、カーソルを体に重ねているあいだだけ残す。吹き出しに重ねても残らないのは、吹き出しの場所のクリックを下のアプリに通しているため。AI が操作しているあいだは、カーソルを動かすのが AI なので残さない
 - 文字の大きさは CSS の zoom で発言の一覧だけを変える。写真と数式もいっしょに大きくなり、幅に合わせて折り返し直す
+
+- 家のウィンドウは、オンの改善の一覧が Rust に届く前に開く。そこで、残したファイル（`home-window.json`）があるかどうかで決め、オフと分かったら消す
+- ネムのいたところは、舞台の幅に対する割合で残す。画面の大きさが変わっても、画面の外に出ない
 
 
 ## 問題と原因
@@ -37,13 +41,13 @@
 
 ## 確かめたこと
 
-- フロントエンドのテスト、型チェック、ビルドが通った
+- フロントエンドのテスト、型チェック、ビルド、Linux での `cargo test` が通った
 - ブラウザで、オフのときはボタンが出ずキーも効かないこと、オンのときに寄る・動かす・戻す、文字の大きさ、相手の切り替えが動くことを確かめた
 
 
 ## 未検証・未解決
 
-- 実機（Windows のアプリ）では確かめていない。吹き出しを残す動きは、時計を進めるテストだけ
+- 実機（Windows のアプリ）では確かめていない。吹き出しを残す動きは、時計を進めるテストだけ。ウィンドウの場所を残す・戻す動きは、読むところのテストだけ
 
 
 ## 次の再開地点

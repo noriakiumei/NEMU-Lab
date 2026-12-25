@@ -24,7 +24,7 @@ import {
 } from "./characters";
 import { createPlaceholderBody } from "./characters/placeholder";
 import { loadVrmBody } from "./characters/vrm";
-import { improved, improvementsOn, watchImprovements } from "./improvements";
+import { improved, improvementsOn, readStartPlace, watchImprovements } from "./improvements";
 import { ClickThrough } from "./click-through";
 import { watchDesktopStatus } from "./desktop-status";
 import { interruptForCommand } from "./command-interruptions";
@@ -1821,6 +1821,13 @@ function frame(now: number) {
 }
 
 await useCharacter(localStorage.getItem(CHARACTER_KEY) ?? DEFAULT_CHARACTER);
+// 前にいたところ（舞台の幅に対する割合）から出てくる（改善の切り替え）
+const PLACE_KEY = "nemu.start-place";
+const startPlace = improved("start-place") ? readStartPlace(localStorage.getItem(PLACE_KEY)) : null;
+if (startPlace !== null) nemu.placeAt(startPlace * stage.width);
+window.setInterval(() => {
+  if (improved("start-place") && !inRoom && !quitting && nemu.onFloor && !nemu.holding) localStorage.setItem(PLACE_KEY, (nemu.x / stage.width).toFixed(3));
+}, 5000);
 useShadow(localStorage.getItem(SHADOW_KEY) !== "off");
 await clickThrough.start();
 await backend.onCursor((x, y, inside, button) => {
