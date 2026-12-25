@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BOARD_FENCE, compile, parseBoard, sample, ticks } from "../src/board-script.ts";
+import { compile, parseBoard, sample, splitBoards, ticks } from "../src/board-script.ts";
 
 const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} と ${b}`);
 
@@ -71,6 +71,17 @@ test("切れ目のあるグラフは、線をつながない", () => {
   assert.equal(sample(compile("sqrt(x)"), -2, 2, [0, 2])[0][0][0] >= 0, true);
 });
 
+test("せますぎる範囲や、大きすぎる値でも固まらない", () => {
+  for (const line of ["axes 0 5 0.3 0.1+0.2", "axes 1 1.0000000000000002 0 1", "axes 0 5 1000000 1000000.0000000001", "point 1000000000 1\npoint 999999999.9999999 1", "plot exp(x) from 0 to 700", "plot 1/x^99"]) {
+    const { range } = parseBoard(line);
+    for (const axis of [range.x, range.y]) {
+      assert.ok(axis[0] < axis[1], line);
+      assert.ok(ticks(axis, 7).length < 20, line);
+    }
+  }
+  assert.ok(ticks([1, 1.0000000000000002], 7).length <= 50);
+});
+
 test("目盛り", () => {
   assert.deepEqual(ticks([-1, 5], 7), [-1, 0, 1, 2, 3, 4, 5]);
   assert.deepEqual(ticks([0, 0.3], 3), [0, 0.1, 0.2, 0.3]);
@@ -78,9 +89,13 @@ test("目盛り", () => {
 });
 
 test("返事の中の黒板を見つける（途中・2 つ・ほかのコード）", () => {
-  const find = (text) => [...text.matchAll(BOARD_FENCE)].map((m) => [m[1], m[2]]);
-  assert.deepEqual(find("a\n```board\npoint 1 2\n```\nb\n```board\ntitle x\n```"), [["point 1 2\n", "```"], ["title x\n", "```"]]);
-  assert.deepEqual(find("a\n```board\npoint 1 2\npoi"), [["point 1 2\npoi", undefined]]);
+  const find = (text) => splitBoards(text).filter((p) => p.board).map((p) => [p.text, p.closed]);
+  assert.deepEqual(find("a\n```board\npoint 1 2\n```\nb\n```board\ntitle x\n```"), [["point 1 2\n", true], ["title x\n", true]]);
+  assert.deepEqual(find("a\n```board\npoint 1 2\npoi"), [["point 1 2\npoi", false]]);
   assert.deepEqual(find("```js\nboard\n```"), []);
   assert.deepEqual(find("```boards\nx\n```"), []);
+  // 書き方を見せるコードの中の例は、黒板にしない
+  for (const mark of ["````", "~~~"]) assert.deepEqual(find(`${mark}md\n\`\`\`board\ntitle a\n\`\`\`\n${mark}\n`), []);
+  assert.equal(find("```js\nx\n```\n```board\ntitle a\n```").length, 1);
+  assert.equal(splitBoards("a\n\nb\r\n```js\nc").map((p) => p.text).join(""), "a\n\nb\r\n```js\nc");
 });

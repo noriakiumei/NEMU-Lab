@@ -17,8 +17,8 @@ const DRAW = 600;
 const GAP = 260;
 
 type Drawing = { lines: string[]; born: number[] };
-/** いま届いている（届いたばかりの）黒板の、行ごとの描きはじめた時刻 */
-let drawings: Drawing[] = [];
+/** いま届いている（届いたばかりの）返事の黒板の、行ごとの描きはじめた時刻。返事の中の何枚目かの順 */
+const drawings: Drawing[] = [];
 /** 見ている段（選んでいなければ最後まで） */
 const chosen = new Map<string, number>();
 
@@ -26,15 +26,13 @@ const chosen = new Map<string, number>();
  * 行ごとの描きはじめる時刻。live（返事の途中）なら、新しい行を今から順に描く。
  * 届き終わった黒板は、いま描いていたものと同じときだけ続きを描き、前からあるものは動きなしで出す
  */
-function schedule(source: string, live: boolean): number[] {
+function schedule(source: string, index: number, live: boolean): number[] {
   if (!source.trim()) return [];
   const lines = source.trimEnd().split(/\r?\n/);
-  let drawing = [...drawings].reverse().find((d) => (live || d.lines.length === lines.length) && d.lines.every((line, i) => line === lines[i]));
-  if (!live) return drawing?.born ?? [];
-  if (!drawing) {
-    drawing = { lines: [], born: [] };
-    drawings = [...drawings.slice(-3), drawing];
-  }
+  let drawing: Drawing | undefined = drawings[index];
+  const continues = drawing?.lines.every((line, i) => line === lines[i]) ?? false;
+  if (!live) return continues && drawing.lines.length === lines.length ? drawing.born : [];
+  if (!continues) drawing = drawings[index] = { lines: [], born: [] };
   const now = performance.now();
   for (let i = drawing.lines.length; i < lines.length; i++) {
     drawing.born.push(Math.max(now, (drawing.born.at(-1) ?? -Infinity) + GAP));
@@ -43,9 +41,10 @@ function schedule(source: string, live: boolean): number[] {
   return drawing.born;
 }
 
-/** source の黒板を作る。live は返事がまだ届いている途中か、closed は黒板の終わりの ``` まで届いたか */
+/** source の黒板を作る。index は返事の中の何枚目か（0 から）、live は返事がまだ届いている途中か、closed は黒板の終わりの ``` まで届いたか */
 export function createBoard(
   source: string,
+  index: number,
   live: boolean,
   closed: boolean,
   renderText: (element: HTMLElement, text: string) => void,
@@ -53,7 +52,7 @@ export function createBoard(
   // まだ書きかけの最後の行は、行が終わってから描く
   const ready = live && !closed && !source.endsWith("\n") ? source.slice(0, source.lastIndexOf("\n") + 1) : source;
   const board = parseBoard(ready);
-  const born = schedule(ready, live);
+  const born = schedule(ready, index, live);
   const key = ready.trimEnd();
   const figure = document.createElement("figure");
   figure.className = "board";

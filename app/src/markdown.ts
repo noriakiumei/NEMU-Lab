@@ -9,7 +9,7 @@ import katex from "katex";
 import "katex/dist/katex.min.css";
 import { marked } from "marked";
 import { createBoard } from "./board";
-import { BOARD_FENCE } from "./board-script";
+import { splitBoards } from "./board-script";
 import "./markdown.css";
 
 marked.setOptions({ gfm: true, breaks: true });
@@ -28,10 +28,13 @@ export function renderMarkdown(element: HTMLElement, text: string, live = false)
   const formulas: string[] = [];
   const boards: HTMLElement[] = [];
   // 黒板も目印に置きかえ、HTML にしたあとで入れる
-  const written = text.replace(BOARD_FENCE, (_all, source: string, closed?: string) => {
-    boards.push(createBoard(source, live, closed !== undefined, renderMarkdown));
-    return `\n\nNEMUBOARD${boards.length - 1}X\n\n`;
-  });
+  const written = splitBoards(text)
+    .map((part) => {
+      if (!part.board) return part.text;
+      boards.push(createBoard(part.text, boards.length, live, part.closed, renderMarkdown));
+      return `\n\nNEMUBOARD${boards.length - 1}X\n\n`;
+    })
+    .join("");
   // 数式は Markdown に崩されないよう、いったん目印に置きかえ、HTML にしたあとで戻す
   const source = written
     .split(CODE)

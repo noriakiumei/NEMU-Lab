@@ -39,8 +39,48 @@ const COLORS: Color[] = ["white", "yellow", "pink", "blue", "green"];
 const MAX_LINES = 150;
 const MAX_NUMBER = 1e9;
 
-/** 返事の中の黒板。閉じる ``` がまだ（または、ずっと）なくてもよい。1 つ目のかっこが中身、2 つ目が閉じる ``` */
-export const BOARD_FENCE = /^[ \t]*```board[ \t]*\r?\n([\s\S]*?)(?:^[ \t]*(```)[ \t]*$|(?![\s\S]))/gm;
+/** 図にできる幅のある範囲か（値に対してせますぎると、目盛りや位置を計算できない） */
+function wide([low, high]: Point): boolean {
+  return high - low > 1e-6 * Math.max(Math.abs(low), Math.abs(high));
+}
+
+/** 返事を分けたもの。黒板なら board が true で、text は中身。closed は、閉じる ``` まであるか */
+export type Part = { board: boolean; text: string; closed: boolean };
+
+/**
+ * 返事を、黒板（```board の囲み）とそれ以外に分ける。閉じる ``` がまだ（または、ずっと）なくてもよい。
+ * ほかのコードの囲みの中にある ```board は、黒板にしない。読み上げなどのために、chat/board.rs の parts も同じ分け方をする
+ */
+export function splitBoards(text: string): Part[] {
+  const parts: Part[] = [];
+  let now: Part = { board: false, text: "", closed: false };
+  /** いま中にいる、ほかのコードの囲み（``` か ~~~ の並び） */
+  let code = "";
+  const next = (board: boolean) => {
+    parts.push(now);
+    now = { board, text: "", closed: false };
+  };
+  for (const line of text.match(/[^\n]*\n|[^\n]+$/g) ?? []) {
+    const word = line.trim();
+    if (now.board) {
+      if (word === "```") {
+        now.closed = true;
+        next(false);
+        continue;
+      }
+    } else if (code) {
+      if (word.startsWith(code) && word === code[0].repeat(word.length)) code = "";
+    } else if (word === "```board" && line.endsWith("\n")) {
+      next(true);
+      continue;
+    } else {
+      code = /^(`{3,}(?=[^`]*$)|~{3,})/.exec(word)?.[1] ?? "";
+    }
+    now.text += line;
+  }
+  parts.push(now);
+  return parts;
+}
 
 const FUNCTIONS: Record<string, (x: number) => number> = {
   sin: Math.sin, cos: Math.cos, tan: Math.tan, asin: Math.asin, acos: Math.acos, atan: Math.atan,
@@ -192,7 +232,7 @@ export function parseBoard(source: string): Board {
     if (n.length === 0 || n.some(Number.isNaN)) return;
     const at: Point = [n[0], n[1]];
     if (kind === "axes" || kind === "area") {
-      if (n.length < 4 || n[0] >= n[1] || n[2] >= n[3]) return;
+      if (n.length < 4 || !wide([n[0], n[1]]) || !wide([n[2], n[3]])) return;
       fixed = { x: [n[0], n[1]], y: [n[2], n[3]] };
       axes ||= kind === "axes";
       if (kind === "axes") names = quoted;
@@ -241,7 +281,7 @@ function fit(shapes: Shape[], axes: boolean): Range {
     for (const p of plots) {
       for (let i = 0; i <= 60; i++) {
         const y = p.f(a + ((b - a) * i) / 60);
-        if (Number.isFinite(y)) heights.push(y);
+        if (Math.abs(y) <= MAX_NUMBER) heights.push(y);
       }
     }
     // tan や 1/x のように飛び抜けるところは、端の 5% を外して決める
@@ -253,7 +293,7 @@ function fit(shapes: Shape[], axes: boolean): Range {
   const span = (values: number[], pad: number): Point => {
     if (values.length === 0) return [0, 10];
     const [low, high] = [Math.min(...values), Math.max(...values)];
-    const room = (high - low || 2) * pad;
+    const room = (wide([low, high]) ? high - low : Math.max(2, Math.abs(high) * 0.01)) * pad;
     return [low - room, high + room];
   };
   const bars = shapes.some((s) => s.kind === "bar");
@@ -274,7 +314,7 @@ export function tickStep(length: number, count: number): number {
 export function ticks([low, high]: Point, count: number): number[] {
   const step = tickStep(high - low, count);
   const out: number[] = [];
-  for (let i = Math.ceil(low / step - 1e-9); i * step <= high + step * 1e-9; i++) out.push(Number((i * step).toPrecision(12)));
+  for (let i = Math.ceil(low / step - 1e-9); i * step <= high + step * 1e-9 && out.length < 50; i++) out.push(Number((i * step).toPrecision(12)));
   return out;
 }
 

@@ -41,18 +41,36 @@ enum Part<'a> {
     Board(&'a str),
 }
 
-/// 返事を、黒板とそれ以外に分ける。終わりの行がまだない黒板は、最後まで黒板
+/// コードの囲みの始まりの行なら、その印（``` か ~~~ の並び）
+fn code_mark(line: &str) -> Option<&str> {
+    let first = line.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let mark = &line[..line.len() - line.trim_start_matches(first).len()];
+    (mark.len() >= 3 && !(first == '`' && line[mark.len()..].contains('`'))).then_some(mark)
+}
+
+/// 返事を、黒板とそれ以外に分ける（画面の `splitBoards` と同じ分け方）。終わりの行がまだない黒板は、最後まで黒板。
+/// ほかのコードの囲みの中にある黒板の書き方は、黒板にしない
 fn parts(text: &str) -> Vec<Part<'_>> {
     let mut parts = Vec::new();
     let (mut start, mut at, mut inside) = (0, 0, false);
+    let mut code: Option<&str> = None;
     for line in text.split_inclusive('\n') {
         let next = at + line.len();
-        if !inside && line.trim() == OPEN && line.ends_with('\n') {
+        let word = line.trim();
+        if let Some(mark) = code {
+            if word.starts_with(mark) && word.trim_start_matches(&mark[..1]).is_empty() {
+                code = None;
+            }
+        } else if !inside && word == OPEN && line.ends_with('\n') {
             parts.push(Part::Text(&text[start..at]));
             (start, inside) = (next, true);
-        } else if inside && line.trim() == CLOSE {
-            parts.push(Part::Board(&text[start..at]));
-            (start, inside) = (next, false);
+        } else if inside {
+            if word == CLOSE {
+                parts.push(Part::Board(&text[start..at]));
+                (start, inside) = (next, false);
+            }
+        } else {
+            code = code_mark(word);
         }
         at = next;
     }
@@ -99,14 +117,16 @@ mod tests {
         assert_eq!(spoken(REPLY, false), "図で見よ。\nわかった？");
         assert_eq!(spoken("```board\npoint 1 2", false), "");
         // 黒板でないコードは、そのまま
-        let code = "見て\n```js\nboard\n```\n";
-        assert_eq!(spoken(code, false), code);
+        for code in ["見て\n```js\nboard\n```\n", "````md\n```board\ntitle a\n```\n````\nこう書く", "~~~\n```board\n~~~\n"] {
+            assert_eq!(spoken(code, false), code);
+            assert_eq!(outline(code), code);
+        }
     }
 
     /// 途中の文が、あとで取り消されない（声のワーカーには、伸びた分だけを送る）
     #[test]
     fn streamed_speech_only_grows() {
-        for text in [REPLY, "`a` だよ\n```js\nx\n```\nおわり", "```board\r\ntitle a\r\n```\r\nうん"] {
+        for text in [REPLY, "`a` だよ\n```js\nx\n```\nおわり", "```board\r\ntitle a\r\n```\r\nうん", "````md\n```board\ntitle a\n```\n````\nこう"] {
             let whole = spoken(text, false);
             let mut before = String::new();
             for end in (0..=text.len()).filter(|&i| text.is_char_boundary(i)) {
