@@ -1,0 +1,427 @@
+//! 覚えた踊り（決定 052）：1 つの踊りを、ドキュメント\NEMU\dances\<id>.json に残す。
+//!
+//! - 動画や動きの記録から踊りを覚えるのは画面側（`app/src/dance/`）。ここは、置く・読む・消すのと、曲に合う踊りを選ぶだけ
+//! - 踊りの中身（動きの値）が正しいかは、画面側の `parseDance` が確かめる。ここでは、id・大きさ・曲だけを見る
+//! - 曲名はフロントエンドの体に送らない。この曲で踊ると決めてある踊りの id だけを、`music` が送る
+
+pub mod find;
+pub mod practice;
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use tauri::{AppHandle, Emitter};
+
+/// 踊り 1 つの大きさの上限（バイト）と、置いておく数の上限
+const MAX_BYTES: u64 = 1024 * 1024;
+const MAX_DANCES: usize = 200;
+/// サビの始まりの何秒前から、そのサビで数えるか（`actor/groove.ts` の CHORUS_LEAD と合わせる）
+const CHORUS_LEAD: f64 = 1.0;
+/// 音で見つけたサビの始まりが、もう書いてある始まりからこの秒数より近ければ、同じサビとみなして書き足さない
+const CHORUS_SAME: f64 = 5.0;
+/// 1 つの曲に書くサビの始まりの数の上限
+const MAX_CHORUSES: usize = 8;
+/// 動画の音の長さの上限（サンプル数。16 kHz で 62 秒）
+const MAX_SOUND: usize = 16_000 * 62;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Song {
+    pub title: String,
+    #[serde(default)]
+    pub artist: String,
+    /// NEMU. が自分で選んだ（使う人が選んだのではない）。「チャットの記録を消す」で消す
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own: bool,
+    /// 踊るところ（`hype` サビだけ・`some` 一部だけ）。なければフル。意味は `dance/dance.ts` の `DancePart`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<String>,
+    /// サビの始まり（曲の何秒目か。使う人が書く。踊りにサビの音の特徴があれば、聞き分けて見つけたものも足す）。空なら、音の大きさでサビを見分ける
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub at: Vec<f64>,
+}
+
+impl Song {
+    fn same(&self, other: &Song) -> bool {
+        self.title == other.title && self.artist == other.artist
+    }
+
+    /// 曲の `position` 秒目が、いちばん近いサビの始まりから何秒たったところか（始まる前は負）。サビの始まりか、いまの場所が分からなければ None
+    pub fn since_chorus(&self, position: Option<f64>) -> Option<f64> {
+        let now = position.filter(|_| self.part.as_deref() == Some("hype"))?;
+        let passed = self.at.iter().copied().filter(|at| *at <= now + CHORUS_LEAD).reduce(f64::max);
+        passed.or_else(|| self.at.iter().copied().reduce(f64::min)).map(|at| now - at)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Dance {
+    pub id: String,
+    /// この曲が流れたら踊る
+    #[serde(default)]
+    pub songs: Vec<Song>,
+    /// 名前・テンポ・動きの値など。画面側が決める
+    #[serde(flatten)]
+    rest: Map<String, Value>,
+}
+
+static DANCES: Mutex<Option<Vec<Dance>>> = Mutex::new(None);
+
+fn folder() -> PathBuf {
+    crate::folder::root().join("dances")
+}
+
+/// ファイルの名前にしてよい id か（フォルダの外を指させない）
+fn valid(id: &str) -> bool {
+    (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// フォルダの踊りを、名前の順に読む。読めないファイルは飛ばす（消さない）
+fn read(dir: &Path) -> Vec<Dance> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
+    paths.sort();
+    let mut dances = Vec::new();
+    for path in paths.into_iter().take(MAX_DANCES) {
+        if !std::fs::metadata(&path).is_ok_and(|m| m.len() <= MAX_BYTES) {
+            continue;
+        }
+        let dance = std::fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str::<Dance>(&text).ok());
+        // 名前と id が違うファイルは、直す・消すときに別のファイルを触ってしまうので使わない
+        match dance.filter(|d| valid(&d.id) && path.file_stem().is_some_and(|s| s == d.id.as_str())) {
+            Some(dance) => dances.push(dance),
+            None => eprintln!("踊りのファイルを読めなかった: {}", path.display()),
+        }
+    }
+    dances
+}
+
+fn with<T>(work: impl FnOnce(&mut Vec<Dance>) -> T) -> T {
+    let mut slot = DANCES.lock().unwrap_or_else(|e| e.into_inner());
+    work(slot.get_or_insert_with(|| read(&folder())))
+}
+
+/// 曲に合う踊りを選ぶ
+fn pick(dances: &[Dance], title: &str, artist: &str) -> Option<(String, Song)> {
+    let (title, artist) = (crate::music::plain(title), crate::music::plain(artist));
+    dances.iter().find_map(|d| d.songs.iter().find(|s| s.title == title && s.artist == artist).map(|s| (d.id.clone(), s.clone())))
+}
+
+/// この曲で踊ると決めてある踊りの id と、踊るところが入った曲
+pub fn for_song(title: &str, artist: &str) -> Option<(String, Song)> {
+    with(|dances| pick(dances, title, artist))
+}
+
+/// 踊りと一緒に置いてある、サビの音の特徴（決定 058）。なければ・読めなければ None
+pub fn sound_for(id: &str) -> Option<crate::music::print::Sound> {
+    let sound = with(|dances| dances.iter().find(|d| d.id == id).and_then(|d| d.rest.get("sound").cloned()))?;
+    serde_json::from_value::<crate::music::print::Sound>(sound).ok().filter(crate::music::print::Sound::valid)
+}
+
+/// 曲にサビの始まり（`at` 秒目）を書き足す。近くにもう書いてあれば、足さない
+fn add_chorus(dance: &mut Dance, title: &str, artist: &str, at: f64) -> bool {
+    let Some(song) = dance.songs.iter_mut().find(|s| s.title == title && s.artist == artist) else { return false };
+    if !(at.is_finite() && at >= 0.0) || song.at.len() >= MAX_CHORUSES || song.at.iter().any(|a| (a - at).abs() < CHORUS_SAME) {
+        return false;
+    }
+    song.at.push((at * 10.0).round() / 10.0);
+    song.at.sort_by(f64::total_cmp);
+    true
+}
+
+/// 音で聞き分けて見つけたサビの始まりを、その踊りのその曲に書き足す。足したら、その踊りの番号を返す
+fn keep_chorus(dances: &mut [Dance], found: &crate::music::print::Found) -> Option<usize> {
+    let index = dances.iter().position(|d| d.id == found.id)?;
+    add_chorus(&mut dances[index], &crate::music::plain(&found.title), &crate::music::plain(&found.artist), found.at).then_some(index)
+}
+
+/// サビの始まりを、音で聞き分けて見つけた。次からは、サビの頭から踊れるように、その曲に書き足して残す
+pub fn heard_chorus(app: &AppHandle, found: &crate::music::print::Found) {
+    with(|dances| {
+        let Some(index) = keep_chorus(dances, found) else { return };
+        if let Err(e) = write(&folder(), &dances[index]) {
+            eprintln!("サビの始まりを残せなかった: {e}");
+        }
+        tell(app, dances);
+    });
+}
+
+/// `dance` を入れる（同じ id なら置きかえる）。1 つの曲で踊るのは 1 つだけなので、ほかの踊りからは同じ曲を外す。変わった踊りの id を返す
+fn put(dances: &mut Vec<Dance>, dance: Dance) -> Vec<String> {
+    let mut changed = vec![dance.id.clone()];
+    for other in dances.iter_mut().filter(|d| d.id != dance.id) {
+        let before = other.songs.len();
+        other.songs.retain(|s| !dance.songs.iter().any(|x| x.same(s)));
+        if other.songs.len() != before {
+            changed.push(other.id.clone());
+        }
+    }
+    match dances.iter_mut().find(|d| d.id == dance.id) {
+        Some(old) => *old = dance,
+        None => dances.push(dance),
+    }
+    changed
+}
+
+fn write(dir: &Path, dance: &Dance) -> Result<(), String> {
+    let text = serde_json::to_string(dance).map_err(|e| e.to_string())?;
+    if text.len() as u64 > MAX_BYTES {
+        return Err("踊りが大きすぎる".into());
+    }
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    crate::folder::write_atomic(&dir.join(format!("{}.json", dance.id)), text.as_bytes()).map_err(|e| e.to_string())
+}
+
+/// 踊りから曲を外し、変わった踊りの id を返す
+fn drop_songs(dances: &mut [Dance], gone: impl Fn(&Song) -> bool) -> Vec<String> {
+    let mut changed = Vec::new();
+    for dance in dances {
+        let before = dance.songs.len();
+        dance.songs.retain(|s| !gone(s));
+        if dance.songs.len() != before {
+            changed.push(dance.id.clone());
+        }
+    }
+    changed
+}
+
+fn drop_and_keep(app: &AppHandle, gone: impl Fn(&Song) -> bool) {
+    with(|dances| {
+        let changed = drop_songs(dances, gone);
+        for dance in dances.iter().filter(|d| changed.contains(&d.id)) {
+            if let Err(e) = write(&folder(), dance) {
+                eprintln!("踊りから曲を外せなかった: {e}");
+            }
+        }
+        if !changed.is_empty() {
+            tell(app, dances);
+        }
+    });
+}
+
+fn named(song: &Song, words: &[String]) -> bool {
+    let (title, artist) = (song.title.to_lowercase(), song.artist.to_lowercase());
+    words.iter().map(|w| w.trim().to_lowercase()).any(|w| !w.is_empty() && (title.contains(&w) || artist.contains(&w)))
+}
+
+/// `before` にあって、いまはどの踊りにもない曲
+fn lost(before: &[Dance], after: &[Dance]) -> Vec<Song> {
+    let has = |song: &Song| after.iter().any(|d| d.songs.iter().any(|s| s.same(song)));
+    before.iter().flat_map(|d| &d.songs).filter(|s| !has(s)).cloned().collect()
+}
+
+/// `words` をふくむ曲を、どの踊りからも外す（チャットで「〜は忘れて」）
+pub fn forget(app: &AppHandle, words: &[String]) {
+    drop_and_keep(app, |s| named(s, words));
+}
+
+/// NEMU. が自分で選んだ曲を、踊りから外す（「チャットの記録を消す」）。使う人が選んだ曲は残す
+pub fn clear(app: &AppHandle) {
+    drop_and_keep(app, |s| s.own);
+}
+
+/// 体（デスクトップの NEMU.）に、いまの踊りを知らせる。設定の画面には、変わったことだけを知らせる（読み直す）
+fn tell(app: &AppHandle, dances: &[Dance]) {
+    if let Err(e) = app.emit_to("main", "dances", dances) {
+        eprintln!("踊りを体に知らせられなかった: {e}");
+    }
+    let _ = app.emit_to("settings", "dances-changed", ());
+}
+
+// ---- 画面から呼ぶコマンド ----
+
+/// 覚えた踊りの一覧
+#[tauri::command(async)]
+pub fn dances_list() -> Vec<Dance> {
+    with(|dances| dances.clone())
+}
+
+/// 踊りを残す（新しく覚えた・名前や曲を変えた）。替えたあとの一覧を返す
+#[tauri::command(async)]
+pub fn dance_save(app: AppHandle, dance: Dance) -> Result<Vec<Dance>, String> {
+    if !valid(&dance.id) {
+        return Err("踊りの id が正しくない".into());
+    }
+    let (all, lost) = with(|dances| {
+        let mut next = dances.clone();
+        let changed = put(&mut next, dance);
+        if next.len() > MAX_DANCES {
+            return Err("覚えられる踊りの数を超えた".into());
+        }
+        for dance in next.iter().filter(|d| changed.contains(&d.id)) {
+            write(&folder(), dance)?;
+        }
+        let lost = lost(dances, &next);
+        *dances = next;
+        tell(&app, dances);
+        Ok::<_, String>((dances.clone(), lost))
+    })?;
+    practice::declined(&app, &lost);
+    Ok(all)
+}
+
+/// 踊りを忘れる。ファイルも消す。替えたあとの一覧を返す
+#[tauri::command(async)]
+pub fn dance_remove(app: AppHandle, id: String) -> Result<Vec<Dance>, String> {
+    if !valid(&id) {
+        return Err("踊りの id が正しくない".into());
+    }
+    let (all, lost) = with(|dances| {
+        match std::fs::remove_file(folder().join(format!("{id}.json"))) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+            _ => {}
+        }
+        let before = dances.clone();
+        dances.retain(|d| d.id != id);
+        tell(&app, dances);
+        Ok((dances.clone(), lost(&before, dances)))
+    })?;
+    practice::declined(&app, &lost);
+    Ok(all)
+}
+
+/// 踊る曲の候補：いま流れている曲と、最近聞いた曲
+#[tauri::command(async)]
+pub fn dance_songs() -> Vec<Song> {
+    crate::music::songs().into_iter().map(|(title, artist)| Song { title, artist, own: false, part: None, at: vec![] }).collect()
+}
+
+/// 動画の音（16 kHz、−1〜1）から、サビの音の特徴を作る。start は、音のはじめから、踊りのはじめの拍までの秒数。短すぎる・長すぎる音は None
+#[tauri::command(async)]
+pub fn dance_sound(samples: Vec<f32>, start: f64) -> Option<crate::music::print::Sound> {
+    if samples.len() > MAX_SOUND || !start.is_finite() {
+        return None;
+    }
+    Some(crate::music::print::Sound::of(&samples, start)).filter(crate::music::print::Sound::valid)
+}
+
+/// 踊ってみる（曲が流れているふりをして、1 回り踊る）
+#[tauri::command]
+pub fn dance_try(app: AppHandle, id: String) {
+    crate::messages::send_to_body(&app, crate::messages::BodyCommand::TryDance { dance: id });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dance(id: &str, songs: &[(&str, &str)]) -> Dance {
+        let songs = songs.iter().map(|(t, a)| Song { title: t.to_string(), artist: a.to_string(), own: false, part: None, at: vec![] }).collect();
+        let mut rest = Map::new();
+        rest.insert("name".into(), Value::from("踊り"));
+        Dance { id: id.into(), songs, rest }
+    }
+
+    #[test]
+    fn an_id_never_points_outside_the_folder() {
+        assert!(valid("dance-1a"));
+        for bad in ["", "../a", "a/b", "a\\b", "A", "a.json", "踊り", "c:"] {
+            assert!(!valid(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn forgetting_drops_songs_but_moving_a_song_does_not_lose_it() {
+        let before = vec![dance("a", &[("Night Song", "Who"), ("朝の歌", "")]), dance("b", &[])];
+        let mut all = before.clone();
+        assert_eq!(drop_songs(&mut all, |s| named(s, &[" ".into(), "night".into()])), ["a"]);
+        assert_eq!(lost(&before, &all).iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["Night Song"]);
+        // ほかの踊りに移した曲は、外したことにしない
+        let mut moved = before.clone();
+        put(&mut moved, dance("b", &[("朝の歌", "")]));
+        assert!(lost(&before, &moved).is_empty());
+        // 「チャットの記録を消す」では、NEMU. が選んだ曲だけを外す
+        let mut own = before.clone();
+        own[0].songs[1].own = true;
+        drop_songs(&mut own, |s| s.own);
+        assert_eq!(own[0].songs.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), ["Night Song"]);
+    }
+
+    #[test]
+    fn a_song_belongs_to_one_dance_only() {
+        let mut all = vec![dance("a", &[("夜の歌", "だれか"), ("朝の歌", "")])];
+        let changed = put(&mut all, dance("b", &[("夜の歌", "だれか")]));
+        assert_eq!(changed, ["b", "a"]);
+        all[1].songs[0].part = Some("hype".into());
+        let part = |title: &str, artist: &str| pick(&all, title, artist).map(|(id, song)| (id, song.part));
+        assert_eq!(part("夜の歌", "だれか"), Some(("b".into(), Some("hype".into()))));
+        assert_eq!(part("朝の歌", ""), Some(("a".into(), None)));
+        assert_eq!(pick(&all, "夜の歌", "べつの人"), None);
+        assert_eq!(put(&mut all, dance("a", &[])), ["a"], "同じ id は置きかえる");
+        assert_eq!(all.len(), 2);
+    }
+
+    #[test]
+    fn song_names_are_compared_as_they_are_kept_in_the_record() {
+        // 記録では括弧を外すので、流れている曲の題名も同じ形にして比べる
+        let all = vec![dance("a", &[(crate::music::plain("夜の歌（Live）").as_str(), "")])];
+        assert_eq!(pick(&all, "夜の歌（Live）", "").map(|p| p.0).as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn a_heard_chorus_is_added_once_to_the_song_it_was_heard_in() {
+        let mut d = dance("a", &[("あの曲", "歌う人"), ("別の曲", "")]);
+        assert!(add_chorus(&mut d, "あの曲", "歌う人", 63.24));
+        assert!(add_chorus(&mut d, "あの曲", "歌う人", 20.0));
+        assert_eq!(d.songs[0].at, vec![20.0, 63.2]);
+        // 同じサビ（5 秒以内）・知らない曲・おかしな値は、足さない
+        assert!(!add_chorus(&mut d, "あの曲", "歌う人", 61.0));
+        assert!(!add_chorus(&mut d, "知らない曲", "", 10.0));
+        assert!(!add_chorus(&mut d, "あの曲", "歌う人", -3.0));
+        assert!(!add_chorus(&mut d, "あの曲", "歌う人", f64::NAN));
+        assert!(d.songs[1].at.is_empty());
+        for k in 0..20 {
+            add_chorus(&mut d, "別の曲", "", 30.0 * f64::from(k));
+        }
+        assert_eq!(d.songs[1].at.len(), MAX_CHORUSES);
+    }
+
+    #[test]
+    fn a_heard_chorus_finds_its_dance_and_song_by_the_plain_names() {
+        let found = |id: &str, title: &str, at: f64| crate::music::print::Found { id: id.into(), title: title.into(), artist: "歌う人".into(), at };
+        let (title, artist) = (crate::music::plain("あの曲 (Official MV)"), crate::music::plain("歌う人"));
+        let mut dances = vec![dance("a", &[("別の曲", "")]), dance("b", &[(title.as_str(), artist.as_str())])];
+        assert_eq!(keep_chorus(&mut dances, &found("b", "あの曲 (Official MV)", 42.0)), Some(1));
+        assert_eq!(dances[1].songs[0].at, vec![42.0]);
+        // 同じサビをもう一度・知らない踊り・その踊りで踊らない曲
+        assert_eq!(keep_chorus(&mut dances, &found("b", "あの曲 (Official MV)", 43.0)), None);
+        assert_eq!(keep_chorus(&mut dances, &found("c", "あの曲 (Official MV)", 90.0)), None);
+        assert_eq!(keep_chorus(&mut dances, &found("a", "あの曲 (Official MV)", 90.0)), None);
+        assert!(dances[0].songs[0].at.is_empty());
+    }
+
+    #[test]
+    fn a_sound_is_made_only_from_a_sound_of_a_usable_length() {
+        let tone = |seconds: f64| (0..(16_000.0 * seconds) as usize).map(|n| (n as f32 * 0.2).sin() * 0.5).collect::<Vec<f32>>();
+        let sound = dance_sound(tone(5.0), 0.5).expect("5 秒の音");
+        assert_eq!(sound.frames.len(), 100);
+        assert!((sound.start - 0.5).abs() < 1e-9);
+        assert_eq!(dance_sound(tone(1.0), 0.0), None, "短すぎる");
+        assert_eq!(dance_sound(vec![0.0; MAX_SOUND + 1], 0.0), None, "長すぎる");
+        assert_eq!(dance_sound(tone(5.0), f64::NAN), None);
+    }
+
+    #[test]
+    fn the_nearest_chorus_is_counted_from_its_start() {
+        let mut song = Song { title: "a".into(), artist: String::new(), own: false, part: Some("hype".into()), at: vec![60.0, 73.0] };
+        assert_eq!(song.since_chorus(Some(50.0)), Some(-10.0));
+        assert_eq!(song.since_chorus(Some(65.0)), Some(5.0));
+        assert_eq!(song.since_chorus(Some(72.5)), Some(-0.5), "次のサビの少し前からは、次のサビで数える");
+        assert_eq!(song.since_chorus(Some(100.0)), Some(27.0));
+        assert_eq!(song.since_chorus(None), None);
+        song.part = None;
+        assert_eq!(song.since_chorus(Some(65.0)), None);
+    }
+
+    #[test]
+    fn dances_read_back_and_broken_files_are_skipped() {
+        let dir = std::env::temp_dir().join(format!("nemu-dances-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write(&dir, &dance("a", &[("曲", "")])).unwrap();
+        std::fs::write(dir.join("broken.json"), "{").unwrap();
+        std::fs::write(dir.join("other.json"), serde_json::to_string(&dance("a", &[])).unwrap()).unwrap();
+        assert_eq!(read(&dir), [dance("a", &[("曲", "")])]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

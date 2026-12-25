@@ -1,0 +1,914 @@
+//! 使う人が曲を聞いているかを見て、聞いていればテンポと拍の位置をフロントエンドに送る（#204）。
+//! フロントエンド（`app/src/actor/groove.ts`）は、これに合わせて NEMU. の体を揺らす。
+//!
+//! 曲を聞いているかは、2 つを合わせて決める。
+//! - Windows の再生コントロール（SMTC）：Spotify・ブラウザの YouTube など、音量のパネルに出るアプリが「再生中」か。曲が替わったかも分かる
+//! - スピーカーに出ている音の大きさ（WASAPI の音量メーター）：本当に音が出ているか。テンポと拍は、この大きさの移り変わりから推定する（`beat.rs`）
+//!
+//! SMTC に出ないアプリでも、拍のはっきりした音がしばらく続いたら、曲とみなす。
+//!
+//! 曲を聞いているあいだは、出ている音の波形も読んで、音の鳴り始めを帯ごとに見る（`onset.rs`。決定 050）。音量だけだと、
+//! 音を大きく詰めた曲でテンポを間違えやすい。波形は、鳴り始めの強さを出したら捨てる。残さず、どこにも送らない。
+//!
+//! 踊りにサビの音の特徴が置いてある曲では、波形から同じ特徴を出して、サビのどこかを聞き分ける（`print.rs`。決定 058）。
+//! これも、比べたら捨てる。持っているのは、直近 3 秒ぶんの特徴だけ。
+//!
+//! 曲名・アーティスト名は、曲が替わったかを見るのと、聞いた曲を覚えておく（`heard.rs`）のに使う。フロントエンドには送らない。
+//! 使う人が設定で入れたときだけ、テンポを調べるために曲名を外へ送る（`search.rs`。決定 053）。
+//! Windows 以外では何もしない。
+
+mod about;
+mod beat;
+mod heard;
+mod onset;
+pub(crate) mod print;
+pub(crate) mod search;
+#[cfg(windows)]
+mod windows;
+
+use std::sync::Mutex;
+
+use about::{About, Feel};
+use beat::{Beat, BeatTracker};
+use heard::{Heard, Listen};
+use onset::Attack;
+
+/// 音の大きさを測る間隔
+#[cfg(windows)]
+const SAMPLE: std::time::Duration = std::time::Duration::from_millis(10);
+/// 出ている音の波形を読めなかったとき、次に試すまで（秒）
+#[cfg(windows)]
+const WAVE_RETRY: f64 = 5.0;
+/// 波形が、これだけ届かなければ、開き直す（秒。出力先を替えると、前の出力先からは何も届かなくなる）
+#[cfg(windows)]
+const WAVE_LOST: f64 = 2.0;
+/// フロントエンドに送る間隔（秒）
+const SEND_EVERY: f64 = 0.1;
+/// これより大きければ、音が出ている（音量メーターの値。0〜1）
+const AUDIBLE: f64 = 0.004;
+/// 最後に音が出てから、この秒数は鳴っているとみなす
+const HOLD: f64 = 0.3;
+/// 曲を聞いているあいだに、音がこれより長く（秒）止まってからまた鳴ったら、次の曲の鳴り始めとみなす
+const GAP: f64 = 1.5;
+/// 再生中のままでも、音がこれより長く（秒）しなければ、聞いていないとみなす
+const SILENT_STOP: f64 = 4.0;
+/// SMTC に出ないアプリ：拍のはっきりした音が、これより長く（秒）続いたら曲とみなす
+const SOUND_ONLY_AFTER: f64 = 8.0;
+const SOUND_ONLY_CONFIDENCE: f64 = 0.25;
+/// 曲が始まってからこの秒数は、SMTC の曲名が変わっても次の曲とみなさない（曲名は、鳴り始めより少し遅れて届くことがある）
+const TRACK_SETTLE: f64 = 3.0;
+/// 聞いた曲として覚えるのに要る長さ（秒）。拍がはっきりしているあいだだけ数える（話し声の動画などを、曲として覚えないように）
+const HEARD_AFTER: f64 = 45.0;
+const HEARD_CONFIDENCE: f64 = 0.3;
+
+/// フロントエンドに送るもの（`app/src/backend.ts` の `Music` と同じ形）
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MusicPayload {
+    /// 曲を聞いているか
+    pub playing: bool,
+    /// 曲の番号。曲が鳴り始めるたびに 1 増える（フロントエンドは、変わったら鳴り始めの動きをする）
+    pub song: u32,
+    /// テンポ。まだ分からなければ 0
+    pub bpm: f64,
+    /// 送ったときに、拍のどこか（0 で拍ちょうど）
+    pub phase: f64,
+    /// 拍がどれくらいはっきりしているか（0〜1）
+    pub confidence: f64,
+    /// いまの大きさが、ここ十数秒の平均の何倍か（サビで 1 を超える）
+    pub energy: f64,
+    /// この曲で踊ると決めてある踊り（`dances.rs`）。曲名の代わりに、踊りの id だけを送る
+    pub dance: Option<String>,
+    /// その踊りを踊るところ。フルなら None
+    pub part: Option<String>,
+    /// サビの始まりから何秒たったか（始まる前は負）。サビの始まりを書いていない曲・何秒目か分からないアプリでは None
+    pub chorus: Option<f64>,
+    /// `chorus` を、流れている音を聞き分けて決めたか（`print.rs`。拍までちょうど合っている）
+    pub chorus_heard: bool,
+    /// 使う人が貼ったコメントから読んだ、いまの場面の雰囲気（`about.rs`）
+    pub feel: Option<Feel>,
+}
+
+/// SMTC から読んだこと
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Media {
+    /// 再生中のアプリがあるか
+    pub playing: bool,
+    /// 再生中の曲を見分ける文字列（アプリ・曲名・アーティスト）
+    pub track: String,
+    pub title: String,
+    pub artist: String,
+    /// 曲の何秒目か・曲の長さ（秒）。アプリが教えてくれなければ None
+    pub position: Option<f64>,
+    /// `position` を読んだ時刻
+    pub read_at: Option<std::time::Instant>,
+    pub length: Option<f64>,
+}
+
+impl Media {
+    /// いま曲の何秒目か。読んでからたった分を足す
+    pub fn position_now(&self) -> Option<f64> {
+        Some(self.position? + self.read_at.map_or(0.0, |at| at.elapsed().as_secs_f64()))
+    }
+}
+
+/// いま聞いている曲の、ここまでの様子
+#[derive(Default)]
+struct Current {
+    title: String,
+    artist: String,
+    /// 拍がはっきりしていた長さ（秒）
+    seconds: f64,
+    /// 1 秒ごとのテンポ
+    tempos: Vec<f64>,
+    next_tempo: f64,
+    /// 「忘れて」と言われた曲。聞き終えても残さない
+    forgotten: bool,
+}
+
+/// 測った値から、曲を聞いているか・曲の鳴り始めを決める（OS には触らないので、テストできる）
+#[derive(Default)]
+pub struct Listener {
+    tracker: BeatTracker,
+    media: Media,
+    playing: bool,
+    song: u32,
+    song_at: f64,
+    track: String,
+    /// 最後に音が出ていた時刻
+    heard: Option<f64>,
+    quiet_since: Option<f64>,
+    steady_since: Option<f64>,
+    next_send: f64,
+    current: Current,
+    /// 聞き終えた曲（`take_heard` で取り出す）
+    finished: Vec<Listen>,
+}
+
+impl Listener {
+    pub fn set_media(&mut self, media: Media) {
+        self.media = media;
+    }
+
+    /// 出ている音の波形を読むか：曲を聞いているあいだと、再生中のアプリがあるあいだだけ
+    pub fn wants_wave(&self) -> bool {
+        self.playing || self.media.playing
+    }
+
+    /// 時刻 `t`（秒）までに波形から出した、音の鳴り始めの強さ（1/100 秒ごと。最後のものが `t`）
+    pub fn attacks(&mut self, t: f64, found: &[Attack]) {
+        let n = found.len();
+        for (i, attack) in found.iter().enumerate() {
+            self.tracker.attack(t - (n - 1 - i) as f64 / beat::RATE, *attack);
+        }
+    }
+
+    /// 波形を読んでいない（読めなかった・聞いていない）。音量から推定する
+    pub fn no_wave(&mut self) {
+        self.tracker.coarse();
+    }
+
+    /// いま流れているもの（曲名, アーティスト名）。聞いていない・曲名が分からなければ None。曲かどうかは、まだ分からない
+    pub fn current_song(&self) -> Option<(&str, &str)> {
+        (self.playing && !self.current.forgotten && !self.current.title.is_empty()).then_some((self.current.title.as_str(), self.current.artist.as_str()))
+    }
+
+    /// いま聞いている曲。拍がはっきりしたまま、覚える長さだけ聞いてから（動画や話し声の題名を、曲として渡さない）
+    pub fn now_playing(&self) -> Option<(&str, &str)> {
+        self.current_song().filter(|_| self.current.seconds >= HEARD_AFTER)
+    }
+
+    /// いま流れている曲を、覚えない（「忘れて」・記録を消したとき）
+    pub fn forget_current(&mut self) {
+        self.current.forgotten = true;
+    }
+
+    /// 前に同じ曲を聞いたときのテンポを、手がかりにする
+    pub fn set_hint(&mut self, bpm: Option<f64>) {
+        self.tracker.set_hint(bpm);
+    }
+
+    /// 聞き終えた曲を取り出す
+    pub fn take_heard(&mut self) -> Vec<Listen> {
+        std::mem::take(&mut self.finished)
+    }
+
+    /// いまの曲を聞き終えた。長く聞いていて、曲名が分かっていれば、聞いた曲に足す
+    fn finish(&mut self) {
+        let mut done = std::mem::take(&mut self.current);
+        if done.forgotten || done.seconds < HEARD_AFTER || done.title.trim().is_empty() {
+            return;
+        }
+        done.tempos.sort_by(f64::total_cmp);
+        let bpm = done.tempos.get(done.tempos.len() / 2).copied().unwrap_or(0.0);
+        self.finished.push(Listen { title: done.title, artist: done.artist, seconds: done.seconds, bpm });
+    }
+
+    /// 時刻 `t`（秒）に測った音の大きさを入れる。フロントエンドに送るときは、送るものを返す
+    pub fn step(&mut self, t: f64, peak: f64) -> Option<MusicPayload> {
+        self.tracker.push(t, peak);
+        if peak > AUDIBLE {
+            self.heard = Some(t);
+        }
+        if t < self.next_send {
+            return None;
+        }
+        self.next_send = t + SEND_EVERY;
+        // 拍と拍のあいだの小さい音でも止まったとみなさないよう、少しのあいだ音が出ていなかっただけなら、鳴っているとみなす
+        let audible = self.heard.is_some_and(|h| t - h < HOLD);
+        let mut next_song = false;
+        if audible {
+            if self.quiet_since.is_some_and(|q| t - q + HOLD >= GAP) {
+                next_song = true;
+            }
+            self.quiet_since = None;
+        } else {
+            self.quiet_since.get_or_insert(t);
+        }
+        let beat = self.tracker.estimate(t);
+        // 曲とみなしたあとで波形を読み始めると、数秒は推定が出ない。そのあいだは、拍が続いているとみなす
+        let steady = audible && beat.map_or(self.playing, |b| b.confidence > SOUND_ONLY_CONFIDENCE);
+        if steady {
+            self.steady_since.get_or_insert(t);
+        } else {
+            self.steady_since = None;
+        }
+        let sounding = self.quiet_since.is_none_or(|q| t - q < SILENT_STOP);
+        let sound_only = self.steady_since.is_some_and(|s| t - s >= SOUND_ONLY_AFTER);
+        let want = sounding && (self.media.playing || sound_only);
+        let was = self.playing;
+        if want && !was {
+            self.start_song(t);
+        } else if !want && was {
+            self.finish();
+            self.playing = false;
+            self.tracker.reset();
+            self.quiet_since = None;
+            self.steady_since = None;
+        } else if want {
+            let track_changed = self.media.playing && self.media.track != self.track && t - self.song_at > TRACK_SETTLE;
+            if next_song || track_changed {
+                // 次の曲。テンポも変わるので、聞き直す
+                self.tracker.reset();
+                self.tracker.push(t, peak);
+                self.start_song(t);
+            }
+        }
+        if self.media.playing {
+            self.track.clone_from(&self.media.track);
+            // 曲名は、鳴り始めより少し遅れて届くことがある
+            if self.playing {
+                self.current.title.clone_from(&self.media.title);
+                self.current.artist.clone_from(&self.media.artist);
+            }
+        }
+        if !self.playing && !was {
+            return None;
+        }
+        let beat = if self.playing { self.tracker.estimate(t).or(beat) } else { None };
+        let Beat { bpm, phase, confidence } = beat.unwrap_or(Beat { bpm: 0.0, phase: 0.0, confidence: 0.0 });
+        if self.playing && audible && confidence > HEARD_CONFIDENCE {
+            self.current.seconds += SEND_EVERY;
+            if t >= self.current.next_tempo {
+                self.current.next_tempo = t + 1.0;
+                self.current.tempos.push(bpm);
+            }
+        }
+        Some(MusicPayload {
+            playing: self.playing,
+            song: self.song,
+            bpm,
+            phase,
+            confidence,
+            energy: if self.playing { self.tracker.energy() } else { 0.0 },
+            dance: None,
+            part: None,
+            chorus: None,
+            chorus_heard: false,
+            feel: None,
+        })
+    }
+
+    fn start_song(&mut self, t: f64) {
+        self.finish();
+        self.playing = true;
+        self.song += 1;
+        self.song_at = t;
+        self.track.clone_from(&self.media.track);
+    }
+}
+
+/// 聞いた曲の記録と、いま聞いている曲（曲名, アーティスト名, テンポ）。記録は、はじめて使うときにファイルから読む
+#[derive(Default)]
+struct Shelf {
+    heard: Option<Heard>,
+    now: Option<(String, String, f64)>,
+    /// いま流れている曲を忘れるよう、音を聞いているスレッドに伝える
+    drop_now: bool,
+    /// チャットの頭脳（ネム・ネルカ）に、前に渡した文と、その会話の番号
+    sent: [(u64, String); 2],
+}
+
+static SHELF: Mutex<Option<Shelf>> = Mutex::new(None);
+
+fn heard_path() -> std::path::PathBuf {
+    crate::folder::root().join("music").join("heard.json")
+}
+
+fn with_shelf<T>(work: impl FnOnce(&mut Shelf) -> T) -> T {
+    let mut slot = SHELF.lock().unwrap_or_else(|e| e.into_inner());
+    let shelf = slot.get_or_insert_with(Shelf::default);
+    if shelf.heard.is_none() {
+        let path = heard_path();
+        shelf.heard = Some(match std::fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
+                // 読めない記録は、上書きする前に別の名前で残す
+                eprintln!("聞いた曲の記録を読めなかった: {e}");
+                let _ = std::fs::rename(&path, path.with_extension("broken.json"));
+                Heard::default()
+            }),
+            Err(_) => Heard::default(),
+        });
+    }
+    work(shelf)
+}
+
+fn save_heard(heard: &Heard) {
+    let path = heard_path();
+    let written = serde_json::to_vec_pretty(heard).map_err(|e| e.to_string()).and_then(|bytes| {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        crate::folder::write_atomic(&path, &bytes).map_err(|e| e.to_string())
+    });
+    if let Err(e) = written {
+        eprintln!("聞いた曲を残せなかった: {e}");
+    }
+}
+
+/// チャットの頭脳に話しかける前に渡す文：いま聞いている曲と、最近聞いた曲。同じ会話で前に渡したのと同じか、渡すことがなければ空
+pub fn for_chat(owner: crate::memory::Owner, conversation: u64) -> String {
+    with_shelf(|shelf| {
+        let now = shelf.now.as_ref().map(|(t, a, bpm)| (t.as_str(), a.as_str(), *bpm));
+        let text = shelf.heard.as_ref().map(|h| h.context(now)).unwrap_or_default();
+        // 同じかどうかは、テンポを除いて比べる（測るたびに 1 くらい動くので）
+        let key = shelf.heard.as_ref().map(|h| h.context(now.map(|(t, a, _)| (t, a, 0.0)))).unwrap_or_default();
+        let sent = &mut shelf.sent[owner as usize];
+        if text.is_empty() || *sent == (conversation, key.clone()) {
+            return String::new();
+        }
+        *sent = (conversation, key);
+        format!("（使う人が聞いている曲。NEMU. のアプリの記録で、使う人のことばではない。曲の話が出たときの手がかりにする）\n{text}\n（ここまで）\n\n")
+    })
+}
+
+/// 雰囲気の記録と、いま調べている曲から忘れる（None なら全部）
+fn forget_about(words: Option<&[String]>) {
+    let kept = change_about(|about| {
+        looking(|l| match words {
+            Some(words) => l.retain(|(title, artist)| !named(words, title) && !named(words, artist)),
+            None => l.clear(),
+        });
+        match words {
+            Some(words) => {
+                about.forget(words);
+            }
+            None => about.songs.clear(),
+        }
+    });
+    if let Err(e) = kept {
+        eprintln!("曲の雰囲気の記録から忘れられなかった: {e}");
+    }
+}
+
+/// `text` に、`words` のどれかがふくまれるか
+fn named(words: &[String], text: &str) -> bool {
+    words.iter().any(|w| !w.trim().is_empty() && text.to_lowercase().contains(&w.trim().to_lowercase()))
+}
+
+/// `words` をふくむ曲を、聞いた曲の記録から忘れる（チャットで「〜は忘れて」・設定画面の「忘れる」）
+pub fn forget(words: &[String]) {
+    with_shelf(|shelf| {
+        if let Some(heard) = shelf.heard.as_mut() {
+            if heard.forget(words) {
+                save_heard(heard);
+            }
+        }
+        // いま流れている曲も、言われた言葉を含んでいれば忘れる
+        if shelf.now.as_ref().is_some_and(|(title, artist, _)| named(words, title) || named(words, artist)) {
+            shelf.now = None;
+            shelf.drop_now = true;
+        }
+        shelf.sent = Default::default();
+    });
+    // いまの曲を忘れさせてから消す（先に消すと、そのあいだに、また調べ始めることがある）
+    forget_about(Some(words));
+}
+
+/// いま流れている曲と、聞いた曲（曲名, アーティスト名。新しい順）。設定の「ネムの踊り」で、踊る曲を選ぶのに使う
+pub fn songs() -> Vec<(String, String)> {
+    with_shelf(|shelf| {
+        let now = shelf.now.as_ref().map(|(title, artist, _)| (heard::clip(title), heard::clip(artist)));
+        let mut songs: Vec<(String, String)> = now.into_iter().collect();
+        for song in shelf.heard.iter().flat_map(Heard::recent) {
+            let song = (song.title.clone(), song.artist.clone());
+            if !songs.contains(&song) {
+                songs.push(song);
+            }
+        }
+        songs
+    })
+}
+
+/// 聞いた曲と、聞いた回数・テンポ（自分から踊りを覚える曲を選ぶ。`dances/practice.rs`）
+pub fn played() -> Vec<crate::dances::practice::Played> {
+    with_shelf(|shelf| {
+        let songs = shelf.heard.iter().flat_map(|h| &h.songs);
+        songs.map(|s| crate::dances::practice::Played { title: s.title.clone(), artist: s.artist.clone(), plays: s.plays, bpm: s.bpm }).collect()
+    })
+}
+
+static ABOUT: Mutex<Option<About>> = Mutex::new(None);
+/// いま調べている曲（曲名, アーティスト名）。「忘れて」と言われたら外す。外れた曲は、もう送らず、結果も残さない。
+/// `ABOUT` をにぎっているあいだだけ触る
+static LOOKING: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+fn looking<T>(work: impl FnOnce(&mut Vec<(String, String)>) -> T) -> T {
+    work(&mut LOOKING.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+fn about_path() -> std::path::PathBuf {
+    crate::folder::root().join("music").join("about.json")
+}
+
+fn with_about<T>(work: impl FnOnce(&mut About) -> T) -> T {
+    let mut slot = ABOUT.lock().unwrap_or_else(|e| e.into_inner());
+    let about = slot.get_or_insert_with(|| {
+        let path = about_path();
+        std::fs::read_to_string(&path).map_or_else(
+            |_| About::default(),
+            |text| {
+                serde_json::from_str(&text).unwrap_or_else(|e| {
+                    eprintln!("曲の雰囲気の記録を読めなかった: {e}");
+                    let _ = std::fs::rename(&path, path.with_extension("broken.json"));
+                    About::default()
+                })
+            },
+        )
+    });
+    work(about)
+}
+
+fn save_about(about: &About) -> Result<(), String> {
+    let path = about_path();
+    let bytes = serde_json::to_vec_pretty(about).map_err(|e| e.to_string())?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    crate::folder::write_atomic(&path, &bytes).map_err(|e| e.to_string())
+}
+
+/// 覚えていることを変えて、残す。残せなければ、変えない
+fn change_about<T>(work: impl FnOnce(&mut About) -> T) -> Result<T, String> {
+    with_about(|about| {
+        let mut next = about.clone();
+        let out = work(&mut next);
+        save_about(&next)?;
+        *about = next;
+        Ok(out)
+    })
+}
+
+/// 設定画面に見せる、曲 1 つ
+#[derive(serde::Serialize)]
+pub struct SongView {
+    title: String,
+    artist: String,
+    bpm: Option<f64>,
+    notes: Vec<about::Note>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeelView {
+    look_up: bool,
+    songs: Vec<SongView>,
+}
+
+/// いま流れている曲・聞いた曲と、覚えている雰囲気
+#[tauri::command(async)]
+pub fn song_feels() -> FeelView {
+    let songs = songs();
+    with_about(|about| FeelView {
+        look_up: about.look_up,
+        songs: songs
+            .into_iter()
+            .map(|(title, artist)| {
+                let known = about.get(&title, &artist);
+                SongView { bpm: known.and_then(|s| s.bpm), notes: known.map(|s| s.notes.clone()).unwrap_or_default(), title, artist }
+            })
+            .collect(),
+    })
+}
+
+/// 曲をネットで調べるかを切りかえる
+#[tauri::command(async)]
+pub fn song_look_up(on: bool) -> Result<(), String> {
+    change_about(|about| about.look_up = on)
+}
+
+/// 貼られたコメントから雰囲気を読んで、足す。読み取れた数を返す。文は残さない
+#[tauri::command(async)]
+pub fn song_feel_add(title: String, artist: String, text: String) -> Result<usize, String> {
+    change_about(|about| about.add(&plain(&title), &plain(&artist), &text))
+}
+
+/// 貼ったコメントから読んだ雰囲気を消す
+#[tauri::command(async)]
+pub fn song_feel_clear(title: String, artist: String) -> Result<(), String> {
+    change_about(|about| about.clear_notes(&title, &artist))
+}
+
+/// 調べていない曲なら、別のスレッドでテンポを調べて残す。スイッチが切なら何もせず false
+#[cfg(windows)]
+fn look_up(title: String, artist: String, length: Option<f64>) -> bool {
+    let song = (plain(&title), plain(&artist));
+    let (on, start) = with_about(|about| {
+        let known = about.get(&song.0, &song.1).is_some_and(|s| s.looked);
+        let start = about.look_up && !known && looking(|l| !l.contains(&song) && { l.push(song.clone()); true });
+        (about.look_up, start)
+    });
+    if start {
+        std::thread::spawn(move || {
+            let wanted = || with_about(|about| about.look_up && looking(|l| l.contains(&song)));
+            let found = search::tempo(&title, &artist, length, &wanted);
+            let kept = match found {
+                Ok(bpm) => change_about(|about| {
+                    if looking(|l| l.contains(&song)) {
+                        about.looked(&song.0, &song.1, bpm);
+                    }
+                }),
+                // 次に流れたときに、また調べる。曲名はログに出さない
+                Err(e) => Err(e),
+            };
+            if let Err(e) = kept {
+                eprintln!("曲のテンポを調べられなかった: {e}");
+            }
+            looking(|l| l.retain(|s| *s != song));
+        });
+    }
+    on
+}
+
+/// サビがまだなのを伝える値（秒）。合うのを待っているあいだ、体が音の大きさでサビを見分けて踊り出さないように送る
+#[cfg(any(windows, test))]
+const CHORUS_NOT_YET: f64 = -3600.0;
+
+/// 体に送る「サビの始まりから何秒」と、それを音で聞き分けたか。
+/// 聞き分けた時刻 → 書いてあるサビの始まりから数えた時刻 → 合うのを待っているなら「まだ」、の順に選ぶ
+#[cfg(any(windows, test))]
+fn chorus_now(heard: Option<f64>, written: Option<f64>, waiting: bool) -> (Option<f64>, bool) {
+    (heard.or(written).or(waiting.then_some(CHORUS_NOT_YET)), heard.is_some())
+}
+
+/// 記録に残すときと同じ形にそろえた曲名（比べるため）
+pub fn plain(name: &str) -> String {
+    heard::clip(name)
+}
+
+/// 聞いた曲の記録を全部消す（設定画面の「チャットの記録を消す」）
+pub fn clear() {
+    with_shelf(|shelf| {
+        shelf.heard = Some(Heard::default());
+        shelf.now = None;
+        shelf.drop_now = true;
+        shelf.sent = Default::default();
+    });
+    forget_about(None);
+    if let Err(e) = std::fs::remove_file(heard_path()) {
+        if e.kind() != std::io::ErrorKind::NotFound {
+            eprintln!("聞いた曲の記録を消せなかった: {e}");
+        }
+    }
+}
+
+/// 聞き終えた曲を記録に足し、いま聞いている曲を覚える（shown：曲として渡してよいほど聞いたか）。
+/// 返すのは、いまの曲のテンポの手がかり（調べたもの・前に聞いたときのもの）と、いまの曲を忘れるよう言われたか
+#[cfg(windows)]
+fn note(finished: Vec<Listen>, now: Option<(&str, &str)>, shown: bool, bpm: f64) -> (Option<f64>, bool) {
+    with_shelf(|shelf| {
+        let heard = shelf.heard.get_or_insert_with(Heard::default);
+        if !finished.is_empty() {
+            let at = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+            for listen in &finished {
+                heard.add(listen, &at);
+            }
+            save_heard(heard);
+        }
+        // 調べたテンポがあれば、それを。なければ、前に自分で測ったもの
+        let known = now.and_then(|(title, artist)| with_about(|about| about.get(&plain(title), &plain(artist)).and_then(|s| s.bpm)));
+        let hint = known.map(beat::fit).or_else(|| now.and_then(|(title, artist)| heard.bpm_of(title, artist)));
+        let dropped = std::mem::take(&mut shelf.drop_now);
+        shelf.now = now.filter(|_| shown && !dropped).map(|(title, artist)| (title.to_string(), artist.to_string(), bpm));
+        (hint, dropped)
+    })
+}
+
+/// 曲を聞いているかを見続けて、フロントエンドに "music" で送る
+#[cfg(windows)]
+pub fn watch(window: tauri::WebviewWindow) {
+    use std::sync::{Arc, Mutex};
+    use std::time::Instant;
+    use tauri::{Emitter, Manager};
+
+    let media = Arc::new(Mutex::new(Media::default()));
+    // SMTC は答えが遅いことがあるので、別のスレッドで 1 秒ごとに読む（音の大きさを測る間隔を乱さないため）
+    {
+        let media = Arc::clone(&media);
+        std::thread::spawn(move || {
+            let mut smtc = windows::Smtc::new();
+            loop {
+                let now = smtc.read();
+                if let Ok(mut m) = media.lock() {
+                    *m = now;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+        });
+    }
+    std::thread::spawn(move || {
+        let mut meter = windows::Meter::new();
+        let mut listener = Listener::default();
+        // 出ている音の波形を読むもの。曲を聞いているあいだだけ開く
+        let mut wave: Option<(windows::Loopback, onset::Onsets)> = None;
+        let mut wave_retry = 0.0;
+        // 最後に波形が届いた時刻。音は出ているのに届かなければ、出力先が替わったとみなして開き直す
+        let mut wave_at = 0.0;
+        let mut found: Vec<Attack> = Vec::new();
+        // サビを音で聞き分ける係（決定 058）
+        let mut chorus = print::Chorus::default();
+        let mut noted: Option<(String, String)> = None;
+        // テンポを調べたか確かめた、曲の鳴り始めの番号と曲名。同じ曲が続いているあいだは、調べ直さない
+        let mut asked: Option<(u32, String, String)> = None;
+        let start = Instant::now();
+        loop {
+            std::thread::sleep(SAMPLE);
+            if let Ok(m) = media.lock() {
+                if *m != listener.media {
+                    listener.set_media(m.clone());
+                }
+            }
+            let t = start.elapsed().as_secs_f64();
+            if !listener.wants_wave() {
+                if wave.take().is_some() {
+                    listener.no_wave();
+                }
+            } else if wave.is_none() && t >= wave_retry {
+                // 開けなければ（出力先がない・ほかのアプリが占有している）、音量だけで推定して、しばらくしてからまた試す
+                wave_retry = t + WAVE_RETRY;
+                wave_at = t;
+                wave = windows::Loopback::open().map(|w| {
+                    let onsets = onset::Onsets::new(w.rate());
+                    (w, onsets)
+                });
+            }
+            let peak = meter.peak();
+            if let Some((loopback, onsets)) = wave.as_mut() {
+                found.clear();
+                let rate = loopback.rate();
+                let alive = loopback.read(|sample| {
+                    found.extend(onsets.push(sample));
+                    chorus.sample(rate, sample);
+                });
+                // 何も鳴っていないあいだは、波形も届かない
+                if !found.is_empty() || peak <= AUDIBLE {
+                    wave_at = t;
+                }
+                if alive && t - wave_at < WAVE_LOST {
+                    listener.attacks(t, &found);
+                    chorus.heard(t, listener.media.position_now());
+                } else {
+                    // 出力先が替わった・外れた
+                    wave = None;
+                    listener.no_wave();
+                    chorus.lost();
+                }
+            }
+            let payload = listener.step(t, peak);
+            // 聞き終えた曲を残し、曲が替わったら、前に聞いたときのテンポを手がかりにする
+            let finished = listener.take_heard();
+            let now = listener.current_song().map(|(title, artist)| (title.to_string(), artist.to_string()));
+            if !finished.is_empty() || now != noted || payload.is_some() {
+                let bpm = payload.as_ref().map_or(0.0, |p| p.bpm);
+                let shown = listener.now_playing().is_some();
+                let (hint, dropped) = note(finished, now.as_ref().map(|(title, artist)| (title.as_str(), artist.as_str())), shown, bpm);
+                if dropped {
+                    listener.forget_current();
+                }
+                // 調べたテンポは、曲の途中で届く
+                listener.set_hint(hint);
+                noted = now;
+                let current = noted.clone().filter(|_| shown && !dropped).map(|(title, artist)| (listener.song, title, artist));
+                if let Some((_, title, artist)) = current.clone().filter(|_| current != asked) {
+                    if look_up(title, artist, listener.media.length) {
+                        asked = current;
+                    }
+                }
+            }
+            if let Some(mut payload) = payload {
+                // 聞き分けて分かったサビの始まり。踊り終わってから・曲が替わってから、その曲に書き足す（次からは、サビの頭から踊れる）
+                let mut kept: Vec<print::Found> = Vec::new();
+                let mut danced = false;
+                if let Some((title, artist)) = noted.as_ref().filter(|_| payload.playing) {
+                    if let Some((id, song)) = crate::dances::for_song(title, artist) {
+                        danced = true;
+                        // サビだけ踊る曲で、踊りにサビの音の特徴があれば、聞き分ける
+                        let hype = song.part.as_deref() == Some("hype");
+                        kept.extend(chorus.tune(payload.song, hype.then_some(id.as_str()), title, artist, crate::dances::sound_for));
+                        kept.extend(chorus.take_found(t));
+                        (payload.chorus, payload.chorus_heard) = chorus_now(chorus.now(t), song.since_chorus(listener.media.position_now()), chorus.waiting(t));
+                        (payload.dance, payload.part) = (Some(id), song.part);
+                    }
+                    payload.feel = with_about(|about| about.get(&plain(title), &plain(artist)).and_then(|s| s.feel(listener.media.position)));
+                }
+                if !danced {
+                    kept.extend(chorus.tune(payload.song, None, "", "", |_| None));
+                }
+                // ファイルに書いて体に知らせるあいだ、測るのを止めないように、別のスレッドで
+                if !kept.is_empty() {
+                    let app = window.app_handle().clone();
+                    std::thread::spawn(move || kept.iter().for_each(|found| crate::dances::heard_chorus(&app, found)));
+                }
+                if window.emit_to(window.label(), "music", payload).is_err() {
+                    break; // ウィンドウが閉じられた
+                }
+            }
+        }
+    });
+}
+
+#[cfg(not(windows))]
+pub fn watch(_window: tauri::WebviewWindow) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_chorus_time_prefers_what_was_heard_then_what_is_written() {
+        assert_eq!(chorus_now(Some(2.5), Some(9.0), false), (Some(2.5), true));
+        assert_eq!(chorus_now(None, Some(9.0), true), (Some(9.0), false));
+        // 合うのを待っているあいだは「まだ」。待っていなければ、分からない（体が、音の大きさで見分ける）
+        assert_eq!(chorus_now(None, None, true), (Some(CHORUS_NOT_YET), false));
+        assert_eq!(chorus_now(None, None, false), (None, false));
+    }
+
+    /// 120 BPM のキックと、ずっと鳴っている音
+    fn music(t: f64) -> f64 {
+        0.15 + 0.6 * (-(t.rem_euclid(0.5)) / 0.08).exp()
+    }
+
+    fn playing_media(track: &str) -> Media {
+        Media { playing: true, track: track.into(), title: track.into(), artist: "だれか".into(), ..Media::default() }
+    }
+
+    /// from〜to 秒のあいだ、10 ミリ秒ごとに測って、送ったものを全部返す
+    fn run(l: &mut Listener, from: f64, to: f64, peak: impl Fn(f64) -> f64) -> Vec<MusicPayload> {
+        let mut sent = Vec::new();
+        let mut t = from;
+        while t < to {
+            sent.extend(l.step(t, peak(t)));
+            t += 0.01;
+        }
+        sent
+    }
+
+    #[test]
+    fn starts_when_the_player_plays_and_sound_comes_out() {
+        let mut l = Listener::default();
+        assert!(run(&mut l, 0.0, 2.0, |_| 0.0).is_empty(), "何も鳴っていなければ送らない");
+        l.set_media(playing_media("a"));
+        let sent = run(&mut l, 2.0, 10.0, music);
+        assert!(sent.first().is_some_and(|p| p.playing && p.song == 1), "鳴り始めたらすぐ送る");
+        let last = sent.last().unwrap();
+        assert!((last.bpm - 120.0).abs() < 3.0, "テンポ {}", last.bpm);
+    }
+
+    #[test]
+    fn a_paused_player_is_not_music() {
+        let mut l = Listener::default();
+        // 再生中でないアプリの音（通知音など、拍がはっきりしない音）は、曲とみなさない
+        let sent = run(&mut l, 0.0, 6.0, |t| if t.fract() < 0.3 { 0.4 } else { 0.0 });
+        assert!(sent.is_empty());
+    }
+
+    #[test]
+    fn stops_when_paused_and_counts_the_next_song() {
+        let mut l = Listener::default();
+        l.set_media(playing_media("a"));
+        run(&mut l, 0.0, 8.0, music);
+        l.set_media(Media::default());
+        let sent = run(&mut l, 8.0, 9.0, |_| 0.0);
+        assert!(sent.iter().any(|p| !p.playing), "一時停止したら止まったと送る");
+        assert!(run(&mut l, 9.0, 10.0, |_| 0.0).is_empty(), "止まったあとは送らない");
+        l.set_media(playing_media("a"));
+        let sent = run(&mut l, 10.0, 12.0, music);
+        assert_eq!(sent.first().map(|p| p.song), Some(2), "また再生したら、次の鳴り始め");
+    }
+
+    #[test]
+    fn next_track_and_silence_between_songs_start_a_new_song() {
+        let mut l = Listener::default();
+        l.set_media(playing_media("a"));
+        run(&mut l, 0.0, 8.0, music);
+        // 曲名が替わる
+        l.set_media(playing_media("b"));
+        let sent = run(&mut l, 8.0, 9.0, music);
+        assert_eq!(sent.last().map(|p| p.song), Some(2));
+        // 曲と曲のあいだの 2 秒の無音（再生中のまま）
+        run(&mut l, 9.0, 13.0, music);
+        let quiet = run(&mut l, 13.0, 15.0, |_| 0.0);
+        assert!(quiet.iter().all(|p| p.playing), "短い無音では止めない");
+        let sent = run(&mut l, 15.0, 16.0, music);
+        assert_eq!(sent.last().map(|p| p.song), Some(3));
+    }
+
+    #[test]
+    fn remembers_a_song_heard_long_enough() {
+        let mut l = Listener::default();
+        l.set_media(playing_media("a"));
+        run(&mut l, 0.0, 20.0, music);
+        assert_eq!(l.current_song(), Some(("a", "だれか")));
+        assert_eq!(l.now_playing(), None, "聞き始めてすぐは、まだ曲として渡さない");
+        // 20 秒で次の曲へ：短いので覚えない
+        l.set_media(playing_media("b"));
+        run(&mut l, 20.0, 90.0, music);
+        assert_eq!(l.now_playing(), Some(("b", "だれか")));
+        assert!(l.take_heard().is_empty(), "聞いている途中の曲と、すぐ飛ばした曲は覚えない");
+        l.set_media(Media::default());
+        run(&mut l, 90.0, 91.0, |_| 0.0);
+        let heard = l.take_heard();
+        assert_eq!(heard.len(), 1);
+        assert_eq!((heard[0].title.as_str(), heard[0].artist.as_str()), ("b", "だれか"));
+        assert!(heard[0].seconds > 55.0 && heard[0].seconds < 71.0, "{} 秒", heard[0].seconds);
+        assert!((heard[0].bpm - 120.0).abs() < 3.0, "テンポ {}", heard[0].bpm);
+        assert_eq!(l.now_playing(), None);
+    }
+
+    #[test]
+    fn a_forgotten_song_is_not_remembered() {
+        let mut l = Listener::default();
+        l.set_media(playing_media("a"));
+        run(&mut l, 0.0, 70.0, music);
+        l.forget_current();
+        assert_eq!(l.now_playing(), None);
+        run(&mut l, 70.0, 90.0, music);
+        l.set_media(Media::default());
+        run(&mut l, 90.0, 91.0, |_| 0.0);
+        assert!(l.take_heard().is_empty());
+    }
+
+    #[test]
+    fn a_video_of_talking_is_not_remembered_as_a_song() {
+        let mut l = Listener::default();
+        l.set_media(playing_media("講義"));
+        // 拍のない音（話し声のふり）
+        let mut seed = 1u64;
+        let mut sent = Vec::new();
+        let mut t = 0.0;
+        while t < 120.0 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            sent.extend(l.step(t, 0.2 + 0.3 * ((seed >> 11) as f64 / (1u64 << 53) as f64)));
+            t += 0.01;
+        }
+        l.set_media(Media::default());
+        run(&mut l, 120.0, 121.0, |_| 0.0);
+        assert!(l.take_heard().is_empty());
+    }
+
+    #[test]
+    fn keeps_going_when_the_wave_starts_after_a_sound_only_song() {
+        let mut l = Listener::default();
+        run(&mut l, 0.0, 20.0, music);
+        // 曲とみなしたので、波形を読み始める。推定が出るまでの数秒で、止まったことにしない
+        assert!(l.wants_wave());
+        let mut t: f64 = 20.0;
+        let mut sent = Vec::new();
+        while t < 30.0 {
+            let attack = if (t.rem_euclid(0.5)) < 0.01 { 4.0 } else { 0.1 };
+            l.attacks(t, &[Attack { all: attack, low: attack }]);
+            sent.extend(l.step(t, music(t)));
+            t += 0.01;
+        }
+        assert!(sent.iter().all(|p| p.playing && p.song == 1));
+        assert!((sent.last().unwrap().bpm - 120.0).abs() < 3.0, "テンポ {}", sent.last().unwrap().bpm);
+    }
+
+    #[test]
+    fn steady_beat_without_a_player_counts_as_music() {
+        let mut l = Listener::default();
+        let sent = run(&mut l, 0.0, 20.0, music);
+        let first = sent.iter().find(|p| p.playing).expect("拍のはっきりした音が続けば曲とみなす");
+        assert_eq!(first.song, 1);
+    }
+}
