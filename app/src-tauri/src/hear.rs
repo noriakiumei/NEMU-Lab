@@ -819,8 +819,12 @@ mod engine {
         if let Some((_, recognizer)) = slot.as_ref().filter(|(id, _)| *id == model.id) {
             return Ok(recognizer.clone());
         }
-        // 前のモデルを先に手放す（2 つ分のメモリを使わない）
-        *slot = None;
+        // 前のモデルを先に手放す（2 つ分のメモリを使わない）。文字にしている最中なら、終わるのを待つ（そちらは、もうこのロックを取らない）
+        if let Some((_, old)) = slot.take() {
+            while Arc::strong_count(&old) > 1 {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
         let file = |name: &str| Some(dir.join(name).to_string_lossy().into_owned());
         let mut config = OfflineRecognizerConfig::default();
         config.model_config.transducer = OfflineTransducerModelConfig {

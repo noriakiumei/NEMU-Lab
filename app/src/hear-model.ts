@@ -40,8 +40,10 @@ export async function setupHearModel() {
     note.textContent = modelNote(state, select.value);
     bar.hidden = !running;
     bar.style.setProperty("--share", `${picked && picked.size ? (picked.got / picked.size) * 100 : 0}%`);
-    start.hidden = running || !picked || picked.ready;
-    start.textContent = `入れて使う（${formatSize(picked?.size ?? 0)} を取る）`;
+    // 取り終えたあとで失敗したときは、選び直さなくても、もう一度できるように出す
+    const again = Boolean(picked?.ready && state.error && picked.id !== state.active);
+    start.hidden = running || !picked || (picked.ready && !again);
+    start.textContent = again ? "もう一度替える" : `入れて使う（${formatSize(picked?.size ?? 0)} を取る）`;
     stop.hidden = !running || state.loading;
     if (!running) stop.disabled = false;
   };

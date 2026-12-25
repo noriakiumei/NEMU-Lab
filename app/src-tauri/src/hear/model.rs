@@ -8,8 +8,9 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Mutex,
+        Mutex, TryLockError,
     },
+    time::Duration,
 };
 use tauri::AppHandle;
 
@@ -96,7 +97,15 @@ impl Model {
 
     /// 足りないファイルを取る。途中でやめたら、このモデルのものを残さない
     pub fn fetch(&self, home: &Path, stop: &AtomicBool) -> Result<(), Trouble> {
-        let _only_one = self.fetching.lock().unwrap_or_else(|e| e.into_inner());
+        // ほかで取っているあいだも、やめられるように待つ
+        let _only_one = loop {
+            match self.fetching.try_lock() {
+                Ok(guard) => break guard,
+                Err(TryLockError::Poisoned(e)) => break e.into_inner(),
+                Err(TryLockError::WouldBlock) if stop.load(Ordering::SeqCst) => return Err(Trouble::Stopped),
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(100)),
+            }
+        };
         for part in &self.files {
             let path = self.dir(home).join(part.0);
             if path.is_file() {
@@ -198,7 +207,7 @@ pub fn hear_model_set(app: AppHandle, id: String) -> Result<(), String> {
     Ok(())
 }
 
-/// 取るのをやめる。取りかけのファイルは消す
+/// 替えるのをやめる。取りかけなら消し、取り終えていれば残す（次は取らずに替えられる）
 #[tauri::command]
 pub fn hear_model_stop() {
     STOP.store(true, Ordering::SeqCst);
@@ -206,9 +215,12 @@ pub fn hear_model_stop() {
 
 /// 取って、読み込めると分かってから、選んだことを保存する
 fn switch(home: &Path, model: &'static Model, stop: &AtomicBool, load: impl FnOnce() -> Result<(), String>) -> Result<(), Trouble> {
+    let go_on = || if stop.load(Ordering::SeqCst) { Err(Trouble::Stopped) } else { Ok(()) };
     model.fetch(home, stop)?;
+    go_on()?;
     run().loading = true;
     load().map_err(Trouble::Failed)?;
+    go_on()?;
     choose(home, model).map_err(Trouble::Failed)
 }
 
@@ -266,6 +278,15 @@ mod tests {
         let go = AtomicBool::new(false);
         assert_eq!(switch(&home, other, &go, || Err("読めない".into())), Err(Trouble::Failed("読めない".into())));
         assert_eq!(active(&home).id, MODELS[0].id);
+        // 取り終えてから・読み込みのあいだに、やめた
+        assert_eq!(switch(&home, other, &AtomicBool::new(true), || panic!("読み込まない")), Err(Trouble::Stopped));
+        assert_eq!(switch(&home, other, &go, || Ok(go.store(true, Ordering::SeqCst))), Err(Trouble::Stopped));
+        assert!(active(&home).id == MODELS[0].id && other.ready(&home));
+        go.store(false, Ordering::SeqCst);
+        // ほかで取っているあいだに、やめた
+        let busy = other.fetching.lock().unwrap();
+        assert_eq!(switch(&home, other, &AtomicBool::new(true), || panic!("読み込まない")), Err(Trouble::Stopped));
+        drop(busy);
         assert_eq!(switch(&home, other, &go, || Ok(())), Ok(()));
         assert_eq!(active(&home).id, other.id);
         std::fs::remove_dir_all(other.dir(&home)).unwrap();

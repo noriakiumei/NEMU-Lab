@@ -14,6 +14,8 @@ const FRAME: f32 = 0.02;
 /// 途切れたところの印（文字にするまでのあいだだけ使う）
 const SHORT_MARK: char = '\u{1}';
 const LONG_MARK: char = '\u{2}';
+/// モデルが自分で書いた句読点の印。途切れと違い、言葉の中には入らない
+const WRITTEN_MARK: char = '\u{3}';
 
 /// 文字起こしの結果（1 字ずつの文字と、その時刻）と、渡した音から、直した文を作る。
 /// 時刻がなければ、途切れたところは分からないものとして、名前と文の終わりだけを直す
@@ -25,7 +27,7 @@ pub fn write(text: &str, tokens: &[String], times: &[f32], samples: &[f32], rate
 /// 句読点を自分で書くモデル（Haas-ja）の文を直す：名前の聞き間違いと、半角の「?」「!」だけ。句読点の場所は変えない
 pub fn tidy(text: &str) -> String {
     let marks: Vec<char> = text.chars().filter_map(written).collect();
-    let marked: String = text.chars().map(|c| if written(c).is_some() { LONG_MARK } else { c }).collect();
+    let marked: String = text.chars().map(|c| if written(c).is_some() { WRITTEN_MARK } else { c }).collect();
     let mut marks = marks.into_iter();
     names(&marked).chars().map(|c| if is_mark(c) { marks.next().unwrap_or('、') } else { c }).collect()
 }
@@ -127,7 +129,7 @@ fn break_likeness(before: &str, after: &str) -> u8 {
 }
 
 fn is_mark(c: char) -> bool {
-    c == SHORT_MARK || c == LONG_MARK
+    matches!(c, SHORT_MARK | LONG_MARK | WRITTEN_MARK)
 }
 
 fn is_kanji(c: char) -> bool {
@@ -181,9 +183,9 @@ fn is_sleepy(before: &str, after: &str) -> bool {
     ends && ends_any(before, &["あー", "ああ", "うー", "ねー", "なんか", "ちょっと", "すごく", "はあ", "ふあ", "ふぁ", "ふぁー", "まじ", "マジ", "めっちゃ", "超", "くそ", "クソ", "もう", "やば", "ヤバ"])
 }
 
-/// あとの形が「眠い」「眠くない」「眠かった」「眠たい」か（途切れをはさんでもよい）。「ネム、いま何時」は違う
+/// あとの形が「眠い」「眠くない」「眠かった」「眠たい」か（途切れをはさんでもよい。モデルが書いた「、」をはさめば、名前を呼んだところ）。「ネム、いま何時」は違う
 fn is_tired(after: &str) -> bool {
-    let after = after.trim_start_matches(is_mark);
+    let after = after.trim_start_matches([SHORT_MARK, LONG_MARK]);
     after.strip_prefix('い').is_some_and(|rest| rest.chars().next().is_none_or(|c| is_mark(c) || matches!(c, 'の' | 'よ' | 'ね' | 'な' | 'か' | 'け' | 'し' | 'で' | 'ん' | 'わ' | 'ー')) && !starts_any(rest, &["ない", "なく", "なか", "しょ"]) || rest.starts_with("まま"))
         || starts_any(after, &["くな", "くて", "かった", "たい", "たく", "たか"])
 }
@@ -364,6 +366,9 @@ mod tests {
             ("ネムとネルカ、どっちが好き?", "ネムとネルカ、どっちが好き？"),
             ("昨日、あの、えっと、映画を見たんだけど、すごく面白かった。", "昨日、あの、えっと、映画を見たんだけど、すごく面白かった。"),
             ("保存しないで。", "保存しないで。"),
+            ("ネム、いけそう?", "ネム、いけそう？"),
+            ("眠、いかがですか?", "ネム、いかがですか？"),
+            ("ネム、たい焼き食べたい。", "ネム、たい焼き食べたい。"),
             ("", ""),
         ] {
             assert_eq!(tidy(heard), wrote);
