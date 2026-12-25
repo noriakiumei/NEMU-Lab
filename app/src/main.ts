@@ -24,6 +24,7 @@ import {
 } from "./characters";
 import { createPlaceholderBody } from "./characters/placeholder";
 import { loadVrmBody } from "./characters/vrm";
+import { improved } from "./improvements";
 import { ClickThrough } from "./click-through";
 import { watchDesktopStatus } from "./desktop-status";
 import { interruptForCommand } from "./command-interruptions";
@@ -517,10 +518,12 @@ const NEXT_LINE_GAP_MS = 300;
 /** 話しはじめるたびに増やす。続けて話している途中でほかのセリフが来たら、残りを出さないために使う */
 let speech = 0;
 
-/** セリフを 1 つずつ吹き出しに出す。全部言い終えたら onEnd(false)、途中でほかのセリフに替わったら onEnd(true) */
+/** VRM でないファイルを落とされたとき（改善の切り替えの drop-reply） */
+const DROP_LINE = "これは読めないみたい。ファイルを見せるなら、チャットに入れてね。";
 /** 曲を聞いている途中で話しかけられたときの、聞き返すひとこと */
 const ASK_BACK_LINE = "……ん、何？";
 
+/** セリフを 1 つずつ吹き出しに出す。全部言い終えたら onEnd(false)、途中でほかのセリフに替わったら onEnd(true) */
 function speak(lines: string[], emotion: Emotion | undefined, onEnd: (interrupted: boolean) => void, aloud = true) {
   const turn = ++speech;
   const next = (i: number) => {
@@ -1171,7 +1174,10 @@ window.addEventListener("drop", (e) => {
   const load = ++characterLoads;
   loadVrmBody(file)
     .then((body) => applyCharacter(load, body))
-    .catch(console.error);
+    .catch((error) => {
+      console.error(error);
+      if (improved("drop-reply")) speak([DROP_LINE], "sad", () => {}, false);
+    });
 });
 
 // ---- デバッグ設定でオンにしたときだけ、クリック判定と fps を表示する（#677） ----

@@ -1,6 +1,8 @@
-/** そのセリフの吹き出しを出しておく長さ（ミリ秒） */
-export function bubbleMs(text: string): number {
-  return Math.min(1200 + text.length * 120, 6000);
+import { improved } from "./improvements";
+
+/** そのセリフの吹き出しを出しておく長さ（ミリ秒）。long は、長いセリフを読み終わるまで出すか（改善の切り替え） */
+export function bubbleMs(text: string, long = improved("long-bubble")): number {
+  return Math.min(1200 + text.length * 120, long ? 15000 : 6000);
 }
 
 /** NEMU. の頭の上に出る吹き出し */

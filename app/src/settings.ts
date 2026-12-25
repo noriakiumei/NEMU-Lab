@@ -29,6 +29,9 @@ import { setupDialSettings } from "./dial-settings";
 import { setupScreenSettings } from "./screen-settings";
 import { setupConsent } from "./consent";
 import { setupPcCare } from "./pc-care";
+import { onDelete } from "./ask-twice";
+import { setupImprovementsView } from "./improvements-view";
+import { setupSettingsSearch } from "./settings-search";
 
 setupTheme();
 hydrateIcons();
@@ -175,7 +178,7 @@ for (const section of document.querySelectorAll<HTMLElement>("section[data-ui]")
   if (kind === "user" && inDebug) panels[0].append(section);
   if (kind !== "user" && !inDebug) debugPanel.append(section);
 }
-document.querySelector("#clear-chat")!.addEventListener("click", async () => {
+onDelete(document.querySelector<HTMLButtonElement>("#clear-chat")!, async () => {
   try {
     await clearChat();
     status.textContent = "チャットの記録と NEMU. の記憶を消しました";
@@ -560,6 +563,8 @@ async function showAppIcons() {
 }
 
 void showAppIcons();
+setupImprovementsView(debugStatus);
+setupSettingsSearch(panels);
 void setupChat();
 void setupRoutines(status, chosenBrainId, debugStatus);
 void setupMemoryView(status);

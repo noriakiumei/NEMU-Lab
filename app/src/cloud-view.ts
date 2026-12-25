@@ -5,6 +5,7 @@
 
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { onDelete } from "./ask-twice";
 
 /** sync/mod.rs の Status と同じ */
 type Device = { id: string; name: string; last_seen?: string | null };
@@ -168,7 +169,7 @@ export async function setupCloudView(status: HTMLElement) {
       pairCode.hidden = false;
     }, "つなぐコードを作りました"),
   );
-  disconnect.addEventListener("click", () => void run(disconnect, api.disconnect, "クラウドから切りました。この PC の中だけで動きます"));
+  onDelete(disconnect, () => void run(disconnect, api.disconnect, "クラウドから切りました。この PC の中だけで動きます"));
 
   if (desktop) {
     await listen<Status>("sync", (event) => render(event.payload));

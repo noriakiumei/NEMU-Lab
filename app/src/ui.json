@@ -37,6 +37,7 @@
     {"id": "care-processes", "kind": "user", "label": "バックグラウンドプロセス"},
     {"id": "care-storage", "kind": "user", "label": "ストレージの使用配分"},
     {"id": "care-builds", "kind": "user", "label": "ビルドの片づけ"},
+    {"id": "improvements", "kind": "debug", "label": "改善の切り替え"},
     {"id": "motions", "kind": "debug", "label": "NEMU. の動き"},
     {"id": "music-motions", "kind": "debug", "label": "音楽の動き"},
     {"id": "motion-inspector", "kind": "debug", "label": "モーション検証"},
