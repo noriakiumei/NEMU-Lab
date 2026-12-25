@@ -8,15 +8,15 @@
 
 <!-- 自動：ここから（dev.mjs record が書き直す。手で直さない） -->
 - ブランチ：`feature/improvement-switches`
-- 基準：`cd46c53`（origin/main との分かれ目）
+- 基準：`2609826`（origin/main との分かれ目）
 - 変わった場所：app（1）、app/src（22）、app/tests（1）、docs/records（1）、docs（1）
 - 領域の仕様：docs/architecture-v2/README.md、docs/evals.md、docs/decisions/012-chat-with-cli.md、DESIGN.md、docs/ui.md、docs/decisions/036-cloud-sync.md、server/README.md
 - 試験（`dev.mjs test` が残したもの。動かしていないものは通ったことにしない）：
-  - 軽いチェック：落ちた（`cd46c53`＋コミットしていない変更、2026-12-26 02:57 JST）
-  - フロントエンド：通った（`cd46c53`＋コミットしていない変更、2026-12-26 02:57 JST）
+  - 軽いチェック：通った（`0de26af`、2026-12-26 02:59 JST）
+  - フロントエンド：通った（`cd46c53`＋コミットしていない変更、2026-12-26 02:57 JST）。そのあとに変わった：app/src-tauri/src/dances.rs、app/src-tauri/src/music/print.rs、app/src/dance/dance.ts ほか 1 件（今の差分の証拠ではない）
   - アプリ全体（Windows・インストーラー）：落ちた（`cd46c53`＋コミットしていない変更、2026-12-26 02:57 JST）
-- 状態：作業中（最終保存 2026-12-26 02:58 JST）
-<!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"cd46c53fde2277e092a8fdc57a24fedcbf3260c7","result":"failed","dirty":true},{"job":"frontend","name":"フロントエンド","sha":"cd46c53fde2277e092a8fdc57a24fedcbf3260c7","result":"passed","dirty":true},{"job":"windows","name":"アプリ全体（Windows・インストーラー）","sha":"cd46c53fde2277e092a8fdc57a24fedcbf3260c7","result":"failed","dirty":true}] -->
+- 状態：作業中（最終保存 2026-12-26 03:00 JST）
+<!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"0de26af1d87920ad26faa37b42799204840ff457","result":"passed","dirty":false},{"job":"frontend","name":"フロントエンド","sha":"cd46c53fde2277e092a8fdc57a24fedcbf3260c7","result":"passed","dirty":true},{"job":"windows","name":"アプリ全体（Windows・インストーラー）","sha":"cd46c53fde2277e092a8fdc57a24fedcbf3260c7","result":"failed","dirty":true}] -->
 <!-- 自動：ここまで -->
 
 ## 目的
