@@ -17,6 +17,8 @@ use tauri::{AppHandle, Emitter};
 /// 踊り 1 つの大きさの上限（バイト）と、置いておく数の上限
 const MAX_BYTES: u64 = 1024 * 1024;
 const MAX_DANCES: usize = 200;
+/// 踊りの布（前もって計算した服の動き）1 つの大きさの上限（バイト）
+const MAX_CLOTH: u64 = 16 * 1024 * 1024;
 /// サビの始まりの何秒前から、そのサビで数えるか（`actor/groove.ts` の CHORUS_LEAD と合わせる）
 const CHORUS_LEAD: f64 = 1.0;
 /// 音で見つけたサビの始まりが、もう書いてある始まりからこの秒数より近ければ、同じサビとみなして書き足さない
@@ -281,6 +283,21 @@ pub fn dance_remove(app: AppHandle, id: String) -> Result<Vec<Dance>, String> {
     Ok(all)
 }
 
+/// 踊りの布（前もって計算した服の動き）。アプリに入っていない踊りの分を、踊りと同じフォルダの `<id>.cloth.bin` から読む。なければ None
+fn read_cloth(dir: &Path, id: &str) -> Option<Vec<u8>> {
+    let path = dir.join(format!("{id}.cloth.bin"));
+    if !valid(id) || !std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= MAX_CLOTH) {
+        return None;
+    }
+    std::fs::read(path).ok()
+}
+
+/// 踊りの布を渡す。ないときは空
+#[tauri::command(async)]
+pub fn dance_cloth(id: String) -> tauri::ipc::Response {
+    tauri::ipc::Response::new(read_cloth(&folder(), &id).unwrap_or_default())
+}
+
 /// 踊る曲の候補：いま流れている曲と、最近聞いた曲
 #[tauri::command(async)]
 pub fn dance_songs() -> Vec<Song> {
@@ -311,6 +328,17 @@ mod tests {
         let mut rest = Map::new();
         rest.insert("name".into(), Value::from("踊り"));
         Dance { id: id.into(), songs, rest }
+    }
+
+    #[test]
+    fn a_cloth_is_read_only_from_the_folder() {
+        let dir = std::env::temp_dir().join(format!("nemu-dance-cloth-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("dance-1.cloth.bin"), [1, 2, 3]).unwrap();
+        assert_eq!(read_cloth(&dir, "dance-1"), Some(vec![1, 2, 3]));
+        assert_eq!(read_cloth(&dir, "dance-2"), None);
+        assert_eq!(read_cloth(&dir.join("in"), "../dance-1"), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

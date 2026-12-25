@@ -20,6 +20,7 @@ import { clamp } from "../stage";
 import { FaceClock } from "./face";
 import { measureBody } from "./body-shape";
 import { Coat } from "./coat";
+import { CoatCloth } from "./coat-cloth";
 import { HumanoidBody, type HumanoidModel } from "./humanoid";
 import { mouthPart } from "./gesture/surface";
 import { headphones } from "./headphones";
@@ -213,13 +214,14 @@ async function shrinkTextures(vrm: VRM) {
 
 /**
  * VRM を読んで、人型の体にする。url か、ドラッグ＆ドロップされたファイル。
- * armFit は、腕を体に合わせる値（arm-fit.ts）。ネムより細い体のときに渡す
+ * armFit は、腕を体に合わせる値（arm-fit.ts）。ネムより細い体のときに渡す。
+ * cloth は、コートを布として動かすか（coat-cloth.ts）。布の骨が入ったモデル（nemu-next.vrm）でだけ使う
  */
-export async function loadVrmBody(source: string | File, armFit?: ArmFit): Promise<HumanoidBody> {
-  return (await loadVrmCharacter(source, Math.random, armFit)).body;
+export async function loadVrmBody(source: string | File, armFit?: ArmFit, cloth = false): Promise<HumanoidBody> {
+  return (await loadVrmCharacter(source, Math.random, armFit, cloth)).body;
 }
 
-export async function loadVrmCharacter(source: string | File, random = Math.random, armFit?: ArmFit) {
+export async function loadVrmCharacter(source: string | File, random = Math.random, armFit?: ArmFit, cloth = (globalThis as { COAT?: boolean }).COAT ?? false) {
   const loader = new GLTFLoader();
   loader.register((parser) => new VRMLoaderPlugin(parser));
   const gltf =
@@ -231,7 +233,7 @@ export async function loadVrmCharacter(source: string | File, random = Math.rand
   await shrinkTextures(vrm);
   // vrmModel が口の表情を分ける前に、口を開ける表情が動かすものを控えておく
   const open = [...(vrm.expressionManager?.getExpression("aa")?.binds ?? [])];
-  const model = vrmModel(vrm, random);
+  const model = vrmModel(vrm, random, cloth);
   // 体は、作るときに腕を下ろした幅を測る。その前に入れておく
   model.rig.armFit = armFit;
   const lipMaterials = new Set(open.flatMap((bind) => (bind instanceof VRMExpressionTextureTransformBind ? [bind.material] : [])));
@@ -277,8 +279,10 @@ function measureSole(loaded: VRM, ankle: THREE.Vector3): Rig["sole"] {
   return { toe: box.max.z - ankle.z, heel: ankle.z - box.min.z, ankle: ankle.y - box.min.y };
 }
 
-function vrmModel(loaded: VRM, random: () => number): HumanoidModel {
+function vrmModel(loaded: VRM, random: () => number, cloth: boolean): HumanoidModel {
   VRMUtils.removeUnnecessaryVertices(loaded.scene);
+  // 骨をまとめると番号が 255 をこえることがある。8 ビットの番号のままだと別の骨に付いてしまうので、先に 16 ビットへ広げる
+  loaded.scene.traverse((o) => { const g = (o as THREE.SkinnedMesh).isSkinnedMesh ? (o as THREE.SkinnedMesh).geometry : undefined, at = g?.getAttribute("skinIndex"); if (g && at?.array instanceof Uint8Array) g.setAttribute("skinIndex", new THREE.BufferAttribute(Uint16Array.from(at.array), 4)); });
   VRMUtils.combineSkeletons(loaded.scene);
   VRMUtils.rotateVRM0(loaded); // VRM 0.x は向きが逆なので合わせる
 
@@ -361,6 +365,15 @@ function vrmModel(loaded: VRM, random: () => number): HumanoidModel {
       hem.push({ joint, gravity: s.gravityPower, stiffness: s.stiffness, drag: s.dragForce });
     }
   }
+  // コートを布で動かす（設定の「3D モデル」で新しいモデルを選んだときだけ。cloth-choice.ts）。布にした骨は、VRM のゆれから外す
+  let coatCloth: CoatCloth | null = null;
+  if (cloth) {
+    coatCloth = new CoatCloth(loaded, [seatEdge]);
+    for (const joint of [...(loaded.springBoneManager?.joints ?? [])]) if (/^J_(coat|sleeve)_/.test(joint.bone.name)) loaded.springBoneManager!.deleteJoint(joint);
+    hem.length = 0;
+    (loaded as unknown as { coatCloth: CoatCloth }).coatCloth = coatCloth;
+  }
+  const coatShift = new THREE.Vector3();
   const edgeAt = new THREE.Vector3();
   /** ふちの角の丸みの度合い（0〜1） */
   let seatEdgeK = 0;
@@ -487,8 +500,8 @@ function vrmModel(loaded: VRM, random: () => number): HumanoidModel {
       coat?.update(m.dt, m.low ? 1 - m.low.squat : 1);
       // 体が動いた分のうち、ゆれに伝えない分だけ、ゆれの基準も動かす
       const dt = m.dt;
-      swayCenter.position.x += dx - clamp(dx * SWAY, -SWAY_MAX_X * dt, SWAY_MAX_X * dt);
-      swayCenter.position.y += dy - clamp(dy, -SWAY_MAX_Y * dt, SWAY_MAX_Y * dt);
+      coatShift.set(dx - clamp(dx * SWAY, -SWAY_MAX_X * dt, SWAY_MAX_X * dt), dy - clamp(dy, -SWAY_MAX_Y * dt, SWAY_MAX_Y * dt), 0);
+      swayCenter.position.add(coatShift);
       swayCenter.updateMatrixWorld();
       // 足場を、体の入れ物から見た高さ（floorY）に、水平に置く（体を回したり傾けたりしても、足場は動かない）
       const scene = loaded.scene;
@@ -538,6 +551,12 @@ function vrmModel(loaded: VRM, random: () => number): HumanoidModel {
       // ゆれは前のコマの位置から続けて計算するので、骨が 1 コマでも NaN になると、その先の服や髪がずっと消えたままになる。
       // 壊れたゆれだけを、はじめの形からやり直す（joints は根もとが先）
       for (const joint of loaded.springBoneManager?.joints ?? []) if (Number.isNaN(joint.bone.quaternion.x)) joint.reset();
+      if (coatCloth) {
+        loaded.scene.updateWorldMatrix(false, true);
+        const dancing = m.groove?.dance;
+        coatCloth.dancing = dancing && !dancing.stay && (m.groove?.legs ?? 0) > 0 ? { id: dancing.dance.id, at: dancing.at, k: dancing.k } : null;
+        coatCloth.update(dt, coatShift, seatEdgeK, floor.getWorldPosition(floorAt).y);
+      }
       rig.headphones?.place(m.headphones?.k ?? 0, !!m.headphones);
     },
     addCollider(parent, offset, tail) {
@@ -554,6 +573,7 @@ function vrmModel(loaded: VRM, random: () => number): HumanoidModel {
     reset() {
       loaded.scene.updateWorldMatrix(true, true);
       loaded.springBoneManager?.reset();
+      coatCloth?.reset();
     },
     dispose() {
       VRMUtils.deepDispose(loaded.scene);
