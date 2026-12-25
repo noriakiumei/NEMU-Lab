@@ -1067,6 +1067,12 @@ export class Actor extends FollowActor {
     this.x = this.clampX(x);
   }
 
+  /** 起動したとき、決まった最初の場所のかわりに、ここから始める */
+  startAt(x: number) {
+    this.atHome = false;
+    this.placeAt(x);
+  }
+
   private wasTucked = false;
   private backOffWait = 0;
   /** 顔の真正面までカーソルが来たとき、ときどき、空いている側へ半歩よける（指示書 C）。一度よけたら、しばらくしない */

@@ -9,13 +9,13 @@
 <!-- 自動：ここから（dev.mjs record が書き直す。手で直さない） -->
 - ブランチ：`feature/improvement-switches-3`
 - 基準：`e3e230e`（origin/main との分かれ目）
-- 変わった場所：app/src-tauri（17）、app/src（14）、app/tests（1）、docs/records（2）（コミットしていないもの 10 件）
+- 変わった場所：app/src-tauri（17）、app/src（15）、app/tests（1）、docs/records（2）（コミットしていないもの 3 件）
 - 変えた共通の境目：Tauri の IPC、音声の入出力
-- 領域の仕様：docs/architecture-v2/README.md、docs/voice.md、docs/evals.md、docs/decisions/012-chat-with-cli.md、docs/house-art.md、docs/decisions/021-life-sim.md、DESIGN.md、docs/ui.md、docs/decisions/037-ai-consent-and-copilot-key.md
+- 領域の仕様：docs/architecture-v2/README.md、docs/voice.md、docs/evals.md、docs/decisions/012-chat-with-cli.md、docs/house-art.md、docs/decisions/021-life-sim.md、docs/motions.md、app/src/behavior-record/README.md、DESIGN.md、docs/ui.md、docs/decisions/037-ai-consent-and-copilot-key.md
 - 試験（`dev.mjs test` が残したもの。動かしていないものは通ったことにしない）：
-  - 軽いチェック：通った（`fc79d05`＋コミットしていない変更、2026-12-26 03:21 JST）
+  - 軽いチェック：通った（`fc79d05`＋コミットしていない変更、2026-12-26 03:21 JST）。そのあとに変わった：app/src/actor.ts、app/src/main.ts（今の差分の証拠ではない）
   - 選ばれたが動かしていない：フロントエンド、アプリ全体（Windows・インストーラー）
-- 状態：作業中（最終保存 2026-12-26 03:22 JST）
+- 状態：作業中（最終保存 2026-12-26 03:25 JST）
 <!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"fc79d05b7003591c0336181f601e55a9fbc145ec","result":"passed","dirty":true}] -->
 <!-- 自動：ここまで -->
 
@@ -38,16 +38,18 @@
 
 - ブラウザで開いたときのダミーの操作の欄が、寄るボタンに重なった。ブラウザのときだけ、ボタンを上へずらした
 
+- 前にいたところへ置いても、体が最初のフレームで決まった場所へ戻していた。ブラウザで動かして見つけ、起動用の `startAt` を分けて直した
+
 
 ## 確かめたこと
 
 - フロントエンドのテスト、型チェック、ビルド、Linux での `cargo test` が通った
-- ブラウザで、オフのときはボタンが出ずキーも効かないこと、オンのときに寄る・動かす・戻す、文字の大きさ、相手の切り替えが動くことを確かめた
+- ブラウザで、オフのときはボタンが出ずキーも効かないこと、オンのときに寄る・動かす・戻す、文字の大きさ、相手の切り替え、吹き出しが残ること、前にいたところから出ることを確かめた
 
 
 ## 未検証・未解決
 
-- 実機（Windows のアプリ）では確かめていない。吹き出しを残す動きは、時計を進めるテストだけ。ウィンドウの場所を残す・戻す動きは、読むところのテストだけ
+- 実機（Windows のアプリ）では確かめていない。家のウィンドウの場所を残す・戻す動きは、読むところのテストだけ
 
 
 ## 次の再開地点
