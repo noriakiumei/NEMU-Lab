@@ -280,7 +280,11 @@ mod tests {
         assert_eq!(active(&home).id, MODELS[0].id);
         // 取り終えてから・読み込みのあいだに、やめた
         assert_eq!(switch(&home, other, &AtomicBool::new(true), || panic!("読み込まない")), Err(Trouble::Stopped));
-        assert_eq!(switch(&home, other, &go, || Ok(go.store(true, Ordering::SeqCst))), Err(Trouble::Stopped));
+        let stopped_while_loading = || {
+            go.store(true, Ordering::SeqCst);
+            Ok(())
+        };
+        assert_eq!(switch(&home, other, &go, stopped_while_loading), Err(Trouble::Stopped));
         assert!(active(&home).id == MODELS[0].id && other.ready(&home));
         go.store(false, Ordering::SeqCst);
         // ほかで取っているあいだに、やめた
