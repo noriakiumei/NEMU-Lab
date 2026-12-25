@@ -5,7 +5,8 @@ import type { GestureTake } from "./script";
 /** 人の手の動きの速さの形（始めと終わりの速さも加速も 0 になる、なめらかな山） */
 export function reachEase(t: number): number {
   const u = Math.min(1, Math.max(0, t));
-  return u * u * u * (10 - 15 * u + 6 * u * u);
+  // 1 の手前で、計算の丸めで 1 をわずかに超えることがある（1e-15 ほど）。超えると、使う側の平方根が NaN になる
+  return Math.min(1, u * u * u * (10 - 15 * u + 6 * u * u));
 }
 
 export interface GestureState {

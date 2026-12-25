@@ -535,6 +535,9 @@ function vrmModel(loaded: VRM, random: () => number): HumanoidModel {
       // ゆれの計算は、骨の長さを前のコマの位置から測る。体を動かしたあとで位置をそろえておかないと、速く動いたときに長さがくるう
       loaded.scene.updateWorldMatrix(true, true);
       loaded.update(dt);
+      // ゆれは前のコマの位置から続けて計算するので、骨が 1 コマでも NaN になると、その先の服や髪がずっと消えたままになる。
+      // 壊れたゆれだけを、はじめの形からやり直す（joints は根もとが先）
+      for (const joint of loaded.springBoneManager?.joints ?? []) if (Number.isNaN(joint.bone.quaternion.x)) joint.reset();
       rig.headphones?.place(m.headphones?.k ?? 0, !!m.headphones);
     },
     addCollider(parent, offset, tail) {
