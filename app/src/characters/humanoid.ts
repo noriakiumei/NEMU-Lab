@@ -12,6 +12,7 @@ import { gestureAt } from "./gesture/play";
 import { HeadSurface } from "./gesture/surface";
 import { posePat } from "./pat-pose";
 import { poseDance } from "./dance-pose";
+import { applyTake, sizeOf, takeAmount } from "./dance-take";
 import { grooveAmount, poseGroove } from "./groove-pose";
 import { fitArms } from "./arm-fit";
 import { poseSit, SEAT_PAD, seatDepthOf, SIT_YAW, sitSwingBody, swingBody } from "./sit-pose";
@@ -447,6 +448,9 @@ export class HumanoidBody implements CharacterBody {
   private shift = 0;
   /** 骨盤の真ん中から脚のつけ根までの横の長さ（メートル）。骨盤を傾けたとき、足が床から離れない高さを出すのに使う */
   private readonly hipHalf: number;
+  /** 体つきと、立っているときの腰の骨の場所（踊りの、骨ごとの動きに使う。dance-take.ts） */
+  private readonly danceSize: readonly number[];
+  private readonly hipsRest: THREE.Vector3 | null;
   /** 腰の骨から、脚のつけ根までの高さ（メートル。つけ根が下にあればプラス） */
   private readonly hipDown: number;
   /** 足もとの真ん中から骨盤までの前後の長さ（メートル。プラスで前）。体の向きを変えたとき、腰が横へ動く量を出すのに使う */
@@ -510,6 +514,8 @@ export class HumanoidBody implements CharacterBody {
     const headY = this.rig.bones.head?.getWorldPosition(new THREE.Vector3()).y ?? model.height;
     this.crownToHead = model.height - headY;
     this.hipHalf = this.measureHipHalf();
+    this.danceSize = sizeOf(this.rig);
+    this.hipsRest = this.rig.bones.hips?.position.clone() ?? null;
     this.hipDown = this.measureHipDown();
     this.hipFront = this.measureHipFront();
     this.leapTip = this.measureLeapTip();
@@ -778,7 +784,8 @@ export class HumanoidBody implements CharacterBody {
     this.rise += groove.rise;
     this.slide += groove.slide;
     // 覚えた踊りを踊る（曲に乗っているあいだだけ来る）
-    const dance = m.groove?.dance
+    const take = takeAmount(m.groove, this.danceSize);
+    const dance = m.groove?.dance && take === 0
       ? poseDance(pose, this.rig, m.groove, { half: this.hipHalf, front: this.hipFront, shoulder: this.shoulderX, arm: this.armLength, shape: this.bodyShape })
       : null;
     this.drop += dance?.drop ?? 0;
@@ -958,6 +965,11 @@ export class HumanoidBody implements CharacterBody {
     this.eyeX = clamp(this.eyeX + turned.lagYaw / EYE_YAW, -1, 1);
     this.eyeY = clamp(this.eyeY - turned.lagPitch / EYE_PITCH, -1, 1);
     this.leanOnWall(m);
+    // 骨ごとの動きで踊るときは、腰の場所もその動きが決める
+    this.drop *= 1 - take;
+    this.rise *= 1 - take;
+    this.shift *= 1 - take;
+    this.slide *= 1 - take;
     this.applyLean();
     // 支持足を固定した向き直りから、待機中の体の揺れにゆっくり戻す。
     // 動きが始まるときも、揺れを急に消さない（体が一瞬で回って見えないように）
@@ -995,6 +1007,10 @@ export class HumanoidBody implements CharacterBody {
       // 歩いてきた足の運び（gait）から引き継ぐあいだは、重みで混ぜる（足と腰が一瞬で動かないように）
       // gait がこのコマで終わったら、そのコマから引き継ぐ
       if (tap && (tapFeet || !this.gait.active)) this.drop += this.leapFeet.applyClick(this.object.parent, tapYaw, tap.turn, up, this.tapPitch, this.turnFrom, 1 - this.gait.hold);
+    }
+    if (this.hipsRest) {
+      if (take > 0) applyTake(this.rig, m.groove!.dance!.dance, m.groove!.dance!.at, take, this.hipsRest);
+      else this.rig.bones.hips!.position.copy(this.hipsRest);
     }
     this.tappingHand = null;
     this.reachLow(m);

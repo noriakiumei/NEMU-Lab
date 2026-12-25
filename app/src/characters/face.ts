@@ -1,4 +1,6 @@
 import type { Motion } from "../character";
+import { faceAt } from "../dance/dance";
+import type { LipShape } from "../lip-sync";
 import type { Emotion } from "../messages";
 import type { Feeling } from "./feelings";
 import { grooveFace } from "./groove-pose";
@@ -21,6 +23,8 @@ export interface Face {
   expression: string;
   fallback: Emotion | null;
   blush?: number;
+  /** 口だけを、リップシンクの口の絵に替える（踊りの表情）。声に合わせて口を動かしているあいだは、声を先にする */
+  mouth?: LipShape;
 }
 const face = (expression: string, fallback: Emotion | null = null, blush = 0): Face => ({ expression, fallback, blush });
 
@@ -102,7 +106,11 @@ function motionFace(m: Motion, heldFor: number): (Face & { linger?: boolean }) |
   if (m.jump?.phase === "air" || m.floating > 0.5) return face("cat");
   // 鳴り始めに「お？」、全身で乗っているときは目を輝かせる、片耳を押さえて聞き入る
   if (m.groove && m.groove.notice > 0.4) return FEELING_FACES.surprise;
-  if (m.groove && (m.groove.bounce > 0.85 || m.groove.jump > 0.85 || m.groove.point > 0.85 || (m.groove.dance && !m.groove.dance.stay && m.groove.dance.k > 0.85))) return face("sparkle");
+  // 踊りに表情が付いていれば、そのとおりに。踊りから半分抜けたら、ふだんの顔へ戻す
+  const dance = m.groove?.dance;
+  const own = dance && !dance.stay && dance.k > 0.5 ? faceAt(dance.dance, dance.at) : null;
+  if (own) return { ...face(own.expression), mouth: own.mouth };
+  if (m.groove && (m.groove.bounce > 0.85 || m.groove.jump > 0.85 || m.groove.point > 0.85 || (dance && !dance.stay && !dance.dance.faces && dance.k > 0.85))) return face("sparkle");
   if (Math.abs(m.headphones?.press ?? 0) > 0.5) return FEELING_FACES.relief;
   return null;
 }

@@ -351,7 +351,7 @@ nemu.send({ type: "setShadow", on: false }); // 影を消す（true でつける
 | `src/task-chip.ts` | AI に任せた作業のあいだ、NEMU. のそばに出す「いまやっていること」と「止める」の札（#434） |
 | `src/bubble.ts` | 吹き出しと、頭の上の「！」 |
 | `settings.html`・`src/settings.ts` | 家とチャットのウィンドウ。チャットの画面と、タブで分けた設定の画面 |
-| `src/dance/`・`src/dance-settings.ts`・`dance-video.html` | 踊りを覚える：BVH（`bvh.ts`）・MMD のモーション（`vmd.ts`）・動画（`video.ts`。外への通信を止めた別のページで動かす）から関節を読み、拍で数えた踊りにする（`learn.ts`）。踊りのデータの形は `dance.ts`、はじめから入れる踊りは `first-dances.json`、自分から覚えるときの練習用の踊りは `stock-dances.json`、設定の画面は `dance-settings.ts` |
+| `src/dance/`・`src/dance-settings.ts`・`dance-video.html` | 踊りを覚える：BVH（`bvh.ts`）・MMD のモーション（`vmd.ts`）・動画（`video.ts`。外への通信を止めた別のページで動かす）から関節を読み、拍で数えた踊りにする（`learn.ts`）。踊りのデータの形は `dance.ts`（アプリの外で NEMU. の体に合わせて作った、骨ごとの動きと表情も入れられる。決定 059）、はじめから入れる踊りは `first-dances.json`、自分から覚えるときの練習用の踊りは `stock-dances.json`、設定の画面は `dance-settings.ts` |
 | `../DESIGN.md`・`scripts/design-tokens.mjs`・`src/tokens.css` | 見た目の決まり（色・文字・角丸・余白・動き）。`npm run design` で DESIGN.md の YAML から `tokens.css`（CSS 変数）を作る。ずれていると `npm run build` が落ちる |
 | `src/ui.css`・`src/ui.ts`・`src/icons.ts` | どの画面でも使う部品（ボタン・スイッチ・スライダー・カード・タブ・トースト）とアイコン |
 | `src/theme.ts` | 色のテーマ。家の時刻に合わせて昼（明るい）と夜（暗い）を切り替え、空の色を決める。設定の「色のテーマ」で固定できる |
