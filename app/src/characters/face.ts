@@ -104,13 +104,13 @@ function motionFace(m: Motion, heldFor: number): (Face & { linger?: boolean }) |
   // クリックされて、はねた
   if (m.hop > 0.01) return { ...FEELING_FACES.joy, linger: true };
   if (m.jump?.phase === "air" || m.floating > 0.5) return face("cat");
-  // 鳴り始めに「お？」、全身で乗っているときは目を輝かせる、片耳を押さえて聞き入る
+  // 鳴り始めに「お？」、表情のない踊りは目を輝かせる、片耳を押さえて聞き入る
   if (m.groove && m.groove.notice > 0.4) return FEELING_FACES.surprise;
   // 踊りに表情が付いていれば、そのとおりに。踊りから半分抜けたら、ふだんの顔へ戻す
   const dance = m.groove?.dance;
   const own = dance && !dance.stay && dance.k > 0.5 ? faceAt(dance.dance, dance.at) : null;
   if (own) return { ...face(own.expression), mouth: own.mouth };
-  if (m.groove && (m.groove.bounce > 0.85 || m.groove.jump > 0.85 || m.groove.point > 0.85 || (dance && !dance.stay && !dance.dance.faces && dance.k > 0.85))) return face("sparkle");
+  if (dance && !dance.stay && !dance.dance.faces && dance.k > 0.85) return face("sparkle");
   if (Math.abs(m.headphones?.press ?? 0) > 0.5) return FEELING_FACES.relief;
   return null;
 }
@@ -147,7 +147,7 @@ export class FaceClock {
     const idle = idleFace(m);
     if (idle.expression) return { face: face(idle.expression), closed: idle.closed };
     const groove = grooveFace(m);
-    if (groove) return { face: face(groove.expression), closed: Math.max(idle.closed, groove.closed) };
+    if (groove) return { face: face(groove.expression, groove.fallback), closed: Math.max(idle.closed, groove.closed) };
     if (idle.closed > 0) return { face: null, closed: idle.closed };
     const mood = m.mood ? MOOD_FACES[m.mood] : null;
     if (mood) return { face: mood, closed: 0 };

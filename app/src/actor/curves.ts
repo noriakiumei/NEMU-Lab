@@ -131,25 +131,6 @@ export interface WalkPlan {
  * dist だけ歩く計画を立てる。cruise は一定の速さ、v0 は歩き出すときにもう出ている速さ（同じ向きへ歩いている途中で行き先が変わったとき）。
  * accel・decel は、止まっているところから cruise になるまで・cruise から止まるまでの時間（秒）
  */
-/**
- * 拍に合わせて進む歩き（歩き方 beat）の、進んだ長さ。1 拍に 1 歩（step）で、歩の区切り（足が着くところ）が拍にそろう。
- * はじめの 1 拍でだんだん速くなり、終わりの 1 拍でだんだん遅くなる。進む長さは step の整数倍（steps 歩）で、かかる時間は steps + 1 拍。
- * 歩の区切りは、歩き出してから 0.5・1.5・2.5… 拍のところに来る。だから、拍と拍の真ん中で歩き出すと、足が拍ちょうどで着く
- */
-export function planBeatWalk(steps: number, step: number, beat: number): WalkPlan {
-  if (steps <= 0 || step <= 0 || beat <= 0) return { time: 0, at: () => 0 };
-  const beats = steps + 1;
-  return {
-    time: beats * beat,
-    at(t: number) {
-      const b = clamp(t / beat, 0, beats);
-      if (b < 1) return (step * b * b) / 2;
-      if (b > beats - 1) return step * (steps - ((beats - b) * (beats - b)) / 2);
-      return step * (b - 0.5);
-    },
-  };
-}
-
 export function planWalk(dist: number, cruise: number, v0: number, accel: number, decel: number): WalkPlan {
   if (dist <= 0 || cruise <= 0) return { time: 0, at: () => 0 };
   v0 = clamp(v0, 0, cruise);

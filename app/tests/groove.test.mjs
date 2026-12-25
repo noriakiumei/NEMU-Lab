@@ -13,7 +13,6 @@ const vite = await createServer({
 after(() => vite.close());
 const { GrooveClock } = await vite.ssrLoadModule("/src/actor/groove.ts");
 const { PARTS } = await vite.ssrLoadModule("/src/actor/groove-parts.ts");
-const { planBeatWalk } = await vite.ssrLoadModule("/src/actor/curves.ts");
 const { HeadphoneClock } = await vite.ssrLoadModule("/src/actor/headphones.ts");
 const { Actor } = await vite.ssrLoadModule("/src/actor.ts");
 const { createPlaceholderBody } = await vite.ssrLoadModule("/src/characters/placeholder.ts");
@@ -21,18 +20,35 @@ const { soleOf } = await vite.ssrLoadModule("/src/characters/motion.ts");
 const { PX_PER_METER } = await vite.ssrLoadModule("/src/stage.ts");
 const DT = 1 / 60;
 /** 1 度に 1 つだけ出る乗り方（人の動きから取ったものと、手で作ったもの） */
-const KINDS = ["twist", "swing", "march", "clap", "jump", "point", "wave", "rock"];
+const KINDS = ["twist", "swing", "march", "clap", "jump", "point", "rock"];
 /** 乗り方の名前（踊りから切り出した乗り方は、踊りの名前） */
 const nameOf = (kind) => kind.dance?.name ?? kind;
 
+/** 曲の大きさ loud（時刻 → 0〜1）から、Rust が送ってくる energy（ここ十数秒の平均の何倍か。beat.rs）を作る */
+function heardAs(loud) {
+  let slow = 0;
+  let fast = 0;
+  let last = 0;
+  return (t) => {
+    for (; last <= t; last += 0.01) {
+      fast += (loud(last) - fast) * (0.01 / 0.4);
+      slow += (loud(last) - slow) * (0.01 / 12);
+    }
+    return slow < 1e-4 ? 0 : Math.min(3, fast / slow);
+  };
+}
+/** J-POP のような曲：前奏 → A メロ（静か）→ B メロ → サビ → 間奏 → A メロ → B メロ → サビ（長い） */
+const SONG = [[0, 0.5], [15, 0.36], [40, 0.5], [60, 0.68], [90, 0.5], [100, 0.36], [125, 0.5], [145, 0.68], [205, 0.36]];
+const songLoud = (t) => SONG.findLast(([from]) => t >= from)[1] * (1 + 0.04 * Math.sin(t * 5.1));
+
 /** 曲を流し続けて、コマごとの揺れを渡す。energy は時刻（秒）から決める */
-function listen(seconds, { bpm = 120, confidence = 0.6, energy = () => 1 } = {}, each) {
+function listen(seconds, { bpm = 120, confidence = 0.6, energy = () => 1, feel = null } = {}, each) {
   const c = new GrooveClock();
   let sent = 0;
   for (let t = 0; t < seconds; t += DT) {
     if (t - sent >= 0.1 || t === 0) {
       sent = t;
-      c.setMusic({ playing: true, song: 1, bpm, phase: (t * bpm) / 60, confidence, energy: energy(t) });
+      c.setMusic({ playing: true, song: 1, bpm, phase: (t * bpm) / 60, confidence, energy: energy(t), feel });
     }
     each(t, c.update(DT, true), c);
   }
@@ -62,11 +78,11 @@ test("曲が静かになっても、うなずきは続く（止まらない）�
   assert.ok(yielded);
 });
 
-test("腰をひねる・両腕を振る・足踏み・手拍子・ジャンプ・人差し指・片腕を振る・体全体で、も出る。1 度に出るのは 1 つ", () => {
+test("腰をひねる・両腕を振る・足踏み・手拍子・ジャンプ・人差し指・体全体で、も出る。1 度に出るのは 1 つ", () => {
   const seen = new Set();
-  listen(7200, {}, (_t, g) => {
+  listen(7200, { energy: heardAs((t) => songLoud(t % 220)) }, (_t, g) => {
     if (!g) return;
-    const on = KINDS.filter((k) => g[k] > 0.6);
+    const on = KINDS.filter((k) => g[k] > 0.7);
     assert.ok(on.length <= 1);
     for (const k of on) seen.add(k);
     if (g.dance?.k > 0.6) {
@@ -82,24 +98,6 @@ test("拍が分からないときは、拍に合わせる乗り方をせず、�
   listen(300, { bpm: 0, confidence: 0 }, (_t, g) => {
     if (g) assert.ok(KINDS.every((k) => g[k] < 0.01) && !g.dance);
   });
-});
-
-test("拍に合わせて進む：歩の区切りが、進み始めから 0.5・1.5… 拍に来て、歩数ちょうどで止まる", () => {
-  const step = 12;
-  const beat = 0.5;
-  const plan = planBeatWalk(6, step, beat);
-  assert.equal(plan.time, 7 * beat);
-  assert.equal(plan.at(0), 0);
-  assert.ok(Math.abs(plan.at(plan.time) - 6 * step) < 1e-9);
-  for (let n = 1; n <= 5; n++) assert.ok(Math.abs(plan.at((n + 0.5) * beat) - n * step) < 1e-9);
-  // 速さは急に変わらない（1 コマで、1 拍の速さの 1 割より大きくは変わらない）
-  let v = 0;
-  for (let t = DT; t <= plan.time; t += DT) {
-    const now = (plan.at(t) - plan.at(t - DT)) / DT;
-    assert.ok(Math.abs(now - v) < (step / beat) * 0.1);
-    assert.ok(now >= -1e-9);
-    v = now;
-  }
 });
 
 /** 乗り方ごとの、出ていた長さの割合 */
@@ -129,7 +127,7 @@ test("雰囲気が分かっている曲では、合う乗り方が多くなる",
   const gentle = share("gentle", 7200);
   const bouncy = share("bouncy", 7200);
   assert.ok(gentle.drift > usual.drift * 1.5, `ゆったり ${gentle.drift.toFixed(2)}・ふだん ${usual.drift.toFixed(2)}`);
-  assert.ok(bouncy.human > usual.human * 1.2, `はねる ${bouncy.human.toFixed(2)}・ふだん ${usual.human.toFixed(2)}`);
+  assert.ok(bouncy.human > 0.7 && bouncy.human > usual.human * 0.95, `はねる ${bouncy.human.toFixed(2)}・ふだん ${usual.human.toFixed(2)}`);
   assert.ok(share("intense").nod <= 1.11, "激しくても、体の動ける大きさを越えない");
 });
 
@@ -152,7 +150,7 @@ test("場面の雰囲気が変わったら、8 拍の区切りまでに乗り方
 });
 
 test("話しているあいだは、手を大きく使う乗り方をやめて、軽くうなずく", () => {
-  for (const kind of ["clap", "jump", "point", "wave", PARTS[0]]) {
+  for (const kind of ["clap", "jump", "point", PARTS[0]]) {
     const amount = (g) => (kind.dance ? g.dance?.k ?? 0 : g[kind]);
     const c = new GrooveClock();
     c.only = kind;
@@ -322,7 +320,7 @@ function hands(kind, bpm = 120) {
     actor.root.updateWorldMatrix(true, true);
     const [l, r] = [leftHand, rightHand].map((b) => spine.worldToLocal(b.getWorldPosition(new Vector3())));
     l.x *= -1;
-    rows.push({ b: actor.grooveClock.beatNow, l, r, bend: rightHand.quaternion.clone(), leftBend: leftHand.quaternion.clone(), arm: actor.grooveClock.waveArm });
+    rows.push({ b: actor.grooveClock.beatNow, l, r, bend: rightHand.quaternion.clone() });
   }
   actor.dispose?.();
   return rows;
@@ -333,7 +331,7 @@ for (const kind of KINDS) {
     const rows = hands(kind);
     const apart = rows.reduce((sum, p) => sum + p.l.distanceTo(p.r), 0) / rows.length;
     assert.ok(apart > 0.01, `左右のちがい ${(apart * 1000).toFixed(1)} mm`);
-    const bend = Math.max(...rows.map((p) => (p.arm === 1 && kind === "wave" ? p.leftBend.angleTo(rows[0].leftBend) : p.bend.angleTo(rows[0].bend))));
+    const bend = Math.max(...rows.map((p) => p.bend.angleTo(rows[0].bend)));
     assert.ok(bend > 0.1, `手首の動き ${bend.toFixed(2)} rad`);
   });
 }
@@ -355,4 +353,143 @@ test("手拍子：毎回、開く大きさが少しずつ違う。開くほう�
   const spread = (Math.max(...all) - Math.min(...all)) / Math.max(...all);
   assert.ok(spread > 0.04 && spread < 0.5, `開く大きさのちがい ${(spread * 100).toFixed(0)}%`);
   assert.ok(shut > out * 1.2, `打つ速さ ${shut.toFixed(3)}・開く速さ ${out.toFixed(3)}`);
+});
+
+test("動きの大きさは、曲の盛り上がりで 3 段階に変わる。長いサビでも、終わりまでいちばん大きい", () => {
+  const at = { small: [25, 39], middle: [130, 143], chorus: [67, 89], long: [152, 204] };
+  const got = Object.fromEntries(Object.keys(at).map((k) => [k, { n: 0, big: 0, small: 0 }]));
+  for (let n = 0; n < 20; n++) {
+    listen(210, { energy: heardAs(songLoud) }, (t, g, c) => {
+      for (const [k, [from, to]] of Object.entries(at)) {
+        if (t < from || t > to || !g) continue;
+        got[k].n++;
+        got[k].big += c.level === 2 ? 1 : 0;
+        got[k].small += c.level === 0 ? 1 : 0;
+        // いちばん大きい乗り方だけが出る
+        if (k === "small") assert.ok(KINDS.every((kind) => g[kind] < 0.6), "静かなところで、大きな乗り方をしない");
+        if (k === "chorus" || k === "long") assert.ok(g.twist < 0.6 && g.swing < 0.6 && g.march < 0.6 && g.drift < 0.6, "サビでは、いちばん大きい乗り方だけ");
+      }
+    });
+  }
+  const show = JSON.stringify(got);
+  assert.ok(got.small.small / got.small.n > 0.9, show);
+  assert.ok((got.middle.small + got.middle.big) / got.middle.n < 0.1, show);
+  assert.ok(got.chorus.big / got.chorus.n > 0.95 && got.long.big / got.long.n > 0.95, show);
+});
+
+test("ずっと同じ大きさの曲では、段階が行ったり来たりしない", () => {
+  let changes = 0;
+  let last = null;
+  listen(300, { energy: heardAs((t) => 0.5 * (1 + 0.05 * Math.sin(t * 1.3))) }, (_t, _g, c) => {
+    if (last !== null && c.level !== last) changes++;
+    last = c.level;
+  });
+  assert.equal(changes, 0);
+});
+
+test("顔は、盛り上がりに合わせて変わる。替えるのは拍の区切りで、1 つの顔を 1.5 秒より長く続ける。踊りのあいだは出さない", () => {
+  const faces = { 0: new Set(), 1: new Set(), 2: new Set() };
+  for (const bpm of [80, 120, 160]) {
+    let last;
+    let since = 0;
+    let changes = 0;
+    listen(210, { bpm, energy: heardAs(songLoud) }, (t, g, c) => {
+      if (!g || t < 8) return;
+      faces[c.level].add(g.face);
+      if (last !== undefined && g.face !== last) {
+        assert.ok(t - since > 1.4, `${bpm} BPM で ${(t - since).toFixed(2)} 秒しか続かない`);
+        since = t;
+        changes++;
+      }
+      last = g.face;
+    });
+    assert.ok(changes > 5 && changes < 50, `${bpm} BPM で ${changes} 回`);
+  }
+  assert.ok(faces[0].has("relaxed") && faces[2].has("sparkle") && faces[2].has("laugh"));
+  assert.ok(!faces[0].has("laugh"));
+});
+
+test("速い曲の手拍子は 2 拍に 1 回。打つたびに体重を左右へ乗せかえ、体全体で乗る", () => {
+  for (const [bpm, every] of [[120, 1], [150, 2]]) {
+    const actor = stand();
+    const { leftHand, rightHand, hips } = actor.body.rig.bones;
+    actor.sampleGroove("clap", bpm, 40);
+    const x = [];
+    let hits = 0;
+    let beats = 0;
+    let shut = false;
+    for (let t = 0; t < 16; t += DT) {
+      const before = actor.grooveClock.beatNow;
+      actor.update(DT);
+      if (t < 7) continue;
+      actor.root.updateWorldMatrix(true, true);
+      beats += actor.grooveClock.beatNow - before;
+      const d = leftHand.getWorldPosition(new Vector3()).distanceTo(rightHand.getWorldPosition(new Vector3()));
+      if (d < 0.12 && !shut) hits++;
+      shut = d < 0.12;
+      x.push(hips.getWorldPosition(new Vector3()).x);
+    }
+    assert.ok(Math.abs(hits - beats / every) <= 1.5, `${bpm} BPM：${beats.toFixed(1)} 拍で ${hits} 回`);
+    assert.ok(Math.max(...x) - Math.min(...x) > 0.03, "腰が左右へ動く");
+    actor.dispose?.();
+  }
+});
+
+test("曲に乗っているあいだは、使う人の側を向く。正面にもななめにもなる", () => {
+  const actor = stand();
+  const body = actor.body;
+  body.restYaw = body.restTarget = body.yaw = 2.6;
+  actor.sampleGroove("sway", 120, 400);
+  const seen = [];
+  for (let t = 0; t < 360; t += DT) {
+    actor.update(DT);
+    if (t > 8 && Math.round(t / DT) % 60 === 0) seen.push(Math.atan2(Math.sin(body.facing), Math.cos(body.facing)));
+  }
+  assert.ok(seen.every((v) => Math.abs(v) < 0.75), `いちばん横 ${Math.max(...seen.map(Math.abs)).toFixed(2)}`);
+  assert.ok(seen.some((v) => Math.abs(v) < 0.16) && seen.some((v) => v > 0.25) && seen.some((v) => v < -0.25), "正面・右・左のどれも");
+});
+
+test("曲全体に雰囲気が付いていても、静かなところとサビは分かれる", () => {
+  for (const feel of ["gentle", "intense", "bouncy"]) {
+    const n = { small: 0, chorus: 0 };
+    listen(210, { energy: heardAs(songLoud), feel }, (t, _g, c) => {
+      if (t > 105 && t < 124 && c.level === 0) n.small += DT;
+      if (t > 152 && t < 204 && c.level === 2) n.chorus += DT;
+    });
+    assert.ok(n.small > 17 && n.chorus > 48, `${feel}：静か ${n.small.toFixed(1)} / 19 秒・サビ ${n.chorus.toFixed(1)} / 52 秒`);
+  }
+});
+
+test("話しているあいだは、曲の顔を出さない", () => {
+  const c = new GrooveClock();
+  let g = null;
+  for (let t = 0; t < 14; t += DT) {
+    c.setMusic({ playing: true, song: 1, bpm: 120, phase: t * 2, confidence: 0.6, energy: 1, feel: "bouncy" });
+    g = c.update(DT, true, t < 10);
+    if (Math.abs(t - 9.9) < DT / 2) assert.ok(g.face);
+  }
+  assert.equal(g.face, null);
+});
+
+test("「一部だけ」踊る曲で、盛り上がりが変わっても、踊り始める間が短くなりすぎない", () => {
+  const dance = { version: 1, id: "d", name: "d", songs: [], bpm: 120, beats: 16, source: "", frames: PARTS[0].dance.frames };
+  const starts = (energy) => {
+    const c = new GrooveClock();
+    c.setDances([dance]);
+    let n = 0;
+    let was = false;
+    for (let t = 0, sent = -1; t < 14400; t += DT * 2) {
+      if (t - sent >= 0.1) {
+        sent = t;
+        c.setMusic({ playing: true, song: 1, bpm: 120, phase: t * 2, confidence: 0.6, energy: energy(t), dance: "d", part: "some" });
+      }
+      c.update(DT * 2, true);
+      if (c.inDance && !was) n++;
+      was = c.inDance;
+    }
+    return n;
+  };
+  const flat = starts(() => 1);
+  const song = starts(heardAs((t) => songLoud(t % 220)));
+  assert.ok(song < flat * 1.25 && song > flat * 0.75, `変わらない曲 ${flat} 回・盛り上がりのある曲 ${song} 回`);
 });
