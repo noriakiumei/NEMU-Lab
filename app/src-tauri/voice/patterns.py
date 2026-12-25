@@ -112,6 +112,12 @@ PATTERNS = {
                 engines=("speechcpp", "irodori")),
         Pattern("voice2", "NEMU._voice_2", "nemu2", "voice2.wav", VOICE_2_STYLES, returns=True,
                 rules=VOICE_2_RULES, levels=VOICE_2_LEVELS),
+        # The same speaker (f5) and the same acting as NEMU._voice_2; only the recording differs. The model copies
+        # how its recording speaks as well as who speaks: voice2.wav is six short phrases that end loud and rising,
+        # and every sentence of NEMU._voice_2 ended so (「そうだよぉ」). voice3.wav is three whole sentences that
+        # NEMU._voice_2 said with a calm end (docs/voice.md).
+        Pattern("voice3", "NEMU._voice_3", "nemu3", "voice3.wav", VOICE_2_STYLES, returns=True,
+                rules=VOICE_2_RULES, levels=VOICE_2_LEVELS),
         # Another voice is one more Pattern here, its recording beside this file, and its name in src/voice.ts.
     )
 }

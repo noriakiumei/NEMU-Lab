@@ -140,6 +140,16 @@ class PatternTests(unittest.TestCase):
         self.assertLessEqual(set(delivery.FEELINGS) | {"sleepy", "happy", "awkward"}, set(second.styles))
         self.assertLessEqual({feeling for feeling, _ in second.rules} | {style for _, style in second.levels}, set(second.styles))
 
+    def test_voice_3_is_voice_2_with_another_recording(self):
+        second, third = patterns.get("voice2"), patterns.get("voice3")
+        self.assertEqual((third.name, third.reference), ("NEMU._voice_3", "voice3.wav"))
+        self.assertTrue((Path(voice.__file__).with_name(third.reference)).is_file())
+        for same in ("styles", "rules", "levels", "returns", "recorded", "cloud", "engines"):
+            self.assertEqual(getattr(third, same), getattr(second, same), same)
+        # its clips are never played as the other voice's
+        self.assertNotEqual(third.voice, second.voice)
+        self.assertNotEqual(third.key("おかえり。", "neutral"), second.key("おかえり。", "neutral"))
+
     def test_voice_2_reads_more_feelings_from_the_words_and_follows_her_sleepiness(self):
         second = patterns.get("voice2")
         said = {text: second.choose(text) for text in (
