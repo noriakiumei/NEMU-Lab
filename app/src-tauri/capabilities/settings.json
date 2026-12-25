@@ -37,6 +37,8 @@
     "allow-chat-photo",
     "allow-chat-open-photo",
     "allow-chat-attach",
+    "allow-chat-attach-file",
+    "allow-chat-open-file",
     "allow-nemu-place",
     "allow-set-nemu-place",
     "allow-desktop-character",

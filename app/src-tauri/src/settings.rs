@@ -55,6 +55,8 @@ pub async fn open_settings(app: AppHandle) -> Result<(), String> {
         .inner_size(width, height)
         .min_inner_size(340.0, 300.0)
         .resizable(true)
+        // チャットにファイルをドラッグして渡せるように、ドロップは画面（chat.ts）が受け取る
+        .disable_drag_drop_handler()
         .center()
         .icon(
             crate::app_icon::image(&crate::app_icon::current(&app))

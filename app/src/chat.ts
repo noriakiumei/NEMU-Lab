@@ -11,10 +11,12 @@
 
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { addFiles, sortPicked, type FileCard } from "./chat-files";
 import { rebase, same } from "./chat-history";
 import { createChatIme } from "./chat-ime";
 import { mockBrains, mockModels, mockReply, mockStop } from "./chat-mock";
 import { Unspoken, type Skipped } from "./chat-unspoken";
+import { fileCards } from "./file-cards";
 import { icon, type IconName } from "./icons";
 import { renderMarkdown } from "./markdown";
 import { setupTasks } from "./tasks";
@@ -38,7 +40,8 @@ type Speaker = "nemu" | "nelka";
 /** LINE のように、発言に付いた絵文字のリアクション（だれが, 絵文字） */
 type Reaction = { from: Speaker; emoji: string };
 /** at は送った・届いた時刻（ミリ秒）。scene は、兄妹が家で顔を合わせて話した会話の 1 行目に付く、何があったか（#501）。
- * photo は写真（写真のフォルダのファイル名。ブラウザのダミーでは data: の URL）。写真の発言は text が空（#505） */
+ * photo は写真（写真のフォルダのファイル名。ブラウザのダミーでは data: の URL）。写真の発言は text が空（#505）。
+ * files は、渡したファイルか、NEMU. の返事に場所が書いてあったファイル。ファイルの発言も text が空 */
 type Turn = {
   /** 発言の id。ほかの PC の記録と混ぜるときに使う */
   id?: string;
@@ -50,6 +53,7 @@ type Turn = {
   at?: number;
   scene?: string;
   photo?: string;
+  files?: FileCard[];
 };
 /** chat/ の Answer と同じ。reaction は、その部屋でこの子でない人の最後の発言に付ける（本文が空ならリアクションだけ） */
 type Answer = {
@@ -61,6 +65,7 @@ type Answer = {
   reaction?: string | null;
   scene?: string | null;
   photo?: string | null;
+  files?: FileCard[];
   /** 読み上げた返事の番号（声を出せなかったときの印に使う） */
   speech?: number | null;
 };
@@ -333,9 +338,9 @@ function bubble(turn: Turn, prev?: Turn, live = false): HTMLLIElement {
   // ネムとネルカの返事は Markdown と数式で見せる（markdown.ts）。考え中・失敗・使う人の発言は、そのままの文字
   const rich = character && !turn.failed && turn.text !== "";
   // 写真の発言は、LINE のように写真だけ（押すと大きく開く）
-  const text = turn.photo ? photoFrame(turn) : document.createElement(rich ? "div" : "p");
-  if (turn.photo) {
-    // 写真は photoFrame で中身を入れた
+  const text = turn.photo ? photoFrame(turn) : turn.files?.length ? fileCards(turn.files, openFile) : document.createElement(rich ? "div" : "p");
+  if (turn.photo || turn.files?.length) {
+    // 写真とファイルは、上で中身を入れた
   } else if (rich) {
     text.className = "md";
     renderMarkdown(text, turn.text, live);
@@ -465,6 +470,46 @@ async function photoSource(name: string): Promise<string | null> {
   }
 }
 
+/** ファイルのカードを押したとき */
+async function openFile(file: FileCard, folder: boolean) {
+  if (!desktop) throw new Error("（ブラウザのダミー）アプリでは、ここで開きます");
+  await invoke("chat_open_file", { path: file.path, folder });
+}
+
+/** 送る前のファイル */
+let pendingFiles: File[] = [];
+/** 足せなかったファイルの理由（次に足すか外すまで出す） */
+let pendingProblem: string | null = null;
+
+/** 作業フォルダに写し終えたもの（途中で失敗して送りなおすときに、2 つ目を作らない） */
+const handed = new WeakMap<File, FileCard>();
+
+/** 選んだ・貼り付けた・ドラッグしたものを、送る前のところに足す */
+async function attachAll(picked: File[]) {
+  if (picked.length === 0) return;
+  const { photo, files } = sortPicked(picked, pending !== null);
+  ({ files: pendingFiles, problem: pendingProblem } = addFiles(pendingFiles, files));
+  showAttachment();
+  input.focus();
+  if (photo) await attach(photo);
+}
+
+/** ファイルを作業フォルダに写す。中身は大きいので、JSON にせずそのまま渡す */
+async function handOver(file: File): Promise<FileCard> {
+  if (!desktop) return { name: file.name, path: file.name };
+  const done = handed.get(file);
+  if (done) return done;
+  let bytes: ArrayBuffer;
+  try {
+    bytes = await file.arrayBuffer();
+  } catch {
+    throw new Error(`「${file.name}」を読めなかったよ（フォルダは渡せないので、中のファイルを選んでね）`);
+  }
+  const card = await invoke<FileCard>("chat_attach_file", new Uint8Array(bytes), { headers: { "x-file-name": encodeURIComponent(file.name) } });
+  handed.set(file, card);
+  return card;
+}
+
 /** 送る前の写真（1600px までの JPEG の data: の URL） */
 let pending: string | null = null;
 
@@ -491,13 +536,47 @@ async function attach(file: Blob) {
   input.focus();
 }
 
-/** 入力欄の上に、送る前の写真を小さく出す（× で外す） */
+/** 入力欄の上に、送る前の写真とファイルを小さく出す（× で外す） */
 function showAttachment() {
-  attachment.hidden = !pending;
+  attachment.hidden = !pending && pendingFiles.length === 0 && !pendingProblem;
   attachment.replaceChildren();
-  if (!pending) return;
+  if (pending) showPhoto(pending);
+  for (const file of pendingFiles) {
+    const chip = document.createElement("div");
+    chip.className = "attachment-file";
+    const name = document.createElement("span");
+    name.textContent = file.name;
+    name.title = file.name;
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "icon-button";
+    remove.title = "ファイルを外す";
+    remove.setAttribute("aria-label", `${file.name} を外す`);
+    remove.append(icon("close"));
+    remove.addEventListener("click", () => {
+      pendingFiles = pendingFiles.filter((f) => f !== file);
+      pendingProblem = null;
+      showAttachment();
+      input.focus();
+    });
+    chip.append(icon("file"), name, remove);
+    attachment.append(chip);
+  }
+  if (pendingProblem) {
+    const note = document.createElement("small");
+    note.className = "file-problem";
+    note.setAttribute("role", "status");
+    note.textContent = pendingProblem;
+    attachment.append(note);
+  }
+  list.scrollTop = list.scrollHeight;
+}
+
+function showPhoto(src: string) {
+  const frame = document.createElement("div");
+  frame.className = "attachment-photo";
   const image = document.createElement("img");
-  image.src = pending;
+  image.src = src;
   image.alt = "添付する写真";
   const remove = document.createElement("button");
   remove.type = "button";
@@ -512,7 +591,8 @@ function showAttachment() {
   });
   // 入力欄が高くなった分、いちばん下の発言が隠れないように（写真を読み終えてから高さが決まる）
   image.addEventListener("load", () => (list.scrollTop = list.scrollHeight));
-  attachment.append(image, remove);
+  frame.append(image, remove);
+  attachment.append(frame);
 }
 
 /** リアクションを押したときに出す、だれが付けたかの一覧（いつも 1 つだけ） */
@@ -822,8 +902,7 @@ function showWaiting(on: boolean) {
   sendButton.title = on && !here ? `${busyRoom === "group" ? "グループ" : NAMES[busyRoom as Speaker]}の返事を考えています` : "";
 }
 
-async function send(text: string, photo: string | null = null) {
-  const to = room;
+async function send(to: Room, text: string, photo: string | null = null, files: FileCard[] = []) {
   // 写真は先に写真のフォルダに置いて、名前で記録する（ブラウザのダミーでは data: の URL のまま）
   let name: string | null = photo;
   if (photo && desktop) {
@@ -837,6 +916,7 @@ async function send(text: string, photo: string | null = null) {
     }
   }
   if (name) push(to, { from: "user", text: "", photo: name });
+  if (files.length > 0) push(to, { from: "user", text: "", files });
   if (text) push(to, { from: "user", text });
   save();
   partial = "";
@@ -848,7 +928,7 @@ async function send(text: string, photo: string | null = null) {
     if (desktop) {
       // 返事は chat-done のあとに chat_status で受け取る（画面を閉じても届くように）
       const brain = chosenBrain();
-      await invoke("chat_send", { room: to, brain: brain?.id ?? null, ...chosenSetup(brain), text, photo: name });
+      await invoke("chat_send", { room: to, brain: brain?.id ?? null, ...chosenSetup(brain), text, photo: name, files: files.map((file) => file.name) });
     } else {
       // ブラウザのダミー：グループでは、ネムとネルカが 1 回ずつ答える
       const speakers: Speaker[] = to === "group" ? (/ネルカ/.test(text) ? ["nelka", "nemu"] : ["nemu", "nelka"]) : [to];
@@ -859,7 +939,7 @@ async function send(text: string, photo: string | null = null) {
         let sent = "";
         // ダミーでも、ときどきリアクションを付ける（！や？の入った文に）。本物と同じく、返事を書く前に出す
         if (/[！!？?]/.test(text) && Math.random() < 0.5) react(to, who, who === "nemu" ? "👀" : "👍");
-        const reply = await mockReply(text || "（写真）", (delta) => onDelta((sent += delta)), who);
+        const reply = await mockReply(text || (name ? "（写真）" : "（ファイル）"), (delta) => onDelta((sent += delta)), who);
         if (reply.text || !reply.stopped) {
           push(to, { from: who, text: reply.text, stopped: reply.stopped });
         }
@@ -916,6 +996,7 @@ async function collect() {
         scene: answer.scene ?? undefined,
         photo: answer.photo ?? undefined,
       });
+      if (answer.files?.length) push(to, { from, text: "", files: answer.files });
       if (answer.speech && !answer.failed && !answer.stopped) unspoken.answered(id, answer.speech);
     }
   }
@@ -1030,33 +1111,70 @@ form.addEventListener("submit", async (event) => {
   const draft = input.value;
   const text = draft.trim();
   const photo = pending;
-  if (!text && !photo) return;
+  const files = pendingFiles;
+  if (!text && !photo && files.length === 0) return;
   const to = room;
   submitting = true;
   const restore = ime && inputFocused() ? await ime.beforeSend() : undefined;
   submitting = false;
   // IME の応答待ちに編集した下書きを消したり、別の部屋へ送ったりしない。
-  if (waiting || composing || room !== to || input.value !== draft || pending !== photo) return;
+  if (waiting || composing || room !== to || input.value !== draft || pending !== photo || pendingFiles !== files) return;
+  // ファイルを写すあいだは、書き足しも次の送信も待ってもらう。写せなければ、文も添付も残したまま理由を出す
+  const cards: FileCard[] = [];
+  if (files.length > 0) {
+    submitting = input.readOnly = sendButton.disabled = true;
+    try {
+      for (const file of files) cards.push(await handOver(file));
+    } catch (error) {
+      pendingProblem = error instanceof Error ? error.message : String(error);
+      showAttachment();
+      return;
+    } finally {
+      submitting = input.readOnly = false;
+      showWaiting(waiting);
+    }
+  }
   input.value = "";
   pending = null;
+  pendingFiles = pendingFiles.filter((file) => !files.includes(file));
+  pendingProblem = null;
   showAttachment();
   fitInput();
   if (document.activeElement === sendButton) input.focus();
-  void send(text, photo);
+  void send(to, text, photo, cards);
   void restore?.();
 });
 attachButton.addEventListener("click", () => attachFile.click());
 attachFile.addEventListener("change", () => {
-  const file = attachFile.files?.[0];
+  const picked = [...(attachFile.files ?? [])];
   attachFile.value = "";
-  if (file) void attach(file);
+  void attachAll(picked);
 });
-// 写真を貼り付けても添付する
+// 写真やファイルを貼り付けても渡せる。文字も一緒にあれば（Word や Excel からのコピー）、文字のほうを貼る
 input.addEventListener("paste", (event) => {
-  const file = [...(event.clipboardData?.files ?? [])].find((f) => f.type.startsWith("image/"));
-  if (!file) return;
+  const picked = [...(event.clipboardData?.files ?? [])];
+  if (picked.length === 0 || event.clipboardData?.getData("text/plain")) return;
   event.preventDefault();
-  void attach(file);
+  void attachAll(picked);
+});
+// ファイルをチャットの上に落としても渡せる。ほかの場所に落としたときも、画面がそのファイルに切り替わらないように止める
+const chatPane = form.closest<HTMLElement>("main")!;
+const carriesFiles = (event: DragEvent) => event.dataTransfer?.types.includes("Files") ?? false;
+const overChat = (event: DragEvent) => event.target instanceof Node && chatPane.contains(event.target);
+document.addEventListener("dragover", (event) => {
+  if (!carriesFiles(event)) return;
+  event.preventDefault();
+  event.dataTransfer!.dropEffect = overChat(event) ? "copy" : "none";
+  form.classList.toggle("is-dropping", overChat(event));
+});
+document.addEventListener("dragleave", (event) => {
+  if (!event.relatedTarget) form.classList.remove("is-dropping");
+});
+document.addEventListener("drop", (event) => {
+  form.classList.remove("is-dropping");
+  if (!carriesFiles(event)) return;
+  event.preventDefault();
+  if (overChat(event)) void attachAll([...event.dataTransfer!.files]);
 });
 input.addEventListener("input", fitInput);
 document.querySelector("#confirm-ok")!.addEventListener("click", () => void answerConfirm(true));
@@ -1101,7 +1219,7 @@ input.addEventListener("keydown", (event) => {
 function forgetTurns(words: string[]) {
   let gone = 0;
   for (const r of ROOMS) {
-    const kept = turns(r).filter((turn) => !words.some((word) => turn.text.includes(word)));
+    const kept = turns(r).filter((turn) => !words.some((word) => turn.text.includes(word) || turn.files?.some((file) => file.path.includes(word) || file.name.includes(word))));
     gone += turns(r).length - kept.length;
     histories.set(r, kept);
   }

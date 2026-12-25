@@ -124,7 +124,10 @@ const ROOMS: &str = "
 - LINE のリアクションのように、相手の発言（個チャでは使う人、グループでは直前に話した人）に絵文字を 1 つ付けられる。付けるときは、返事の頭に［👍］のように角かっこで書く（画面では、相手の発言の下に出る）。付けるのはときどき（5 回に 1 回くらい）、気持ちが動いたときだけ。例：👀 👍 😇 💞 😂 🙏 😭 🔥
 - 返事の本文には、絵文字をあまり混ぜない（気持ちはリアクションで出す）。
 - LINE のように、短いことばを続けて 2〜3 回に分けて送りたいときは、空行で区切る（1 つは 1 行の短い文。画面では別々の発言になる）。ときどきでいい。
-- 写真は「［写真：名前］」の印と一緒に画像で届く（使う人が送った写真や、兄妹がグループに送った写真）。写っているものを見て、ふつうに話す。印の名前は返事に書かない。";
+- 写真は「［写真：名前］」の印と一緒に画像で届く（使う人が送った写真や、兄妹がグループに送った写真）。写っているものを見て、ふつうに話す。印の名前は返事に書かない。
+- ファイルは「［ファイル：フルパス］」の印で届く（使う人が渡したもの）。答える前に、道具で開いて中身を読む。読めない形式なら、読めたふりをせずそう言う。印は返事に書かない。
+- 渡されたファイルを直すときは、頼まれない限り元を残し、作業フォルダに新しい名前で作る。
+- 使う人にファイルを渡すときは、返事にそのフルパスを書く（画面では、発言の下に開けるカードが出る）。";
 
 /// 返事を作っているあいだ true（同時に2つ頼まない。部屋がちがっても、返事は 1 つずつ）
 static BUSY: AtomicBool = AtomicBool::new(false);
@@ -245,6 +248,8 @@ pub struct Answer {
     reaction: Option<String>,
     /// 写真（ドキュメント\NEMU\photos のファイル名）。画面は `chat_photo` で読んで、LINE の写真のように出す（#505）
     photo: Option<String>,
+    /// 返事に場所が書いてあるファイル。画面は、発言の下に開けるカードで出す（`crate::files`）
+    files: Vec<crate::files::Card>,
     /// 兄妹が家で顔を合わせて話した会話の 1 行目に付ける、何があったか（画面は LINE のお知らせのように、発言の上に出す）
     scene: Option<String>,
     /// 読み上げた返事の番号（`begin_speech`）。声を出せなかったとき、画面がどの返事かを見分ける（NEMU-Lab #75）
@@ -253,7 +258,8 @@ pub struct Answer {
 
 impl Answer {
     fn new(room: Room, owner: Owner, text: String, stopped: bool, failed: bool) -> Answer {
-        Answer { text, stopped, failed, room, speaker: speaker_id(owner), reaction: None, photo: None, scene: None, speech: None }
+        let files = if failed { Vec::new() } else { crate::files::named_in(&text) };
+        Answer { text, stopped, failed, room, speaker: speaker_id(owner), reaction: None, photo: None, files, scene: None, speech: None }
     }
 }
 
@@ -332,6 +338,7 @@ fn cached_models(brain: Brain) -> Option<Vec<ModelInfo>> {
 /// 返事は答えとして返さず、`INBOX` に置いて `chat-done` で知らせる（チャットの画面を閉じても、次に開いたときに受け取れるように。#148）。
 /// グループでは、1 人が答えるたびに `chat-done` で知らせる
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn chat_send(
     app: AppHandle,
     room: Option<Room>,
@@ -340,6 +347,7 @@ pub async fn chat_send(
     effort: Option<String>,
     text: String,
     photo: Option<String>,
+    files: Option<Vec<String>>,
 ) -> Result<(), String> {
     let mut text = text.trim().to_string();
     // 記憶・人格（V2）が経験として読むのは、使う人が打ったことばだけ（このあとに付ける写真の印や前置きは入れない）
@@ -350,6 +358,13 @@ pub async fn chat_send(
             text.push('\n');
         }
         text.push_str(&crate::photo::mark(&name));
+    }
+    // 渡されたファイルは、場所を印（［ファイル：フルパス］）で付ける。頭脳は自分の道具で開いて読む
+    if let Some(names) = files.filter(|f| !f.is_empty()) {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&crate::files::marks(&names)?);
     }
     if text.is_empty() {
         return Err("ことばが空っぽだよ".into());
@@ -495,7 +510,7 @@ fn announces_answer(room: Room) -> bool {
 fn group(app: &AppHandle, brain: Brain, exe: &std::path::Path, setup: &Setup, text: &str) -> Result<Vec<(Owner, Reply)>, (Owner, String)> {
     let first = {
         let mut last = GROUP_FIRST.lock().unwrap_or_else(|e| e.into_inner());
-        let first = room::first_speaker(text, *last);
+        let first = room::first_speaker(&crate::files::without_marks(text), *last);
         *last = Some(first);
         first
     };
@@ -725,7 +740,7 @@ pub async fn send_heard(app: AppHandle, text: String) -> Result<(), String> {
     // チャットの画面が開いていれば、すぐ使う人の発言として出してもらう
     let _ = app.emit_to("settings", "chat-done", ());
     VOICE_TURN.store(true, Ordering::SeqCst);
-    let result = chat_send(app, Some(room), brain, setup.model, setup.effort, text, None).await;
+    let result = chat_send(app, Some(room), brain, setup.model, setup.effort, text, None, None).await;
     VOICE_TURN.store(false, Ordering::SeqCst);
     result
 }

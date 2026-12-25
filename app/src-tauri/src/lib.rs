@@ -18,6 +18,7 @@ mod dials;
 #[cfg(test)]
 mod eval;
 mod extension;
+mod files;
 mod folder;
 mod frames;
 mod front;
@@ -109,6 +110,8 @@ pub fn run() {
             photo::chat_photo,
             photo::chat_open_photo,
             photo::chat_attach,
+            files::chat_attach_file,
+            files::chat_open_file,
             place::nemu_place,
             place::set_nemu_place,
             place::desktop_character,
