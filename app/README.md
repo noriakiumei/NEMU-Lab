@@ -52,7 +52,7 @@ NEMU. のモデルは `public/models/nemu.vrm` で、Git LFS でリポジトリ�
 
 AI が作業する場所・ダウンロード・記録・記憶を、使う人が開ける1か所にまとめる（`src-tauri/src/folder.rs`）。設定画面の「AI に任せる」→「NEMU. のフォルダを開く」で開ける。
 
-- `work`：チャットの頭脳と AI に任せるの CLI の作業フォルダ（cwd）。AI が作ったファイルはここに残る
+- `work`：チャットの頭脳と AI に任せるの CLI の作業フォルダ（cwd）。AI が作ったファイルはここに残る。チャットで渡したファイルは、この中の `received` に写す
 - `downloads`：専用の Chrome のダウンロード先
 - `logs`：AI に任せたときの記録 `nemu-ai-<時刻>.log`（画面の一覧も入る）と、CLI に渡す設定ファイル
 - `tasks.json`：AI に任せた作業（最新 30 件）と、読んでいない「！」の知らせ（下の「任せた作業を続ける」）
@@ -357,6 +357,7 @@ nemu.send({ type: "setShadow", on: false }); // 影を消す（true でつける
 | `src/theme.ts` | 色のテーマ。家の時刻に合わせて昼（明るい）と夜（暗い）を切り替え、空の色を決める。設定の「色のテーマ」で固定できる |
 | `src/home.css`・`src/settings.css`・`src/style.css`・`src/preview.css` | 画面ごとの並べ方（家とチャット・設定・デスクトップの上・作業中の画面）。部品は書かない |
 | `src/chat.ts`・`src/chat-mock.ts` | チャットの画面。ブラウザのときはダミーの返事 |
+| `src-tauri/src/files.rs`・`src/chat-files.ts`・`src/file-cards.ts` | チャットでのファイルの受け渡し：渡したファイルを作業フォルダに写し、返事に場所が書いてあるファイルを開けるカードで出す |
 | `src/memory-view.ts` | 設定画面の「NEMU. の記憶」（#165） |
 | `src/persona-view.ts` | 設定画面の「記憶・人格」 |
 | `src/action-intent.ts` | 行動意図の受け取り口（いまは体の動きにつないでいない） |

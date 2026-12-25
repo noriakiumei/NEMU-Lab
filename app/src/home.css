@@ -71,7 +71,7 @@
 /* グループでは、アイコンの右に名前、その下に発言 */
 .message:has(.message-name) { display: grid; grid-template-columns: 36px minmax(0, auto); column-gap: var(--space-sm); row-gap: 2px; }
 .message:has(.message-name) > .avatar { grid-row: 1 / span 2; }
-.message:has(.message-name) > :is(p, .md, .photo) { grid-column: 2; justify-self: start; }
+.message:has(.message-name) > :is(p, .md, .photo, .files) { grid-column: 2; justify-self: start; }
 .message.is-continued { margin-top: calc(var(--space-xs) - var(--space-md)); }
 .message.is-continued > .avatar { visibility: hidden; }
 .message-name { grid-column: 2; padding-left: var(--space-xs); color: var(--color-on-surface-variant); font: var(--type-label-sm); }
@@ -93,11 +93,21 @@
 .stopped-note { display: block; margin-top: 2px; color: var(--color-on-surface-variant); font: var(--type-body-sm); }
 
 /* LINE のようなリアクション：発言の下のすみに重ねる（相手の発言は右下、使う人の発言は左下） */
-.message > :is(p, .md, .photo) { position: relative; }
+.message > :is(p, .md, .photo, .files) { position: relative; }
 /* LINE のような写真の発言：吹き出しなしの角丸の写真。押すと大きく開く（#505） */
 .photo { display: block; flex: none; padding: 0; border: none; border-radius: var(--radius-lg); background: var(--color-surface-container); cursor: zoom-in; }
 .photo img { display: block; min-width: 96px; min-height: 96px; max-width: min(240px, 60vw); max-height: 320px; object-fit: cover; border-radius: inherit; }
 .photo:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+/* ファイルの発言：吹き出しの代わりに、開けるカードを並べる。右のボタンでフォルダを開く */
+.files { display: grid; gap: var(--space-xs); min-width: 0; max-width: min(320px, 72vw); }
+.file-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; border: 1px solid var(--color-outline-variant); border-radius: var(--radius-lg); background: var(--color-surface); }
+.file-open { display: flex; align-items: center; gap: var(--space-sm); min-width: 0; min-height: 48px; padding: var(--space-xs) var(--space-md); color: inherit; font: var(--type-body-md); text-align: left; border: none; border-radius: inherit; background: transparent; cursor: pointer; }
+.file-open:hover { background: var(--color-surface-container-high); }
+.file-open:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+.file-open .icon { flex: none; }
+.file-open > span:last-child { overflow-wrap: anywhere; }
+.file-problem { color: var(--color-danger); font: var(--type-body-sm); }
+.file-card > .file-problem { grid-column: 1 / -1; padding: 0 var(--space-md) var(--space-sm); }
 .message:has(.reactions) { margin-bottom: var(--space-md); }
 .reactions { position: absolute; bottom: calc(-1 * var(--space-lg)); right: var(--space-sm); display: inline-flex; gap: 2px; }
 .from-user .reactions { right: auto; left: var(--space-sm); }
@@ -181,9 +191,17 @@
 .composer textarea::placeholder { color: var(--color-on-surface-variant); }
 .composer-bar { display: flex; align-items: center; gap: var(--space-sm); margin-top: var(--space-xs); }
 /* 送る前の写真（入力欄の上に小さく。× で外す） */
-.attachment { position: relative; display: inline-block; margin-bottom: var(--space-sm); }
+.attachment { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-sm); margin-bottom: var(--space-sm); }
 .attachment[hidden] { display: none; }
-.attachment img { display: block; max-width: 120px; max-height: 96px; border-radius: var(--radius-md); }
+.attachment-photo { position: relative; margin-right: 10px; }
+.attachment-photo img { display: block; max-width: 120px; max-height: 96px; border-radius: var(--radius-md); }
+/* 送る前のファイル（名前と ×） */
+.attachment-file { display: flex; align-items: center; gap: var(--space-xs); max-width: min(240px, 100%); padding-left: var(--space-md); font: var(--type-body-sm); border-radius: var(--radius-md); background: var(--color-surface); }
+.attachment-file > .icon { flex: none; width: 18px; height: 18px; }
+.attachment-file > span:not(.icon) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attachment-file .icon-button { flex: none; }
+.attachment-file .icon-button .icon { width: 16px; height: 16px; }
+.composer.is-dropping { --composer-background: var(--color-primary-container); }
 .attachment-remove { position: absolute; top: -10px; right: -10px; min-width: 32px; min-height: 32px; width: 32px; height: 32px; color: var(--color-on-surface); background: var(--color-surface-container-high); border-radius: var(--radius-full); }
 .attachment-remove .icon { width: 16px; height: 16px; }
 /* 送る・止める。絵は chat.ts が入れる */

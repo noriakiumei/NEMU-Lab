@@ -242,7 +242,12 @@ fn context_text(turns: &[Value]) -> Option<String> {
                 _ => return None,
             };
             let text = t.get("text").and_then(Value::as_str).unwrap_or("").trim();
-            let text = if text.is_empty() && t.get("photo").is_some() { "（写真）" } else { text };
+            let files: Vec<&str> = t["files"].as_array().into_iter().flatten().filter_map(|f| f["name"].as_str()).collect();
+            let text = match text {
+                "" if t.get("photo").is_some() => "（写真）".to_string(),
+                "" if !files.is_empty() => format!("（ファイル：{}）", files.join("、")),
+                _ => text.to_string(),
+            };
             (!text.is_empty()).then(|| format!("{who}：{text}"))
         })
         .collect();
@@ -352,6 +357,8 @@ mod tests {
         let text = context_text(&turns).unwrap();
         assert!(text.contains("使う人：2") && text.contains("ネム：11"));
         assert!(!text.contains("使う人：0\n"));
+        let file = json!({ "from": "user", "text": "", "at": 1, "files": [{ "name": "課題.docx", "path": "x" }] });
+        assert!(context_text(&[file]).unwrap().contains("使う人：（ファイル：課題.docx）"));
         assert_eq!(room_of("chat/group.jsonl"), Some(Room::Group));
         assert_eq!(room_of("chat/other.jsonl"), None);
     }

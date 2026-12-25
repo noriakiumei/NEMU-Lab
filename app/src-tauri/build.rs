@@ -58,6 +58,8 @@ fn main() {
             "chat_photo",
             "chat_open_photo",
             "chat_attach",
+            "chat_attach_file",
+            "chat_open_file",
             "nemu_place",
             "set_nemu_place",
             "desktop_character",
