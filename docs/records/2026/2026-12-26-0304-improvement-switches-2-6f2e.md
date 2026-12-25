@@ -8,14 +8,15 @@
 
 <!-- 自動：ここから（dev.mjs record が書き直す。手で直さない） -->
 - ブランチ：`feature/improvement-switches-2`
-- 基準：`2609826`（origin/main との分かれ目）
-- 変わった場所：app（1）、app/src-tauri（14）、app/src（23）、app/tests（1）、docs/records（1）、docs（1）（コミットしていないもの 22 件）
+- 基準：`e3e230e`（origin/main との分かれ目）
+- 変わった場所：app/src-tauri（14）、app/src（11）、app/tests（1）、docs/records（1）（コミットしていないもの 1 件）
 - 変えた共通の境目：Tauri の IPC、音声の入出力
-- 領域の仕様：docs/architecture-v2/README.md、docs/voice.md、docs/evals.md、docs/decisions/012-chat-with-cli.md、docs/house-art.md、docs/decisions/021-life-sim.md、DESIGN.md、docs/ui.md、docs/decisions/036-cloud-sync.md、server/README.md、docs/decisions/037-ai-consent-and-copilot-key.md
+- 領域の仕様：docs/architecture-v2/README.md、docs/voice.md、docs/evals.md、docs/decisions/012-chat-with-cli.md、docs/house-art.md、docs/decisions/021-life-sim.md、DESIGN.md、docs/ui.md、docs/decisions/037-ai-consent-and-copilot-key.md
 - 試験（`dev.mjs test` が残したもの。動かしていないものは通ったことにしない）：
-  - 選ばれたが動かしていない：軽いチェック、フロントエンド、アプリ全体（Windows・インストーラー）
-- 状態：作業中（最終保存 2026-12-26 03:04 JST）
-<!-- nemu-tests: [] -->
+  - 軽いチェック：通った（`80c2981`、2026-12-26 03:14 JST）
+  - 選ばれたが動かしていない：フロントエンド、アプリ全体（Windows・インストーラー）
+- 状態：作業中（最終保存 2026-12-26 03:29 JST）
+<!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"80c2981b28d15d8dfd922714d630ef46248a0b6f","result":"passed","dirty":false}] -->
 <!-- 自動：ここまで -->
 
 ## 目的
@@ -41,8 +42,8 @@
 
 ## 確かめたこと
 
-- フロントエンドのテスト・型チェック
-- Rust：Linux で `cargo test`（403 件）が通った。Windows だけのコードは、PR の検査で確かめる
+- レビューの指摘を直したあと：フロントエンドのテスト（435 件）・型チェック・軽いチェックが通った
+- Rust：指摘を直したあと、Linux で `cargo test`（404 件）が通った。Windows だけのコードは、PR の検査で確かめる
 - 独立レビュー：別の Claude が 1 回、指摘 13 件（高 1・中 6・低 6）。全部を証拠から確かめ、直した。おもなもの：ルーティンは、届いた一覧で上書きせず id ごとに混ぜる（`routine-merge.ts`）／一時ファイルの名前を書くたびに変え、同期と取り合わない／書きかけはオフにしても消さない／「もう一度頼む」を別の失敗に付けない／失敗した作業は 1 分で閉じ、続きを選ぶ作業を押し出さない
 - ブラウザ（模擬のバックエンド）：考えている時間、Esc で止める、夜の音量、届いたルーティンを出す
 
