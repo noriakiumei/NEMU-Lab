@@ -236,7 +236,9 @@ let filing: Promise<void> = Promise.resolve();
 
 /** 記録をファイルに残し、同期で届いた発言と混ぜた記録に置き換える */
 function saveToFile(): Promise<void> {
-  filing = filing.then(async () => {
+  // 前の回が失敗しても、次は残す（safe-save）
+  const before = improved("safe-save") ? filing.catch(() => {}) : filing;
+  filing = before.then(async () => {
     let changed = false;
     for (const r of ROOMS) {
       for (const turn of turns(r)) turn.id ??= newId();
@@ -750,6 +752,7 @@ function render() {
     }
   }
   drawn = room;
+  showThinkingTime();
   search.refresh();
   settle();
 }
@@ -970,6 +973,7 @@ function chosenSetup(brain: BrainInfo | undefined): Setup {
 
 /** 送るボタンと止めるボタンを切り替える。ほかの部屋の返事を作っているあいだは、送れない（返事は 1 つずつ） */
 function showWaiting(on: boolean) {
+  if (on && !waiting) thinkingSince = performance.now();
   waiting = on;
   const here = on && (busyRoom === null || busyRoom === room);
   sendButton.replaceChildren(icon(here ? "stop" : "send"));
@@ -1000,7 +1004,8 @@ async function send(to: Room, text: string, photo: string | null = null, files: 
     if (files.length > 0) push(to, { from: "user", text: "", files });
     if (text) push(to, { from: "user", text });
   }
-  lastSent = { to, text, photo: name, files, filed: true };
+  const sent: Sent = { to, text, photo: name, files, filed: true };
+  lastSent = sent;
   // 送ったら、読み返していても、いちばん下を見せる
   drawn = null;
   save();
@@ -1045,6 +1050,8 @@ async function send(to: Room, text: string, photo: string | null = null, files: 
   } finally {
     if (desktop) {
       await collect();
+      // ここまでに失敗と分からなければ、あとから届く別の失敗（任せた作業の報告など）と取り違えないように忘れる
+      if (lastSent === sent) lastSent = null;
     } else {
       partial = "";
       busyRoom = null;
@@ -1089,7 +1096,8 @@ async function collect() {
         photo: answer.photo ?? undefined,
       });
       if (answer.failed) failed(to, id);
-      else if (lastSent?.to === to) lastSent = null;
+      // グループで 1 人でも答えていたら、もう一度は頼まない（同じことに 2 回答えるため）
+      else if (to === "group" && lastSent?.to === to) lastSent = null;
       if (answer.files?.length) push(to, { from, text: "", files: answer.files });
       if (answer.speech && !answer.failed && !answer.stopped) unspoken.answered(id, answer.speech);
     }
@@ -1139,7 +1147,8 @@ async function showConfirm() {
   if (!pending) return;
   // 打っている途中の Enter で OK にならないように（confirm-safe）
   if (improved("confirm-safe")) {
-    if (!inputFocused()) document.querySelector<HTMLButtonElement>("#confirm-cancel")!.focus();
+    const typing = document.hasFocus() && document.activeElement?.matches("textarea, input:not([type=checkbox], [type=radio])");
+    if (!typing) document.querySelector<HTMLButtonElement>("#confirm-cancel")!.focus();
   } else document.querySelector<HTMLButtonElement>("#confirm-ok")!.focus();
 }
 
@@ -1162,6 +1171,25 @@ async function answerConfirm(ok: boolean) {
     render();
   }
 }
+
+/** 考え始めた時刻（thinking-time） */
+let thinkingSince = 0;
+/** これより長く待ったら、時間を出す（秒） */
+const THINKING_SHOWN = 10;
+function showThinkingTime() {
+  const dots = list.querySelector<HTMLElement>(".message.thinking > p");
+  const seconds = Math.floor((performance.now() - thinkingSince) / 1000);
+  if (!dots || !waiting || !improved("thinking-time") || seconds < THINKING_SHOWN) return;
+  let label = dots.querySelector("small");
+  if (!label) {
+    label = document.createElement("small");
+    // 1 秒ごとに読み上げない
+    label.setAttribute("aria-hidden", "true");
+    dots.append(label);
+  }
+  label.textContent = seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
+}
+window.setInterval(showThinkingTime, 1000);
 
 /** 返事の途中で止める */
 function stop() {
@@ -1236,7 +1264,8 @@ form.addEventListener("submit", async (event) => {
       showWaiting(waiting);
     }
   }
-  input.value = "";
+  // ファイルを写すあいだに部屋を替えていたら、入力欄はその部屋の書きかけ（drafts）
+  if (room === to || !improved("drafts")) input.value = "";
   recall.reset();
   if (improved("drafts")) drafts.set(to, "");
   pending = null;
@@ -1313,7 +1342,10 @@ document.addEventListener("keydown", (event) => {
   if (event.key === "Escape" && !modelMenu.hidden) {
     openMenu(false);
     modelButton.focus();
+    return;
   }
+  // 日本語の変換を消す Esc では止めない。ほかの部屋・設定を見ているときも止めない
+  if (event.key === "Escape" && !event.isComposing && !event.defaultPrevented && waiting && busyRoom === room && list.offsetParent && improved("esc-stop")) stop();
 });
 input.addEventListener("keydown", (event) => {
   // Enter で送る。Shift+Enter で改行。日本語入力の変換を決める Enter では送らない
@@ -1322,7 +1354,8 @@ input.addEventListener("keydown", (event) => {
     form.requestSubmit();
   }
   if ((event.key === "ArrowUp" || event.key === "ArrowDown") && !event.shiftKey && !event.isComposing && improved("recall")) {
-    const sent = turns().filter((turn) => turn.from === "user" && turn.text).map((turn) => turn.text);
+    // 確認カードの答えは、送った文ではないので出さない
+    const sent = turns().filter((turn) => turn.from === "user" && turn.text && !/^(OK|やめて)（.*）$/s.test(turn.text)).map((turn) => turn.text);
     const text = recall.move(sent, input.value, event.key === "ArrowUp" ? 1 : -1);
     if (text === null) return;
     event.preventDefault();
@@ -1364,9 +1397,12 @@ export async function clearChat() {
 export async function setupChat() {
   openRoom(room);
   watchImprovements(() => {
-    // 切ったら、残した書きかけも消す
-    if (improved("drafts")) drafts.set(room, input.value);
-    else drafts.clear();
+    // 切っているあいだは使わないだけで、残した書きかけは消さない（オン・オフをくり返して見比べるため）
+    if (improved("drafts")) {
+      if (input.value) drafts.set(room, input.value);
+      else input.value = drafts.get(room);
+      fitInput();
+    }
     render();
   });
   if (desktop) {

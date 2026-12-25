@@ -342,7 +342,7 @@ pub fn set_notify_level(app: AppHandle, level: Level) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let text = serde_json::to_string(&Settings { level }).map_err(|e| e.to_string())?;
-    std::fs::write(path, text).map_err(|e| e.to_string())
+    crate::improvements::write(&path, &text).map_err(|e| e.to_string())
 }
 
 /// 試しに 1 つ出す（設定の「試しに出す」）。設定とチャットを見ているかにかかわらず出す

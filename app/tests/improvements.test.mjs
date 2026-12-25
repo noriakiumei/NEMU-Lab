@@ -13,9 +13,16 @@ const vite = await createServer({
 });
 after(() => vite.close());
 
-const { IMPROVEMENTS, IMPROVEMENT_AREAS, improved, readImprovements } = await vite.ssrLoadModule("/src/improvements.ts");
+const saved = new Map();
+globalThis.localStorage = { getItem: (k) => saved.get(k) ?? null, setItem: (k, v) => saved.set(k, String(v)), removeItem: (k) => saved.delete(k) };
+globalThis.window ??= Object.assign(new EventTarget(), { setTimeout, clearTimeout });
+
+const { setImprovements, IMPROVEMENTS, IMPROVEMENT_AREAS, improved, readImprovements } = await vite.ssrLoadModule("/src/improvements.ts");
 const { bubbleMs } = await vite.ssrLoadModule("/src/bubble.ts");
 const { fold, matches } = await vite.ssrLoadModule("/src/search-text.ts");
+const { onDelete, DOUBLE_MS } = await vite.ssrLoadModule("/src/ask-twice.ts");
+const { voiceConfig, isNight } = await vite.ssrLoadModule("/src/voice.ts");
+const { mergeRoutines } = await vite.ssrLoadModule("/src/routine-merge.ts");
 const { Drafts, Recall } = await vite.ssrLoadModule("/src/chat-drafts.ts");
 
 test("何も選んでいなければ、全部オフ", () => {
@@ -83,4 +90,55 @@ test("↑ で前に送った文、↓ で戻る。書きかけがあるときは
   assert.equal(recall.move(sent, "", 1), "二");
   assert.equal(recall.move(sent, "二だよ", 1), null);
   assert.equal(recall.move([], "", 1), null);
+});
+
+/** 押せるだけの、にせもののボタン */
+function fakeButton(text) {
+  const button = Object.assign(new EventTarget(), { childNodes: [text], label: "x", getAttribute: () => button.label, setAttribute: (_, v) => (button.label = v), replaceChildren: (...n) => (button.childNodes = n) });
+  Object.defineProperty(button, "textContent", { get: () => button.childNodes.join(""), set: (v) => (button.childNodes = [v]) });
+  return button;
+}
+
+test("消すボタン：オフは 1 回で実行。オンは押し直すまで実行せず、ダブルクリックでは実行しない", async () => {
+  let done = 0;
+  const button = fakeButton("消す");
+  onDelete(button, () => done++);
+  const press = () => button.dispatchEvent(new Event("click"));
+  press();
+  assert.equal(done, 1);
+  setImprovements(["ask-before-delete"]);
+  press();
+  assert.equal(button.textContent, "本当に？");
+  press();
+  assert.equal(done, 1);
+  await new Promise((r) => setTimeout(r, DOUBLE_MS + 50));
+  press();
+  assert.equal(done, 2);
+  assert.equal(button.textContent, "消す");
+  setImprovements([]);
+});
+
+test("夜の声：オフは設定の音量のまま。オンは夜だけ半分", () => {
+  assert.deepEqual([21, 22, 0, 6, 7].map((h) => isNight(h)), [false, true, true, true, false]);
+  assert.equal(voiceConfig().volume, 1);
+  setImprovements(["night-voice"]);
+  assert.equal(voiceConfig().volume, isNight() ? 0.5 : 1);
+  setImprovements([]);
+});
+
+test("ルーティン：ほかの PC の変更と、こちらで直した分の、両方が残る", () => {
+  const r = (id, ask) => ({ id, ask });
+  const base = [r("a", "1"), r("b", "1"), r("c", "1"), r("d", "1")];
+  const mine = [r("a", "こちら"), r("b", "1"), r("d", "1"), r("new", "足した")]; // a を直し、c を消し、new を足した
+  const theirs = [r("a", "1"), r("b", "向こう"), r("c", "1"), r("far", "向こうで足した")]; // b を直し、d を消し、far を足した
+  const b = mine[1];
+  const merged = mergeRoutines(base, mine, theirs);
+  assert.deepEqual(merged, [r("a", "こちら"), r("b", "向こう"), r("far", "向こうで足した"), r("new", "足した")]);
+  // 画面の行が直しているオブジェクトのまま
+  assert.equal(merged[1], b);
+  // 向こうで消したものを、こちらで直していたら残す。同じものを両方で直したら、こちら
+  assert.deepEqual(mergeRoutines([r("a", "1")], [r("a", "2")], []), [r("a", "2")]);
+  assert.deepEqual(mergeRoutines([r("a", "1")], [r("a", "2")], [r("a", "3")]), [r("a", "2")]);
+  // こちらで消したものを、向こうで直していたら残す
+  assert.deepEqual(mergeRoutines([r("a", "1")], [], [r("a", "3")]), [r("a", "3")]);
 });

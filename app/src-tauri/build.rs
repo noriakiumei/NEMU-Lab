@@ -107,6 +107,7 @@ fn main() {
             "hear_model_stop",
             "consent_get",
             "consent_set",
+            "improvements_set",
             "notify_level",
             "set_notify_level",
             "dials_get",

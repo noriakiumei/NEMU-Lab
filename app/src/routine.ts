@@ -3,7 +3,10 @@
 // ブラウザで開いたとき（npm run dev）は localStorage に残し、「試す」はダミーのひとことを返す。
 
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { onDelete } from "./ask-twice";
+import { improved } from "./improvements";
+import { mergeRoutines } from "./routine-merge";
 
 /** routine.rs の When と同じ */
 type When =
@@ -50,9 +53,24 @@ async function load(): Promise<Routine[]> {
   }
 }
 
+/** 前にバックエンドとそろえた一覧と、そのあとに、ほかの PC で変えた一覧が届いたか（改善の切り替えの routine-sync） */
+let filed: Routine[] = [];
+let arrived = false;
+
+/** 届いた一覧を、こちらで直した分を残して混ぜる */
+async function takeArrived() {
+  if (!arrived) return;
+  arrived = false;
+  const theirs = await load();
+  routines = mergeRoutines(filed, routines, theirs);
+  filed = structuredClone(theirs);
+}
+
 async function save() {
+  await takeArrived();
   if (desktop) await invoke("routine_save", { routines });
   else localStorage.setItem(MOCK_KEY, JSON.stringify(routines));
+  filed = structuredClone(routines);
 }
 
 /**
@@ -67,6 +85,7 @@ export async function setupRoutines(status: HTMLElement, brain: () => string | n
   function saveSoon(wait = 500) {
     window.clearTimeout(saveTimer);
     saveTimer = window.setTimeout(() => {
+      saveTimer = 0;
       save().catch((error) => (status.textContent = String(error)));
     }, wait);
   }
@@ -232,5 +251,20 @@ export async function setupRoutines(status: HTMLElement, brain: () => string | n
     status.textContent = String(error);
     return [];
   });
+  filed = structuredClone(routines);
   render();
+  if (!desktop) return;
+  // 同期で、ほかの PC で変えた一覧が届いた。打っている途中と保存を待つあいだは、画面を描き直さない（混ぜるのは、保存の前にもする）
+  let waiting = 0;
+  function showArrived() {
+    window.clearTimeout(waiting);
+    const typing = document.hasFocus() && document.activeElement?.matches("#routines :is(textarea, input:not([type=checkbox]), select)");
+    if (typing || saveTimer) waiting = window.setTimeout(showArrived, 500);
+    else void takeArrived().then(render, (error) => (status.textContent = String(error)));
+  }
+  await listen("routines", () => {
+    if (!improved("routine-sync")) return;
+    arrived = true;
+    showArrived();
+  });
 }

@@ -10,7 +10,9 @@ export const IMPROVEMENTS_KEY = "nemu.improvements";
 export type ImprovementId =
   | "confirm-safe" | "keep-reading" | "light-stream" | "copy" | "retry" | "drafts" | "recall" | "chat-search" | "task-result"
   | "ask-before-delete" | "settings-search" | "memory-search"
-  | "long-bubble" | "drop-reply";
+  | "esc-stop" | "thinking-time"
+  | "long-bubble" | "drop-reply"
+  | "night-voice" | "quiet-night" | "memory-fuzzy" | "routine-sync" | "safe-save";
 export type Improvement = { id: ImprovementId; area: string; label: string; now: string; look: string };
 
 export const IMPROVEMENTS = LIST.items as Improvement[];
@@ -32,6 +34,11 @@ let on = readImprovements(globalThis.localStorage?.getItem(IMPROVEMENTS_KEY) ?? 
 /** その改善がオンか */
 export function improved(id: ImprovementId): boolean {
   return on.has(id);
+}
+
+/** オンの改善の id */
+export function improvementsOn(): ImprovementId[] {
+  return [...on];
 }
 
 /** いまと、切り替わるたびに呼ぶ（どちらのウィンドウで切り替えても） */

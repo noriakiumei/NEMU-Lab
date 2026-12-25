@@ -74,7 +74,7 @@ fn save(saved: &Saved) {
     }
     match serde_json::to_string_pretty(saved) {
         Ok(text) => {
-            if let Err(e) = std::fs::write(&path, text) {
+            if let Err(e) = crate::improvements::write(&path, &text) {
                 eprintln!("箱庭の状態を残せなかった: {e}");
             }
         }

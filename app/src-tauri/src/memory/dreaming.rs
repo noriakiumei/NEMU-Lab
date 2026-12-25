@@ -301,7 +301,7 @@ mod tests {
                 .iter()
                 .flat_map(|rel| search::chunks(rel, &store.read_rel(rel).unwrap()))
                 .collect();
-            let hits = search(&chunks, query, search::MAX_RESULTS);
+            let hits = search(&chunks, query, search::MAX_RESULTS, false);
             assert_eq!(hits[0].chunk.snippet, "毎朝 Rust の勉強をしている", "{query}");
             recall::record(&store, query, &hits[..1], Signal::Recall, false, at(day, "12:00")).unwrap();
         }

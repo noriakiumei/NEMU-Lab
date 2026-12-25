@@ -26,6 +26,7 @@ mod front;
 mod hand;
 mod hear;
 mod ime;
+mod improvements;
 mod ledges;
 mod life;
 mod links;
@@ -171,6 +172,7 @@ pub fn run() {
             hear::model::hear_model_stop,
             consent::consent_get,
             consent::consent_set,
+            improvements::improvements_set,
             notify::notify_level,
             notify::set_notify_level,
             dials::dials_get,

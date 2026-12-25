@@ -56,6 +56,20 @@ pub fn last_input() -> Option<u32> {
     None
 }
 
+/// 最後の入力（キーボード・マウス）からの長さ。読めなければ None
+#[cfg(windows)]
+pub fn idle() -> Option<Duration> {
+    // SAFETY: Windows の起動からのミリ秒を読むだけ
+    let now = unsafe { windows::Win32::System::SystemInformation::GetTickCount() };
+    // 49 日で 0 に戻るので、差は回り込みを許して取る
+    last_input().map(|at| Duration::from_millis(u64::from(now.wrapping_sub(at))))
+}
+
+#[cfg(not(windows))]
+pub fn idle() -> Option<Duration> {
+    None
+}
+
 /// 前にあるウィンドウが NEMU. のもの（チャット・設定）か
 #[cfg(windows)]
 pub fn own_window_in_front() -> bool {

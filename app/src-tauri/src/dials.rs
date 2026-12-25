@@ -222,7 +222,7 @@ pub fn dial_set(app: AppHandle, id: String, level: i8) -> Result<BTreeMap<&'stat
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let text = serde_json::to_string(&view(&next)).map_err(|e| e.to_string())?;
-    std::fs::write(path, text).map_err(|e| e.to_string())?;
+    crate::improvements::write(&path, &text).map_err(|e| e.to_string())?;
     *LEVELS.lock().unwrap_or_else(|e| e.into_inner()) = Some(next);
     Ok(view(&next))
 }
