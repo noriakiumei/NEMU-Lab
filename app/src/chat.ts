@@ -298,6 +298,11 @@ function openRoom(next: Room) {
     if (next !== room || input.value === "") input.value = drafts.get(next);
     fitInput();
   }
+  if (returned.has(next)) {
+    input.value = [returned.get(next), input.value].filter(Boolean).join("\n");
+    returned.delete(next);
+    fitInput();
+  }
   recall.reset();
   drawn = null;
   room = next;
@@ -1069,6 +1074,8 @@ async function send(to: Room, text: string, photo: string | null = null, files: 
 
 /** 返事が終わったら送る文（queue）。写真とファイルは取っておけないので、文だけ */
 let queued: { to: Room; text: string }[] = [];
+/** 送らずに戻す文のうち、まだ開いていない部屋の分 */
+const returned = new Map<Room, string>();
 
 /** 入力欄の文を、返事が終わるまで取っておく */
 function queueInput() {
@@ -1095,7 +1102,7 @@ function sendQueued() {
   void send(to, text);
 }
 
-/** 返事に失敗したら、続けて送っても失敗しやすい。取っておいた文は送らずに、入力欄か書きかけに戻す */
+/** 返事に失敗したら、続けて送っても失敗しやすい。取っておいた文は送らずに、入力欄に戻す（ほかの部屋の分は、その部屋を開いたとき） */
 function returnQueued() {
   for (const r of ROOMS) {
     const texts = queued.filter((item) => item.to === r).map((item) => item.text);
@@ -1104,7 +1111,7 @@ function returnQueued() {
       input.value = [...texts, input.value].filter(Boolean).join("\n");
       fitInput();
     } else {
-      drafts.set(r, [...texts, drafts.get(r)].filter(Boolean).join("\n"));
+      returned.set(r, [...texts, returned.get(r)].filter(Boolean).join("\n"));
     }
   }
   queued = [];
