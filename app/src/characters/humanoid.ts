@@ -5,6 +5,7 @@ import { KEY_BOUNCE } from "../character";
 import { GAZING } from "../idle";
 import type { CharacterBody, IdleAct, Low, LowReach, Motion } from "../character";
 import { CUE_PICKUP, CUE_REACH_START, cueBoardLayout, cueEase, cueFacing, cueGrip, type CuePose } from "../cue-board";
+import { ClipFeet } from "./clip-feet";
 import { Gait } from "./gait";
 import { LeapFeet } from "./leap-feet";
 import { dozeHands, HUMANOID_IDLE_ACTS, idleWeight, gestureState, palmAmount, poseIdle, restState } from "./idle-pose";
@@ -41,7 +42,7 @@ import {
   walkPose,
   turnToward,
 } from "./motion";
-import { clipPose, clipStep, walkClip } from "./walk-clip";
+import { clipPose, clipStep, walkClip, type ClipMove } from "./walk-clip";
 
 // 人型のキャラの体：アプリから受け取った Motion を、VRM の humanoid と同じ決まりの骨の角度にする。
 // NEMU.（VRM）も仮の体も、この体で動く。骨の決まりと動きの部品は motion.ts。
@@ -373,6 +374,14 @@ export class HumanoidBody implements CharacterBody {
   private stepPhase = 0;
   /** 撮った歩き（walk-clip）で歩いている。そのあいだ gait は足を運ばない */
   private clipWalk = false;
+  /** その歩きで、骨盤が支える足のほうへ動く量 */
+  private clipMove: ClipMove = { drop: 0, shift: 0, slide: 0 };
+  /** その歩きで、床についている足を床の同じ場所に残す */
+  private readonly clipFeet: ClipFeet;
+  /** 動きの切りかえ（putFeet）が足の場所を決めた、最後のコマ */
+  private feetPut = -1;
+  /** 切りかえが足を置いてから、進む向きへ向き終わるまで。歩きの足は床に残さない（両方で決めると、腰が上下にぶれる） */
+  private clipYield = false;
   private walkDir = 0;
   /** 歩くあいだ進む向きへ向く度合い（0 = 向きを変えずに横へ足を運ぶ、1 = 進む向きへ向いて歩く）と、歩き出す前の立つ向き・止まったあとの立つ向き */
   private walkFace = 1;
@@ -493,6 +502,7 @@ export class HumanoidBody implements CharacterBody {
     this.rig = model.rig;
     this.leapFeet = new LeapFeet(this.rig, this.object);
     this.gait = new Gait(this.rig, this.object);
+    this.clipFeet = new ClipFeet(this.rig, this.object);
     this.legObjects = new Set(BONES.flatMap((name) => (/Leg|Foot|Toe/.test(name) && this.rig.bones[name]) || []));
     this.poseObjects = [this.object, ...BONES.flatMap((name) => this.rig.bones[name] ?? [])];
     this.height = model.height;
@@ -696,11 +706,14 @@ export class HumanoidBody implements CharacterBody {
   }
 
   putFeet(targets: (THREE.Vector3 | null)[], weight: number, reversing = false) {
+    this.feetPut = this.frame;
+    this.clipYield = true;
     return this.object.parent ? this.leapFeet.putFeet(targets, this.yaw, this.object.parent, weight, reversing) : 0;
   }
 
   resetMotion() {
     this.gait.reset();
+    this.clipFeet.reset();
     this.walkWeight = this.turnWeight = 0;
     this.handsFront = this.facingScreen = 0;
   }
@@ -751,6 +764,10 @@ export class HumanoidBody implements CharacterBody {
     const back = this.poseLeap(m);
     const low = this.poseLow(m);
     this.slide += crouchSlide;
+    if (this.clipWalk) {
+      this.shift += this.clipMove.shift;
+      this.slide += this.clipMove.slide;
+    }
     this.poseScroll(m);
     // 歩きながら手を伸ばしはじめているあいだは、足と向きは歩くほうに任せる
     const tap = m.tap?.point?.walking ? undefined : m.tap?.point;
@@ -877,17 +894,25 @@ export class HumanoidBody implements CharacterBody {
     // 足の運び：歩く・立つ向きを変えるあいだ、床に置いた足をその場に残し、遅れたら踏み出す。
     // ほかの脚の動き（跳ぶ、しゃがむ、腰かける、後ろを向く、宙に浮くなど）をしているあいだは、そちらに任せる
     const feetYaw = this.yaw - planted;
+    // しゃがむときは、足を置いたまま（向きを変えるなら踏みかえて）ひざを曲げるので、働かせたままにする
+    const onFloor =
+      !m.leap && !tapFeet && (!m.low || m.low.kind === "squat") && !m.jump && !m.sit && !m.pocket &&
+      m.held < 0.01 && m.floating < 0.01 && !scrollFeet && !m.cue && m.lift === 0 && m.hop === 0;
+    const move = { x: (m.stride / PX_PER_METER) * Math.cos(m.spin), z: (m.stride / PX_PER_METER) * Math.sin(m.spin) };
     if (this.gait.available) {
+      if (!this.clipWalk) {
+        const ankles = this.clipFeet.release();
+        if (ankles && onFloor) this.gait.take(ankles, feetYaw);
+      }
       const c = Math.cos(m.spin);
       const sn = Math.sin(m.spin);
-      const moved = m.stride / PX_PER_METER;
       const left = m.walk ? m.walk.left / PX_PER_METER : 0;
       const stopYaw = this.stopYaw;
       this.gait.advance({
         dt,
         strideScale: 1,
-        moveX: moved * c,
-        moveZ: moved * sn,
+        moveX: move.x,
+        moveZ: move.z,
         yaw: feetYaw,
         stop: m.walk ? { x: left * c, z: left * sn, eta: m.walk.eta, yaw: stopYaw } : null,
         // 体が向きを変えている途中なら、向き終わったときの足の向き（立つ向きを変えるときは、体が回りはじめる前から分かっている）
@@ -896,10 +921,7 @@ export class HumanoidBody implements CharacterBody {
           : returning && this.walkWeight === 0
             ? feetYaw + (this.restTarget - this.restYaw)
             : Math.abs(heading - this.yaw) > 0.05 ? feetYaw + (heading - this.yaw) : null,
-        // しゃがむときは、足を置いたまま（向きを変えるなら踏みかえて）ひざを曲げるので、働かせたままにする
-        enabled:
-          !m.leap && !tapFeet && (!m.low || m.low.kind === "squat") && !m.jump && !this.clipWalk && !m.sit && !m.pocket &&
-          m.held < 0.01 && m.floating < 0.01 && !scrollFeet && !m.cue && m.lift === 0 && m.hop === 0,
+        enabled: onFloor && !this.clipWalk,
       });
     }
     if (idle.plant > 0) {
@@ -981,6 +1003,12 @@ export class HumanoidBody implements CharacterBody {
     if (this.rig.armFit) fitArms(pose, this.rig.armFit);
     applyPose(this.rig, pose);
     if (this.object.parent) {
+      if (this.feetPut < this.frame - 1 && Math.abs(wrap(this.turnWant - this.yaw)) < 0.1) this.clipYield = false;
+      if (this.clipYield) this.clipFeet.loosen();
+      if (this.clipWalk && this.clipMove.planted) {
+        const planted = this.clipMove.planted;
+        this.drop += this.clipFeet.apply(this.object.parent, this.yaw, dt, move, onFloor && !this.clipYield ? planted : [false, false], !this.walkOn);
+      }
       if (this.gait.active) {
         // ani_クリックで体を乗り出す分（poseTap）は、足に伝えない（足を床に残したまま、腰だけが出る）
         const { shift, slide } = this.tapLean;
@@ -1342,6 +1370,7 @@ export class HumanoidBody implements CharacterBody {
     this.yaw = this.restYaw = this.restTarget = this.stopYaw = this.walkFrom = this.turnFrom = this.turnWant = yaw;
     this.scrollFrom = this.lowFrom = yaw;
     this.gait.reset();
+    this.clipFeet.reset();
   }
 
   dispose() {
@@ -1414,12 +1443,18 @@ export class HumanoidBody implements CharacterBody {
       }
       // 1歩進むごとに、足の運びを π 進める。止まりかけたら、足をそろえる位置へ
       if (speed > 0.15) {
-        this.stepPhase += (Math.PI * speed * dt) / (clip ? clipStep(clip, this.rig) : STEP);
+        const step = clip ? clipStep(clip, this.rig) : STEP;
+        // 行き先が分かっているときは、着いたところでちょうど足がそろうよう、残りの歩幅を少しずつ伸び縮みさせる
+        const steps = clip?.contact && hint ? Math.abs(hint.left) / PX_PER_METER / step : 0;
+        const done = this.stepPhase / Math.PI;
+        const fit = steps > 0.2 ? clamp((Math.max(Math.floor(done) + 1, Math.round(done + steps)) - done) / steps, 0.95, 1.05) : 1;
+        this.stepPhase += ((Math.PI * speed * dt) / step) * fit;
       } else {
         const rest = Math.round(this.stepPhase / Math.PI) * Math.PI;
         this.stepPhase += (rest - this.stepPhase) * Math.min(1, dt * 10);
       }
-      this.drop += clip ? clipPose(clip, pose, this.rig, this.stepPhase, this.walkWeight) : walkPose(pose, this.stepPhase, this.walkWeight);
+      if (clip) this.clipMove = clipPose(clip, pose, this.rig, this.stepPhase, this.walkWeight);
+      this.drop += clip ? this.clipMove.drop : walkPose(pose, this.stepPhase, this.walkWeight);
       return;
     }
     const g = this.gait;
