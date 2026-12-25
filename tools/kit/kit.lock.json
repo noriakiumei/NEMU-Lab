@@ -1,7 +1,7 @@
 {
   "note": "親の study-plan から配られたファイルの控え。手で直さない。直すときは親で直して配り直す",
   "parent": "noriakiumei/study-plan",
-  "commit": "ebfd60bde58f134d7b9cd81543ceac3d5c3efba2",
+  "commit": "9de53cd258259055101dae230020e6760e6fb2cf",
   "groups": [
     "tools"
   ],
@@ -10,19 +10,19 @@
     ".agents/skills/lab-handoff/SKILL.md": "21fcaae5f1b49c385ae25f12bf7f17801aba7f5106d6d28e454c8dbf8ddcaf6e",
     ".agents/skills/lab-merge/SKILL.md": "0ed695ca309725ebd07955873bffa26e3424f799a82bc0eb22f3b72d1d632506",
     ".agents/skills/lab-review/SKILL.md": "fcba8dcc4bb2a21f4d03ef86b6abd78dd490a07c48b3d02771e515dc3c744d67",
-    ".agents/skills/lab-skill/SKILL.md": "4f2f4b631f01b52d858b3b863ccd4712cb318d1b4be16ffe591813a7ceb0f030",
+    ".agents/skills/lab-skill/SKILL.md": "37ba2334593a7809d4607968893065ca272b27abec147560e3469e89f5fd615f",
     ".agents/skills/lab-work/SKILL.md": "9e950babdbfc5ce48d5dc37e3dfc6f44b40c464be4d33aff44a5a927efc7b654",
     ".claude/agents/lab-reviewer.md": "5193d936e7164220b69ef2f607861cb78e2e67462166218925db3fedb7062d7d",
     ".claude/skills/lab-discord/SKILL.md": "173ee419b4c1dce52a9f162db2ec648d64c3ec155d140a31a3efc5ac1d182392",
     ".claude/skills/lab-handoff/SKILL.md": "21fcaae5f1b49c385ae25f12bf7f17801aba7f5106d6d28e454c8dbf8ddcaf6e",
     ".claude/skills/lab-merge/SKILL.md": "0ed695ca309725ebd07955873bffa26e3424f799a82bc0eb22f3b72d1d632506",
     ".claude/skills/lab-review/SKILL.md": "fcba8dcc4bb2a21f4d03ef86b6abd78dd490a07c48b3d02771e515dc3c744d67",
-    ".claude/skills/lab-skill/SKILL.md": "4f2f4b631f01b52d858b3b863ccd4712cb318d1b4be16ffe591813a7ceb0f030",
+    ".claude/skills/lab-skill/SKILL.md": "37ba2334593a7809d4607968893065ca272b27abec147560e3469e89f5fd615f",
     ".claude/skills/lab-work/SKILL.md": "9e950babdbfc5ce48d5dc37e3dfc6f44b40c464be4d33aff44a5a927efc7b654",
     ".codex/agents/lab-reviewer.toml": "f41f91648f05de9a29b0cce2ac8899014dcbc3532e3224c72b1498fc1856c9f7",
     ".github/workflows/discord.yml": "0569004a87fa0592e530e22e53fe82d9f1acbd97aafdf7d73dc96a0554a55223",
     ".github/workflows/glossary-issue.yml": "9549c5461f2fc5ccc745bb2c18dbcc730c4b0aff3656fa6227d6bf2fc0820515",
-    "docs/glossary.common.md": "68afdeffaa3169b1b5c4fd40e904221ce261195e46927d85116a421aec525e93",
+    "docs/glossary.common.md": "32cbb6fe091a61958a4738fca35f36c5d58477dfeb6ffa328ffa9eda78411c46",
     "tools/dev/ci-plan.mjs": "590ad0a9f552fb77a6d0803c4cace1deebd2010e8e293a1e5734946dfa080338",
     "tools/dev/dev.mjs": "1c527c16bcfdf19aa6af6ed771b37e0942977cc03e8c6b5aee993c2117ae6812",
     "tools/dev/hook.mjs": "3cc13d9adcd97489548960c7de1504c2d70a8e279baad3b8df9f2142e4f67856",
@@ -43,7 +43,7 @@
     "tools/dev/lib/resume.mjs": "d13c80c22414e4055f1df3b986708ba0d1df51a46595d00c64fadbffa6df4563",
     "tools/dev/lib/runtime-files.mjs": "6a5d9b317008c3ac7b3f6ceae5bc7b93fc06c608acb3f56ab56af43947f63fba",
     "tools/dev/lib/sh.mjs": "854485a92412e5670b8e55015650e1ac92b0f0f2bf0909ce8927b33cc996c1dd",
-    "tools/dev/lib/skills.mjs": "7e6cb3e27fa1d838f38fbd6971e996a5d71dd3f7c48ad49c46cbfb7127fb2250",
+    "tools/dev/lib/skills.mjs": "aa34be5f6cf057233c338938a2b4570d504f6bd360ea2e60da1198fbaa88d31c",
     "tools/dev/lib/test-run.mjs": "54ab0085b91f941c40d4ab4a468b34b95a988b93c1306cc3ec08bc0302f5c87c",
     "tools/dev/lib/usage.mjs": "f2879da64034f5f7991aa0cf6f559b5c457370a488bcf2d03b56bb6de667939a",
     "tools/dev/lib/workspace.mjs": "1cac35d302dceb3e74dde993d6d8d9152ed3dfb4b5a9372c36ffe6cb30cc32d6",
@@ -61,6 +61,6 @@
     "tools/glossary-check/issues.py": "6dba55694bce3188da0b72c57f62290602791bd2ccc66fb5339b80705f6845c8",
     "tools/glossary-check/repo.py": "ca80c0177eed0c0b06db0cb6058867dbb9ac43dd1eeb9400cf84340461ef8733",
     "tools/glossary-check/terms.py": "8f73a27343db964e7fa7cc1c4ddcf79cd7a7ba3a5316711ae34f8d62fb7b5a0d",
-    "tools/kit/kit.mjs": "0ebc497e62c0849a2780125ea2b29a23d6d55ec422f193a18a7e4a724f98a8ae"
+    "tools/kit/kit.mjs": "add82a9ef08d64b9bcd588e4097db293cb89bfa2c8c3100526517544a79e9fd8"
   }
 }
