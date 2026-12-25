@@ -121,7 +121,7 @@ impl Store {
                     docs.push(legacy::Chunk{path:String::new(),start:idx,end:idx,snippet:t});
                     rows.push((n,number(&row[8])? as f64/1000.,number(&row[9])?));
                 }
-                for h in legacy::search(&docs[first..],q,MAX_CANDIDATES){
+                for h in legacy::search(&docs[first..],q,MAX_CANDIDATES,false){
                     let idx=h.chunk.start;
                     let(n,m,last)=&rows[idx];
                     let trust=match n.origin.as_str(){"OBS"|"USER"|"SIM"=>1.,"SELF"=>0.8,"LEGACY"=>0.25,_=>0.4};
