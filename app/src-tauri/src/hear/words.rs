@@ -96,9 +96,8 @@ fn break_likeness(before: &str, after: &str) -> u8 {
     }
     let end = if strong_end(before) || ends_any(before, &["から", "けど", "ので", "のに", "ネム", "ねむ", "ネルカ", "ねるか", "ちゃん", "きょう", "きのう", "あした", "じゃあ", "って", "たら", "でも", "それで"]) {
         3
-    } else if before.ends_with(['て', 'で', 'た', 'だ', 'い', 'る']) || before.chars().next_back().is_some_and(|c| is_kanji(c) || is_katakana(c) && !after.starts_with(is_katakana)) {
-        2
-    } else if ends_any(before, &["これは", "それは", "あれは", "では", "には", "とは", "ても", "うん", "えっと", "えーと", "ねえ", "あのさ", "あっ", "まあ"])
+    } else if before.ends_with(['て', 'で', 'た', 'だ', 'い', 'る']) || before.chars().next_back().is_some_and(|c| is_kanji(c) || is_katakana(c) && !after.starts_with(is_katakana))
+        || ends_any(before, &["これは", "それは", "あれは", "では", "には", "とは", "ても", "うん", "えっと", "えーと", "ねえ", "あのさ", "あっ", "まあ"])
         // 「今日は」「雨も」の助詞。「とも（だち）」のような言葉の途中と見分けるため、前が漢字かカタカナのときだけ
         || before.strip_suffix(['は', 'も', 'に']).is_some_and(|word| word.ends_with(|c| is_kanji(c) || is_katakana(c)))
     {
