@@ -18,6 +18,9 @@ pub(crate) mod copilot_key;
 /// 小さい声を、聞き取りやすい大きさにそろえる
 #[cfg_attr(not(windows), allow(dead_code))]
 mod gain;
+/// 文字起こしのあとの直し（キャラの名前・句読点）
+#[cfg_attr(not(windows), allow(dead_code))]
+mod words;
 
 /// 押しているあいだ話を聞くキーの既定（#624）。Copilot キーは Win+Shift+F23 として届くので、キーボードのフックで受ける（`copilot`）
 pub const COPILOT: &str = "Copilot";
@@ -555,7 +558,7 @@ mod engine {
     /// 聞き取りで優先する言葉（キャラの名前）と、その強さ
     const HOTWORDS: [&str; 2] = ["ネム", "ネルカ"];
     const HOTWORDS_FILE: &str = "hotwords.txt";
-    const HOTWORDS_SCORE: f32 = 2.0;
+    const HOTWORDS_SCORE: f32 = 4.0;
     /// 押しっぱなしでも、これより長くは聞かない
     const LONGEST: Duration = Duration::from_secs(60);
 
@@ -873,7 +876,7 @@ mod engine {
         // 候補を 4 本ずつ残して選ぶ（1 本だけで決める greedy_search より、聞き間違いが減る）
         config.decoding_method = Some("modified_beam_search".into());
         config.max_active_paths = 4;
-        // キャラの名前を優先して聞き取る（「ネム」が「ねむ」「眠」になっていた）。モデルの文字は 1 字ずつなので cjkchar
+        // キャラの名前を優先して聞き取る（「ネム」が「ねむ」「眠」になっていた。それでも残るものは words.rs で直す）。モデルの文字は 1 字ずつなので cjkchar
         let hotwords = dir.join(HOTWORDS_FILE);
         if std::fs::write(&hotwords, HOTWORDS.join("\n") + "\n").is_ok() {
             config.model_config.modeling_unit = Some("cjkchar".into());
@@ -904,9 +907,12 @@ mod engine {
     fn transcribe_with(recognizer: &OfflineRecognizer, audio: &Audio) -> Result<String, String> {
         let stream = recognizer.create_stream();
         // モデルは 16 kHz。ほかの速さは sherpa-onnx が変換する
-        stream.accept_waveform(audio.rate as i32, &prepared(audio));
+        let samples = prepared(audio);
+        stream.accept_waveform(audio.rate as i32, &samples);
         recognizer.decode(&stream);
-        Ok(stream.get_result().map(|r| r.text).unwrap_or_default().trim().to_string())
+        let Some(result) = stream.get_result() else { return Ok(String::new()) };
+        // モデルは句読点を出さず、名前を「眠」「ねむ」と書くことがあるので、ここで直す
+        Ok(super::words::write(result.text.trim(), &result.tokens, &result.timestamps.unwrap_or_default(), &samples, audio.rate))
     }
 
     /// TUF などの Windows で、ネットとマイクを使って確かめる（ふだんのテストでは動かさない）：
