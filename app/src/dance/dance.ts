@@ -50,9 +50,9 @@ export const SHOULDER = 0.36;
 
 /** 値の範囲。外から来たファイルの値が大きすぎても、体が壊れないようにする */
 const LIMIT = 2;
-/** 1 つの踊りの長さ（拍）。8 拍の倍数 */
+/** 1 つの踊りの長さ（拍）。8 拍の倍数。上限は、1 曲まるごとの踊り（速い曲で 5 分ほど）が入る長さ */
 export const MIN_BEATS = 8;
-export const MAX_BEATS = 64;
+export const MAX_BEATS = 1024;
 
 /** 曲のどこで踊るか。フルは始まりから終わりまで、サビだけは盛り上がったところ、一部だけはところどころ。ほかのところは「曲にノル」 */
 export type DancePart = "full" | "hype" | "some";
@@ -80,8 +80,8 @@ export interface DanceSound {
   frames: number[][];
 }
 const SOUND_BANDS = 16;
-/** 置いておけるコマの数（3 秒〜62 秒） */
-const SOUND_FRAMES = [60, 1240] as const;
+/** 置いておけるコマの数（3 秒〜6 分。src-tauri/src/music/print.rs の MAX_FRAMES と合わせる） */
+const SOUND_FRAMES = [60, 7240] as const;
 
 /** サビの音の特徴として読めるものだけを返す（中身は Rust が作り、Rust が使う。ここでは、形だけを見る） */
 export function parseSound(raw: unknown): DanceSound | null {
