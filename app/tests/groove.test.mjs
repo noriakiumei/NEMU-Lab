@@ -14,6 +14,7 @@ after(() => vite.close());
 const { GrooveClock } = await vite.ssrLoadModule("/src/actor/groove.ts");
 const { PARTS } = await vite.ssrLoadModule("/src/actor/groove-parts.ts");
 const { HeadphoneClock } = await vite.ssrLoadModule("/src/actor/headphones.ts");
+const { StrollDirector } = await vite.ssrLoadModule("/src/stroll.ts");
 const { Actor } = await vite.ssrLoadModule("/src/actor.ts");
 const { createPlaceholderBody } = await vite.ssrLoadModule("/src/characters/placeholder.ts");
 const { soleOf } = await vite.ssrLoadModule("/src/characters/motion.ts");
@@ -493,4 +494,28 @@ test("「一部だけ」踊る曲で、盛り上がりが変わっても、踊�
   const flat = starts(() => 1);
   const song = starts(heardAs((t) => songLoud(t % 220)));
   assert.ok(song < flat * 1.25 && song > flat * 0.75, `変わらない曲 ${flat} 回・盛り上がりのある曲 ${song} 回`);
+});
+
+test("曲が流れているあいだは、静かなところでも、自分からは歩き出さない（散歩・気になったものを見に行く・カーソルから半歩よける）", () => {
+  const actor = stand();
+  const director = new StrollDirector(actor, async () => [], () => 1200, () => 1, () => "high");
+  const loud = heardAs((t) => (t % 60 < 30 ? 0.5 : 0.12));
+  const from = actor.x;
+  let could = 0;
+  let far = 0;
+  for (let t = 0, sent = -1; t < 900; t += DT * 2) {
+    if (t - sent >= 0.1) {
+      sent = t;
+      actor.setMusic({ playing: true, song: 1, bpm: 120, phase: t * 2, confidence: 0.6, energy: loud(t) });
+    }
+    if (t > 60 && Math.round(t / DT) % 2400 === 0) actor.noticeAt(from + 500, 500);
+    actor.update(DT * 2);
+    director.tick(DT * 2);
+    if (t > 8) {
+      could += actor.canStroll ? 1 : 0;
+      far = Math.max(far, Math.abs(actor.x - from));
+    }
+  }
+  assert.equal(could, 0);
+  assert.ok(far < 1, `動いた ${far.toFixed(0)} px`);
 });
