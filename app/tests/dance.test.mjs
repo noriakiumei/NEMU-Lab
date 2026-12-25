@@ -15,11 +15,12 @@ after(() => vite.close());
 const { applyTake, landing, takeAmount } = await vite.ssrLoadModule("/src/characters/dance-take.ts");
 const { allDances, CHANNELS, danceAt, danceRate, faceAt, HANDS_TOUCH, heelBob, LEG_CHANNELS, MORE_CHANNELS, parseDance, parseSound, PER_BEAT, readStarts, TAKE_UNIT, writeStarts } = await vite.ssrLoadModule("/src/dance/dance.ts");
 const { beatOfMotion, beatOfSound, findClaps, learnDance, shapeClaps, toChannels } = await vite.ssrLoadModule("/src/dance/learn.ts");
-const { cutSound } = await vite.ssrLoadModule("/src/dance/learn-file.ts");
+const { cutSound, learnWithSound } = await vite.ssrLoadModule("/src/dance/learn-file.ts");
+const { spread } = await vite.ssrLoadModule("/src/dance/watch.ts");
 const { readBvh } = await vite.ssrLoadModule("/src/dance/bvh.ts");
 const { readVmd } = await vite.ssrLoadModule("/src/dance/vmd.ts");
 const stock = (await vite.ssrLoadModule("/src/dance/stock-dances.json")).default;
-const { dropSpikes, feetOnScreen, fillGaps, fromLandmarks, handsOnScreen, heelsUp, leaps, matchScreen, mixDown, sinkOnScreen, standOnFloor } = await vite.ssrLoadModule("/src/dance/video.ts");
+const { dropSpikes, feetOnScreen, fillGaps, fromLandmarks, handsOnScreen, heelsUp, leaps, longestSeen, matchScreen, mixDown, onGrid, seenSkeleton, sinkOnScreen, standOnFloor } = await vite.ssrLoadModule("/src/dance/video.ts");
 const { fitArm, fitArmToBody } = await vite.ssrLoadModule("/src/characters/dance-pose.ts");
 const { pushOut } = await vite.ssrLoadModule("/src/characters/body-shape.ts");
 const { GrooveClock } = await vite.ssrLoadModule("/src/actor/groove.ts");
@@ -1263,3 +1264,72 @@ test("骨ごとの動き：上げた足は、抜けるとき、横を先に寄�
   assert.ok(Math.abs(part(0.2, "x") - 0.04) < 1e-6);
   assert.ok(leftUpperLeg.quaternion.angleTo(before) < 1e-6 && hips.position.distanceTo(home) < 1e-9, "骨は動かさない");
 });
+
+// 見て覚える（決定 062）：間隔のそろっていない画像から、人が映っていた区間の踊りを作る
+{
+  const JOINT_NAMES = ["head", "leftShoulder", "leftElbow", "leftWrist", "rightShoulder", "rightElbow", "rightWrist", "leftHip", "leftKnee", "leftAnkle", "rightHip", "rightKnee", "rightAnkle"];
+  /** t 秒目の人：2 Hz（120 BPM）で両腕を上下に振る。画面の中の場所も、同じ形で作る */
+  const person = (t) => {
+    const swing = Math.sin(Math.PI * 2 * 2 * t) * 0.3;
+    const at = { head: [0, 1.6, 0], leftShoulder: [0.2, 1.4, 0], leftElbow: [0.45, 1.4 + swing * 0.5, 0], leftWrist: [0.7, 1.4 + swing, 0], rightShoulder: [-0.2, 1.4, 0], rightElbow: [-0.45, 1.4 + swing * 0.5, 0], rightWrist: [-0.7, 1.4 + swing, 0], leftHip: [0.1, 0.9, 0], leftKnee: [0.1, 0.5, 0], leftAnkle: [0.1, 0.1, 0], rightHip: [-0.1, 0.9, 0], rightKnee: [-0.1, 0.5, 0], rightAnkle: [-0.1, 0.1, 0] };
+    const seen = Object.fromEntries(JOINT_NAMES.map((j) => [j, [at[j][0] * 300 + 480, at[j][1] * 300 - 600, 0]]));
+    return { frame: at, seen, foot: 570, leg: 240 };
+  };
+
+  test("人が映っていたいちばん長い区間を選ぶ。2 秒より長く見えなければ、そこで切る", () => {
+    const times = Array.from({ length: 300 }, (_, i) => i * 0.1);
+    // 0〜5 秒は映っている、5〜9 秒はいない、9〜25 秒は映っている（途中で 1 秒だけ見失う）、25 秒からいない
+    const seen = times.map((t) => t < 5 || (t >= 9 && t < 25 && !(t >= 15 && t < 16)));
+    const [from, to] = longestSeen(times, seen);
+    assert.ok(Math.abs(from - 9) < 0.11 && Math.abs(to - 24.9) < 0.11, `${from}〜${to}`);
+    assert.equal(longestSeen(times, times.map(() => false)), null);
+  });
+
+  test("間隔のそろっていない画像を、決まった間隔に並べ直す。遠い画像はつながない", () => {
+    // 0.05〜0.09 秒おきに撮れた（ばらばら）。3 秒目から 0.5 秒、撮れなかった
+    const times = [];
+    for (let t = 0, i = 0; t < 6; t += 0.05 + ((i++ * 7) % 5) * 0.01) if (t < 3 || t > 3.5) times.push(t);
+    const found = times.map((t) => person(t));
+    const grid = onGrid(times, found, 0.5, 5.5);
+    assert.equal(grid.length, 120);
+    let worst = 0;
+    grid.forEach((g, i) => {
+      const t = 0.5 + (i + 0.5) / 24;
+      if (t > 3.12 && t < 3.38) return assert.equal(g, null, `${t} 秒目は撮れていない`);
+      // 撮れなかった所のすぐ前後は、近いほうの画像をそのまま使う
+      if (!g || (t > 2.9 && t < 3.6)) return;
+      worst = Math.max(worst, Math.abs(g.frame.leftWrist[1] - person(t).frame.leftWrist[1]));
+    });
+    assert.ok(grid.filter(Boolean).length > 105);
+    // あいだを取るので、時刻のずれが動きのずれにならない（となりの画像をそのまま使うと、0.1 ほどずれる）
+    assert.ok(worst < 0.05, `いちばんずれた所: ${worst}`);
+  });
+
+  test("見た画像と、そのとき鳴っていた音から、踊りとサビの音の特徴のもとを作る", async () => {
+    // 3 秒目から 23 秒目まで人が映っている。1 秒に 15 枚ほど
+    const times = Array.from({ length: 400 }, (_, i) => i * 0.066 + (i % 3) * 0.004);
+    const found = times.map((t) => (t >= 3 && t <= 23 ? person(t) : null));
+    const made = seenSkeleton(times, found);
+    assert.ok(made && Math.abs(made.from - 3) < 0.1 && Math.abs(made.to - 23) < 0.1, JSON.stringify(made && [made.from, made.to]));
+    assert.equal(made.skeleton.frames.length, Math.floor((made.to - made.from) * 24));
+    // 音：120 BPM で打つ。はじめの拍は、区間のはじめから 0.2 秒
+    const rate = 16000;
+    const samples = new Float32Array(rate * 20);
+    for (let beat = 0; beat * 0.5 + 0.2 < 20; beat++) {
+      const start = Math.round((beat * 0.5 + 0.2) * rate);
+      for (let n = 0; n < 800 && start + n < samples.length; n++) samples[start + n] = Math.sin(n * 0.5) * Math.exp(-n / 200) * 0.8;
+    }
+    const { learned, unsure } = await learnWithSound(made.skeleton, { rate, samples });
+    assert.equal(unsure, false);
+    assert.ok(Math.abs(learned.bpm - 120) < 1.5, `テンポ: ${learned.bpm}`);
+    assert.ok(learned.beats >= 8 && learned.frames.length === learned.beats * PER_BEAT);
+    // 短すぎれば覚えない
+    assert.equal(seenSkeleton(times, times.map((t) => (t >= 3 && t <= 9 ? person(t) : null))), null);
+  });
+
+  test("確かめる画像は、全体から間をそろえて選ぶ", () => {
+    const items = Array.from({ length: 60 }, (_, i) => i);
+    assert.deepEqual(spread(items, 6), [5, 15, 25, 35, 45, 55]);
+    assert.deepEqual(spread([1, 2], 6), [1, 2]);
+  });
+}

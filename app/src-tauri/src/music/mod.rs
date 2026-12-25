@@ -645,6 +645,7 @@ pub fn watch(window: tauri::WebviewWindow) {
         // 最後に波形が届いた時刻。音は出ているのに届かなければ、出力先が替わったとみなして開き直す
         let mut wave_at = 0.0;
         let mut found: Vec<Attack> = Vec::new();
+        let mut taped: Vec<f64> = Vec::new();
         // サビを音で聞き分ける係（決定 058）
         let mut chorus = print::Chorus::default();
         let mut noted: Option<(String, String)> = None;
@@ -676,10 +677,19 @@ pub fn watch(window: tauri::WebviewWindow) {
             if let Some((loopback, onsets)) = wave.as_mut() {
                 found.clear();
                 let rate = loopback.rate();
+                // 「見て覚える」の最中は、音も渡す（`dances/watch.rs`）
+                let taping = crate::dances::watch::taping();
+                taped.clear();
                 let alive = loopback.read(|sample| {
                     found.extend(onsets.push(sample));
                     chorus.sample(rate, sample);
+                    if taping {
+                        taped.push(sample);
+                    }
                 });
+                if taping {
+                    crate::dances::watch::hear(rate, &taped);
+                }
                 // 何も鳴っていないあいだは、波形も届かない
                 if !found.is_empty() || peak <= AUDIBLE {
                     wave_at = t;
@@ -716,6 +726,7 @@ pub fn watch(window: tauri::WebviewWindow) {
                 }
             }
             if let Some(mut payload) = payload {
+                crate::dances::watch::playing(noted.as_ref().filter(|_| payload.playing).map(|(title, artist)| (payload.song, title.as_str(), artist.as_str())));
                 // 聞き分けて分かったサビの始まり。踊り終わってから・曲が替わってから、その曲に書き足す（次からは、サビの頭から踊れる）
                 let mut kept: Vec<print::Found> = Vec::new();
                 let mut danced = false;

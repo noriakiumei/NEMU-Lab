@@ -28,6 +28,10 @@
     "allow-dance-cloth",
     "allow-dance-practice-read",
     "allow-dance-sound",
-    "allow-dance-practice-done"
+    "allow-dance-practice-done",
+    "allow-dance-watch-start",
+    "allow-dance-watch-frame",
+    "allow-dance-watch-sound",
+    "allow-dance-watch-done"
   ]
 }
