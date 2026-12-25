@@ -2,17 +2,19 @@
 // 数式は $…$・\(…\)（文中）と $$…$$・\[…\]（1行に独立）を KaTeX で描く。コードの中の $ は数式にしない。
 // 返事は AI が書いたものなので、Markdown から作った HTML は DOMPurify で危ないもの（script・onclick・画像など）を消してから入れる。
 // ```board の囲みは、黒板の図にする（board.ts）。
-// リンクを押してもチャットの画面が移動しないよう、押したときは何もしない（URL はマウスを乗せると出る）。
+// リンクを押すと、チャットの画面は移動させず、ふだんのブラウザで開く（URL はマウスを乗せると出る。chat-links.ts）。
 
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import DOMPurify from "dompurify";
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import { marked } from "marked";
 import { createBoard } from "./board";
 import { splitBoards } from "./board-script";
+import { bareLinks, webAddress } from "./chat-links";
 import "./markdown.css";
 
-marked.setOptions({ gfm: true, breaks: true });
+marked.use({ gfm: true, breaks: true }, bareLinks);
 
 /** コード（``` で囲んだところと `…`）と、それ以外に分ける。数式に変えるのはコードの外だけ */
 const CODE = /(```[\s\S]*?(?:```|$)|`[^`\n]*`)/g;
@@ -21,6 +23,31 @@ const MATH = /\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)|\$(?!\s)(
 
 function renderMath(tex: string, display: boolean): string {
   return katex.renderToString(tex.trim(), { displayMode: display, throwOnError: false, output: "htmlAndMathml" });
+}
+
+/** リンクを押したら、ふだんのブラウザで開く。真ん中のボタンでも同じ */
+function openInBrowser(link: HTMLAnchorElement, url: string) {
+  link.title = url;
+  const open = (event: MouseEvent) => {
+    if (event.button > 1) return;
+    event.preventDefault();
+    if (!isTauri()) {
+      window.open(url, "_blank", "noopener");
+      return;
+    }
+    const before = link.nextElementSibling;
+    if (before?.classList.contains("link-problem")) before.remove();
+    void invoke("chat_open_link", { url }).catch((error) => {
+      console.error(error);
+      const note = document.createElement("small");
+      note.className = "link-problem";
+      note.setAttribute("role", "status");
+      note.textContent = "（ページを開けませんでした）";
+      link.after(note);
+    });
+  };
+  link.addEventListener("click", open);
+  link.addEventListener("auxclick", open);
 }
 
 /** text を Markdown と数式として、element の中身にする。live は、返事がまだ届いている途中か（黒板を届いた順に描く） */
@@ -54,8 +81,10 @@ export function renderMarkdown(element: HTMLElement, text: string, live = false)
   });
   element.innerHTML = html.replace(/NEMUMATH(\d+)X/g, (_all, n) => formulas[Number(n)] ?? "");
   for (const link of element.querySelectorAll("a")) {
-    link.title = link.href;
-    link.addEventListener("click", (event) => event.preventDefault());
+    const url = webAddress(link.getAttribute("href"));
+    if (url) openInBrowser(link, url);
+    // 開けないもの（ファイル・相対の場所など）は、押せるように見せない
+    else link.removeAttribute("href");
   }
   if (boards.length === 0) return;
   for (const mark of element.querySelectorAll("p")) {

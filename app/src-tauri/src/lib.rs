@@ -27,6 +27,7 @@ mod hear;
 mod ime;
 mod ledges;
 mod life;
+mod links;
 mod mcp;
 mod memory;
 mod messages;
@@ -112,6 +113,7 @@ pub fn run() {
             photo::chat_attach,
             files::chat_attach_file,
             files::chat_open_file,
+            links::chat_open_link,
             place::nemu_place,
             place::set_nemu_place,
             place::desktop_character,
