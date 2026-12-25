@@ -80,7 +80,7 @@ test("the note says which engine reads, also when the chosen one is not installe
 });
 
 test("each voice has a name, its character and a time that is only written when it was measured", () => {
-  assert.deepEqual(VOICE_PATTERNS.map((pattern) => pattern.name), ["NEMU._voice_1", "NEMU._voice_2"]);
+  assert.deepEqual(VOICE_PATTERNS.map((pattern) => pattern.name), ["NEMU._voice_1", "NEMU._voice_2", "NEMU._voice_3"]);
   assert.equal(VOICE_PATTERNS[0].id, "original"); // the id those who chose before have saved
   for (const pattern of VOICE_PATTERNS) assert.ok(pattern.note.length > 10, pattern.id);
   assert.equal(patternTime({ time: "" }), "応答時間の目安：まだ測っていません");

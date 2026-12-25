@@ -34,6 +34,11 @@ export const VOICE_PATTERNS: { id: string; name: string; short: string; note: st
     note: "いつも少し眠そうな、やわらかい声です。気持ちが動いた文だけ声が変わり、またいつもの調子に戻ります。どの文もこの PC だけで作ります（この声のあいだ、ElevenLabs は使いません。ElevenLabs で読んでいるネルカの声も出ません）。",
     time: "声が出るまで 約 0.4〜0.6 秒（内蔵 GPU で測った中央値）。CPU だけの PC では 5 秒ほど",
   },
+  {
+    id: "voice3", name: "NEMU._voice_3", short: "NEMU._voice_3",
+    note: "NEMU._voice_2 と同じ人の声で、文の終わりが伸びたり上がったりしにくく、なめらかにつながる声です。話す速さは少しゆっくりです。どの文もこの PC だけで作ります（この声のあいだ、ElevenLabs は使いません。ElevenLabs で読んでいるネルカの声も出ません）。",
+    time: "",
+  },
 ];
 export type VoicePattern = string;
 /** 聞き比べに使う文（どの声でも、この PC で作る） */
