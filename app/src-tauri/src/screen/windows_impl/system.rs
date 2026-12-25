@@ -65,18 +65,24 @@ pub(super) fn shell_open(target: &std::ffi::OsStr) -> bool {
     shell_open_with(target, std::ffi::OsStr::new(""))
 }
 
-/// ウェブページを、ふだんのブラウザで開く。どのアドレスを開いてよいかは、呼ぶ側が確かめる
+/// ウェブページを、ふだんのブラウザで開く。どのアドレスを開いてよいかは、呼ぶ側が確かめる。
+/// 使う人が自分で押したときに呼ぶので、ブラウザを前に出す
 pub(crate) fn open_page(url: &str) -> bool {
-    shell_open(std::ffi::OsStr::new(url))
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    shell_execute(std::ffi::OsStr::new(url), std::ffi::OsStr::new(""), SW_SHOWNORMAL)
 }
 
 /// `shell_open` に、渡すもの（コマンドの引数）をつけて開く
 pub(super) fn shell_open_with(target: &std::ffi::OsStr, params: &std::ffi::OsStr) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE;
+    shell_execute(target, params, SW_SHOWNOACTIVATE)
+}
+
+fn shell_execute(target: &std::ffi::OsStr, params: &std::ffi::OsStr, show: windows::Win32::UI::WindowsAndMessaging::SHOW_WINDOW_CMD) -> bool {
     use std::os::windows::ffi::OsStrExt;
     use windows::core::{w, PCWSTR};
     use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
     use windows::Win32::UI::Shell::ShellExecuteW;
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE;
     let wide: Vec<u16> = target.encode_wide().chain(Some(0)).collect();
     let params: Vec<u16> = params.encode_wide().chain(Some(0)).collect();
     // ShellExecute は STA のスレッドで呼ぶ決まり。UI Automation のスレッド（MTA）で呼ぶと、実機で 20 秒ほど止まった
@@ -84,7 +90,7 @@ pub(super) fn shell_open_with(target: &std::ffi::OsStr, params: &std::ffi::OsStr
     std::thread::spawn(move || {
         let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
         let args = if params.len() > 1 { PCWSTR(params.as_ptr()) } else { PCWSTR::null() };
-        let done = unsafe { ShellExecuteW(None, w!("open"), PCWSTR(wide.as_ptr()), args, None, SW_SHOWNOACTIVATE) };
+        let done = unsafe { ShellExecuteW(None, w!("open"), PCWSTR(wide.as_ptr()), args, None, show) };
         // 32 より大きければ開けた（ShellExecute の決まり）
         let _ = tx.send(done.0 as isize > 32);
         if com.is_ok() {
