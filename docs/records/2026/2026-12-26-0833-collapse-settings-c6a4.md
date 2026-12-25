@@ -9,14 +9,14 @@
 <!-- 自動：ここから（dev.mjs record が書き直す。手で直さない） -->
 - ブランチ：`feature/collapse-settings`
 - 基準：`03088eb`（origin/main との分かれ目）
-- 変わった場所：DESIGN.md（1）、app（1）、app/src（7）、app/tests（1）、docs（1）（コミットしていないもの 11 件）
+- 変わった場所：DESIGN.md（1）、app（1）、app/src（7）、app/tests（1）、docs/records（1）、docs（1）
 - 領域の仕様：docs/architecture-v2/README.md、DESIGN.md、docs/ui.md
 - 試験（`dev.mjs test` が残したもの。動かしていないものは通ったことにしない）：
-  - 軽いチェック：落ちた（`03088eb`＋コミットしていない変更、2026-12-26 08:33 JST）
-  - フロントエンド：通った（`03088eb`＋コミットしていない変更、2026-12-26 08:33 JST）
-  - アプリ全体（Windows・インストーラー）：落ちた（`03088eb`＋コミットしていない変更、2026-12-26 08:33 JST）
-- 状態：作業中（最終保存 2026-12-26 08:33 JST）
-<!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"03088eb67a897d5ab8abcd7f6ff27a3d25ca676b","result":"failed","dirty":true},{"job":"frontend","name":"フロントエンド","sha":"03088eb67a897d5ab8abcd7f6ff27a3d25ca676b","result":"passed","dirty":true},{"job":"windows","name":"アプリ全体（Windows・インストーラー）","sha":"03088eb67a897d5ab8abcd7f6ff27a3d25ca676b","result":"failed","dirty":true}] -->
+  - 軽いチェック：通った（`13abecd`、2026-12-26 08:35 JST）
+  - フロントエンド：通った（`13abecd`、2026-12-26 08:35 JST）
+  - アプリ全体（Windows・インストーラー）：落ちた（`13abecd`、2026-12-26 08:35 JST）
+- 状態：作業中（最終保存 2026-12-26 08:35 JST）
+<!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"13abecd704c1c11f69902196f34b7b2cf47f8155","result":"passed","dirty":false},{"job":"frontend","name":"フロントエンド","sha":"13abecd704c1c11f69902196f34b7b2cf47f8155","result":"passed","dirty":false},{"job":"windows","name":"アプリ全体（Windows・インストーラー）","sha":"13abecd704c1c11f69902196f34b7b2cf47f8155","result":"failed","dirty":false}] -->
 <!-- 自動：ここまで -->
 
 ## 目的
