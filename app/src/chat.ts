@@ -480,6 +480,9 @@ let pendingFiles: File[] = [];
 /** 足せなかったファイルの理由（次に足すか外すまで出す） */
 let pendingProblem: string | null = null;
 
+/** 作業フォルダに写し終えたもの（途中で失敗して送りなおすときに、2 つ目を作らない） */
+const handed = new WeakMap<File, FileCard>();
+
 /** 選んだ・貼り付けた・ドラッグしたものを、送る前のところに足す */
 async function attachAll(picked: File[]) {
   if (picked.length === 0) return;
@@ -493,13 +496,17 @@ async function attachAll(picked: File[]) {
 /** ファイルを作業フォルダに写す。中身は大きいので、JSON にせずそのまま渡す */
 async function handOver(file: File): Promise<FileCard> {
   if (!desktop) return { name: file.name, path: file.name };
+  const done = handed.get(file);
+  if (done) return done;
   let bytes: ArrayBuffer;
   try {
     bytes = await file.arrayBuffer();
   } catch {
     throw new Error(`「${file.name}」を読めなかったよ（フォルダは渡せないので、中のファイルを選んでね）`);
   }
-  return invoke<FileCard>("chat_attach_file", new Uint8Array(bytes), { headers: { "x-file-name": encodeURIComponent(file.name) } });
+  const card = await invoke<FileCard>("chat_attach_file", new Uint8Array(bytes), { headers: { "x-file-name": encodeURIComponent(file.name) } });
+  handed.set(file, card);
+  return card;
 }
 
 /** 送る前の写真（1600px までの JPEG の data: の URL） */
@@ -894,15 +901,12 @@ function showWaiting(on: boolean) {
   sendButton.title = on && !here ? `${busyRoom === "group" ? "グループ" : NAMES[busyRoom as Speaker]}の返事を考えています` : "";
 }
 
-async function send(text: string, photo: string | null = null, picked: File[] = []) {
-  const to = room;
+async function send(to: Room, text: string, photo: string | null = null, files: FileCard[] = []) {
   // 写真は先に写真のフォルダに置いて、名前で記録する（ブラウザのダミーでは data: の URL のまま）
   let name: string | null = photo;
-  const files: FileCard[] = [];
-  if ((photo && desktop) || picked.length > 0) {
+  if (photo && desktop) {
     try {
-      if (photo && desktop) name = await invoke<string>("chat_attach", { data: photo });
-      for (const file of picked) files.push(await handOver(file));
+      name = await invoke<string>("chat_attach", { data: photo });
     } catch (error) {
       push(to, { from: to === "group" ? "nemu" : to, text: error instanceof Error ? error.message : String(error), failed: true });
       save();
@@ -1114,14 +1118,29 @@ form.addEventListener("submit", async (event) => {
   submitting = false;
   // IME の応答待ちに編集した下書きを消したり、別の部屋へ送ったりしない。
   if (waiting || composing || room !== to || input.value !== draft || pending !== photo || pendingFiles !== files) return;
+  // ファイルを写すあいだは、書き足しも次の送信も待ってもらう。写せなければ、文も添付も残したまま理由を出す
+  const cards: FileCard[] = [];
+  if (files.length > 0) {
+    submitting = input.readOnly = sendButton.disabled = true;
+    try {
+      for (const file of files) cards.push(await handOver(file));
+    } catch (error) {
+      pendingProblem = error instanceof Error ? error.message : String(error);
+      showAttachment();
+      return;
+    } finally {
+      submitting = input.readOnly = false;
+      showWaiting(waiting);
+    }
+  }
   input.value = "";
   pending = null;
-  pendingFiles = [];
+  pendingFiles = pendingFiles.filter((file) => !files.includes(file));
   pendingProblem = null;
   showAttachment();
   fitInput();
   if (document.activeElement === sendButton) input.focus();
-  void send(text, photo, files);
+  void send(to, text, photo, cards);
   void restore?.();
 });
 attachButton.addEventListener("click", () => attachFile.click());
@@ -1199,7 +1218,7 @@ input.addEventListener("keydown", (event) => {
 function forgetTurns(words: string[]) {
   let gone = 0;
   for (const r of ROOMS) {
-    const kept = turns(r).filter((turn) => !words.some((word) => turn.text.includes(word) || turn.files?.some((file) => file.name.includes(word))));
+    const kept = turns(r).filter((turn) => !words.some((word) => turn.text.includes(word) || turn.files?.some((file) => file.path.includes(word) || file.name.includes(word))));
     gone += turns(r).length - kept.length;
     histories.set(r, kept);
   }

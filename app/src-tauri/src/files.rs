@@ -23,9 +23,10 @@ const PATH_CHARS: usize = 260;
 const MARK_OPEN: &str = "［ファイル：";
 const MARK_CLOSE: char = '］';
 
-/// 押したらそのまま開くファイル。ここにないもの（プログラム・スクリプト・マクロ入りの文書など）は、フォルダで見せる
+/// 押したらそのまま開くファイル。ここにないもの（プログラム・スクリプト・マクロを持てる文書など）は、フォルダで見せる。
+/// 前の形の doc・xls・ppt は、拡張子を変えずにマクロを持てるので入れない
 const OPENS: &[&str] = &[
-    "pdf", "docx", "xlsx", "pptx", "doc", "xls", "ppt", "odt", "ods", "odp", "rtf", "txt", "md", "csv", "tsv", "json", "log", "png", "jpg",
+    "pdf", "docx", "xlsx", "pptx", "txt", "md", "csv", "tsv", "json", "log", "png", "jpg",
     "jpeg", "gif", "webp", "bmp", "mp3", "wav", "m4a", "flac", "ogg", "mp4", "mov", "webm", "mkv", "zip", "ics", "epub",
 ];
 
@@ -59,7 +60,7 @@ fn receive(dir: &Path, name: &str, bytes: &[u8]) -> Result<Card, String> {
     let name = safe_name(name);
     let (stem, ext) = split_ext(&name);
     for n in 1..1000 {
-        let name = if n == 1 { name.clone() } else { format!("{stem} ({n}){ext}") };
+        let name = if n == 1 { name.clone() } else { numbered(stem, ext, n) };
         let path = dir.join(&name);
         // 前に受け取った同じ名前のファイルは、上書きしない
         let mut file = match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
@@ -72,9 +73,19 @@ fn receive(dir: &Path, name: &str, bytes: &[u8]) -> Result<Card, String> {
             let _ = std::fs::remove_file(&path);
             return Err(format!("ファイルを置けなかった: {e}"));
         }
+        // 写すと「ネットから来た」の印が消えるので、付けておく（Office は保護ビューで開く）。付けられない場所なら、そのまま
+        #[cfg(windows)]
+        let _ = std::fs::write(format!("{}:Zone.Identifier", path.display()), "[ZoneTransfer]\r\nZoneId=3\r\n");
         return Ok(Card { name, path: path.display().to_string() });
     }
     Err("同じ名前のファイルが多すぎて置けなかった".into())
+}
+
+/// 同じ名前があるときの、番号を付けた名前。長さの上限に収まるように幹を切る（`marks` が同じ名前として認めるように）
+fn numbered(stem: &str, ext: &str, n: u32) -> String {
+    let tail = format!(" ({n}){ext}");
+    let stem: String = stem.chars().take(NAME_CHARS - tail.chars().count()).collect();
+    format!("{}{tail}", stem.trim_end())
 }
 
 /// `%E3%81%82` の形（JavaScript の encodeURIComponent）を戻す
@@ -152,8 +163,23 @@ pub fn without_marks(text: &str) -> String {
 /// 返事に場所が書いてある、いまあるファイル（書いてある順。重ねない）
 pub fn named_in(text: &str) -> Vec<Card> {
     let Ok(work) = crate::folder::work() else { return Vec::new() };
-    let is_file = |path: &str| Path::new(path).is_file();
+    let is_file = |path: &str| !remote(path) && Path::new(path).is_file();
     find_paths(text, &work.display().to_string(), &is_file).into_iter().map(|path| Card { name: base_name(&path).to_string(), path }).collect()
+}
+
+/// ネットワークに割り当てたドライブか（返事が届いただけで、外につなぎに行かないように）
+fn remote(path: &str) -> bool {
+    #[cfg(windows)]
+    {
+        const DRIVE_REMOTE: u32 = 4;
+        let root = windows::core::HSTRING::from(format!("{}\\", &path[..2]));
+        unsafe { windows::Win32::Storage::FileSystem::GetDriveTypeW(&root) == DRIVE_REMOTE }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
 }
 
 fn base_name(path: &str) -> &str {
@@ -277,6 +303,12 @@ mod tests {
         assert_eq!(second.name, "a (2).txt");
         assert_eq!(std::fs::read(&second.path).unwrap(), b"2");
         assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"1");
+        // 上限の長さの名前でも、番号を付けた名前がそのまま認められる
+        let long = format!("{}.docx", "a".repeat(300));
+        for _ in 0..3 {
+            let name = receive(&dir, &long, b"x").unwrap().name;
+            assert!(safe_name(&name) == name && name.ends_with(".docx"), "{name}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -331,7 +363,7 @@ mod tests {
         for ok in [r"C:\a.pdf", r"C:\a.b\課題.DOCX", r"C:\a.png"] {
             assert!(opens(ok), "{ok}");
         }
-        for no in [r"C:\a.exe", r"C:\a.pdf.lnk", r"C:\a.docm", r"C:\a.js", r"C:\a.py", r"C:\a.html", r"C:\x.pdf\a", r"C:\a.bat"] {
+        for no in [r"C:\a.exe", r"C:\a.pdf.lnk", r"C:\a.docm", r"C:\a.doc", r"C:\a.xls", r"C:\a.js", r"C:\a.py", r"C:\a.html", r"C:\x.pdf\a", r"C:\a.bat"] {
             assert!(!opens(no), "{no}");
         }
     }
