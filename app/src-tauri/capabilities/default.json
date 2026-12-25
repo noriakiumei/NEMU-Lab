@@ -24,6 +24,7 @@
     "allow-desktop-character",
     "allow-voice-request",
     "allow-dances-list",
+    "allow-dance-cloth",
     "allow-dance-practice-read",
     "allow-dance-sound",
     "allow-dance-practice-done"

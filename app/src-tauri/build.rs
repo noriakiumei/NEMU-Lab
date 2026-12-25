@@ -103,6 +103,7 @@ fn main() {
             "dials_get",
             "dial_set",
             "dances_list",
+            "dance_cloth",
             "dance_save",
             "dance_remove",
             "dance_songs",

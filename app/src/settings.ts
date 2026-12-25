@@ -5,6 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { setupCueSettings } from "./cue-settings";
 import { chosenBrainId, clearChat, currentRoom, setupChat } from "./chat";
 import { ANTIALIAS_KEY, readAntialias } from "./graphics";
+import { CLOTH_KEY, clothChoice } from "./cloth-choice";
 import { saveDesktopStatus, watchDesktopStatus } from "./desktop-status";
 import { DYNAMIC_IDLE_KEY, IDLE_FREQUENCY, IDLE_FREQUENCY_KEY, readDynamicIdle, readIdleFrequency } from "./idle";
 import { setupCloudView } from "./cloud-view";
@@ -251,6 +252,17 @@ for (const input of smoothnessChoices) {
     if (!input.checked) return;
     localStorage.setItem(SMOOTHNESS_KEY, smoothness(input.value));
     status.textContent = "動きのなめらかさを変えました";
+  });
+}
+
+// ---- 3D モデル。選んだ値は localStorage に残し、NEMU. のウィンドウが storage のイベントで受け取って、体を読みなおす（cloth-choice.ts） ----
+const clothChoices = [...document.querySelectorAll<HTMLInputElement>('input[name="cloth"]')];
+for (const input of clothChoices) {
+  input.checked = input.value === clothChoice();
+  input.addEventListener("change", () => {
+    if (!input.checked) return;
+    localStorage.setItem(CLOTH_KEY, clothChoice(input.value));
+    status.textContent = "3D モデルを変えました。ネムを読みなおすので、少し待ってください";
   });
 }
 
