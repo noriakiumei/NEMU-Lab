@@ -190,6 +190,9 @@ fn run(app: &AppHandle) {
                 s.last_error = report.held_deletes.then(|| {
                     "NEMU. のフォルダのファイルがたくさん消えているので、消したことはサーバーに送っていない".to_string()
                 });
+                if s.last_error.is_none() && !report.skipped.is_empty() {
+                    s.last_error = Some(format!("送れなかったファイルがある（ほかはそろえた）：{}", report.skipped.join("、")));
+                }
                 s.last_report = Some(report);
             }
             Err(e) => {
@@ -224,7 +227,7 @@ fn run_once(app: &AppHandle, config: &Config) -> Result<engine::Report, String> 
     let layout = layout(app)?;
     let mut state = load_state(app);
     let lock = || -> Box<dyn std::any::Any> { Box::new(crate::memory::file_lock()) };
-    let result = engine::sync_once(&layout, &mut state, &client, Options { is_main }, &lock);
+    let result = engine::sync_once(&layout, &mut state, &client, Options { is_main, skip_bad: crate::improvements::on(crate::improvements::SYNC_SKIP) }, &lock);
     save_state(app, &state);
     let report = result?;
     engine::prune_bases(&layout, &state);

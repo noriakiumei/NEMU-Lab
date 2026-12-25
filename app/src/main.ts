@@ -24,6 +24,7 @@ import {
 } from "./characters";
 import { createPlaceholderBody } from "./characters/placeholder";
 import { loadVrmBody } from "./characters/vrm";
+import { improved, improvementsOn, readStartPlace, watchImprovements } from "./improvements";
 import { ClickThrough } from "./click-through";
 import { watchDesktopStatus } from "./desktop-status";
 import { interruptForCommand } from "./command-interruptions";
@@ -44,7 +45,7 @@ import { deskWindows, setDesk, type DeskWindow } from "./desk";
 import { GroundView } from "./ground-view";
 import { Shadow } from "./shadow";
 import { PX_PER_METER, SIZE, SIZE_DEFAULT, Stage } from "./stage";
-import { configureVoice, sayBubble, speakText, VOICE_KEYS, voiceOn, type BubbleQueue } from "./voice";
+import { configureVoice, isNight, sayBubble, speakText, VOICE_KEYS, voiceOn, type BubbleQueue } from "./voice";
 import { lipSpeakerFits, type LipReport } from "./lip-sync";
 import { placeVoiceLabel, setupVoiceLabel } from "./voice-label";
 import { GoingHome } from "./going-home";
@@ -70,7 +71,11 @@ const stage = new Stage(canvas, readAntialias());
 const nemu = new Actor(stage, createPlaceholderBody());
 const shadow = new Shadow(stage);
 const bubbleElement = document.querySelector<HTMLDivElement>("#bubble")!;
-const bubble = new Bubble(bubbleElement);
+const bubble = new Bubble(
+  bubbleElement,
+  // 読んでいるあいだは残す（改善の切り替え）。終わるとき・AI が操作しているとき（カーソルを動かすのは AI）は、いつもどおり消す
+  () => improved("bubble-hold") && !quitting && stateMark.current !== "working" && clickThrough.hit,
+);
 const stateMark = new StateMark(document.querySelector<HTMLDivElement>("#agent-state")!, () => {
   nemu.setState("idle");
   if (!bubble.shown) nemu.setEmotion("neutral");
@@ -487,6 +492,19 @@ function sayFarewell(line: string): number {
 window.addEventListener("storage", (event) => {
   if (event.key === null || VOICE_KEYS.includes(event.key)) void configureVoice();
 });
+// 改善の切り替え：バックエンドで使うものを渡す。夜だけ声を小さくする改善は、時刻をまたいだら渡し直す
+let nightVoice = improved("night-voice") && isNight();
+function useNightVoice() {
+  const next = improved("night-voice") && isNight();
+  if (next === nightVoice) return;
+  nightVoice = next;
+  void configureVoice();
+}
+watchImprovements(() => {
+  useNightVoice();
+  if (backend.name === "tauri") void invoke("improvements_set", { ids: improvementsOn() }).catch(console.error);
+});
+window.setInterval(useNightVoice, 60_000);
 
 // ---- 声に合わせて口を動かす（リップシンク。lip-sync.ts）----
 // 声のワーカーが、鳴らし始めに口の形を、鳴っているあいだは場所を、止めたら null を送ってくる（src-tauri/src/voice.rs）。
@@ -517,10 +535,12 @@ const NEXT_LINE_GAP_MS = 300;
 /** 話しはじめるたびに増やす。続けて話している途中でほかのセリフが来たら、残りを出さないために使う */
 let speech = 0;
 
-/** セリフを 1 つずつ吹き出しに出す。全部言い終えたら onEnd(false)、途中でほかのセリフに替わったら onEnd(true) */
+/** VRM でないファイルを落とされたとき（改善の切り替えの drop-reply） */
+const DROP_LINE = "これは読めないみたい。ファイルを見せるなら、チャットに入れてね。";
 /** 曲を聞いている途中で話しかけられたときの、聞き返すひとこと */
 const ASK_BACK_LINE = "……ん、何？";
 
+/** セリフを 1 つずつ吹き出しに出す。全部言い終えたら onEnd(false)、途中でほかのセリフに替わったら onEnd(true) */
 function speak(lines: string[], emotion: Emotion | undefined, onEnd: (interrupted: boolean) => void, aloud = true) {
   const turn = ++speech;
   const next = (i: number) => {
@@ -1171,7 +1191,10 @@ window.addEventListener("drop", (e) => {
   const load = ++characterLoads;
   loadVrmBody(file)
     .then((body) => applyCharacter(load, body))
-    .catch(console.error);
+    .catch((error) => {
+      console.error(error);
+      if (improved("drop-reply")) speak([DROP_LINE], "sad", () => {}, false);
+    });
 });
 
 // ---- デバッグ設定でオンにしたときだけ、クリック判定と fps を表示する（#677） ----
@@ -1798,6 +1821,13 @@ function frame(now: number) {
 }
 
 await useCharacter(localStorage.getItem(CHARACTER_KEY) ?? DEFAULT_CHARACTER);
+// 前にいたところ（舞台の幅に対する割合）から出てくる（改善の切り替え）
+const PLACE_KEY = "nemu.start-place";
+const startPlace = improved("start-place") ? readStartPlace(localStorage.getItem(PLACE_KEY)) : null;
+if (startPlace !== null) nemu.startAt(startPlace * stage.width);
+window.setInterval(() => {
+  if (improved("start-place") && !inRoom && !quitting && nemu.onFloor && !nemu.holding) localStorage.setItem(PLACE_KEY, (nemu.x / stage.width).toFixed(3));
+}, 5000);
 useShadow(localStorage.getItem(SHADOW_KEY) !== "off");
 await clickThrough.start();
 await backend.onCursor((x, y, inside, button) => {

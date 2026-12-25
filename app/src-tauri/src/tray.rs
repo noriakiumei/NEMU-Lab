@@ -102,6 +102,7 @@ fn request_quit(app: &AppHandle) {
     if QUITTING.swap(true, Ordering::Relaxed) {
         return;
     }
+    crate::home_window::remember(app);
     send_to_body(app, BodyCommand::Quit);
     exit_later(app);
 }
@@ -113,6 +114,7 @@ pub fn quit_from_window(app: &AppHandle) {
         return;
     }
     VANISH.store(true, Ordering::Relaxed);
+    crate::home_window::remember(app);
     if let Some(window) = app.get_webview_window("settings") {
         if let Err(e) = window.hide() {
             eprintln!("家のウィンドウを隠せなかった: {e}");

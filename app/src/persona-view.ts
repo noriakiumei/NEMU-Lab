@@ -3,6 +3,7 @@
 // ブラウザで開いたとき（npm run dev）は、ダミーの記憶を使う（保存しない）。
 
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { onDelete } from "./ask-twice";
 import type { ActionIntent, IntentKind } from "./action-intent";
 
 type Room = "nemu" | "nelka" | "group";
@@ -92,11 +93,12 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", 
   return made;
 }
 
-function button(text: string, label: string, kind: string, run: () => void) {
+function button(text: string, label: string, kind: string, run: () => void, asks = false) {
   const made = element("button", `button ${kind} is-small`, text);
   made.type = "button";
   made.setAttribute("aria-label", label);
-  made.addEventListener("click", run);
+  if (asks) onDelete(made, run);
+  else made.addEventListener("click", run);
   return made;
 }
 
@@ -158,7 +160,7 @@ export async function setupPersonaView(status: HTMLElement) {
       button("忘れる", `「${note.text}」を忘れる`, "is-text", async () => {
         await run("persona_forget", { room: room(), id: note.id }, `「${note.text}」を忘れました`);
         await render();
-      }),
+      }, true),
     );
     return item;
   }

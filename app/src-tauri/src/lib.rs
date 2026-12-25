@@ -14,6 +14,7 @@ mod cursor;
 mod demo;
 mod desk;
 mod dances;
+mod download;
 mod dials;
 #[cfg(test)]
 mod eval;
@@ -25,6 +26,8 @@ mod front;
 mod hand;
 mod hear;
 mod ime;
+mod home_window;
+mod improvements;
 mod ledges;
 mod life;
 mod links;
@@ -62,6 +65,7 @@ mod typing;
 mod ui;
 mod vdesk;
 mod voice;
+mod voice_setup;
 
 use tauri::Manager;
 
@@ -153,6 +157,9 @@ pub fn run() {
             sync::sync_set_main,
             voice::voice_available,
             voice::voice_engines,
+            voice_setup::voice_setup_state,
+            voice_setup::voice_setup_start,
+            voice_setup::voice_setup_stop,
             voice::voice_pattern_state,
             voice::voice_request,
             voice::voice_cloud_get,
@@ -161,8 +168,12 @@ pub fn run() {
             hear::hear_always_set,
             hear::hear_key_set,
             hear::hear_copilot_set,
+            hear::model::hear_models,
+            hear::model::hear_model_set,
+            hear::model::hear_model_stop,
             consent::consent_get,
             consent::consent_set,
+            improvements::improvements_set,
             notify::notify_level,
             notify::set_notify_level,
             dials::dials_get,
@@ -221,6 +232,7 @@ pub fn run() {
             stage::watch_monitors(window.clone());
             cursor::watch(window);
             // AI との接続の同意を読む。同意するまで、頭脳（AI の CLI）も ElevenLabs も使わない（`consent.rs`）
+            improvements::init(app.handle());
             consent::init(app.handle());
             folder::init(app.handle());
             // 前の形の記憶を引っ越して、Dreaming（毎日 3 時に日記から長期記憶へ）の時計を立てる

@@ -73,8 +73,20 @@ html,
   .row:has(> .button) { flex-direction: column; align-items: flex-start; gap: var(--space-sm); }
 }
 
+/* ---- 設定を探す（改善の切り替え）：タブをまたいで、合う欄だけを出す ---- */
+#settings-search { width: min(240px, 50%); margin-left: auto; margin-right: var(--space-sm); }
+.settings.is-searching .tab-panel { display: grid; margin-bottom: var(--space-xl); animation: none; }
+.settings.is-searching :is(.tab-panel, section).is-miss { display: none; }
+.settings.is-searching .tab-title { display: block; }
+.settings-none { max-width: var(--space-content); margin: var(--space-lg) auto; color: var(--color-on-surface-variant); }
+
+/* ---- 改善の切り替え ---- */
+.improvement-area { margin-top: var(--space-lg); color: var(--color-primary); font: var(--type-label-md); }
+
 /* ---- 声を選ぶ：声ごとに 1 行。左に名前・特徴・応答時間、右に「聞く」と「この声にする」 ---- */
 .voice-choice > .button-row { flex: none; }
+/* 配布元の URL は、せまい幅で途中で折り返す */
+.voice-setup-source { overflow-wrap: anywhere; }
 .voice-choice.is-selected .row-title { color: var(--color-primary); }
 @media (max-width: 599px) {
   .voice-choice { flex-direction: column; align-items: flex-start; gap: var(--space-sm); }
@@ -95,7 +107,8 @@ html,
 .routine-row .grow { flex: 1; min-width: 0; }
 .routine input[type="number"] { width: 84px; }
 .routine input[type="time"] { width: auto; }
-.routine-buttons { display: flex; justify-content: flex-end; }
+.routine-buttons { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-sm); }
+.routine-next { flex: 1; color: var(--color-on-surface-variant); font: var(--type-body-sm); }
 .routine-tries > li { justify-content: flex-start; }
 
 /* ---- 記憶（#165） ---- */
@@ -162,6 +175,7 @@ html,
 .cloud-connected > .row:first-child { padding-top: 0; }
 .cloud-connected .row > .button { flex: none; }
 /* 作ったつなぐコード：読み上げて打ち写しやすいように、大きく・すきまを空けて出す。押すと全部選べる */
+.cloud-code + .button { align-self: flex-start; }
 .cloud-code {
   width: fit-content;
   margin-top: var(--space-xs);

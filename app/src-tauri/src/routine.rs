@@ -33,6 +33,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::chat;
 use crate::cli::Brain;
+use crate::improvements;
 use crate::messages::{send_to_body, show_state, AgentState, BodyCommand, Emotion};
 use crate::talk::{self, judge::Verdict};
 
@@ -206,7 +207,7 @@ impl State {
             let _ = std::fs::create_dir_all(dir);
         }
         if let Ok(text) = serde_json::to_string(&self.fired) {
-            if let Err(e) = std::fs::write(path, text) {
+            if let Err(e) = improvements::write(path, &text) {
                 eprintln!("ルーティンを出した日を残せなかった: {e}");
             }
         }
@@ -218,21 +219,18 @@ static STATE: Mutex<Option<State>> = Mutex::new(None);
 static RUNNING: AtomicBool = AtomicBool::new(false);
 /// 頭脳がチャットで最後に使われたもの（ルーティンも同じ頭脳を使う）
 static LAST_BRAIN: Mutex<Option<Brain>> = Mutex::new(None);
+/// 入力がこれだけなければ、席を外しているとみなす
+const AWAY: Duration = Duration::from_secs(10 * 60);
 /// 使う人と最後に話してから作った雑談の数
 static UNANSWERED: AtomicU32 = AtomicU32::new(0);
 
 /// 起動したときに呼ぶ。ルーティンを読み、時刻を見るスレッドを立てる
 pub fn start(app: AppHandle) {
-    let routines = file(&app)
-        .and_then(|f| std::fs::read_to_string(f).map_err(|e| e.to_string()))
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_else(defaults);
+    let routines = file(&app).ok().and_then(|f| improvements::read_json(&f)).unwrap_or_else(defaults);
     let fired_file = fired_file(&app).ok();
     let fired = fired_file
         .as_ref()
-        .and_then(|f| std::fs::read_to_string(f).ok())
-        .and_then(|text| serde_json::from_str(&text).ok())
+        .and_then(|f| improvements::read_json(f))
         .unwrap_or_default();
     if let Ok(mut state) = STATE.lock() {
         *state = Some(State {
@@ -309,6 +307,11 @@ fn due() -> Option<Routine> {
     state.next_due(now, Instant::now(), |r| r.is_chatty() && chat_waits(r, now.time()))
 }
 
+/// 夜（0 時〜7 時）か、使う人が席を外しているか（`idle` は最後の入力からの長さ）。改善の切り替えの `QUIET_NIGHT` で使う
+fn resting(now: NaiveTime, idle: Option<Duration>) -> bool {
+    now.hour() < 7 || idle.is_some_and(|d| d >= AWAY)
+}
+
 /// 雑談のルーティンを、まだ出さないか。出したことにはしないので、待つ理由がなくなったら出る
 fn chat_waits(routine: &Routine, now: NaiveTime) -> bool {
     let owner = crate::memory::active();
@@ -317,6 +320,7 @@ fn chat_waits(routine: &Routine, now: NaiveTime) -> bool {
             let late = NaiveTime::parse_from_str(time, "%H:%M").map_or(0, |at| (now - at).num_minutes());
             late < DAILY_WAIT && talk::hold(owner, routine.gap(), &routine.id)
         }
+        When::Quiet { .. } if improvements::on(improvements::QUIET_NIGHT) && resting(now, crate::typing::idle()) => true,
         _ => {
             UNANSWERED.load(Ordering::SeqCst) >= UNANSWERED_LIMIT
                 || crate::tasks::chat_candidate(chat::Room::with(owner)).is_some()
@@ -587,7 +591,7 @@ pub fn routine_save(app: AppHandle, routines: Vec<Routine>) -> Result<(), String
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let text = serde_json::to_string_pretty(&routines).map_err(|e| e.to_string())?;
-    std::fs::write(&path, text).map_err(|e| e.to_string())?;
+    improvements::write(&path, &text).map_err(|e| e.to_string())?;
     if let Ok(mut state) = STATE.lock() {
         if let Some(state) = state.as_mut() {
             state.routines = routines;
@@ -630,6 +634,15 @@ pub fn try_first(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rests_at_night_and_while_away() {
+        let at = |h, m| NaiveTime::from_hms_opt(h, m, 0).unwrap();
+        let min = |m: u64| Some(Duration::from_secs(m * 60));
+        assert!(resting(at(0, 0), min(0)) && resting(at(6, 59), None));
+        assert!(!resting(at(7, 0), min(0)) && !resting(at(23, 59), None));
+        assert!(resting(at(12, 0), min(10)) && !resting(at(12, 0), min(9)));
+    }
 
     #[test]
     fn tells_the_brain_where_the_tasks_are() {

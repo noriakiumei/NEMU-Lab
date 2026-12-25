@@ -20,13 +20,22 @@
         <header class="app-bar">
           <span class="app-name">NEMU.</span>
           <button id="chat-place" class="button is-tonal is-small" type="button" hidden></button>
+          <button id="open-chat-search" class="icon-button" type="button" title="会話の中を探す（Ctrl+F）" aria-label="会話の中を探す" hidden><span data-icon="search"></span></button>
           <button id="compact-chat" class="button is-tonal is-small" type="button" hidden>チャットだけ</button>
           <button id="open-settings" class="icon-button" type="button" title="設定" aria-label="設定を開く"><span data-icon="settings"></span></button>
         </header>
         <!-- 話す相手：ネムとの個チャ・ネルカとの個チャ・3 人のグループ（#435。中身は chat.ts が入れる） -->
         <nav id="rooms" class="tabs room-tabs" role="tablist" aria-label="話す相手"></nav>
+        <div id="chat-search" class="chat-search" role="search" hidden>
+          <input id="chat-search-text" class="input is-small" type="search" placeholder="会話の中を探す" aria-label="会話の中を探す" />
+          <span id="chat-search-count" class="chat-search-count" role="status"></span>
+          <button id="chat-search-older" class="icon-button" type="button" title="前の発言（Enter）" aria-label="前の発言"><span data-icon="previous"></span></button>
+          <button id="chat-search-newer" class="icon-button" type="button" title="次の発言（Shift+Enter）" aria-label="次の発言"><span data-icon="next"></span></button>
+          <button id="chat-search-close" class="icon-button" type="button" title="閉じる（Esc）" aria-label="探すのをやめる"><span data-icon="close"></span></button>
+        </div>
         <ul id="tasks" class="tasks" aria-label="AI に任せた作業" hidden></ul>
         <ol id="messages" class="messages" aria-live="polite"></ol>
+        <button id="jump-latest" class="button is-tonal is-small jump-latest" type="button" hidden>新しい発言へ</button>
         <div id="confirm" class="confirm card is-attention" role="alertdialog" aria-labelledby="confirm-text" hidden>
           <p id="confirm-text"></p>
           <div class="confirm-buttons">
@@ -61,6 +70,7 @@
       <header class="settings-bar">
         <button id="back-to-chat" class="icon-button" type="button" title="チャットに戻る" aria-label="チャットに戻る"><span data-icon="back"></span></button>
         <h1>設定</h1>
+        <input id="settings-search" class="input is-small" type="search" placeholder="設定を探す" aria-label="設定を探す" hidden />
       </header>
       <div class="settings-body">
         <nav id="settings-tabs" class="tabs settings-tabs" role="tablist" aria-label="設定の種類"></nav>
@@ -197,6 +207,17 @@
                 <button id="voice-try" class="button" type="button"><span data-icon="voice"></span>聞く</button>
               </div>
             </section>
+            <section id="voice-setup" class="card" data-ui="voice-setup" aria-labelledby="voice-setup-title" hidden>
+              <h3 id="voice-setup-title" class="card-title">この PC の声を入れる</h3>
+              <p class="card-note">NEMU. の声をこの PC の中で作るために、次のものを取って入れます。押すまでは何も取りません。取ったものは、決まった中身と同じかを確かめてから使います。取ったあとは、ネットにつながずに声を作れます。話しているあいだはメモリを約 2 GB 使います。</p>
+              <div id="voice-setup-items"></div>
+              <div id="voice-setup-bar" class="care-usage-bar" hidden></div>
+              <p id="voice-setup-note" class="card-note voice-setup-source" role="status"></p>
+              <div class="cue-actions">
+                <button id="voice-setup-start" class="button is-primary" type="button">入れる</button>
+                <button id="voice-setup-stop" class="button is-text" type="button" hidden>やめる</button>
+              </div>
+            </section>
             <section class="card" data-ui="voice-pattern" aria-labelledby="voice-pattern-title">
               <h3 id="voice-pattern-title" class="card-title">声を選ぶ</h3>
               <p class="card-note">NEMU. の声を選びます。選ぶと、次の文からその声で話します（話している途中の文は止まります）。アプリを開き直しても、選んだ声のままです。</p>
@@ -256,6 +277,16 @@
                   <button id="hear-key-change" class="button" type="button">キーを変える</button>
                   <button id="hear-key-copilot" class="button is-text" type="button">Copilot キーに戻す</button>
                 </span>
+              </div>
+              <div id="hear-model-field" class="field" hidden>
+                <label class="field-label" for="hear-model">文字にするモデル</label>
+                <select id="hear-model" class="select"></select>
+                <span id="hear-model-note" class="card-note voice-setup-source" role="status"></span>
+                <div id="hear-model-bar" class="care-usage-bar" hidden></div>
+                <div class="cue-actions">
+                  <button id="hear-model-start" class="button is-primary" type="button" hidden>入れて使う</button>
+                  <button id="hear-model-stop" class="button is-text" type="button" hidden>やめる</button>
+                </div>
               </div>
             </section>
             <section class="card" data-ui="voice-cloud" aria-labelledby="voice-cloud-title">
@@ -342,6 +373,7 @@
                 </span>
                 <input id="dreaming" class="switch" type="checkbox" role="switch" />
               </label>
+              <input id="memory-search" class="input is-small" type="search" placeholder="記憶を探す" aria-label="記憶を探す" hidden />
               <div id="memory-list" class="memory-list stack"></div>
             </section>
 
@@ -650,6 +682,19 @@
           <div id="debug" class="tab-panel" role="tabpanel" data-tab-label="デバッグ" data-tab-icon="debug">
             <h2 class="tab-title">デバッグ</h2>
             <p class="tab-note">作る人が動きなどを確かめるための画面です。</p>
+            <section class="card" data-ui="improvements" aria-labelledby="improvements-title">
+              <h3 id="improvements-title" class="card-title">改善の切り替え</h3>
+              <p class="card-note">改善を 1 つずつオンにして、いままでと見比べます。はじめは全部オフです。切り替えると、すぐ変わります。</p>
+              <div class="row">
+                <span id="improvements-count" class="row-note"></span>
+                <div class="button-row">
+                  <button id="improvements-all" class="button is-tonal is-small" type="button">全部オン</button>
+                  <button id="improvements-none" class="button is-text is-small" type="button">全部オフ</button>
+                </div>
+              </div>
+              <div id="improvements"></div>
+            </section>
+
             <section class="card" data-ui="motion-inspector">
               <div class="row">
                 <span class="row-text">

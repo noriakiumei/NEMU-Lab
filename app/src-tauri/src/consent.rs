@@ -85,7 +85,8 @@ fn save(app: &AppHandle, record: &Record) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    std::fs::write(&path, serde_json::to_string_pretty(record).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+    let text = serde_json::to_string_pretty(record).map_err(|e| e.to_string())?;
+    crate::improvements::write(&path, &text).map_err(|e| e.to_string())
 }
 
 fn now() -> u64 {

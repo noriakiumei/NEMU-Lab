@@ -7,7 +7,7 @@ NEMU.（ネム）のチャットの返事を、[Irodori-TTS](https://github.com/
 - **speech.cpp**：Irodori-TTS v5 Small PDD4 を C++ で動かす。CPU だけの PC でも、短い文なら 1〜3 秒で声が出はじめる。入れ方は下の「speech.cpp を入れる」
 - **Irodori**（前の方式）：Irodori-TTS の Python。入れ方は下の「Irodori の環境を入れる」
 
-「おまかせ」は、speech.cpp が入っていれば speech.cpp、なければ Irodori で作ります。どちらもない PC では、声は出ません（吹き出しとチャットは、今までどおり文字で出ます）。
+「おまかせ」は、speech.cpp が入っていれば speech.cpp、なければ Irodori で作ります。どちらもない PC では、声は出ません（吹き出しとチャットは、今までどおり文字で出ます）。speech.cpp は、設定の「声」のタブの「この PC の声を入れる」から入れられます。
 
 ## しくみ
 
@@ -255,7 +255,20 @@ voice 14:06:50.902 played id=6.2 seconds=0.89 heard=0.84 end=whole
 
 ## speech.cpp を入れる
 
-環境変数 `NEMU_SPEECH_HOME` のフォルダか、`%APPDATA%\dev.oyasumidopatec.nemu\speech` に、次のものを置く。アプリにもリポジトリにも入っていない（自分で取る）。
+### 設定から入れる（NEMU-Lab #71）
+
+足りないものがある PC では、設定の「声」のタブに「この PC の声を入れる」が出る。取るもの・大きさ・ライセンス・配布元・置き場所を見て、「入れる」を押すと、下の手作業と同じものを取って同じ場所に置く。押すまで何も取らない。入れ終わると、アプリを開き直さなくても声が出る。
+
+- 取るもの・版・大きさ・SHA-256・ライセンスは `app/src-tauri/voice-supply.json` の 1 か所だけに書く。SHA-256 が合わなければ置かない。版を上げるときは、配布元の値と見比べてから直し、確かめ方を `trust` に書く
+- 3 つ：speech.cpp、声のモデル（2 ステップ版。4 ステップ版が置いてあれば取らない）、ワーカーを動かす Python と numpy（Irodori の環境の Python があれば取らない）。合わせて約 1.7 GB
+- 途中でやめると、取りかけのものは消える。ネットが切れたときは残り、もう一度押すと続きから取る
+- 取っているあいだのものは、置き場所の `setup` フォルダにある。全部そろって展開し終えてから移すので、途中で終わっても「入っている」とは数えない
+- **再配布してよい範囲**：NEMU. のインストーラーには入れず、使う人の PC が、それぞれの配布元から直接取る。なので NEMU. は再配布していない。インストーラーに入れるなら、どれも再配布を許すライセンスだが、条文を一緒に配る必要がある：speech.cpp とモデルは MIT、コーデックの元は Apache-2.0、numpy は BSD-3-Clause、Python は PSF License
+- コード：`app/src-tauri/src/voice_setup.rs`（入れる）・`download.rs`（取って確かめる。音声入力のモデルと共通）・`app/src/voice-setup.ts`（画面）
+
+### 手で入れる
+
+環境変数 `NEMU_SPEECH_HOME` のフォルダか、`%APPDATA%\dev.oyasumidopatec.nemu\speech` に、次のものを置く。アプリにもリポジトリにも入っていない（上の「設定から入れる」か、自分で取る）。
 
 | 場所 | 中身 |
 | --- | --- |
@@ -338,6 +351,16 @@ voice 14:06:50.902 played id=6.2 seconds=0.89 heard=0.84 end=whole
   - 探し方（2026-12-25、NEMU._voice_3、2 ステップ版、クラウドの CPU、1 文 1 回）：会話や開発で使う 550 語を短い文にしたものと、[常用漢字読みベンチマーク Parakeet Edition](https://github.com/Parakeet-Inc/Joyo-Kanji-Yomi-Benchmark-Parakeet-Edition)（MIT）の 4,512 通りから付表の 124 と、無作為の 800。声を [Kana Whisper](https://huggingface.co/sbintuitions/kana-whisper)（MIT）でカタカナに書き出し、読みと比べた。どちらもアプリには入れていない
   - ベンチマークの 924 文では、870 文（94%）で正しい読みに聞こえた。外れた 54 文には、聞き取りの間違いも混ざる
   - 直した言葉を含む文を、直す前と後で 3 回ずつ作ると、1 回も正しく聞こえなかった文は 48 文中 30 文から 3 文になった
+  - ほかの 2 つの声（2026-12-26、NEMU._voice_1・NEMU._voice_2、2 ステップ版、クラウドの CPU、1 文 1 回。同じく Kana Whisper で書き出した）：
+
+    | 文 | NEMU._voice_1 | NEMU._voice_2 |
+    | --- | --- | --- |
+    | NEMU. が話しそうな文に入れた 122 語（121 文。`tools/voice/kanji_lines.txt`） | 103（84%） | 119（98%） |
+    | [SpeechFreq-Yomi](https://huggingface.co/datasets/SakanaAI/speechfreq-yomi-bench)（Sakana AI）の 110 語。めずらしい言葉からよく使う言葉まで 100 段階から 1 文ずつと、話し言葉に出なかった言葉から 10 文。60 字まで | 104（95%） | 102（93%） |
+
+    - 値は少し高めに出ている：外れた文だけを、条件を替えてもう一度書き出し、合えば正しいとした。合った文は書き出し直していない。文の一覧は、測ったあとに 1 文の名詞だけ替えた（「ドアが開いてるよ。」）
+    - 外れた会話の言葉を、漢字のままと、その言葉だけかなにした形で 2 回ずつ作り直した。かなにするとはっきり変わったのは「最中（もなか）」（まなか に近く読む。「最中って、皮が」「和菓子の最中」のように、まわりの言葉で菓子と分かるときだけ直した。直したあとは、2 つの声とも 4 回中 4 回正しい）と「紅葉」（こうよう と読む。間違いではない）だけ。NEMU._voice_1 のほかの言葉は、かなにしても同じように外れるか、作り直すと漢字のままでも合う。漢字の読みではなく、文のはじめの音がくずれている（「画面」→「ゴメン」、「居眠り」→「イネモリ」のように聞こえる。NEMU-Lab #199）
+    - SpeechFreq-Yomi は、評価にだけ使える。文と読みを、アプリ・辞書・学習に入れていない。外れた言葉も `KANJI` に足さない
 - 読み方が変なことばは、`WORDS` に 1 つ足す。`english.tsv.gz` は `python tools/voice/english_reading.py <cmudict.dict>` で作り直す（辞書のライセンスは `english-LICENSE.txt`）。テストは `app/tests/voice_reading_test.py`
 
 ## 速さ（speech.cpp、内蔵の GPU。NEMU-Lab #78）

@@ -14,6 +14,8 @@ pub const RATE: f64 = 16_000.0;
 pub const FPS: f64 = 20.0;
 /// 帯の数
 pub const BANDS: usize = 16;
+/// 置いておける並びの長さ（コマ。6 分と少し。1 曲まるごとの踊りでは、曲の終わりまで聞き分け続ける）
+const MAX_FRAMES: usize = 362 * FPS as usize;
 const HOP: usize = 800;
 const SIZE: usize = 1024;
 /// 帯のいちばん低い所と高い所（Hz）。低い音は 1 コマの音が短くて分けられず、高い音は細かさを落とすときに変わるので、使わない
@@ -173,7 +175,7 @@ impl Sound {
 
     /// 読んだものが使えるか（形が合っていて、比べられる長さがある）
     pub fn valid(&self) -> bool {
-        self.version == 1 && self.start.is_finite() && self.frames.len() >= (WINDOW * FPS) as usize && self.frames.len() <= 60 * FPS as usize + 40 && self.frames.iter().all(|f| f.is_empty() || f.len() == BANDS)
+        self.version == 1 && self.start.is_finite() && self.frames.len() >= (WINDOW * FPS) as usize && self.frames.len() <= MAX_FRAMES && self.frames.iter().all(|f| f.is_empty() || f.len() == BANDS)
     }
 
     fn frame(&self, i: usize) -> Option<Frame> {
@@ -812,5 +814,7 @@ mod tests {
         assert!(text.len() < 8 * 2500, "{} バイト", text.len());
         assert!(!Sound { version: 1, start: 0.0, frames: vec![vec![0; 3]; 100] }.valid());
         assert!(!Sound { version: 1, start: 0.0, frames: vec![vec![0; BANDS]; 10] }.valid(), "短すぎる");
+        assert!(Sound { version: 1, start: 0.0, frames: vec![vec![0; BANDS]; 6000] }.valid(), "1 曲まるごと");
+        assert!(!Sound { version: 1, start: 0.0, frames: vec![vec![0; BANDS]; MAX_FRAMES + 1] }.valid(), "長すぎる");
     }
 }

@@ -339,6 +339,8 @@ function handBasis(arm: "left" | "right", along: THREE.Vector3, normal: THREE.Ve
 
 export class HumanoidBody implements CharacterBody {
   useMocapSwing = false;
+  /** ふだんの歩き（ani_歩く）の名前（walk-clip.ts）。体つきに合わせて計算したものがあれば入れる */
+  ownWalk?: string;
   mocapJump?: CharacterBody["mocapJump"];
   readonly object = new THREE.Group();
   readonly width: number;
@@ -1434,7 +1436,7 @@ export class HumanoidBody implements CharacterBody {
       this.eyeX = clamp((lead * 0.8) / EYE_YAW, -1, 1);
     }
     // ani_歩く は、撮った歩き（walk-clip）で脚も腕も動かす。足の運びは進んだ距離で進める
-    const clip = this.walkFace === 1 ? walkClip() : null;
+    const clip = this.walkFace === 1 ? walkClip(this.ownWalk) : null;
     this.clipWalk = !!clip && this.walkWeight > 0;
     if (!this.gait.available || clip) {
       if (this.walkWeight === 0) {

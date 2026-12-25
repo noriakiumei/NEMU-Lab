@@ -6,9 +6,11 @@ import masculine from "./clips/bn-walk-masculine.json";
 import elderly from "./clips/bn-walk-elderly.json";
 import exhausted from "./clips/bn-walk-exhausted.json";
 import body from "./clips/body-walk.json";
+import nelka from "./clips/body-walk-nelka.json";
 import { addRotation, type BoneName, type Pose, type Rig } from "./motion";
 
 // ani_歩く の形。ふだんは body：骨格・足の支え・重心から、NEMU. の体つきに合わせて計算した歩き（tools/body-walk、決定 060）。
+// ネルカは、ネルカの体つきで計算した nelka（どれを使うかは characters/index.ts で体に入れる）。
 // ほかは、バンダイナムコ研究所のモーションデータ（Bandai-Namco-Research-Motiondataset-2、CC BY-NC 4.0）の歩きを
 // NEMU. の骨に合わせて変換したもの（tools/bn-walk、決定 035）。
 // デバッグ用に、localStorage の nemu.walkClip に名前（normal・active など）を入れると切りかわり、off で前の式（gait と walkPose）に戻る。
@@ -25,14 +27,15 @@ interface Clip {
   bones: Record<string, number[][]>;
 }
 const DEFAULT_CLIP = "body";
-const CLIPS: Record<string, Clip> = { body, normal, active, youthful, feminine, masculine, elderly, exhausted };
+const CLIPS: Record<string, Clip> = { body, nelka, normal, active, youthful, feminine, masculine, elderly, exhausted };
 
-export function walkClip(): Clip | null {
+/** own は、その体のふだんの歩きの名前。localStorage の nemu.walkClip に名前があれば、そちらを使う */
+export function walkClip(own = DEFAULT_CLIP): Clip | null {
   try {
-    const id = globalThis.localStorage?.getItem("nemu.walkClip") || DEFAULT_CLIP;
-    return id === "off" ? null : (CLIPS[id] ?? CLIPS[DEFAULT_CLIP] ?? null);
+    const id = globalThis.localStorage?.getItem("nemu.walkClip") || own;
+    return id === "off" ? null : (CLIPS[id] ?? CLIPS[own] ?? null);
   } catch {
-    return CLIPS[DEFAULT_CLIP] ?? null;
+    return CLIPS[own] ?? null;
   }
 }
 

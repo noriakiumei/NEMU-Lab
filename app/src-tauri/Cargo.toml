@@ -44,6 +44,8 @@ sha2 = "0.11"
 diffy = "0.5"
 # 操作するウィンドウの画像を JPEG にして AI に見せる（#187）。見たあとに画面が変わったかを比べる screen/patch.rs は、テストのためにどの OS でもビルドする
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
+# この PC の声を設定から入れるとき（NEMU-Lab #71）に展開する。eval（#359）で、AI が作った Word・PowerPoint・Excel を読むのにも使う
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 # 手が画面を読む（UI Automation）・マウスとキーボードを動かす（#36 の試作と同じ）
 [target.'cfg(windows)'.dependencies]
@@ -53,7 +55,7 @@ uiautomation = "0.25"
 # ショートカットとタスクバーのボタンのアイコンを、選んだアイコンにそろえる（#176。uiautomation と同じ版）
 # Media_Control・KeyboardAndMouse は、メディアキーを再生コントロール（SMTC）と拡張キーの印つきで送るため。
 # Media_Audio は、操作したアプリが音を出しているかを測るため（#187）
-windows = { version = "0.62", features = ["Foundation", "Media_Control", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security_Credentials", "Win32_Storage_EnhancedStorage", "Win32_Storage_FileSystem", "Win32_Storage_Xps", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_ToolHelp", "Win32_System_LibraryLoader", "Win32_System_ProcessStatus", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Accessibility", "Win32_UI_Input_Ime", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Foundation", "Media_Control", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security_Credentials", "Win32_Storage_EnhancedStorage", "Win32_Storage_FileSystem", "Win32_Storage_Xps", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_ToolHelp", "Win32_System_LibraryLoader", "Win32_System_ProcessStatus", "Win32_System_RemoteDesktop", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Accessibility", "Win32_UI_Input_Ime", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging"] }
 enigo = "0.6"
 # デスクトップ通知（#621、notify.rs）：Windows のトーストを出し、押されたらチャットを開く（tauri-plugin-notification は押されたことを受け取れない）
 tauri-winrt-notification = "0.7"
@@ -66,10 +68,6 @@ sha2 = "0.11"
 winvd = "0.0.49"
 # winvd が使う版の HWND・GUID を作るため
 windows058 = { package = "windows", version = "0.58", features = ["Win32_Foundation"] }
-
-[dev-dependencies]
-# eval（#359）で、AI が作った Word・PowerPoint・Excel のファイルから文字を読む
-zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [profile.release]
 opt-level = "s"

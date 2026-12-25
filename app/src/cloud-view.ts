@@ -5,6 +5,9 @@
 
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { onDelete } from "./ask-twice";
+import { copyButton } from "./chat-copy";
+import { improved, watchImprovements } from "./improvements";
 
 /** sync/mod.rs の Status と同じ */
 type Device = { id: string; name: string; last_seen?: string | null };
@@ -107,6 +110,10 @@ export async function setupCloudView(status: HTMLElement) {
   const pairCode = $("cloud-pair-code");
   const disconnect = $<HTMLButtonElement>("cloud-disconnect");
   device.value = localStorage.getItem(DEVICE_KEY) ?? "";
+  const copyPair = copyButton("つなぐコードをコピー", () => pairCode.textContent ?? "", "button is-text is-small");
+  pairCode.after(copyPair);
+  const showCopy = () => (copyPair.hidden = pairCode.hidden || !improved("pair-copy"));
+  watchImprovements(showCopy);
 
   function render(s: Status) {
     form.hidden = s.connected;
@@ -114,6 +121,7 @@ export async function setupCloudView(status: HTMLElement) {
     if (!s.connected) {
       note.textContent = noteText;
       pairCode.hidden = true;
+      showCopy();
       return;
     }
     note.textContent = `${s.url} に「${s.deviceName}」としてつないでいます（${s.userName} さん）。つないでいる端末：${s.devices.map((d) => d.name).join("、") || s.deviceName}`;
@@ -166,9 +174,10 @@ export async function setupCloudView(status: HTMLElement) {
     void run(pair, async () => {
       pairCode.textContent = await api.pair();
       pairCode.hidden = false;
+      showCopy();
     }, "つなぐコードを作りました"),
   );
-  disconnect.addEventListener("click", () => void run(disconnect, api.disconnect, "クラウドから切りました。この PC の中だけで動きます"));
+  onDelete(disconnect, () => void run(disconnect, api.disconnect, "クラウドから切りました。この PC の中だけで動きます"));
 
   if (desktop) {
     await listen<Status>("sync", (event) => render(event.payload));

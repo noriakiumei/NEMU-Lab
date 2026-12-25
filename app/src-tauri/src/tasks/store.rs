@@ -11,10 +11,7 @@ struct StoredBook {
 
 impl StoredBook {
     fn load(path: PathBuf) -> Self {
-        let book = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default();
+        let book = crate::improvements::read_json(&path).unwrap_or_default();
         Self {
             path,
             book,

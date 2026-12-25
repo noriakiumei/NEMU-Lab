@@ -27,6 +27,7 @@ mod recall;
 mod search;
 
 use crate::cli::{Brain, Setup};
+use crate::improvements;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -535,7 +536,7 @@ fn memory_search(owner: Owner, query: &str, max: usize) -> String {
         for rel in s.searchable() {
             chunks.extend(search::chunks(&rel, &s.read_rel(&rel)?));
         }
-        let hits = search::search(&chunks, query, max);
+        let hits = search::search(&chunks, query, max, improvements::on(improvements::MEMORY_FUZZY));
         // 日記の行が思い出されたことを数える（Dreaming が長期記憶に移すかを決めるのに使う）
         recall::record(s, query, &hits, recall::Signal::Recall, false, now())?;
         Ok(hits)

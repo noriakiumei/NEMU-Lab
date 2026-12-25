@@ -80,6 +80,10 @@
 .from-user > .message-time { order: -1; }
 .message:has(.message-name):has(.message-time) { grid-template-columns: 36px minmax(0, auto) auto; }
 .message:has(.message-name) > .message-time { grid-row: 2; grid-column: 3; }
+/* 返事が終わったら送る文（まだ送っていない） */
+.from-user.is-queued { flex-direction: column; align-items: flex-end; gap: 0; }
+.from-user.is-queued > p { border: 1px dashed var(--color-primary); background: none; color: var(--color-on-surface); }
+.queued-note { display: flex; align-items: center; gap: var(--space-xs); color: var(--color-on-surface-variant); font: var(--type-caption); }
 /* 日付の区切りと、兄妹が家で話した場面のお知らせ（LINE のお知らせのように、まん中に小さく） */
 .day-divider,
 .scene-note { display: inline-flex; align-items: center; align-self: center; gap: var(--space-xs); max-width: min(92%, 40ch); padding: 2px var(--space-md); color: var(--color-on-surface-variant); font: var(--type-caption); border-radius: var(--radius-full); background: var(--color-surface-container); }
@@ -139,6 +143,39 @@
   background: var(--color-surface-container) url("/nemu-avatar.png") center / cover no-repeat;
 }
 .avatar.is-nelka { background-image: url("/nelka-avatar.png"); }
+
+/* ---- 改善の切り替え（improvements.ts）でオンにしたときだけ出るもの ---- */
+/* 会話の中を探す */
+.chat-search { display: flex; flex: none; align-items: center; gap: var(--space-xs); padding: 0 var(--space-md) var(--space-sm); }
+.chat-search .input { flex: 1; min-width: 0; }
+.chat-search-count { flex: none; color: var(--color-on-surface-variant); font: var(--type-body-sm); font-variant-numeric: tabular-nums; }
+.chat-search-count:empty { display: none; }
+.message.is-found > :is(p, .md, .files) { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+/* 読み返しているとき、発言の列の下のはしに重ねて出す */
+.jump-latest { z-index: 2; align-self: center; margin: -40px 0 var(--space-sm); box-shadow: var(--shadow-float); }
+/* コピー：マウスを乗せるか、Tab で選んだときに、右上に出す */
+.copy-code { position: relative; }
+.copy-button {
+  position: absolute;
+  top: calc(-1 * var(--space-md));
+  right: var(--space-sm);
+  min-height: 26px;
+  padding: 0 var(--space-sm);
+  color: var(--color-on-surface);
+  font: var(--type-label-sm);
+  border: 1px solid var(--color-outline-variant);
+  border-radius: var(--radius-full);
+  background: var(--color-surface);
+  opacity: 0;
+  transition: opacity var(--motion-state-change);
+}
+.copy-code > .copy-button { top: var(--space-xs); right: var(--space-xs); }
+.md:hover > .copy-button,
+.copy-code:hover > .copy-button,
+.copy-button:focus-visible { opacity: 1; }
+.thinking small { margin-left: var(--space-xs); color: var(--color-on-surface-variant); font: var(--type-body-sm); font-variant-numeric: tabular-nums; }
+.retry { display: flex; margin-top: var(--space-sm); }
+.task-result { max-height: 8em; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* 考え中の点 */
 .thinking > p { display: flex; align-items: center; gap: 5px; min-height: 45px; }
@@ -330,6 +367,10 @@
 .house { position: relative; min-width: 0; overflow: hidden; }
 .house-canvas { display: block; width: 100%; height: 100%; }
 .house-canvas.is-zoomed { cursor: grab; touch-action: none; }
+.house-zoom { position: absolute; right: var(--space-lg); bottom: var(--space-lg); }
+/* ブラウザだけで開いたときは、下にダミーの操作（.house-debug）が出るので、その上に置く */
+.house:has(.house-debug) .house-zoom { bottom: 120px; }
+.house-zoom[hidden] { display: none; }
 .house-tags { position: absolute; inset: 0; pointer-events: none; }
 /* ネム・ネルカの上の札（house.ts が動かす） */
 .house-tag { position: absolute; top: 0; left: 0; }
