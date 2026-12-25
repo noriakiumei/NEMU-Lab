@@ -100,35 +100,36 @@ test("拍が分からないときは、拍に合わせる乗り方をせず、�
   });
 });
 
-/** 乗り方ごとの、出ていた長さの割合 */
-function share(feel, seconds = 1800, bpm = 120) {
-  const c = new GrooveClock();
-  const sum = { drift: 0, human: 0, nod: 0 };
-  let sent = -1;
-  for (let t = 0; t < seconds; t += DT) {
-    if (t - sent >= 0.1) {
-      sent = t;
-      c.setMusic({ playing: true, song: 1, bpm, phase: (t * bpm) / 60, confidence: 0.6, energy: 1, feel });
-    }
-    const g = c.update(DT, true);
-    if (!g || t < 20) continue;
+/** 雰囲気ごとの、合う乗り方（actor/groove.ts の SUITS）が出ているか */
+const SUITING = {
+  gentle: (g, part) => g.drift > 0.4 || part?.feels.includes("gentle"),
+  bouncy: (g, part) => ["twist", "swing", "march", "clap", "jump", "point"].some((k) => g[k] > 0.4) || g.sway > 0.9 || part?.feels.includes("bouncy"),
+  intense: (g, part) => ["march", "jump", "rock"].some((k) => g[k] > 0.4) || g.nod > 0.8 || part?.feels.includes("intense"),
+};
+/** J-POP のような曲を流して、盛り上がりが level のあいだに、雰囲気 kind に合う乗り方が出ていた長さの割合。feel は曲に付いている雰囲気 */
+function share(kind, level, feel) {
+  let on = 0;
+  let all = 0;
+  let nod = 0;
+  listen(3600, { energy: heardAs((t) => songLoud(t % 220)), feel }, (_t, g, c) => {
+    if (!g) return;
+    nod = Math.max(nod, g.nod);
+    if (c.level !== level) return;
+    all++;
     // 踊りから切り出した乗り方は、合う雰囲気のほうに数える
-    const part = g.dance?.k > 0.4 ? PARTS.find((p) => p.dance === g.dance.dance) : null;
-    sum.drift += g.drift > 0.4 || part?.feels.includes("gentle") ? 1 : 0;
-    sum.human += KINDS.some((k) => k !== "rock" && g[k] > 0.4) || part?.feels.includes("bouncy") ? 1 : 0;
-    sum.nod = Math.max(sum.nod, g.nod);
-  }
-  const all = (seconds - 20) / DT;
-  return { drift: sum.drift / all, human: sum.human / all, nod: sum.nod };
+    if (SUITING[kind](g, g.dance?.k > 0.4 ? PARTS.find((p) => p.dance === g.dance.dance) : null)) on++;
+  });
+  return { on: on / all, nod };
 }
 
+// 乗り方の候補は盛り上がりで変わるので、合うものと合わないものの両方がある段階で比べる（そこそこの段階は、はじめからほとんどが「はねる」に合う）
 test("雰囲気が分かっている曲では、合う乗り方が多くなる", () => {
-  const usual = share(null, 7200);
-  const gentle = share("gentle", 7200);
-  const bouncy = share("bouncy", 7200);
-  assert.ok(gentle.drift > usual.drift * 1.5, `ゆったり ${gentle.drift.toFixed(2)}・ふだん ${usual.drift.toFixed(2)}`);
-  assert.ok(bouncy.human > 0.7 && bouncy.human > usual.human * 0.95, `はねる ${bouncy.human.toFixed(2)}・ふだん ${usual.human.toFixed(2)}`);
-  assert.ok(share("intense").nod <= 1.11, "激しくても、体の動ける大きさを越えない");
+  for (const [kind, level] of [["gentle", 0], ["bouncy", 2], ["intense", 2]]) {
+    const usual = share(kind, level, null);
+    const known = share(kind, level, kind);
+    assert.ok(known.on > usual.on * 1.15, `${kind}：分かっている ${known.on.toFixed(2)}・ふだん ${usual.on.toFixed(2)}`);
+    assert.ok(known.nod <= 1.11, "激しくても、体の動ける大きさを越えない");
+  }
 });
 
 test("場面の雰囲気が変わったら、8 拍の区切りまでに乗り方を選び直す", () => {
