@@ -98,7 +98,7 @@ impl Store {
     /// Dreaming の記録を読む。ファイルがないか読めないときは、その記録の初期値を使う。
     pub(super) fn load_dream_state<T: serde::de::DeserializeOwned + Default>(&self, name: &str) -> T {
         let path = self.dream_state_path(name);
-        read(&path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+        crate::improvements::read_json(&path).unwrap_or_default()
     }
 
     pub(super) fn save_dream_state<T: Serialize>(&self, name: &str, state: &T) -> Result<(), String> {

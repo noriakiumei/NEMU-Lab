@@ -232,6 +232,7 @@ pub fn run() {
             stage::watch_monitors(window.clone());
             cursor::watch(window);
             // AI との接続の同意を読む。同意するまで、頭脳（AI の CLI）も ElevenLabs も使わない（`consent.rs`）
+            improvements::init(app.handle());
             consent::init(app.handle());
             folder::init(app.handle());
             // 前の形の記憶を引っ越して、Dreaming（毎日 3 時に日記から長期記憶へ）の時計を立てる

@@ -63,8 +63,7 @@ fn path() -> PathBuf {
 }
 
 fn load() -> Option<Saved> {
-    let text = std::fs::read_to_string(path()).ok()?;
-    serde_json::from_str(&text).ok()
+    crate::improvements::read_json(&path())
 }
 
 fn save(saved: &Saved) {
@@ -431,7 +430,8 @@ pub fn start(app: AppHandle) {
 
 /// 箱庭を進めていない PC：箱庭を進める PC から同期で届いた状態を読み直して、変わっていればフロントエンドに知らせる
 fn follow_synced(app: &AppHandle) {
-    let Some(saved) = load() else { return };
+    // 1 分ごとに読むので、壊れていても写しは残さない（起動したときの `load` が残す）
+    let Some(saved) = std::fs::read_to_string(path()).ok().and_then(|text| serde_json::from_str::<Saved>(&text).ok()) else { return };
     let view = {
         let Ok(mut slot) = RUNTIME.lock() else { return };
         let Some(rt) = slot.as_mut() else { return };

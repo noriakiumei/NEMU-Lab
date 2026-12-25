@@ -226,16 +226,11 @@ static UNANSWERED: AtomicU32 = AtomicU32::new(0);
 
 /// 起動したときに呼ぶ。ルーティンを読み、時刻を見るスレッドを立てる
 pub fn start(app: AppHandle) {
-    let routines = file(&app)
-        .and_then(|f| std::fs::read_to_string(f).map_err(|e| e.to_string()))
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_else(defaults);
+    let routines = file(&app).ok().and_then(|f| improvements::read_json(&f)).unwrap_or_else(defaults);
     let fired_file = fired_file(&app).ok();
     let fired = fired_file
         .as_ref()
-        .and_then(|f| std::fs::read_to_string(f).ok())
-        .and_then(|text| serde_json::from_str(&text).ok())
+        .and_then(|f| improvements::read_json(f))
         .unwrap_or_default();
     if let Ok(mut state) = STATE.lock() {
         *state = Some(State {

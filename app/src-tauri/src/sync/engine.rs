@@ -21,6 +21,8 @@ const ROUNDS: usize = 3;
 /// これより多く、しかも覚えているファイルの半分より多く消えていたら、消したことをサーバーに送らない
 /// （ドキュメントのフォルダが替わった・OneDrive がまだ落としていない、で全部消えるのを防ぐ）
 const MASS_DELETE: usize = 20;
+/// サーバーが受け取る 1 ファイルの大きさの上限（server/src/index.ts の MAX_FILE と同じ）
+const MAX_FILE: u64 = 25 * 1024 * 1024;
 
 /// 同期するファイルの種類（混ぜ方が違う）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,6 +170,8 @@ pub trait Remote {
 pub struct Options {
     /// この端末が箱庭を進めるか（箱庭の状態を送るのはこの端末だけ）
     pub is_main: bool,
+    /// 送れないファイル（大きすぎる・読めない）を飛ばして、残りを続けるか（改善の切り替え sync-skip）
+    pub skip_bad: bool,
 }
 
 /// 1 回の同期でしたこと
@@ -184,6 +188,8 @@ pub struct Report {
     pub changed: Vec<String>,
     /// 消えたファイルが多すぎて、消したことを送らなかった
     pub held_deletes: bool,
+    /// 飛ばしたファイル
+    pub skipped: Vec<String>,
 }
 
 /// ファイルを書く・読み比べるあいだにかける鍵（記憶のファイルを同時に書かないため）
@@ -298,19 +304,26 @@ fn apply(
 /// こっちで変わったファイルを送る。ほかの端末が先に書いていた数を返す
 fn push(layout: &Layout, state: &mut State, remote: &dyn Remote, options: Options, lock: Lock, report: &mut Report) -> Result<usize, String> {
     let mut conflicts = 0;
+    report.skipped.clear();
     let found = layout.scan();
     let sends = |path: &str| kind(path).is_some_and(|k| k != Kind::LifeState || options.is_main);
     for (path, file) in &found {
         if !sends(path) {
             continue;
         }
-        let body = {
-            let _guard = lock();
-            let hash = local_hash(state, path, file)?;
-            if hash.is_none() || hash.as_ref() == state.files.get(path) {
+        if options.skip_bad && std::fs::metadata(file).is_ok_and(|m| m.len() > MAX_FILE) {
+            report.skipped.push(path.clone());
+            continue;
+        }
+        let body = match changed_body(state, path, file, lock) {
+            Ok(None) => continue,
+            Ok(Some(body)) => body,
+            Err(e) if options.skip_bad => {
+                eprintln!("同期で飛ばした: {e}");
+                report.skipped.push(path.clone());
                 continue;
             }
-            std::fs::read(file).map_err(|e| format!("{path} を読めなかった: {e}"))?
+            Err(e) => return Err(e),
         };
         let base = state.files.get(path).cloned().unwrap_or_default();
         match remote.put(path, &base, &body)? {
@@ -341,6 +354,16 @@ fn push(layout: &Layout, state: &mut State, remote: &dyn Remote, options: Option
         }
     }
     Ok(conflicts)
+}
+
+/// 前にそろえたあとで変わっていれば、ファイルの中身。変わっていなければ None
+fn changed_body(state: &mut State, path: &str, file: &Path, lock: Lock) -> Result<Option<Vec<u8>>, String> {
+    let _guard = lock();
+    let hash = local_hash(state, path, file)?;
+    if hash.is_none() || hash.as_ref() == state.files.get(path) {
+        return Ok(None);
+    }
+    std::fs::read(file).map(Some).map_err(|e| format!("{path} を読めなかった: {e}"))
 }
 
 /// こっちのファイルの hash（ないときは None）。大きさと更新時刻が前と同じなら、前に計算したものを使う
@@ -490,7 +513,7 @@ pub mod tests {
             std::fs::read_to_string(self.layout.local(path)).ok()
         }
         fn sync(&mut self, server: &FakeServer) -> Report {
-            sync_once(&self.layout, &mut self.state, server, Options { is_main: self.is_main }, &no_lock).unwrap()
+            sync_once(&self.layout, &mut self.state, server, Options { is_main: self.is_main, skip_bad: false }, &no_lock).unwrap()
         }
     }
 
@@ -642,5 +665,22 @@ pub mod tests {
         let report = desk.sync(&server);
         assert!(report.held_deletes);
         assert!(server.text("memory/2026-11-01.md").is_some());
+    }
+
+    #[test]
+    fn one_bad_file_does_not_stop_the_others() {
+        let server = FakeServer::default();
+        let mut desk = Pc::new("bad");
+        desk.write("photos/a.png", "");
+        std::fs::File::options().write(true).open(desk.layout.local("photos/a.png")).unwrap().set_len(MAX_FILE + 1).unwrap();
+        desk.write("photos/b.png", "b");
+        desk.write("settings/routines.json", "[]");
+        let options = Options { is_main: false, skip_bad: true };
+        let report = sync_once(&desk.layout, &mut desk.state, &server, options, &no_lock).unwrap();
+        assert_eq!(report.skipped, vec!["photos/a.png"]);
+        assert_eq!(report.pushed, 2);
+        // 次も送らない。消したことにもしない
+        let again = sync_once(&desk.layout, &mut desk.state, &server, options, &no_lock).unwrap();
+        assert_eq!((again.pushed, again.skipped.len()), (0, 1));
     }
 }

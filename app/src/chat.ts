@@ -301,6 +301,8 @@ function openRoom(next: Room) {
   if (returned.has(next)) {
     input.value = [returned.get(next), input.value].filter(Boolean).join("\n");
     returned.delete(next);
+    if (improved("drafts")) drafts.set(next, input.value);
+    keepQueued();
     fitInput();
   }
   recall.reset();
@@ -1076,12 +1078,32 @@ async function send(to: Room, text: string, photo: string | null = null, files: 
 let queued: { to: Room; text: string }[] = [];
 /** 送らずに戻す文のうち、まだ開いていない部屋の分 */
 const returned = new Map<Room, string>();
+/** 送る前にアプリを閉じても文が消えないように、取っておいた文を残すところ */
+const QUEUED_KEY = "nemu.chat.queued";
+
+function keepQueued() {
+  const waitingTexts = [...[...returned].map(([to, text]) => ({ to, text })), ...queued];
+  if (waitingTexts.length === 0) localStorage.removeItem(QUEUED_KEY);
+  else localStorage.setItem(QUEUED_KEY, JSON.stringify(waitingTexts));
+}
+
+/** 前に閉じたとき送っていなかった文を、入力欄に戻す（勝手には送らない） */
+function restoreQueued() {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(QUEUED_KEY) ?? "[]");
+    if (Array.isArray(saved)) queued = saved.filter((item) => ROOMS.includes(item?.to) && typeof item.text === "string");
+  } catch {
+    // 壊れていたら、取っておいた文はないものとして始める
+  }
+  returnQueued();
+}
 
 /** 入力欄の文を、返事が終わるまで取っておく */
 function queueInput() {
   const text = input.value.trim();
   if (!text || composing || pending !== null || pendingFiles.length > 0) return;
   queued.push({ to: room, text });
+  keepQueued();
   input.value = "";
   recall.reset();
   if (improved("drafts")) drafts.set(room, "");
@@ -1100,6 +1122,7 @@ function sendQueued() {
   }
   const { to, text } = queued.shift()!;
   void send(to, text);
+  keepQueued();
 }
 
 /** 返事に失敗したら、続けて送っても失敗しやすい。取っておいた文は送らずに、入力欄に戻す（ほかの部屋の分は、その部屋を開いたとき） */
@@ -1115,6 +1138,8 @@ function returnQueued() {
     }
   }
   queued = [];
+  if (improved("drafts")) drafts.set(room, input.value);
+  keepQueued();
 }
 
 /** 取っておいた文の見た目。取り消すと、入力欄が空ならそこに戻す */
@@ -1127,6 +1152,7 @@ function queuedBubble(item: { to: Room; text: string }): HTMLLIElement {
   cancel.textContent = "送るのをやめる";
   cancel.addEventListener("click", () => {
     queued = queued.filter((other) => other !== item);
+    keepQueued();
     if (!input.value) input.value = item.text;
     fitInput();
     render();
@@ -1476,6 +1502,9 @@ export async function clearChat() {
   for (const r of ROOMS) histories.set(r, []);
   unread.clear();
   drafts.clear();
+  queued = [];
+  returned.clear();
+  keepQueued();
   retryable = lastSent = null;
   save();
   render();
@@ -1483,6 +1512,7 @@ export async function clearChat() {
 
 export async function setupChat() {
   openRoom(room);
+  restoreQueued();
   watchImprovements(() => {
     // 切っているあいだは使わないだけで、残した書きかけは消さない（オン・オフをくり返して見比べるため）
     if (improved("drafts")) {

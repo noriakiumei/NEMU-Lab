@@ -125,10 +125,20 @@ fn merge(base: &[Value], ours: Vec<Value>, theirs: Vec<Value>) -> Vec<Value> {
     tidy(merged)
 }
 
-fn read(root: &Path, room: Room) -> Vec<Value> {
-    let Ok(text) = std::fs::read_to_string(file(root, room)) else { return Vec::new() };
+/// 記録を読む。`strict` なら、ファイルがあるのに読めないとき（ほかのアプリが開いているなど）はエラーにする。
+/// 空として扱うと、残すときに「全部消した」と取り違えて、前の発言が消える
+fn read(root: &Path, room: Room, strict: bool) -> Result<Vec<Value>, String> {
+    let text = match std::fs::read_to_string(file(root, room)) {
+        Ok(text) => text,
+        Err(e) if strict && e.kind() != std::io::ErrorKind::NotFound => return Err(format!("チャットの記録を読めなかった: {e}")),
+        Err(_) => return Ok(Vec::new()),
+    };
     let turns = text.lines().filter_map(|line| serde_json::from_str::<Value>(line.trim()).ok()).collect();
-    tidy(with_ids(turns))
+    Ok(tidy(with_ids(turns)))
+}
+
+fn strict() -> bool {
+    crate::improvements::on(crate::improvements::KEEP_HISTORY)
 }
 
 fn write(root: &Path, room: Room, turns: &[Value]) -> Result<(), String> {
@@ -156,9 +166,9 @@ fn base_of(room: Room) -> Option<Vec<Value>> {
 }
 
 /// 画面の記録を、いまのファイルと混ぜて残し、混ぜた記録を返す
-fn save_in(root: &Path, room: Room, turns: Vec<Value>) -> Result<(Vec<Value>, bool), String> {
+fn save_in(root: &Path, room: Room, turns: Vec<Value>, strict: bool) -> Result<(Vec<Value>, bool), String> {
     let _lock = crate::memory::file_lock();
-    let theirs = read(root, room);
+    let theirs = read(root, room, strict)?;
     // はじめて受け取るとき（前のアプリの記録を移すときなど）は、どちらも消さずに足し合わせる
     let base = base_of(room).unwrap_or_default();
     let merged = merge(&base, with_ids(turns), theirs.clone());
@@ -176,19 +186,19 @@ pub async fn chat_history_load(room: Room) -> Result<Vec<Value>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let root = crate::folder::root();
         let _lock = crate::memory::file_lock();
-        let turns = read(&root, room);
+        let turns = read(&root, room, strict())?;
         set_base(room, &turns);
-        turns
+        Ok(turns)
     })
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?
 }
 
 /// 画面の記録を残す。同期で届いた発言と混ぜた記録を返す（画面はこれに置き換える）
 #[tauri::command]
 pub async fn chat_history_save(room: Room, turns: Vec<Value>) -> Result<Vec<Value>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let (merged, changed) = save_in(&crate::folder::root(), room, turns)?;
+        let (merged, changed) = save_in(&crate::folder::root(), room, turns, strict())?;
         if changed {
             crate::sync::soon();
         }
@@ -225,7 +235,7 @@ pub fn context_from_elsewhere(room: Room) -> Option<String> {
     }
     let turns = {
         let _lock = crate::memory::file_lock();
-        read(&crate::folder::root(), room)
+        read(&crate::folder::root(), room, false).unwrap_or_default()
     };
     context_text(&turns)
 }
@@ -322,11 +332,11 @@ mod tests {
         let old: Vec<Value> = (0..KEEP as u64).map(|i| turn(&format!("o{i}"), "user", "x", i)).collect();
         write(&root, Room::Group, &old).unwrap();
         // 前のアプリ（localStorage）の記録を、はじめて残す
-        let (merged, changed) = save_in(&root, Room::Group, vec![turn("new", "nemu", "y", 1000)]).unwrap();
+        let (merged, changed) = save_in(&root, Room::Group, vec![turn("new", "nemu", "y", 1000)], false).unwrap();
         assert!(changed);
         assert_eq!(merged.len(), KEEP);
         assert_eq!(id_of(merged.last().unwrap()), "new");
-        assert_eq!(read(&root, Room::Group), merged);
+        assert_eq!(read(&root, Room::Group, false).unwrap(), merged);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -339,7 +349,7 @@ mod tests {
         reacted["reactions"] = json!([{ "from": "nemu", "emoji": "👍" }]);
         let text = format!("{}\n{}\nこわれた行\n", turn("a", "user", "見て", 1), reacted);
         std::fs::write(&path, text).unwrap();
-        assert_eq!(read(&root, Room::Nemu), vec![reacted]);
+        assert_eq!(read(&root, Room::Nemu, false).unwrap(), vec![reacted]);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -361,5 +371,19 @@ mod tests {
         assert!(context_text(&[file]).unwrap().contains("使う人：（ファイル：課題.docx）"));
         assert_eq!(room_of("chat/group.jsonl"), Some(Room::Group));
         assert_eq!(room_of("chat/other.jsonl"), None);
+    }
+
+    #[test]
+    fn an_unreadable_record_is_not_taken_as_cleared() {
+        let root = std::env::temp_dir().join(format!("nemu-history-unreadable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        // 読もうとするとエラーになるもの（同じ名前のフォルダ）を置く
+        std::fs::create_dir_all(file(&root, Room::Nelka)).unwrap();
+        assert!(read(&root, Room::Nelka, true).is_err());
+        assert_eq!(read(&root, Room::Nelka, false).unwrap(), Vec::<Value>::new());
+        assert!(save_in(&root, Room::Nelka, vec![turn("a", "user", "x", 1)], true).is_err());
+        // ファイルがないのは、エラーではない
+        assert_eq!(read(&root, Room::Nemu, true).unwrap(), Vec::<Value>::new());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
