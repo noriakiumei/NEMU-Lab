@@ -100,6 +100,8 @@ export interface StrollBody {
   /** 散歩を始めてよい（何もしていない・座っていない・つかまれていない・作業中でない） */
   readonly canStroll: boolean;
   readonly idleSeconds: number;
+  /** 曲に乗っている。散歩の途中でも、そこでやめて、その場で乗る */
+  readonly inMusic?: boolean;
   /** pace は歩き方。散歩は指示のない移動なので "free" */
   walkTo(x: number, onArrive?: (interrupted: boolean) => void, pace?: "free"): void;
   lookAt(point: { x: number; y: number } | null): void;
@@ -210,6 +212,7 @@ export class StrollDirector {
 
   private async begin(force: boolean) {
     const token = ++this.token;
+    this.forced = force;
     if (this.screens && this.random() < CROSS_CHANCE && (await this.cross(token).catch(() => false))) return;
     if (token !== this.token) return;
     const frames = await this.findFrames().catch(() => [] as FrameRect[]);
@@ -224,7 +227,6 @@ export class StrollDirector {
     }
     this.target = target;
     this.last = target;
-    this.forced = force;
     // 気づく：まだ動かず、目だけ先に向ける
     this.phase = "notice";
     this.t = 0;
@@ -257,6 +259,11 @@ export class StrollDirector {
     this.sinceLast += dt;
     if (this.phase !== "off" && this.body.holding) {
       this.cancel("つかまれた");
+      return;
+    }
+    // となりの画面へ移る途中は、画面の端に残らないように、着くまで続ける
+    if (this.body.inMusic && !this.forced && this.phase !== "off" && this.phase !== "cross") {
+      this.cancel("曲に乗り始めた");
       return;
     }
     if (this.phase === "off") {
