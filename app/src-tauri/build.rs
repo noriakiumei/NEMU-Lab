@@ -95,6 +95,7 @@ fn main() {
             "voice_setup_start",
             "voice_setup_stop",
             "voice_pattern_state",
+            "voice_quiet",
             "voice_request",
             "voice_cloud_get",
             "voice_cloud_set",

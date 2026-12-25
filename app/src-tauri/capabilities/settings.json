@@ -73,6 +73,7 @@
     "allow-voice-setup-start",
     "allow-voice-setup-stop",
     "allow-voice-pattern-state",
+    "allow-voice-quiet",
     "allow-voice-request",
     "allow-voice-cloud-get",
     "allow-voice-cloud-set",

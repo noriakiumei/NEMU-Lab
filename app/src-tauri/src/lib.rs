@@ -65,6 +65,7 @@ mod typing;
 mod ui;
 mod vdesk;
 mod voice;
+mod voice_quiet;
 mod voice_setup;
 
 use tauri::Manager;
@@ -161,6 +162,7 @@ pub fn run() {
             voice_setup::voice_setup_start,
             voice_setup::voice_setup_stop,
             voice::voice_pattern_state,
+            voice_quiet::voice_quiet,
             voice::voice_request,
             voice::voice_cloud_get,
             voice::voice_cloud_set,
