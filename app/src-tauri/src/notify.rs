@@ -193,10 +193,11 @@ fn compose(room: Room, lines: &[(Owner, String)], sound: bool) -> Option<Toast> 
     Some(Toast { title, body, face, room, sound, long: false })
 }
 
-/// 通知に出せる、ふつうの文にする：写真の印は（写真）に、Markdown の飾り（**・`・行頭の #・>・-）は外し、空行をつめて `max` 文字に切る
+/// 通知に出せる、ふつうの文にする：写真の印は（写真）に、黒板は（黒板：題名）に、Markdown の飾り（**・`・行頭の #・>・-）は外し、空行をつめて `max` 文字に切る
 fn plain(text: &str, max: usize) -> String {
     let mut out = String::new();
-    let mut rest = text;
+    let text = crate::chat::outline(text);
+    let mut rest = text.as_str();
     // ［写真：名前］→（写真）
     while let Some(start) = rest.find("［写真：") {
         out.push_str(&rest[..start]);

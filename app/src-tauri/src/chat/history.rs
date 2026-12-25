@@ -241,12 +241,12 @@ fn context_text(turns: &[Value]) -> Option<String> {
                 "nelka" => "ネルカ",
                 _ => return None,
             };
-            let text = t.get("text").and_then(Value::as_str).unwrap_or("").trim();
+            let text = super::outline(t.get("text").and_then(Value::as_str).unwrap_or(""));
             let files: Vec<&str> = t["files"].as_array().into_iter().flatten().filter_map(|f| f["name"].as_str()).collect();
-            let text = match text {
+            let text = match text.trim() {
                 "" if t.get("photo").is_some() => "（写真）".to_string(),
                 "" if !files.is_empty() => format!("（ファイル：{}）", files.join("、")),
-                _ => text.to_string(),
+                text => text.to_string(),
             };
             (!text.is_empty()).then(|| format!("{who}：{text}"))
         })

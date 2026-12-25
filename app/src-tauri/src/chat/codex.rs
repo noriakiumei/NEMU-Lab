@@ -202,6 +202,11 @@ impl Agent {
                 "item/started" if p["item"]["type"] == "agentMessage" => {
                     let last = p["item"]["phase"] == "final_answer" || p["item"]["phase"] == "finalAnswer";
                     final_item = p["item"]["id"].as_str().filter(|_| last).map(str::to_string);
+                    // 作業の報告と次の文を、画面でつなげない（最終の返事が黒板で始まるとき、行の頭でないと図にならない）
+                    if !streamed.is_empty() && !streamed.ends_with('\n') {
+                        streamed.push('\n');
+                        emit_delta(app, "\n");
+                    }
                 }
                 "item/agentMessage/delta" => {
                     if let Some(delta) = p["delta"].as_str() {

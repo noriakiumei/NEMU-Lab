@@ -1,12 +1,15 @@
 // チャットの NEMU. の返事を、Markdown と数式（TeX）で表示する。
 // 数式は $…$・\(…\)（文中）と $$…$$・\[…\]（1行に独立）を KaTeX で描く。コードの中の $ は数式にしない。
 // 返事は AI が書いたものなので、Markdown から作った HTML は DOMPurify で危ないもの（script・onclick・画像など）を消してから入れる。
+// ```board の囲みは、黒板の図にする（board.ts）。
 // リンクを押してもチャットの画面が移動しないよう、押したときは何もしない（URL はマウスを乗せると出る）。
 
 import DOMPurify from "dompurify";
 import katex from "katex";
 import "katex/dist/katex.min.css";
 import { marked } from "marked";
+import { createBoard } from "./board";
+import { splitBoards } from "./board-script";
 import "./markdown.css";
 
 marked.setOptions({ gfm: true, breaks: true });
@@ -20,11 +23,20 @@ function renderMath(tex: string, display: boolean): string {
   return katex.renderToString(tex.trim(), { displayMode: display, throwOnError: false, output: "htmlAndMathml" });
 }
 
-/** text を Markdown と数式として、element の中身にする */
-export function renderMarkdown(element: HTMLElement, text: string) {
+/** text を Markdown と数式として、element の中身にする。live は、返事がまだ届いている途中か（黒板を届いた順に描く） */
+export function renderMarkdown(element: HTMLElement, text: string, live = false) {
   const formulas: string[] = [];
+  const boards: HTMLElement[] = [];
+  // 黒板も目印に置きかえ、HTML にしたあとで入れる
+  const written = splitBoards(text)
+    .map((part) => {
+      if (!part.board) return part.text;
+      boards.push(createBoard(part.text, boards.length, live, part.closed, renderMarkdown));
+      return `\n\nNEMUBOARD${boards.length - 1}X\n\n`;
+    })
+    .join("");
   // 数式は Markdown に崩されないよう、いったん目印に置きかえ、HTML にしたあとで戻す
-  const source = text
+  const source = written
     .split(CODE)
     .map((part, i) =>
       i % 2 === 1
@@ -44,5 +56,10 @@ export function renderMarkdown(element: HTMLElement, text: string) {
   for (const link of element.querySelectorAll("a")) {
     link.title = link.href;
     link.addEventListener("click", (event) => event.preventDefault());
+  }
+  if (boards.length === 0) return;
+  for (const mark of element.querySelectorAll("p")) {
+    const board = boards[Number(/^NEMUBOARD(\d+)X$/.exec(mark.textContent ?? "")?.[1])];
+    if (board) mark.replaceWith(board);
   }
 }
