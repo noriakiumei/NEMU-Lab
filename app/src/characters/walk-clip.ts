@@ -5,20 +5,27 @@ import feminine from "./clips/bn-walk-feminine.json";
 import masculine from "./clips/bn-walk-masculine.json";
 import elderly from "./clips/bn-walk-elderly.json";
 import exhausted from "./clips/bn-walk-exhausted.json";
+import body from "./clips/body-walk.json";
 import { addRotation, type BoneName, type Pose, type Rig } from "./motion";
 
-// ani_歩く の形：バンダイナムコ研究所のモーションデータ（Bandai-Namco-Research-Motiondataset-2、CC BY-NC 4.0）の歩きを、
-// NEMU. の骨に合わせて変換したもの（変換は nemu/bn-motion/retarget.py）。ふだんは normal を使う。
-// デバッグ用に、localStorage の nemu.walkClip にスタイル名（active・youthful など）を入れると切りかわり、off で前の式（gait と walkPose）に戻る。
+// ani_歩く の形。ふだんは body：骨格・足の支え・重心から、NEMU. の体つきに合わせて計算した歩き（tools/body-walk、決定 060）。
+// ほかは、バンダイナムコ研究所のモーションデータ（Bandai-Namco-Research-Motiondataset-2、CC BY-NC 4.0）の歩きを
+// NEMU. の骨に合わせて変換したもの（tools/bn-walk、決定 035）。
+// デバッグ用に、localStorage の nemu.walkClip に名前（normal・active など）を入れると切りかわり、off で前の式（gait と walkPose）に戻る。
 
 interface Clip {
   samples: number;
   cyclePerLeg: number;
   dropPerLeg: number[];
+  /** 骨盤が、支える足のほうへ寄る長さ（体の左がプラス）と、前後へ動く長さ（前がプラス）。撮った歩きにはない */
+  shiftPerLeg?: number[];
+  slidePerLeg?: number[];
+  /** 足が床についているコマ（左・右。1 = ついている）。撮った歩きにはない */
+  contact?: number[][];
   bones: Record<string, number[][]>;
 }
-const DEFAULT_CLIP = "normal";
-const CLIPS: Record<string, Clip> = { normal, active, youthful, feminine, masculine, elderly, exhausted };
+const DEFAULT_CLIP = "body";
+const CLIPS: Record<string, Clip> = { body, normal, active, youthful, feminine, masculine, elderly, exhausted };
 
 export function walkClip(): Clip | null {
   try {
@@ -34,14 +41,23 @@ export function clipStep(clip: Clip, rig: Rig) {
   return (clip.cyclePerLeg / 2) * (rig.thigh + rig.shin);
 }
 
-/** walkPose と同じく、phase は π で1歩。腰が下がる量（メートル）を返す */
-export function clipPose(clip: Clip, pose: Pose, rig: Rig, phase: number, weight: number): number {
-  if (weight <= 0) return 0;
+/** 歩きで骨盤が動く量（メートル）：下がる・体の左へ寄る・前へ出る */
+export interface ClipMove {
+  drop: number;
+  shift: number;
+  slide: number;
+  /** 左右の足が床についているか（分からない歩きでは省く） */
+  planted?: [boolean, boolean];
+}
+
+/** walkPose と同じく、phase は π で1歩。骨盤が動く量を返す */
+export function clipPose(clip: Clip, pose: Pose, rig: Rig, phase: number, weight: number): ClipMove {
+  if (weight <= 0) return { drop: 0, shift: 0, slide: 0 };
   const n = clip.samples;
   let u = ((phase / (2 * Math.PI)) % 1) * n;
   if (u < 0) u += n;
-  const i = Math.floor(u);
-  const f = u - i;
+  const i = Math.floor(u) % n;
+  const f = u - Math.floor(u);
   const j = (i + 1) % n;
   for (const [name, frames] of Object.entries(clip.bones)) {
     const a = frames[i];
@@ -54,6 +70,7 @@ export function clipPose(clip: Clip, pose: Pose, rig: Rig, phase: number, weight
       (a[2] + (b[2] - a[2]) * f) * weight,
     );
   }
-  const d = clip.dropPerLeg;
-  return (d[i] + (d[j] - d[i]) * f) * (rig.thigh + rig.shin) * weight;
+  const leg = (rig.thigh + rig.shin) * weight;
+  const at = (d?: number[]) => (d ? (d[i] + (d[j] - d[i]) * f) * leg : 0);
+  return { drop: at(clip.dropPerLeg), shift: at(clip.shiftPerLeg), slide: at(clip.slidePerLeg), planted: clip.contact && [clip.contact[0][i] > 0, clip.contact[1][i] > 0] };
 }

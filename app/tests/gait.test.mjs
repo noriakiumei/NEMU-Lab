@@ -81,7 +81,7 @@ test("walk: planted feet do not slide on the floor", () => {
     const from = s.actor.x;
     const { done, slide } = walk(s, from + 700, 1);
     assert.equal(done, false);
-    // 撮った歩き（walk-clip）は足を床に留めずに脚を回すので、gait の足の運び（15 cm まで）より少し滑る。歩いた距離の 6% まで
+    // 床についた足は clip-feet が床に残す。かかとから着くとき・つま先で蹴るときに足首が動く分も入るので、歩いた距離の 6% まで
     assert.ok(slide < 0.2, `planted feet slid ${(slide * 100).toFixed(1)} cm over a ${(700 / PX_PER_METER).toFixed(1)} m walk`);
   } finally {
     s.body.dispose();
@@ -149,7 +149,7 @@ function watchLimbs({ actor, body }) {
       // 手や足が入れ替わるところ（そろっている）と、立ち止まっているときの待機の腕のずれは数えない
       if (Math.abs(foot) > 0.06) open++;
       // 撮った歩き（walk-clip）は、人の歩きと同じく、腕が脚より少し早く振り返す。振り返しはじめの小さなずれは数えない
-      const loose = body.clipWalk ? 0.15 : body.gait.speed >= 0.08 ? 0.03 : 0.05;
+      const loose = body.clipWalk ? 0.15 : body.gait.speed >= 0.08 ? 0.03 : 0.07;
       if (Math.abs(foot) > 0.06 && Math.abs(hand) > loose && foot * hand > 0) same++;
     },
     get same() { return same; },

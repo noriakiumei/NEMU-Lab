@@ -149,6 +149,8 @@ export class Gait {
   private readonly hipHeight: number;
   private readonly legLength: number;
   private engaged = false;
+  /** 引き継いだばかりで、足の場所に、もとのポーズのずれ（solve の dev）が入ったままになっている */
+  private adopting = false;
   private weight = 0;
   private velX = 0;
   private velZ = 0;
@@ -200,10 +202,27 @@ export class Gait {
   /** 足のずれを消して、もとのポーズに戻す（動きを途中で作り直すとき） */
   reset() {
     this.engaged = false;
+    this.adopting = false;
     this.weight = 0;
     this.velX = this.velZ = 0;
     this.speed = this.accel = this.stride = this.stepping = this.dropSoft = this.swinging = 0;
     this.input = null;
+  }
+
+  /** ほかの歩き方から引き継ぐ：足首が ankles（左・右の順。足もとから見た場所）にあるところから、足をそろえる */
+  take(ankles: readonly { x: number; z: number }[], yaw: number) {
+    if (!this.available) return;
+    this.reset();
+    this.plantHome(yaw);
+    this.feet.forEach((foot, index) => {
+      foot.x = ankles[index].x;
+      foot.z = ankles[index].z;
+      foot.final = false;
+    });
+    this.adopting = true;
+    this.engaged = true;
+    this.weight = 1;
+    this.stillT = 0;
   }
 
   /** 立っているときの足首の場所（体の向きが yaw のとき） */
@@ -616,6 +635,16 @@ export class Gait {
     const hard = this.legLength - 0.0005;
     let needSoft = 0;
     let needHard = 0;
+    if (this.adopting) {
+      // 引き継いだ足首の場所から、下で足すもとのポーズのずれを引いておく（足が飛ばないように）
+      this.adopting = false;
+      this.legs.forEach((leg, index) => {
+        const fk = root.worldToLocal(leg.foot.getWorldPosition(new THREE.Vector3()));
+        const home = this.home(index, yaw, tmp_);
+        this.feet[index].x -= fk.x - home.x - carry.x;
+        this.feet[index].z -= fk.z - home.z - carry.z;
+      });
+    }
     const targets = this.legs.map((leg, index) => {
       const at = this.place(index);
       const home = this.home(index, yaw, tmp_);
