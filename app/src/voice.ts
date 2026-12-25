@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import type { Emotion } from "./messages";
 import { syncSlider } from "./ui";
 import { copilotSeenNote, copilotWindowsNote, type CopilotState } from "./consent";
+import { setupHearModel } from "./hear-model";
 import { setupVoiceInstall } from "./voice-setup";
 
 /** 声を出すか（"off" なら出さない）。NEMU. のウィンドウと設定の画面で同じものを使う */
@@ -188,6 +189,7 @@ export async function setupVoiceSettings() {
   const shows = [showPc, setupCloudSettings(pc), setupEngineSettings(pc), await setupPatternSettings(pc, on)];
   setupHearSettings();
   if (!isTauri()) return;
+  void setupHearModel();
   // 声を作るものを入れ終わったら、設定を開き直さなくても使えるようにする
   await setupVoiceInstall(async () => {
     Object.assign(pc, await voicePc());

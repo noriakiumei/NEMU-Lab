@@ -1,5 +1,5 @@
 //! 文字起こしのあとの直し：キャラの名前の聞き間違い（「眠」→「ネム」など）を直し、「、」「。」「？」を入れる。
-//! 文字起こしのモデル（ReazonSpeech）は句読点を出さないので、声が途切れたところと、その前の言葉の形で決める。
+//! 既定のモデル（ReazonSpeech）は句読点を出さないので、声が途切れたところと、その前の言葉の形で決める。
 //! 迷うところは「、」にする。決めた理由は docs/decisions/033-voice-input.md
 
 /// 声が途切れたとみる、いちばん短い時間（秒）。「っ」などの、言葉の中のつまる音より長くする
@@ -20,6 +20,24 @@ const LONG_MARK: char = '\u{2}';
 pub fn write(text: &str, tokens: &[String], times: &[f32], samples: &[f32], rate: u32) -> String {
     let marked = if !tokens.is_empty() && tokens.len() == times.len() { marked(tokens, times, &pauses(samples, rate)) } else { text.to_string() };
     punctuated(&names(marked.trim()))
+}
+
+/// 句読点を自分で書くモデル（Haas-ja）の文を直す：名前の聞き間違いと、半角の「?」「!」だけ。句読点の場所は変えない
+pub fn tidy(text: &str) -> String {
+    let marks: Vec<char> = text.chars().filter_map(written).collect();
+    let marked: String = text.chars().map(|c| if written(c).is_some() { LONG_MARK } else { c }).collect();
+    let mut marks = marks.into_iter();
+    names(&marked).chars().map(|c| if is_mark(c) { marks.next().unwrap_or('、') } else { c }).collect()
+}
+
+/// 文に書かれた句読点（全角にそろえる）
+fn written(c: char) -> Option<char> {
+    match c {
+        '、' | '。' | '？' | '！' => Some(c),
+        '?' => Some('？'),
+        '!' => Some('！'),
+        _ => None,
+    }
 }
 
 /// 話している途中で声が途切れたところ（始まりと終わりの秒）。話す前と話し終えたあとは入れない。声の大きさとまわりの雑音から、そのつど境目を決める
@@ -336,6 +354,21 @@ fn is_question(sentence: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 句読点を自分で書くモデルでは、名前と半角の記号だけを直す
+    #[test]
+    fn a_model_that_writes_its_own_marks_keeps_them() {
+        for (heard, wrote) in [
+            ("ねえ眠、今何時?", "ねえネム、今何時？"),
+            ("眠、おはよう。もう眠い!", "ネム、おはよう。もう眠い！"),
+            ("ネムとネルカ、どっちが好き?", "ネムとネルカ、どっちが好き？"),
+            ("昨日、あの、えっと、映画を見たんだけど、すごく面白かった。", "昨日、あの、えっと、映画を見たんだけど、すごく面白かった。"),
+            ("保存しないで。", "保存しないで。"),
+            ("", ""),
+        ] {
+            assert_eq!(tidy(heard), wrote);
+        }
+    }
 
     #[test]
     fn names_are_fixed_and_sleepy_words_stay() {

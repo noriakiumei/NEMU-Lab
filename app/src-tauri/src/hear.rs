@@ -1,7 +1,7 @@
 //! 声で話しかける（#569）。キー（既定は Copilot キー。設定で変えられる）を押しているあいだだけマイクの音を取り、離したら、この PC の中で文字にして、チャットに送る。
 //! 待ち受け（#624）をオンにすると、キーを押さなくても、話した区切り（Silero VAD で見つける）ごとに文字にして送る。
-//! 文字起こしは sherpa-onnx と ReazonSpeech（日本語のモデル）。API キーもお金も使わず、音声は外へ送らない・ファイルに残さない。
-//! モデル（約 150 MB）は、初めて使うときに Hugging Face からダウンロードする。決めた理由は docs/decisions/033-voice-input.md
+//! 文字起こしは sherpa-onnx と、日本語のモデル（既定は ReazonSpeech。設定で替えられる。`hear/model.rs`）。API キーもお金も使わず、音声は外へ送らない・ファイルに残さない。
+//! 既定のモデル（約 150 MB）は、初めて使うときに Hugging Face からダウンロードする。決めた理由は docs/decisions/033-voice-input.md
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -18,6 +18,9 @@ pub(crate) mod copilot_key;
 /// 小さい声を、聞き取りやすい大きさにそろえる
 #[cfg_attr(not(windows), allow(dead_code))]
 mod gain;
+/// 文字起こしのモデルの一覧と、どれを使うか
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) mod model;
 /// 文字起こしのあとの直し（キャラの名前・句読点）
 #[cfg_attr(not(windows), allow(dead_code))]
 mod words;
@@ -288,9 +291,14 @@ static TALKING: AtomicBool = AtomicBool::new(false);
 /// NEMU. の声が鳴り終えてからも、このあいだのマイクの音は、NEMU. の声の残り（部屋の響き・スピーカーの遅れ）として捨てる
 const ECHO_TAIL: std::time::Duration = std::time::Duration::from_millis(800);
 
-fn always_file(app: &AppHandle) -> Option<std::path::PathBuf> {
+/// 音声入力のもの（設定・モデル）を置くフォルダ
+fn home(app: &AppHandle) -> Option<std::path::PathBuf> {
     use tauri::Manager;
-    Some(app.path().app_data_dir().ok()?.join("hear").join("always"))
+    Some(app.path().app_data_dir().ok()?.join("hear"))
+}
+
+fn always_file(app: &AppHandle) -> Option<std::path::PathBuf> {
+    Some(home(app)?.join("always"))
 }
 
 /// 起動したとき：前にオンにしていれば、待ち受けを始める
@@ -533,6 +541,9 @@ mod engine {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use cpal::{FromSample, SampleFormat, SizedSample};
     use sherpa_onnx::{OfflineRecognizer, OfflineRecognizerConfig, OfflineTransducerModelConfig};
+    use super::home;
+    use super::model::{self, Model};
+    use crate::download::Trouble;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
@@ -540,14 +551,6 @@ mod engine {
     use std::time::{Duration, Instant};
     use tauri::{AppHandle, Manager};
 
-    /// ReazonSpeech k2 v2（Apache-2.0）。中身が変わらないように、版（コミット）を決めてダウンロードし、sha256 を確かめる
-    const REPO: &str = "https://huggingface.co/reazon-research/reazonspeech-k2-v2/resolve/291488c8151be24d7da4bf7af26e533fad96e407";
-    const FILES: [(&str, &str); 4] = [
-        ("encoder-epoch-99-avg-1.int8.onnx", "2c7bd08a8a99f9ddd0d9e458456577b1f6279214e51426f114f9eced44c54e1d"),
-        ("decoder-epoch-99-avg-1.int8.onnx", "8f0bff94d38797b03b762634ed03211a8e303d06cc4603cdd0cf4199d6eb1485"),
-        ("joiner-epoch-99-avg-1.int8.onnx", "49cc7ea1d3d35a40a27442db5e89996da64bf0e683a903dce76e99e57a12e4de"),
-        ("tokens.txt", "2c3ac659818a48a0c04010e0593bbc4d7c8a24a054340b01131499c05fd52def"),
-    ];
     /// 聞き取りで優先する言葉（キャラの名前）と、その強さ
     const HOTWORDS: [&str; 2] = ["ネム", "ネルカ"];
     const HOTWORDS_FILE: &str = "hotwords.txt";
@@ -579,7 +582,8 @@ mod engine {
     }
 
     static RECORDING: Mutex<Option<Recording>> = Mutex::new(None);
-    static RECOGNIZER: Mutex<Option<Arc<OfflineRecognizer>>> = Mutex::new(None);
+    /// 読み込んである文字起こしの道具と、そのモデルの id
+    static RECOGNIZER: Mutex<Option<(&'static str, Arc<OfflineRecognizer>)>> = Mutex::new(None);
     static DOWNLOADING: Mutex<()> = Mutex::new(());
 
     /// 録音を始める。もう録っていれば false（キーを押しっぱなしにすると、押したが何度も届くため）
@@ -762,50 +766,44 @@ mod engine {
         Ok(())
     }
 
-    fn model_dir(app: &AppHandle) -> Option<PathBuf> {
-        Some(app.path().app_data_dir().ok()?.join("hear").join("reazonspeech-k2-v2"))
-    }
-
-    /// モデルがそろっているか（ダウンロードを終えたものだけが、この名前で置かれる）
+    /// いま使うモデルがそろっているか
     pub fn model_ready(app: &AppHandle) -> bool {
-        model_dir(app).is_some_and(|dir| FILES.iter().all(|(name, _)| dir.join(name).is_file()))
+        home(app).is_some_and(|home| model::active(&home).ready(&home))
     }
 
-    /// モデルをダウンロードする（download.rs。sha256 が合ったものだけを置く）
+    /// いま使うモデルをダウンロードする（download.rs。sha256 が合ったものだけを置く）
     pub fn download(app: &AppHandle) -> Result<(), String> {
-        download_to(&model_dir(app).ok_or("アプリのデータのフォルダがない")?)?;
+        let home = home(app).ok_or("アプリのデータのフォルダがない")?;
+        model::active(&home).fetch(&home, &AtomicBool::new(false)).map_err(why)?;
         let vad = vad_path(app).ok_or("アプリのデータのフォルダがない")?;
         // 2 か所から同時に取ると、同じ途中のファイルに書き足して壊れる
         let _only_one = DOWNLOADING.lock().unwrap_or_else(|e| e.into_inner());
         if !vad.is_file() {
-            fetch(VAD_URL, &vad, VAD_FILE.1)?;
+            crate::download::fetch(VAD_URL, &vad, VAD_FILE.1, &AtomicBool::new(false)).map_err(why)?;
         }
         Ok(())
     }
 
-    fn download_to(dir: &Path) -> Result<(), String> {
-        let _only_one = DOWNLOADING.lock().unwrap_or_else(|e| e.into_inner());
-        for (name, hash) in FILES {
-            let path = dir.join(name);
-            if !path.is_file() {
-                fetch(&format!("{REPO}/{name}"), &path, hash)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn fetch(url: &str, path: &Path, hash: &str) -> Result<(), String> {
-        use crate::download::Trouble;
-        crate::download::fetch(url, path, hash, &AtomicBool::new(false)).map_err(|trouble| match trouble {
+    fn why(trouble: Trouble) -> String {
+        match trouble {
             Trouble::Failed(why) => why,
             Trouble::Stopped => "ダウンロードをやめた".into(),
-        })
+        }
     }
 
-    /// 文字起こしの道具（はじめの 1 回だけ読み込み、あとは使い回す）
-    pub fn recognizer(app: &AppHandle) -> Result<Arc<OfflineRecognizer>, String> {
+    /// いま使うモデルの文字起こしの道具（はじめの 1 回だけ読み込み、あとは使い回す）
+    pub fn recognizer(app: &AppHandle) -> Result<(&'static Model, Arc<OfflineRecognizer>), String> {
         prepare_runtime(app)?;
-        recognizer_at(&model_dir(app).ok_or("アプリのデータのフォルダがない")?)
+        let home = home(app).ok_or("アプリのデータのフォルダがない")?;
+        let model = model::active(&home);
+        Ok((model, recognizer_at(model, &model.dir(&home))?))
+    }
+
+    /// 替えようとしているモデルを読み込んでみる
+    pub fn load(app: &AppHandle, model: &'static Model) -> Result<(), String> {
+        let home = home(app).ok_or("アプリのデータのフォルダがない")?;
+        prepare_runtime(app)?;
+        recognizer_at(model, &model.dir(&home)).map(|_| ())
     }
 
     /// sherpa-onnx を初めて使う前に、同梱の ONNX Runtime を読み込む。
@@ -815,40 +813,48 @@ mod engine {
         super::runtime::prepare(resources.as_deref()).map(|_| ()).map_err(|e| format!("音声入力の部品を読み込めなかった：{e}"))
     }
 
-    fn recognizer_at(dir: &Path) -> Result<Arc<OfflineRecognizer>, String> {
+    fn recognizer_at(model: &'static Model, dir: &Path) -> Result<Arc<OfflineRecognizer>, String> {
         super::runtime::prepare(None).map_err(|e| format!("音声入力の部品を読み込めなかった：{e}"))?;
         let mut slot = RECOGNIZER.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(recognizer) = slot.as_ref() {
+        if let Some((_, recognizer)) = slot.as_ref().filter(|(id, _)| *id == model.id) {
             return Ok(recognizer.clone());
         }
+        // 前のモデルを先に手放す（2 つ分のメモリを使わない）
+        *slot = None;
         let file = |name: &str| Some(dir.join(name).to_string_lossy().into_owned());
         let mut config = OfflineRecognizerConfig::default();
         config.model_config.transducer = OfflineTransducerModelConfig {
-            encoder: file(FILES[0].0),
-            decoder: file(FILES[1].0),
-            joiner: file(FILES[2].0),
+            encoder: file(model.files[0].0),
+            decoder: file(model.files[1].0),
+            joiner: file(model.files[2].0),
         };
-        config.model_config.tokens = file(FILES[3].0);
+        config.model_config.tokens = file(model.files[3].0);
         // 2 本で 14 秒の文が 0.4 秒ほど。NEMU. の体を描く分を残す
         config.model_config.num_threads = 2;
-        // 候補を 4 本ずつ残して選ぶ（1 本だけで決める greedy_search より、聞き間違いが減る）
-        config.decoding_method = Some("modified_beam_search".into());
-        config.max_active_paths = 4;
-        // キャラの名前を優先して聞き取る（「ネム」が「ねむ」「眠」になっていた。それでも残るものは words.rs で直す）。モデルの文字は 1 字ずつなので cjkchar
-        let hotwords = dir.join(HOTWORDS_FILE);
-        if std::fs::write(&hotwords, HOTWORDS.join("\n") + "\n").is_ok() {
-            config.model_config.modeling_unit = Some("cjkchar".into());
-            config.hotwords_file = Some(hotwords.to_string_lossy().into_owned());
-            config.hotwords_score = HOTWORDS_SCORE;
+        if model.nemo {
+            // 名前も句読点も自分で書くので、候補を増やしたり、優先する言葉を渡したりしない（試すと、変わらなかった）
+            config.model_config.model_type = Some("nemo_transducer".into());
+            config.feat_config.feature_dim = 128;
+        } else {
+            // 候補を 4 本ずつ残して選ぶ（1 本だけで決める greedy_search より、聞き間違いが減る）
+            config.decoding_method = Some("modified_beam_search".into());
+            config.max_active_paths = 4;
+            // キャラの名前を優先して聞き取る（「ネム」が「ねむ」「眠」になっていた。それでも残るものは words.rs で直す）。モデルの文字は 1 字ずつなので cjkchar
+            let hotwords = dir.join(HOTWORDS_FILE);
+            if std::fs::write(&hotwords, HOTWORDS.join("\n") + "\n").is_ok() {
+                config.model_config.modeling_unit = Some("cjkchar".into());
+                config.hotwords_file = Some(hotwords.to_string_lossy().into_owned());
+                config.hotwords_score = HOTWORDS_SCORE;
+            }
         }
         let recognizer = Arc::new(OfflineRecognizer::create(&config).ok_or("文字起こしのモデルを読み込めなかった")?);
-        *slot = Some(recognizer.clone());
+        *slot = Some((model.id, recognizer.clone()));
         Ok(recognizer)
     }
 
     pub fn transcribe(app: &AppHandle, audio: &Audio) -> Result<String, String> {
-        let recognizer = recognizer(app)?;
-        transcribe_with(&recognizer, audio)
+        let (model, recognizer) = recognizer(app)?;
+        transcribe_with(model, &recognizer, audio)
     }
 
     /// 文字起こしに渡す音：小さい声を大きくし、前に 0.25 秒・後ろに 0.5 秒の無音を足す（言いはじめと言い終わりの音を落とさない）
@@ -862,13 +868,16 @@ mod engine {
         out
     }
 
-    fn transcribe_with(recognizer: &OfflineRecognizer, audio: &Audio) -> Result<String, String> {
+    fn transcribe_with(model: &Model, recognizer: &OfflineRecognizer, audio: &Audio) -> Result<String, String> {
         let stream = recognizer.create_stream();
         // モデルは 16 kHz。ほかの速さは sherpa-onnx が変換する
         let samples = prepared(audio);
         stream.accept_waveform(audio.rate as i32, &samples);
         recognizer.decode(&stream);
         let Some(result) = stream.get_result() else { return Ok(String::new()) };
+        if model.nemo {
+            return Ok(super::words::tidy(result.text.trim()));
+        }
         // モデルは句読点を出さず、名前を「眠」「ねむ」と書くことがあるので、ここで直す
         Ok(super::words::write(result.text.trim(), &result.tokens, &result.timestamps.unwrap_or_default(), &samples, audio.rate))
     }
@@ -892,18 +901,20 @@ mod engine {
         #[test]
         #[ignore]
         fn downloads_the_model_and_transcribes_japanese() {
-            let dir = std::env::temp_dir().join("nemu-hear-test");
+            let home = std::env::temp_dir().join("nemu-hear-test");
+            let model = model::MODELS.iter().find(|model| std::env::var("NEMU_HEAR_TEST_MODEL").map_or(!model.nemo, |id| id == model.id)).expect("NEMU_HEAR_TEST_MODEL");
+            let dir = model.dir(&home);
             let since = Instant::now();
-            download_to(&dir).expect("ダウンロード");
+            model.fetch(&home, &AtomicBool::new(false)).expect("ダウンロード");
             println!("ダウンロード：{:.1} 秒", since.elapsed().as_secs_f32());
             let since = Instant::now();
-            let recognizer = recognizer_at(&dir).expect("読み込み");
+            let recognizer = recognizer_at(model, &dir).expect("読み込み");
             println!("読み込み：{:.1} 秒", since.elapsed().as_secs_f32());
             let wav = std::env::var("NEMU_HEAR_TEST_WAV").expect("NEMU_HEAR_TEST_WAV");
             let wave = sherpa_onnx::Wave::read(&wav).expect("wav");
             let audio = Audio { samples: wave.samples().to_vec(), rate: wave.sample_rate() as u32 };
             let since = Instant::now();
-            let text = transcribe_with(&recognizer, &audio).expect("文字起こし");
+            let text = transcribe_with(model, &recognizer, &audio).expect("文字起こし");
             println!("{:.1} 秒の音声を {:.2} 秒で：{text}", audio.seconds(), since.elapsed().as_secs_f32());
             assert!(!text.is_empty());
         }
@@ -960,6 +971,9 @@ mod engine {
         Err("声で話しかけるのは Windows だけ".into())
     }
     pub fn download(_: &AppHandle) -> Result<(), String> {
+        Err("声で話しかけるのは Windows だけ".into())
+    }
+    pub fn load(_: &AppHandle, _: &super::model::Model) -> Result<(), String> {
         Err("声で話しかけるのは Windows だけ".into())
     }
     pub fn recognizer(_: &AppHandle) -> Result<(), String> {
