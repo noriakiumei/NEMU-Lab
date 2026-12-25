@@ -41,6 +41,8 @@ use crate::messages::{send_to_body, show_state, AgentState, BodyCommand, Emotion
 
 mod agent;
 mod antigravity;
+mod board;
+pub use board::outline;
 pub use antigravity::{last_result as agy_last_result, result_ok as agy_result_ok, user_line as agy_user_line};
 mod claude;
 mod codex;
@@ -142,7 +144,7 @@ static YIELDS: Mutex<bool> = Mutex::new(false);
 /// いまの話しかけは声で来た（#595）。頭脳には短く答えるよう添える
 static VOICE_TURN: AtomicBool = AtomicBool::new(false);
 /// 声で話しかけられたときに、頭脳への頼みに添える（チャットの記録には残さない）
-const VOICE_HINT: &str = "（声で話しかけられた。返事は声で読み上げるので、話し言葉で短く答えて。最初の一文はとくに短く。表・コード・箇条書きは使わない）";
+const VOICE_HINT: &str = "（声で話しかけられた。返事は声で読み上げるので、話し言葉で短く答えて。最初の一文はとくに短く。表・コード・箇条書きは使わない。図がないと分かりにくい解説のときだけ、黒板は使ってよい）";
 
 /// 任せた作業の結果を頭脳に渡す前に、チャットの返事が終わるのを待つ長さ（`follow_up`）
 const FOLLOW_UP_WAIT: Duration = Duration::from_secs(600);
@@ -451,8 +453,8 @@ pub async fn chat_send(
                 .rev()
                 .find(|(o, r)| *o == here && !r.stopped && !r.text.trim().is_empty())
                 .map(|(o, r)| BodyCommand::ChatReply {
-                    text: clip(&r.text, BUBBLE_CHARS),
-                    said: r.text.trim().chars().take(BUBBLE_CHARS).collect(),
+                    text: bubble_text(&r.text),
+                    said: outline(&r.text).trim().chars().take(BUBBLE_CHARS).collect(),
                     mood: face_mood(room, *o),
                 }),
             Err((o, _)) if *o == here => Some(BodyCommand::Say {
@@ -607,12 +609,12 @@ fn answer(
     }
     if !QUIET.load(Ordering::SeqCst) {
         if !reply.stopped {
-            crate::talk::said(room, owner, &reply.text, crate::talk::Source::Chat);
+            crate::talk::said(room, owner, &outline(&reply.text), crate::talk::Source::Chat);
         }
         // LINE のように続けて送る残りの発言（`room::split_burst`、#508）
         let mut burst: Vec<String> = Vec::new();
         if room == Room::Group && !reply.text.trim().is_empty() {
-            GROUP.lock().unwrap_or_else(|e| e.into_inner()).push((Some(owner), reply.text.clone()));
+            GROUP.lock().unwrap_or_else(|e| e.into_inner()).push((Some(owner), outline(&reply.text)));
         }
         if let Ok(mut inbox) = INBOX.lock() {
             inbox.partial.clear();
@@ -877,13 +879,13 @@ pub fn follow_up(app: &AppHandle, origin: Origin, brain: Brain, setup: Setup, ta
             Err(e) => (follow_up_failed(outcome, &result, e), true),
         };
         if origin.room == Room::Group && !failed {
-            GROUP.lock().unwrap_or_else(|e| e.into_inner()).push((Some(owner), line.clone()));
+            GROUP.lock().unwrap_or_else(|e| e.into_inner()).push((Some(owner), outline(&line)));
         }
         // ルーティンの頭脳が答えたことは、チャットの頭脳は知らないので、次に話しかけるときに渡す
         if light && !failed {
             note(owner, &said_note(&line));
         }
-        crate::talk::said(origin.room, owner, &line, crate::talk::Source::Notice);
+        crate::talk::said(origin.room, owner, &outline(&line), crate::talk::Source::Notice);
         if let Ok(mut inbox) = INBOX.lock() {
             inbox.partial.clear();
             inbox.done.push(Answer { speech: Some(speech), ..Answer::new(origin.room, owner, line.clone(), false, failed) });
@@ -1015,9 +1017,9 @@ fn take_notes(owner: Owner) -> String {
     std::mem::take(&mut NOTES.lock().unwrap_or_else(|e| e.into_inner())[owner as usize]).concat()
 }
 
-/// 吹き出しに出す長さに切る
+/// 吹き出しに出す長さに切る（黒板は、題名の印だけにする）
 pub fn bubble_text(text: &str) -> String {
-    clip(text, BUBBLE_CHARS)
+    clip(&board::outline(text), BUBBLE_CHARS)
 }
 
 /// いまのチャットの状態と、まだ渡していない返事（チャットの画面を開いたときと、`chat-done` のあとに呼ぶ）
@@ -1242,7 +1244,7 @@ fn speak(app: &AppHandle, slot: &mut Option<Agent>, room: Room, prompt: &str, sa
     }
     match &result {
         // 使う人とのやりとりは、会話が終わったときに日記に残す（ルーティンや日記の頼み・PASS・リアクションだけの返事は残さない）
-        Ok(r) if !QUIET.load(Ordering::SeqCst) && !room::is_pass(&r.text) && !r.text.trim().is_empty() => agent.transcript.push((said.to_string(), r.text.clone())),
+        Ok(r) if !QUIET.load(Ordering::SeqCst) && !room::is_pass(&r.text) && !r.text.trim().is_empty() => agent.transcript.push((said.to_string(), outline(&r.text))),
         Ok(_) => {}
         // 失敗したら、次は起動し直す（止まったまま固まっているかもしれないので）
         Err(_) => *slot = None,
@@ -1261,8 +1263,8 @@ fn instructions(owner: Owner, desktop: bool) -> String {
     } else {
         "\nこの実行では専用の作業セッションを利用できない。依頼はこの会話で進める。"
     };
-    let rooms = if desktop { ROOMS } else { "" };
-    format!("{persona}\n\n{WORK}{routing}{rooms}\n\n{}", memory::instructions(owner))
+    let (rooms, board) = if desktop { (ROOMS, board::GUIDE) } else { ("", "") };
+    format!("{persona}\n\n{WORK}{routing}{rooms}{board}\n\n{}", memory::instructions(owner))
 }
 
 /// 会話が文脈の長さの `FLUSH_RATIO` を越えていたら、CLI が詰める前に、残すことを日記に書いてもらう（1 回の詰めにつき 1 回）。
@@ -1397,7 +1399,7 @@ fn begin_speech(app: &AppHandle, owner: Owner, room: Room) -> u64 {
 fn end_speech(app: &AppHandle, owner: Owner, result: &Result<Reply, String>) {
     let request = match result {
         Ok(reply) if !reply.stopped && !STOP.load(Ordering::SeqCst) && !crate::tray::is_quitting() => {
-            let text = if room::is_pass(&reply.text) { String::new() } else { reply.text.clone() };
+            let text = if room::is_pass(&reply.text) { String::new() } else { board::spoken(&reply.text, false) };
             VoiceRequest::ChatFinish { text }
         }
         _ => VoiceRequest::ChatStop,
@@ -1415,7 +1417,8 @@ fn emit_speech_delta(app: Option<&AppHandle>, text: &str) {
     let Ok(mut speech) = SPEECH.lock() else { return };
     speech.0.push_str(text);
     let fresh = match room::visible_partial(&speech.0, hold) {
-        Some(all) => all.get(speech.1..).unwrap_or_default().to_string(),
+        // 黒板の中身は読み上げない
+        Some(all) => board::spoken(all, true).get(speech.1..).unwrap_or_default().to_string(),
         None => return,
     };
     speech.1 += fresh.len();
