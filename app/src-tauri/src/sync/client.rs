@@ -247,11 +247,11 @@ mod tests {
         std::fs::write(desk_layout.root.join("MEMORY.md"), "# 長期記憶\n- 好き：ラーメン\n").unwrap();
         std::fs::write(desk_layout.root.join("photos").join("ネム 1.png"), [137u8, 80, 78, 71, 0, 1, 2]).unwrap();
         let lock = || -> Box<dyn std::any::Any> { Box::new(()) };
-        let options = Options { is_main: true };
+        let options = Options { is_main: true, skip_bad: false };
         let (mut desk_state, mut note_state) = (State::default(), State::default());
         let sent = sync_once(&desk_layout, &mut desk_state, &desk_client, options, &lock).unwrap();
         assert_eq!(sent.pushed, 2);
-        let got = sync_once(&note_layout, &mut note_state, &note_client, Options { is_main: false }, &lock).unwrap();
+        let got = sync_once(&note_layout, &mut note_state, &note_client, Options { is_main: false, skip_bad: false }, &lock).unwrap();
         assert_eq!(got.pulled, 2);
         assert_eq!(std::fs::read_to_string(note_layout.root.join("MEMORY.md")).unwrap(), "# 長期記憶\n- 好き：ラーメン\n");
         assert_eq!(std::fs::read(note_layout.root.join("photos").join("ネム 1.png")).unwrap(), [137u8, 80, 78, 71, 0, 1, 2]);
@@ -260,7 +260,7 @@ mod tests {
         std::fs::write(desk_layout.root.join("MEMORY.md"), "# 長期記憶\n- 好き：ラーメン\n- デスクトップで：犬\n").unwrap();
         std::fs::write(note_layout.root.join("MEMORY.md"), "# 長期記憶\n- 好き：ラーメン\n- ノートで：猫\n").unwrap();
         sync_once(&desk_layout, &mut desk_state, &desk_client, options, &lock).unwrap();
-        let merged = sync_once(&note_layout, &mut note_state, &note_client, Options { is_main: false }, &lock).unwrap();
+        let merged = sync_once(&note_layout, &mut note_state, &note_client, Options { is_main: false, skip_bad: false }, &lock).unwrap();
         assert_eq!(merged.merged, 1);
         sync_once(&desk_layout, &mut desk_state, &desk_client, options, &lock).unwrap();
         let a = std::fs::read_to_string(desk_layout.root.join("MEMORY.md")).unwrap();

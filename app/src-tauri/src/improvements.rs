@@ -1,11 +1,16 @@
 //! 改善の切り替え。設定の「デバッグ」でオンにした改善の id を、フロントエンドから受け取って覚えておく。
 //! 一覧と残す場所はフロントエンド（`app/src/improvements.json`・`improvements.ts`）。NEMU. のウィンドウが、起動したときと
-//! 切り替えたときに渡すので、ここではファイルに残さない。受け取るまでは全部オフ（いままでどおり）。
+//! 切り替えたときに渡す。ウィンドウができる前に読むもの（箱庭・ルーティンなど）でも使えるように、写しをアプリのデータの
+//! フォルダの `improvements.json` に残し、起動したときに読む。全部オフなら、写しは置かない。
 
-use std::io::Write;
-use std::path::Path;
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::Duration;
+
+use serde::de::DeserializeOwned;
+use tauri::Manager;
 
 /// 記憶を探すとき、ひらがなとカタカナ・全角と半角を区別しない
 pub const MEMORY_FUZZY: &str = "memory-fuzzy";
@@ -20,6 +25,15 @@ pub const WINDOW_PLACE: &str = "window-place";
 /// 夜は、通知の音を鳴らさない
 pub const NIGHT_TOAST: &str = "night-toast";
 
+/// 読めなくなった記録を、初期の状態で上書きする前に、写しを残す
+pub const RESCUE: &str = "rescue";
+
+/// チャットの記録を一時的に読めなかったときに、「全部消した」と取り違えない
+pub const KEEP_HISTORY: &str = "keep-history";
+
+/// 送れないファイルがあっても、残りの同期を続ける（`sync/engine.rs`）
+pub const SYNC_SKIP: &str = "sync-skip";
+
 static ON: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// その改善がオンか
@@ -30,9 +44,83 @@ pub fn on(id: &str) -> bool {
 /// オンの改善を、丸ごと入れ替える
 #[tauri::command]
 pub fn improvements_set(app: tauri::AppHandle, ids: Vec<String>) {
+    if let Some(copy) = copy_file(&app) {
+        if let Err(e) = keep_copy(&copy, &ids) {
+            eprintln!("改善の切り替えの写しを残せなかった: {e}");
+        }
+    }
     *ON.lock().unwrap_or_else(|e| e.into_inner()) = ids;
     if !on(WINDOW_PLACE) {
         crate::home_window::forget(&app);
+    }
+}
+
+/// 起動したときに、ほかの記録より先に呼ぶ：前に渡された改善を読む
+pub fn init(app: &tauri::AppHandle) {
+    if let Some(ids) = copy_file(app).and_then(|path| read_copy(&path)) {
+        *ON.lock().unwrap_or_else(|e| e.into_inner()) = ids;
+    }
+}
+
+fn copy_file(app: &tauri::AppHandle) -> Option<PathBuf> {
+    Some(app.path().app_data_dir().ok()?.join("improvements.json"))
+}
+
+fn read_copy(path: &Path) -> Option<Vec<String>> {
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+
+fn keep_copy(path: &Path, ids: &[String]) -> std::io::Result<()> {
+    if ids.is_empty() {
+        return match std::fs::remove_file(path) {
+            Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    }
+    if read_copy(path).as_deref() == Some(ids) {
+        return Ok(());
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    replace(path, &serde_json::to_string(ids)?)
+}
+
+/// 記録のファイル（JSON）を読む。ないとき・読めないときは None（呼んだ側が初期の状態にする）。
+/// `RESCUE` がオンなら、ほかのアプリが開いていて読めないときは少し待って読み直し、中身が壊れていたら `.broken` の写しを残す
+pub fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    read_json_with(path, on(RESCUE))
+}
+
+fn read_json_with<T: DeserializeOwned>(path: &Path, rescue: bool) -> Option<T> {
+    let mut tries = if rescue { 5 } else { 1 };
+    let bytes = loop {
+        match std::fs::read(path) {
+            Ok(bytes) => break bytes,
+            Err(e) if e.kind() == ErrorKind::NotFound => return None,
+            Err(e) => {
+                tries -= 1;
+                if tries == 0 {
+                    eprintln!("{} を読めなかった: {e}", path.display());
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(value) => Some(value),
+        Err(e) => {
+            eprintln!("{} の中身を読めなかった: {e}", path.display());
+            if rescue && !bytes.is_empty() {
+                let mut kept = path.as_os_str().to_owned();
+                kept.push(format!(".{}.broken", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+                if let Err(e) = std::fs::write(&kept, &bytes) {
+                    eprintln!("壊れた記録の写しを残せなかった: {e}");
+                }
+            }
+            None
+        }
     }
 }
 
@@ -91,5 +179,36 @@ mod tests {
             assert!(ids.contains(&id), "improvements.json に {id} がない");
             assert!(!on(id), "{id} が、はじめからオンになっている");
         }
+    }
+
+    #[test]
+    fn keeps_a_copy_of_a_broken_record() {
+        let dir = std::env::temp_dir().join(format!("nemu-rescue-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state.json");
+        let files = || std::fs::read_dir(&dir).unwrap().count();
+        assert_eq!(read_json_with::<Vec<u8>>(&path, true), None);
+        std::fs::write(&path, "[1, 2").unwrap();
+        assert_eq!(read_json_with::<Vec<u8>>(&path, false), None);
+        assert_eq!(files(), 1);
+        assert_eq!(read_json_with::<Vec<u8>>(&path, true), None);
+        assert_eq!(files(), 2);
+        std::fs::write(&path, "[1, 2]").unwrap();
+        assert_eq!(read_json_with::<Vec<u8>>(&path, true), Some(vec![1, 2]));
+        assert_eq!(files(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_copy_of_the_switches_exists_only_while_something_is_on() {
+        let dir = std::env::temp_dir().join(format!("nemu-switches-{}", std::process::id()));
+        let path = dir.join("improvements.json");
+        let ids = vec![RESCUE.to_string()];
+        keep_copy(&path, &[]).unwrap();
+        keep_copy(&path, &ids).unwrap();
+        assert_eq!(read_copy(&path), Some(ids));
+        keep_copy(&path, &[]).unwrap();
+        assert_eq!(read_copy(&path), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

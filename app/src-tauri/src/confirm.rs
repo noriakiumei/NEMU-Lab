@@ -203,7 +203,7 @@ fn save(app: &AppHandle) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let text = serde_json::to_string(&current()).map_err(|e| e.to_string())?;
-    std::fs::write(path, text).map_err(|e| e.to_string())
+    crate::improvements::write(&path, &text).map_err(|e| e.to_string())
 }
 
 fn current() -> AiSettings {
