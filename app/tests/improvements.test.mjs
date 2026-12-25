@@ -24,6 +24,8 @@ const { onDelete, DOUBLE_MS } = await vite.ssrLoadModule("/src/ask-twice.ts");
 const { voiceConfig, isNight } = await vite.ssrLoadModule("/src/voice.ts");
 const { mergeRoutines } = await vite.ssrLoadModule("/src/routine-merge.ts");
 const { readTextSize, nextTextSize } = await vite.ssrLoadModule("/src/chat-keys.ts");
+const { looksLikeMoney } = await vite.ssrLoadModule("/src/dollar-text.ts");
+const { routineNote } = await vite.ssrLoadModule("/src/routine-next.ts");
 const { Drafts, Recall } = await vite.ssrLoadModule("/src/chat-drafts.ts");
 
 test("何も選んでいなければ、全部オフ", () => {
@@ -189,4 +191,24 @@ test("吹き出しは、重ねているあいだ残り、離すか 30 秒で消�
 
 test("前にいたところは 0〜1 だけを使い、読めなければ使わない", () => {
   for (const [text, place] of [[null, null], ["", null], ["あ", null], ["1.4", null], ["-1", null], ["0", 0], ["0.25", 0.25]]) assert.equal(readStartPlace(text), place, String(text));
+});
+
+test("金額の $ だけを、数式から外す", () => {
+  const money = (whole) => {
+    const found = /\$([^$]+)\$/.exec(whole);
+    return looksLikeMoney(found[1], whole, found.index);
+  };
+  for (const text of ["$5〜$10 くらい", "5$と10$", "$5は安い、$高い"]) assert.equal(money(text), true, text);
+  for (const text of ["$x^2$", "$2x$ を足す", "$速さ = 距離 / 時間$", "$5\\text{ 個}$", "値は $3$ です", "$3$ と 4"]) assert.equal(money(text), false, text);
+});
+
+test("ルーティンの次に動くとき：過ぎていれば明日。オフ・空なら理由", () => {
+  const now = new Date(2026, 11, 26, 9, 0);
+  const daily = (time, more) => routineNote({ on: true, when: { kind: "daily", time }, ask: "おはよう", ...more }, now);
+  assert.equal(daily("09:05"), "次は今日の 9:05 です");
+  assert.equal(daily("09:00"), "次は明日の 9:00 です");
+  assert.match(daily("09:05", { on: false }), /オフ/);
+  assert.match(daily("09:05", { ask: " " }), /空/);
+  assert.equal(daily("", {}), "");
+  assert.equal(routineNote({ on: true, when: { kind: "quiet" }, ask: "話題" }, now), "");
 });
