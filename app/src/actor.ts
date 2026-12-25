@@ -223,7 +223,6 @@ export class Actor extends FollowActor {
   /** 地面認識モードで、いま立っている地面（床・よじ上った枠の上では null） */
   private foot: Ledge | null = null;
   private readonly headphoneClock = new HeadphoneClock();
-  /** 音楽に乗って歩くまでの残り（秒） */
 
   constructor(...args: ConstructorParameters<typeof FollowActor>) {
     super(...args);

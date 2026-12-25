@@ -300,7 +300,6 @@ const COMMANDS = {
   "motion-head-bump": { type: "sample", motion: "headBump" },
   "motion-stand-up": { type: "sit", on: false },
   "motion-stroll": { type: "strollNow" },
-  "gait-beat": { type: "gait", kind: "beat" },
   ...Object.fromEntries(["full", "on", "press", "off"].map((action) => [`headphones-${action}`, { type: "headphones", action }])),
   ...Object.fromEntries(["success", "failure", "waiting", "search"].map((kind) => [`react-${kind}`, { type: "react", kind }])),
 };

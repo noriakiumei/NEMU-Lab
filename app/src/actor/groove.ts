@@ -226,6 +226,8 @@ export class GrooveClock {
   private face: string | null = null;
   private faceFor = "";
   private faceAt = 0;
+  /** 「一部だけ」の曲で、次に踊るかを決める拍。盛り上がりで乗り方を早めに替えても、踊る回数が増えないようにする */
+  private danceTurn = -Infinity;
   private nod = 0;
   private bounce = 0;
   private sway = 0;
@@ -379,6 +381,7 @@ export class GrooveClock {
   private startSong() {
     this.heardTempo = 0;
     this.songLevel.start();
+    this.danceTurn = -Infinity;
     this.level = 1;
     this.phase = "notice";
     this.left = between(NOTICE);
@@ -523,7 +526,7 @@ export class GrooveClock {
     }
     this.updateDance(s.dance ?? s.part?.dance ?? null, s.part !== null, perBeat, dt, allowed);
     const notice = this.noticeT >= 0 ? Math.sin(Math.PI * smooth(this.noticeT / 1.4)) : 0;
-    this.updateFace(on, beatBefore);
+    this.updateFace(on && free, beatBefore);
     if (!this.moving) return null;
     return {
       beat: this.beat,
@@ -559,7 +562,7 @@ export class GrooveClock {
     }
   }
 
-  /** 顔を決める。替えるのは拍の区切りだけ */
+  /** 顔を決める。替えるのは拍の区切りだけ。話しているあいだは出さない（話す顔にまかせる） */
   private updateFace(on: boolean, beatBefore: number) {
     if (!on || this.inDance) {
       this.face = null;
@@ -629,7 +632,6 @@ export class GrooveClock {
 
   /** 次の乗り方へ。いまと違う乗り方を選び、8 拍の区切りで変わるように長さを決める */
   private next(wait: boolean) {
-    const usual = BAR * Math.max(2, Math.round(between(this.level === 2 ? CHORUS_BEATS : GROOVE_BEATS) / BAR));
     // 区切りまでの残りを足して、次に変わるのも区切りのところにする
     const toBar = BAR - (((this.beat % BAR) + BAR) % BAR);
     const rest = toBar < BAR / 2 ? toBar : toBar - BAR;
@@ -646,6 +648,8 @@ export class GrooveClock {
       this.begin("groove", style({ dance }), (dance.beats * turns) / danceRate(dance, this.tempo) + rest, wait);
       return;
     }
+    let usual = BAR * Math.max(2, Math.round(between(this.level === 2 ? CHORUS_BEATS : GROOVE_BEATS) / BAR));
+    if (this.music?.part === "some") usual = Math.min(usual, Math.max(BAR, BAR * Math.round((this.danceTurn - this.beat) / BAR)));
     const only = this.only as GrooveKind | null;
     const next = (only && STYLES.find((e) => e[0][only] === 1)?.[0]) || pick(this.slow, this.style, this.feel, this.level);
     this.begin("groove", next, (next.jump > 0 ? Math.min(usual, JUMP_BEATS) : usual) + rest, wait);
@@ -656,7 +660,11 @@ export class GrooveClock {
     if (this.only) return null;
     if (this.chorusAt !== null) return this.inChorus ? this.assigned : null;
     if (this.music?.part === "hype") return this.energy > (this.style.dance && !this.byClock ? CHORUS_KEEP : CHORUS) ? this.assigned : null;
-    if (this.music?.part === "some") return !this.style.dance && (this.trial || Math.random() < DANCE_CHANCE) ? this.assigned : null;
+    if (this.music?.part === "some") {
+      if (!this.style.dance && this.beat < this.danceTurn - 1) return null;
+      this.danceTurn = this.beat + BAR * Math.max(2, Math.round(between(GROOVE_BEATS) / BAR));
+      return !this.style.dance && (this.trial || Math.random() < DANCE_CHANCE) ? this.assigned : null;
+    }
     return this.full;
   }
 

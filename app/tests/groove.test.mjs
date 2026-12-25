@@ -42,13 +42,13 @@ const SONG = [[0, 0.5], [15, 0.36], [40, 0.5], [60, 0.68], [90, 0.5], [100, 0.36
 const songLoud = (t) => SONG.findLast(([from]) => t >= from)[1] * (1 + 0.04 * Math.sin(t * 5.1));
 
 /** 曲を流し続けて、コマごとの揺れを渡す。energy は時刻（秒）から決める */
-function listen(seconds, { bpm = 120, confidence = 0.6, energy = () => 1 } = {}, each) {
+function listen(seconds, { bpm = 120, confidence = 0.6, energy = () => 1, feel = null } = {}, each) {
   const c = new GrooveClock();
   let sent = 0;
   for (let t = 0; t < seconds; t += DT) {
     if (t - sent >= 0.1 || t === 0) {
       sent = t;
-      c.setMusic({ playing: true, song: 1, bpm, phase: (t * bpm) / 60, confidence, energy: energy(t) });
+      c.setMusic({ playing: true, song: 1, bpm, phase: (t * bpm) / 60, confidence, energy: energy(t), feel });
     }
     each(t, c.update(DT, true), c);
   }
@@ -447,4 +447,49 @@ test("曲に乗っているあいだは、使う人の側を向く。正面に�
   }
   assert.ok(seen.every((v) => Math.abs(v) < 0.75), `いちばん横 ${Math.max(...seen.map(Math.abs)).toFixed(2)}`);
   assert.ok(seen.some((v) => Math.abs(v) < 0.16) && seen.some((v) => v > 0.25) && seen.some((v) => v < -0.25), "正面・右・左のどれも");
+});
+
+test("曲全体に雰囲気が付いていても、静かなところとサビは分かれる", () => {
+  for (const feel of ["gentle", "intense", "bouncy"]) {
+    const n = { small: 0, chorus: 0 };
+    listen(210, { energy: heardAs(songLoud), feel }, (t, _g, c) => {
+      if (t > 105 && t < 124 && c.level === 0) n.small += DT;
+      if (t > 152 && t < 204 && c.level === 2) n.chorus += DT;
+    });
+    assert.ok(n.small > 17 && n.chorus > 48, `${feel}：静か ${n.small.toFixed(1)} / 19 秒・サビ ${n.chorus.toFixed(1)} / 52 秒`);
+  }
+});
+
+test("話しているあいだは、曲の顔を出さない", () => {
+  const c = new GrooveClock();
+  let g = null;
+  for (let t = 0; t < 14; t += DT) {
+    c.setMusic({ playing: true, song: 1, bpm: 120, phase: t * 2, confidence: 0.6, energy: 1, feel: "bouncy" });
+    g = c.update(DT, true, t < 10);
+    if (Math.abs(t - 9.9) < DT / 2) assert.ok(g.face);
+  }
+  assert.equal(g.face, null);
+});
+
+test("「一部だけ」踊る曲で、盛り上がりが変わっても、踊り始める間が短くなりすぎない", () => {
+  const dance = { version: 1, id: "d", name: "d", songs: [], bpm: 120, beats: 16, source: "", frames: PARTS[0].dance.frames };
+  const starts = (energy) => {
+    const c = new GrooveClock();
+    c.setDances([dance]);
+    let n = 0;
+    let was = false;
+    for (let t = 0, sent = -1; t < 14400; t += DT * 2) {
+      if (t - sent >= 0.1) {
+        sent = t;
+        c.setMusic({ playing: true, song: 1, bpm: 120, phase: t * 2, confidence: 0.6, energy: energy(t), dance: "d", part: "some" });
+      }
+      c.update(DT * 2, true);
+      if (c.inDance && !was) n++;
+      was = c.inDance;
+    }
+    return n;
+  };
+  const flat = starts(() => 1);
+  const song = starts(heardAs((t) => songLoud(t % 220)));
+  assert.ok(song < flat * 1.25 && song > flat * 0.75, `変わらない曲 ${flat} 回・盛り上がりのある曲 ${song} 回`);
 });

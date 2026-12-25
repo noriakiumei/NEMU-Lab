@@ -2826,7 +2826,7 @@ export class HumanoidBody implements CharacterBody {
       seen = Math.abs(toward - this.restTarget) < LOOK_BEHIND;
     }
     // 曲に乗っているあいだは、カーソルへは顔だけを向け、体は使う人の側へ向けておく
-    const grooving = !!m.groove && !l?.human && !l?.screen;
+    const grooving = !!m.groove && !(m.groove.dance && !m.groove.dance.stay) && !l?.human && !l?.screen;
     this.attendT = seen && !grooving ? this.attendT + dt : 0;
     if (free && seen && this.attendT > wait) {
       // 見つづけているものへ体も向ける。少し動いたくらいでは向き直さない

@@ -33,8 +33,8 @@ const ENTER = 0.5;
 const LEAVE = 0.2;
 /** 段階が変わったら、これより短い時間では変えない（秒） */
 const HOLD = 3;
-/** 使う人が貼ったコメントから読んだ雰囲気で、段階を寄せる量 */
-const FEEL_BIAS: Record<SongFeel, number> = { bouncy: 0, gentle: -0.6, intense: 0.55 };
+/** 使う人が貼ったコメントから読んだ雰囲気で、段階を寄せる量。寄せすぎると、曲全体に雰囲気が付いた曲で、静かなところとサビが分かれなくなる */
+const FEEL_BIAS: Record<SongFeel, number> = { bouncy: 0, gentle: -0.25, intense: 0.25 };
 
 export class SongLevel {
   level: Level = 1;
