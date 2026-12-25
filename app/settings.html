@@ -278,6 +278,16 @@
                   <button id="hear-key-copilot" class="button is-text" type="button">Copilot キーに戻す</button>
                 </span>
               </div>
+              <div id="hear-model-field" class="field" hidden>
+                <label class="field-label" for="hear-model">文字にするモデル</label>
+                <select id="hear-model" class="select"></select>
+                <span id="hear-model-note" class="card-note voice-setup-source" role="status"></span>
+                <div id="hear-model-bar" class="care-usage-bar" hidden></div>
+                <div class="cue-actions">
+                  <button id="hear-model-start" class="button is-primary" type="button" hidden>入れて使う</button>
+                  <button id="hear-model-stop" class="button is-text" type="button" hidden>やめる</button>
+                </div>
+              </div>
             </section>
             <section class="card" data-ui="voice-cloud" aria-labelledby="voice-cloud-title">
               <h3 id="voice-cloud-title" class="card-title">ElevenLabs ですぐ話す</h3>
