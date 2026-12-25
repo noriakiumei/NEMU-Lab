@@ -120,7 +120,7 @@ test("話のあとは気分が顔に残り、夜ふけは、ときどきまぶ�
 
 test("踊りに表情が付いていれば、その拍の表情と口にする。話しているあいだは話す顔を先にし、抜けるときは、ふだんの顔へ戻す", () => {
   const faces = [{ at: 0, expression: "", mouth: { vowel: "i", level: 2 } }, { at: 4, expression: "laugh" }];
-  const groove = (at, k = 1, more = {}) => ({ groove: { notice: 0, bounce: 0, jump: 0, point: 0, bliss: 0, dance: { dance: { beats: 8, faces }, at, k, ...more } } });
+  const groove = (at, k = 1, more = {}) => ({ groove: { notice: 0, face: null, dance: { dance: { beats: 8, faces }, at, k, ...more } } });
   const show = (m) => new FaceClock().update({ ...still, ...m }).face;
   assert.deepEqual([show(groove(1)).expression, show(groove(1)).mouth], ["", { vowel: "i", level: 2 }]);
   assert.deepEqual([show(groove(5)).expression, show(groove(5)).mouth], ["laugh", undefined]);

@@ -18,8 +18,6 @@ import type { Feeling } from "./characters/feelings";
 /** キーを打った手が、はねて戻るまでの時間（秒） */
 export const KEY_BOUNCE = 0.1;
 
-/** 移動する歩き方（指示書 H）：曲に合わせて歩く */
-export type GaitKind = "beat";
 
 /** 首に掛けたヘッドホンの様子（指示書 G。actor/headphones.ts）。k は 0 = 首、1 = 耳。left・right は、その手がカップに触れている度合い */
 export interface Headphones {
@@ -37,8 +35,6 @@ export interface Motion {
   sights?: [number, number];
   /** 寄りかかれる壁（画面の端）：どちら側（1 = 画面の右）か、足もとの真ん中からの距離（メートル）。なければ省く */
   wall?: { side: 1 | -1; dist: number } | null;
-  /** 変わった歩き方で歩いている（characters/gait-kinds.ts）。ふつうに歩くあいだは null か省く */
-  gait?: { kind: GaitKind; dir: 1 | -1; dist: number; total: number } | null;
   /** 前のフレームからの時間と、動き始めてからの時間 */
   dt: number;
   /** 話している（吹き出しを出している）あいだ。モニター側の人間を見て話すのは、look の human で伝える */
@@ -293,22 +289,22 @@ export interface Groove {
   swing: number;
   march: number;
   /**
-   * 手拍子・拍ごとのジャンプ・両手の人差し指を立てて縮んでは横へ開く・片腕か片手だけ上下に振る・体全体で前後と上下に乗る度合い（0〜1）
+   * 手拍子・拍ごとのジャンプ・両手の人差し指を立てて縮んでは横へ開く・体全体で前後と上下に乗る度合い（0〜1）
    */
   clap: number;
   jump: number;
   point: number;
-  wave: number;
   rock: number;
-  /** wave で振る腕（1 で体の左、-1 で右）と、腕ごと大きく振るか（false なら、ひじは下げたまま片手だけ） */
-  waveArm: 1 | -1;
-  waveBig: boolean;
   /** 覚えた踊りを踊っている様子：踊り・度合い（0〜1）・踊りの何拍めか。踊っていなければ null。stay は、足を床の上で動かさない（踊りから切り出した乗り方） */
   dance: { dance: Dance; k: number; at: number; stay?: boolean } | null;
   /** 曲の鳴り始めに「お？」と気づく度合い（0〜1。0.7 秒くらいで上がって下がる） */
   notice: number;
-  /** 気持ちよさそうに目を細める度合い（0〜1） */
-  bliss: number;
+  /** 曲の盛り上がりに合わせた顔（表情の名前）。null は、ふだんの顔 */
+  face: string | null;
+  /** 大きく乗っている度合い（0 静か・0.5 そこそこ・1 サビ） */
+  big: number;
+  /** 手拍子を何拍に 1 回打つか */
+  clapEvery: 1 | 2;
   /** 脚も使って揺れる度合い（0〜1）。座っているときは 0 にして、上半身だけで揺れる */
   legs: number;
 }

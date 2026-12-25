@@ -153,8 +153,6 @@ pub enum BodyCommand {
     CancelPress { id: u32 },
     /// デバッグ：待たずに今すぐ散歩して、気になるもの（画面に見えている枠のあるもの）を眺める（指示書 D）
     StrollNow,
-    /// 見本（デバッグ）：変わった歩き方で歩く（指示書 H）。`kind` は `beat`
-    Gait { kind: String },
     /// ヘッドホン（指示書 G）：on・off・press・full（着けてから外すまで通し）
     Headphones { action: String },
     /// 使う人がチャットで話しかけた。ヘッドホンで曲を聞いている途中なら、外して聞き返す（ほかのときは何もしない）
@@ -336,11 +334,10 @@ pub enum SampleMotion {
     GrooveTwist,
     GrooveSwing,
     GrooveMarch,
-    /// 手拍子・ジャンプ・両手の人差し指・片腕か片手を振る・体全体で
+    /// 手拍子・ジャンプ・両手の人差し指・体全体で
     GrooveClap,
     GrooveJump,
     GroovePoint,
-    GrooveWave,
     GrooveRock,
     /// 踊りの振り付けから切り出した乗り方を、順に全部
     GrooveParts,

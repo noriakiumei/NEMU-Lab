@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import type { GaitKind, CharacterBody, IdleAct, IdleMotion, Low, Motion, Sit } from "./character";
+import type { CharacterBody, IdleAct, IdleMotion, Low, Motion, Sit } from "./character";
 import { CueBoard, cueFacing, type CuePose } from "./cue-board";
 import type { AgentState, Emotion, PressStyle, Reaction } from "./messages";
 import { isLateNight } from "./characters/face";
@@ -223,8 +223,6 @@ export class Actor extends FollowActor {
   /** 地面認識モードで、いま立っている地面（床・よじ上った枠の上では null） */
   private foot: Ledge | null = null;
   private readonly headphoneClock = new HeadphoneClock();
-  /** 音楽に乗って歩くまでの残り（秒） */
-  private beatWalkIn = 20;
 
   constructor(...args: ConstructorParameters<typeof FollowActor>) {
     super(...args);
@@ -278,7 +276,7 @@ export class Actor extends FollowActor {
     const to = this.clampX(x);
     if (this.busy || this.dodge || this.sitClock.active || Math.abs(to - this.x) < STROLL_MIN * PX_PER_METER) return false;
     if (!this.clearWay(to)) return false;
-    this.startWalk(to, onArrive, "free", undefined, { lead });
+    this.startWalk(to, onArrive, "free", { lead });
     return true;
   }
 
@@ -850,8 +848,8 @@ export class Actor extends FollowActor {
    * 着く前に次の walkTo が来たら、前の移動は onArrive(true)（途中で止められた）で終わる。
    * 歩くあいだは、進む向きへ体を回し、足を運ぶ。いま立っている高さのまま歩く（高さを変えるのは moveTo）
    */
-  walkTo(x: number, onArrive?: (interrupted: boolean) => void, pace: WalkPace = "instructed", gait?: GaitKind) {
-    this.startMotion(onArrive, () => this.startWalk(x, onArrive, pace, gait));
+  walkTo(x: number, onArrive?: (interrupted: boolean) => void, pace: WalkPace = "instructed") {
+    this.startMotion(onArrive, () => this.startWalk(x, onArrive, pace));
   }
 
   /**
@@ -1043,24 +1041,6 @@ export class Actor extends FollowActor {
     if (this.liveMusic) this.grooveClock.setMusic(this.liveMusic);
   }
 
-  /** ヘッドホンを着けて乗っているあいだ、ときどき拍に合わせて少し進む（指示書 G③） */
-  private maybeBeatWalk(dt: number, grooving: boolean) {
-    if (!grooving || this.grooveClock.inDance || !this.headphoneClock.worn || this.headphoneClock.active || !this.canStroll) return;
-    this.beatWalkIn -= dt;
-    if (this.beatWalkIn > 0) return;
-    // 足が拍ちょうどで着くよう、拍と拍の真ん中で進み始める（planBeatWalk。歩き出す前に、行き先を見る時間がある）
-    const beat = 60 / this.grooveClock.bpm;
-    const at = this.grooveClock.beatNow + WALK_LEAD / beat - 0.5;
-    if (at - Math.floor(at) > (dt / beat) * 1.5) return;
-    this.beatSeconds = beat;
-    this.beatWalkIn = 20 + this.random() * 25;
-    const dir = this.x > this.stage.width / 2 ? -1 : 1;
-    const step = dir * (0.7 + this.random() * 0.6) * PX_PER_METER;
-    // 使う人が作業している側へは進まない。どちらへも進めなければ、その場で乗る
-    const to = [this.x + step, this.x - step].map((x) => this.clampX(x)).find((x) => Math.abs(x - this.x) >= Math.abs(step) / 2 && this.clearWay(x));
-    if (to !== undefined) this.walkTo(to, undefined, "free", "beat");
-  }
-
   /** 体をこの場所へ移す（となりの画面へ歩いて移ったとき） */
   placeAt(x: number) {
     this.x = this.clampX(x);
@@ -1127,11 +1107,6 @@ export class Actor extends FollowActor {
     if (this.emotionAge > EMOTION_LINGER) this.emotion = "neutral";
   }
 
-  /** 歩き方の見本（デバッグ。指示書 H）：広いほうへ、しばらく歩く */
-  sampleGait(gait: GaitKind) {
-    const dir = this.x > this.stage.width / 2 ? -1 : 1;
-    this.walkTo(this.x + dir * 2.6 * PX_PER_METER, undefined, "instructed", gait);
-  }
 
   /** 散歩（stroll.ts）を始めてよいか：何もしていない・座っていない・つかまれていない・作業中でない・マウスとあそんでいない */
   get canStroll(): boolean {
@@ -1878,11 +1853,10 @@ export class Actor extends FollowActor {
     this.maybeBackOff(dt, watch);
     this.fadeEmotion(dt);
     this.updateLines(dt);
-    this.maybeBeatWalk(dt, groove !== null);
     // 話しかけられて外すあいだは、聞き返すひとことを話していても、手を止めない
     const takingOff = this.listening > 0 && patOk && !pat && !this.busy && !this.dodge && !sitMoving;
     this.headphoneClock.handsFull = this.grooveClock.usesHands;
-    const headphones = this.headphoneClock.update(dt, ((grooveOk || this.walk?.gait === "beat") && !this.talking) || takingOff, groove !== null, this.grooveClock.wants, this.grooveClock.inDance);
+    const headphones = this.headphoneClock.update(dt, (grooveOk && !this.talking) || takingOff, groove !== null, this.grooveClock.wants, this.grooveClock.inDance);
     const calmState = this.state === "idle" || this.state === "done";
     const canLook =
       !this.commandActive && !this.dragging && !this.spinDrag && !this.follow && !this.gaze && !think && !pat && activeCue === null &&
@@ -1909,17 +1883,9 @@ export class Actor extends FollowActor {
       // 浮いて動くとき・つかまれているとき・とびおりているときは、足を運ばない
       sights: this.idle?.act === "compare" ? this.sightPair : undefined,
       wall: this.idle?.act === "wallLean" ? this.wall : null,
-      gait: this.walk?.gait && Math.abs(this.walk.to - this.walk.from) > 4
-        ? {
-            kind: this.walk.gait,
-            dir: this.walk.to > this.walk.from ? 1 : -1,
-            dist: Math.abs(this.x - this.walk.from) / PX_PER_METER,
-            total: Math.abs(this.walk.to - this.walk.from) / PX_PER_METER,
-          }
-        : null,
-      stride: this.walk?.gait || this.floating > 0.3 || this.dragging || low?.drop ? 0 : moved,
+      stride: this.floating > 0.3 || this.dragging || low?.drop ? 0 : moved,
       moved,
-      walk: this.walk && !this.walk.gait ? { left: this.walk.to - this.x, eta: Math.max(0, this.walk.time - this.walk.t), face: this.walk.face } : null,
+      walk: this.walk ? { left: this.walk.to - this.x, eta: Math.max(0, this.walk.time - this.walk.t), face: this.walk.face } : null,
       restTurn: this.links.turn,
       lift: this.lift,
       hop,
