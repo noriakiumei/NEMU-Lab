@@ -8,15 +8,15 @@
 
 <!-- 自動：ここから（dev.mjs record が書き直す。手で直さない） -->
 - ブランチ：`feature/full-song-dance`
-- 基準：`ae87940`（origin/main との分かれ目）
-- 変わった場所：app/src-tauri（2）、app/src（1）、app/tests（1）、docs/decisions（1）、docs/records（1）
+- 基準：`cd46c53`（origin/main との分かれ目）
+- 変わった場所：app/src-tauri（2）、app/src（1）、app/tests（1）、docs/decisions（2）、docs/records（1）
 - 領域の仕様：docs/voice.md
 - 試験（`dev.mjs test` が残したもの。動かしていないものは通ったことにしない）：
-  - フロントエンド：落ちた（`0976bbc`、2026-12-25 14:38 JST）
-  - 軽いチェック：落ちた（`0976bbc`、2026-12-25 14:39 JST）
+  - 軽いチェック：通った（`ed5a514`、2026-12-26 02:36 JST）
+  - フロントエンド：通った（`ed5a514`、2026-12-26 02:36 JST）
   - 選ばれたが動かしていない：アプリ全体（Windows・インストーラー）
-- 状態：作業中（最終保存 2026-12-25 14:39 JST）
-<!-- nemu-tests: [{"job":"frontend","name":"フロントエンド","sha":"0976bbc6ffa2b0cf8dee85e5b1d6995e06b437a5","result":"failed","dirty":false},{"job":"light","name":"軽いチェック","sha":"0976bbc6ffa2b0cf8dee85e5b1d6995e06b437a5","result":"failed","dirty":false}] -->
+- 状態：作業中（最終保存 2026-12-26 02:37 JST）
+<!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"ed5a51435a2997fd871e7e86523c7cbad32c5be9","result":"passed","dirty":false},{"job":"frontend","name":"フロントエンド","sha":"ed5a51435a2997fd871e7e86523c7cbad32c5be9","result":"passed","dirty":false}] -->
 <!-- 自動：ここまで -->
 
 ## 目的
