@@ -17,6 +17,25 @@ const replies = {
   ],
 };
 
+/** 「黒板」「図」「グラフ」「解説」をふくむことばへの返事（黒板の見た目を確かめる） */
+const lesson = `おけ、黒板で説明する。$y = x^2 - 4x + 3$ の頂点を探すよ。
+
+\`\`\`board
+title 二次関数の頂点をさがす
+axes -1 5 -2 6
+step まず、グラフの形を見る
+plot x^2 - 4x + 3 yellow "y=x^2-4x+3"
+step $x$ 軸と交わるのは、$(x-1)(x-3)=0$ のところ
+point 1 0 pink
+point 3 0 pink
+step 軸はそのまん中だから $x = \\dfrac{1+3}{2} = 2$
+line 2 -2 2 6 blue dashed "x=2"
+step $x=2$ を入れると $4-8+3=-1$
+point 2 -1 green "頂点 (2, −1)"
+\`\`\`
+
+つまり頂点は $(2, -1)$。2 つの交点のまん中を見るのがコツ。`;
+
 export function mockBrains(): BrainInfo[] {
   return [
     { id: "claude", label: "Claude Code", installed: true, defaultSetup: { model: "opus", effort: "high" } },
@@ -63,13 +82,14 @@ export async function mockReply(text: string, onDelta: (delta: string) => void, 
   await wait(800);
   if (text.includes("エラー")) throw new Error("（ブラウザのダミー）うまく答えられなかった");
   const lines = replies[speaker];
-  const answer = lines[Math.floor(Math.random() * lines.length)];
+  const board = /黒板|図|グラフ|解説/.test(text);
+  const answer = board ? lesson : lines[Math.floor(Math.random() * lines.length)];
   let sent = "";
   for (const char of answer) {
     if (stopped) return { text: sent, stopped: true };
     sent += char;
     onDelta(char);
-    await wait(80);
+    await wait(board ? 15 : 80);
   }
   return { text: answer, stopped: false };
 }

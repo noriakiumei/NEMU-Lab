@@ -10,6 +10,13 @@ colors:
   nelka: "#8fa8ff"
   bubble: "#fffafc"
   on-bubble: "#30273b"
+  board: "#234638"
+  board-frame: "#8a6242"
+  chalk-white: "#f6f3e8"
+  chalk-yellow: "#ffe27a"
+  chalk-pink: "#ffb3c4"
+  chalk-blue: "#a9d8ff"
+  chalk-green: "#b9efb0"
   light:
     sky-top: "#78bef5"
     sky-bottom: "#cde9ff"
@@ -258,6 +265,11 @@ components:
     textColor: "{colors.on-bubble}"
     typography: "{typography.bubble}"
     rounded: "{rounded.lg}"
+  blackboard:
+    backgroundColor: "{colors.board}"
+    textColor: "{colors.chalk-white}"
+    typography: "{typography.body-lg}"
+    rounded: "{rounded.md}"
   state-mark:
     backgroundColor: "{colors.primary}"
     textColor: "{colors.on-primary}"
@@ -302,6 +314,7 @@ NEMU. は、デスクトップに住むネムと、ネムの家（箱庭）を 1
 - **nelka（#8fa8ff）：** 兄のネルカを指すところだけに使います。
 - **sky-top・sky-bottom：** 家の空の、時刻を読めなかったときの色。ふだんは `app/src/theme.ts` が時刻から決めます。
 - **bubble（#fffafc）：** デスクトップの上の吹き出し。うしろに何があるか分からないので、昼も夜も白です。
+- **board・board-frame・chalk-◯◯：** 黒板の面と木のわく、チョークの 5 色（白・黄・桃・青・緑）。黒板はものの色なので、昼も夜も同じです。黒板の中だけに使います。
 
 ```css
 /* 使い方 */
@@ -388,6 +401,7 @@ NEMU. は、デスクトップに住むネムと、ネムの家（箱庭）を 1
 - **チップ（`.chip`）：** 家の上の札、状態の印。押せません。
 - **メニュー（`.menu`）：** surface-container-high、角は md、影は `--shadow-float`。
 - **発言（`.message`）：** ネムとネルカは左で surface-container（横に丸いアイコン）、使う人は右で primary-container。幅は 68 文字まで。グループでは、アイコンの右に名前（label-sm、on-surface-variant）を出します。ネムとネルカが付けた絵文字のリアクション（`.reactions`）は、発言の下のすみに surface の丸いピル（outline-variant の線）で重ねます（相手の発言は右下、使う人の発言は左下）。LINE のように絵文字だけで、同じ絵文字は 1 つにまとめて数を付けます。ピルを押すと、だれが付けたか（アイコン・名前・絵文字）の一覧をメニュー（`.menu`）の形で出します。発言の横の下には、LINE のように時刻（`.message-time`、caption・on-surface-variant）を出します（相手の発言は右、使う人の発言は左）。日がかわるところには日付の区切り（`.day-divider`：今日・昨日・12月9日（火））、兄妹が家で顔を合わせて話した会話の前には何があったか（`.scene-note`、家のアイコンつき）を、まん中に surface-container の丸い札で出します。写真の発言（`.photo`）は、吹き出しを付けずに写真だけを角丸 lg で出します（幅 240px・高さ 320px まで、押すと大きく開く）。添付する前の写真は、入力欄の中の上に小さく（幅 120px・高さ 96px まで、角丸 md）出し、右上の丸い × で外せます。
+- **黒板（`.board`）：** ネムとネルカが解説で描く図とグラフ（`app/src/board.ts`）。発言の中に、深い緑の面と木のわく（board-frame、4px）、角 md で出します。文字と線はチョークの 5 色だけです。図の下に板書を並べ、段が 2 つ以上あるときは「前へ・次へ」で 1 段ずつ見せます。右上のボタンで、ウィンドウいっぱいに大きく見られます。届いた順に描かれ、`prefers-reduced-motion` のときは描く動きを付けません。
 - **話す相手のタブ（`.room-tabs`）：** チャットの上の `.tabs`。ネム・ネルカ・グループの 3 つで幅を分け、名前の左に丸いアイコン（グループは 2 人を重ねる）。返事が来てまだ開いていない部屋には、右上に primary の小さな丸（8px）を出します（attention の黄色は使いません）。
 - **吹き出し（`.speech-bubble`）：** デスクトップの上。白、角は lg、しっぽ付き。
 

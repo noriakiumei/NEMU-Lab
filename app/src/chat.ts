@@ -310,7 +310,8 @@ function renderTabs() {
   );
 }
 
-function bubble(turn: Turn, prev?: Turn): HTMLLIElement {
+/** live は、返事がまだ届いている途中か（黒板を、届いた順に描く） */
+function bubble(turn: Turn, prev?: Turn, live = false): HTMLLIElement {
   const item = document.createElement("li");
   const character = turn.from !== "user";
   // グループで同じ子が続けて言ったら、LINE のように名前とアイコンを 2 つ目から省く
@@ -337,7 +338,7 @@ function bubble(turn: Turn, prev?: Turn): HTMLLIElement {
     // 写真は photoFrame で中身を入れた
   } else if (rich) {
     text.className = "md";
-    renderMarkdown(text, turn.text);
+    renderMarkdown(text, turn.text, live);
   } else {
     text.textContent = turn.text;
   }
@@ -595,7 +596,7 @@ function render() {
     const who = busySpeaker ?? (room === "group" ? "nemu" : room);
     if (partial) {
       // 届いたところまで出す
-      list.append(bubble({ from: who, text: partial }, history.at(-1)));
+      list.append(bubble({ from: who, text: partial }, history.at(-1), true));
     } else {
       const item = bubble({ from: who, text: "" }, history.at(-1));
       item.classList.add("thinking");

@@ -241,7 +241,8 @@ fn context_text(turns: &[Value]) -> Option<String> {
                 "nelka" => "ネルカ",
                 _ => return None,
             };
-            let text = t.get("text").and_then(Value::as_str).unwrap_or("").trim();
+            let text = super::outline(t.get("text").and_then(Value::as_str).unwrap_or(""));
+            let text = text.trim();
             let text = if text.is_empty() && t.get("photo").is_some() { "（写真）" } else { text };
             (!text.is_empty()).then(|| format!("{who}：{text}"))
         })
