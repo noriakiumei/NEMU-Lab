@@ -299,8 +299,12 @@ export interface Groove {
   dance: { dance: Dance; k: number; at: number; stay?: boolean } | null;
   /** 曲の鳴り始めに「お？」と気づく度合い（0〜1。0.7 秒くらいで上がって下がる） */
   notice: number;
-  /** 気持ちよさそうに目を細める度合い（0〜1） */
-  bliss: number;
+  /** 曲の盛り上がりに合わせた顔（表情の名前）。null は、ふだんの顔 */
+  face: string | null;
+  /** 大きく乗っている度合い（0 静か・0.5 そこそこ・1 サビ） */
+  big: number;
+  /** 手拍子を何拍に 1 回打つか */
+  clapEvery: 1 | 2;
   /** 脚も使って揺れる度合い（0〜1）。座っているときは 0 にして、上半身だけで揺れる */
   legs: number;
 }

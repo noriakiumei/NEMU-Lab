@@ -86,6 +86,10 @@ const REST_WANDER = [5, 10] as const;
 const REST_AFTER = [6, 12] as const;
 const REST_SHIFT = [0.35, Math.PI] as const;
 const REST_LAG = 0.35;
+/** 曲に乗っているあいだの体の向き（正面からの角度。ラジアン）：正面とみなすところと、いちばんななめ。正面を向く割合と、向きを変える間（拍） */
+const GROOVE_FACE = [0.15, 0.6] as const;
+const GROOVE_FRONT = 0.3;
+const GROOVE_TURN = [32, 64] as const;
 /** 見るものが、体の向きからこの角度（ラジアン）より後ろにあるときは、見ない（首と目では向けない） */
 const LOOK_BEHIND = 2.2;
 /** 角度を -π〜π に直す */
@@ -395,6 +399,7 @@ export class HumanoidBody implements CharacterBody {
   private wanderT: number = REST_WANDER[0];
   /** 立つ向きを変える速さ（1 秒あたりの割合）と、最後に受けた向きを変える頼み（Motion.restTurn）の id */
   private restRate = REST_RATE;
+  private grooveTurnAt: number | null = null;
   private restTurnId = 0;
   /** その場で向きを変えるときの足踏みの度合い（0〜1）と、足の運びの進み（ラジアン。π で 1 歩） */
   private turnWeight = 0;
@@ -969,8 +974,8 @@ export class HumanoidBody implements CharacterBody {
         (1 - this.facingScreen) *
         (1 - idleWeight(m, true)) *
         (1 - (m.think?.k ?? 0)) *
-        // 体ごと回るので、曲に乗っているあいだは止める（足が床の上で回って見える）
-        (1 - grooveAmount(m.groove));
+        // 体ごと回るので、曲に乗っているあいだは、小さく乗っていても止める（足が床の上で回って見える）
+        (1 - Math.min(1, 4 * grooveAmount(m.groove)));
     }
     // 体が細いキャラは、下ろしている腕を体へ寄せる（動きを全部足し終わってから）
     if (this.rig.armFit) fitArms(pose, this.rig.armFit);
@@ -2735,6 +2740,23 @@ export class HumanoidBody implements CharacterBody {
   }
 
   /**
+   * 曲に乗っているあいだの立つ向き。使う人の側（正面から GROOVE_FACE まで）を向き、ときどき、正面とななめのあいだで向きを変える。
+   * 横や後ろを向いていたら、すぐ向き直る
+   */
+  private faceUser(beat: number, set: (yaw: number, rate?: number) => void) {
+    const front = closest(0, this.restTarget);
+    const now = this.restTarget - front;
+    if (Math.abs(now) <= GROOVE_FACE[1] + 0.05) {
+      this.grooveTurnAt ??= beat + GROOVE_TURN[0] + Math.random() * (GROOVE_TURN[1] - GROOVE_TURN[0]);
+      if (Math.abs(beat - this.grooveTurnAt) < GROOVE_TURN[1] && beat < this.grooveTurnAt) return;
+    }
+    const side = Math.random() < 0.6 ? -Math.sign(now) || 1 : Math.sign(now) || 1;
+    const by = Math.random() < GROOVE_FRONT ? Math.random() * GROOVE_FACE[0] : GROOVE_FACE[0] + Math.random() * (GROOVE_FACE[1] - GROOVE_FACE[0]);
+    set(front + side * by);
+    this.grooveTurnAt = null;
+  }
+
+  /**
    * 立っているときの体の向き（restYaw）を決める。目と首は先に新しい向きへ向ける（体は REST_LAG 秒おくれる）
    */
   private updateRest(m: Motion, dt: number, still: number): number {
@@ -2803,12 +2825,18 @@ export class HumanoidBody implements CharacterBody {
       // 後ろにあって見えていないものには、気づかない（体を向けない）
       seen = Math.abs(toward - this.restTarget) < LOOK_BEHIND;
     }
-    this.attendT = seen ? this.attendT + dt : 0;
+    // 曲に乗っているあいだは、カーソルへは顔だけを向け、体は使う人の側へ向けておく
+    const grooving = !!m.groove && !l?.human && !l?.screen;
+    this.attendT = seen && !grooving ? this.attendT + dt : 0;
     if (free && seen && this.attendT > wait) {
       // 見つづけているものへ体も向ける。少し動いたくらいでは向き直さない
       const off = toward - this.restTarget;
       if (Math.abs(off) > slack + 0.3) set(toward - Math.sign(off) * slack, l?.human ? TALK_RATE : undefined);
       this.wanderT = Math.max(this.wanderT, REST_WANDER[0]);
+    } else if (free && m.groove && !m.groove.notice && !(m.groove.dance && !m.groove.dance.stay)) {
+      this.faceUser(m.groove.beat, set);
+      // 乗っているあいだに決まった向き直りは、あとからしない
+      this.restTurnId = m.restTurn?.id ?? this.restTurnId;
     } else if (free && m.restTurn !== undefined) {
       // 立つ向きをいつ・どれだけ変えるかは、中間アニメーションのルール（actor/links.ts）が決める。ゆっくり足を踏みかえて回る
       if (m.restTurn && m.restTurn.id !== this.restTurnId) {

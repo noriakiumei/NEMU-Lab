@@ -6,7 +6,7 @@ import { LipSync } from "../lip-sync";
 import type { AgentState, Emotion, PressStyle } from "../messages";
 import { clamp, PX_PER_METER, Stage } from "../stage";
 import { EDGE, GRAVITY, TRANSITION_RISE, TRANSITION_TIME, WALK_ACCEL, WALK_DECEL, WALK_LEAD, WALK_SPEED } from "./timing";
-import { type LowPress, type WalkPlan, castShadow, planBeatWalk, planWalk } from "./curves";
+import { type LowPress, type WalkPlan, castShadow, planWalk } from "./curves";
 import { PatClock } from "./pat";
 import { type Ledge, SitClock } from "./sit";
 

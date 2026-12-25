@@ -277,7 +277,7 @@ export class Actor extends FollowActor {
     const to = this.clampX(x);
     if (this.busy || this.dodge || this.sitClock.active || Math.abs(to - this.x) < STROLL_MIN * PX_PER_METER) return false;
     if (!this.clearWay(to)) return false;
-    this.startWalk(to, onArrive, "free", undefined, { lead });
+    this.startWalk(to, onArrive, "free", { lead });
     return true;
   }
 
