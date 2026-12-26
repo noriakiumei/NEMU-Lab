@@ -82,6 +82,8 @@ fn next(stopping: bool, slow: bool, spent: Duration, away: bool, slept: bool) ->
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 static JOB: Mutex<Option<Job>> = Mutex::new(None);
+/// 使う人が、いま PC を使っていないか（`start` の見回りが書く）
+static AWAY_NOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// 残すのに失敗したファイル。アプリを起動し直すまで、もう読まない（同じ失敗をくり返さない）
 static FAILED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -127,6 +129,11 @@ fn print(parts: &[&str]) -> String {
         h = (h ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
     }
     format!("{h:016x}")
+}
+
+/// 使う人が、PC を使っていないか（最後の入力から 5 分）。見て覚えた踊りを解き直してよいかを決める（`notes.rs`）
+pub(super) fn away() -> bool {
+    AWAY_NOW.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// 「見て覚える」をするか
@@ -304,6 +311,7 @@ pub fn start(app: AppHandle) {
                 quiet = Instant::now();
             }
             let away = quiet.elapsed() >= AWAY;
+            AWAY_NOW.store(away, std::sync::atomic::Ordering::Relaxed);
             {
                 let mut job = job();
                 if let Some(now) = job.as_mut() {

@@ -5,6 +5,7 @@
 //! - 曲名はフロントエンドの体に送らない。この曲で踊ると決めてある踊りの id だけを、`music` が送る
 
 pub mod find;
+pub mod notes;
 pub mod practice;
 pub mod watch;
 
@@ -364,6 +365,7 @@ pub fn dance_remove(app: AppHandle, id: String) -> Result<Vec<Dance>, String> {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
             _ => {}
         }
+        notes::forget(&id);
         let before = dances.clone();
         dances.retain(|d| d.id != id);
         tell(&app, dances);
