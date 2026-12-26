@@ -137,6 +137,9 @@ pub struct Notes {
     slots: Vec<Option<Slot>>,
     /// この曲は、もうまとめた
     done: bool,
+    /// 何回めに聞く曲か（`MusicPayload::round`）と、その回では集めないか（忘れてと言われた）
+    round: u32,
+    stopped: bool,
     rate: f64,
     window: Vec<f64>,
     ring: Vec<(f64, f64)>,
@@ -146,10 +149,18 @@ pub struct Notes {
 }
 
 impl Notes {
-    /// いま聞いている曲と、その何秒目か。`music` は、音楽だと聞き分けているか。終わりまで聞いたら、集めた特徴を返す（1 回だけ）
-    pub fn place(&mut self, song: Option<(&str, &str)>, position: Option<f64>, length: Option<f64>, music: bool) -> Option<Heard> {
+    /// いま聞いている曲と、その何秒目か。`music` は、音楽だと聞き分けているか。`round` は、何回めに聞く曲か。終わりまで聞いたら、集めた特徴を返す（1 回だけ）
+    pub fn place(&mut self, song: Option<(&str, &str)>, position: Option<f64>, length: Option<f64>, music: bool, round: u32) -> Option<Heard> {
+        // はじめから聞き直したら、まとめ終えた曲・忘れた曲も、また集める
+        if self.round != round {
+            self.round = round;
+            self.stopped = false;
+            if self.done {
+                self.song = None;
+            }
+        }
         let length = length.filter(|l| (LENGTH.0..=LENGTH.1).contains(l));
-        let (Some(song), Some(position), Some(length)) = (song, position, length) else {
+        let (Some(song), Some(position), Some(length)) = (song.filter(|_| !self.stopped), position, length) else {
             self.position = None;
             return None;
         };
@@ -178,8 +189,14 @@ impl Notes {
         Some(Heard { title: song.0.to_string(), artist: song.1.to_string(), length, slots })
     }
 
-    /// 集めたものを捨てる（「忘れて」と言われた）
+    /// 集めている曲（曲名, アーティスト名）
+    pub fn song(&self) -> Option<(&str, &str)> {
+        self.song.as_ref().map(|(title, artist)| (title.as_str(), artist.as_str()))
+    }
+
+    /// 集めたものを捨てて、はじめから聞き直すまで集めない（「忘れて」と言われた）
     pub fn forget(&mut self) {
+        self.stopped = true;
         self.position = None;
         self.song = None;
         self.slots = Vec::new();
@@ -547,10 +564,14 @@ mod tests {
 
     /// `from` 秒から `to` 秒まで聞く
     fn listen(notes: &mut Notes, from: f64, to: f64, music: bool, stereo: bool) -> Option<Heard> {
+        listen_in(notes, 0, from, to, music, stereo)
+    }
+
+    fn listen_in(notes: &mut Notes, round: u32, from: f64, to: f64, music: bool, stereo: bool) -> Option<Heard> {
         let mut got = None;
         for step in 0..((to - from) * 100.0) as usize {
             let at = from + step as f64 / 100.0;
-            got = got.or(notes.place(Some(("曲", "だれか")), Some(at), Some(LENGTH), music));
+            got = got.or(notes.place(Some(("曲", "だれか")), Some(at), Some(LENGTH), music, round));
             for i in 0..(RATE / 100.0) as usize {
                 let (l, r) = sound(at + i as f64 / RATE, stereo);
                 notes.sample(RATE, l, r);
@@ -582,9 +603,12 @@ mod tests {
         assert!(listen(&mut notes, 160.0, LENGTH, true, true).is_some());
         assert!(listen(&mut Notes::default(), 0.0, LENGTH, false, true).is_none(), "話し声など");
         let mut notes = Notes::default();
-        listen(&mut notes, 0.0, 100.0, true, true);
+        listen(&mut notes, 0.0, 5.0, true, true);
         notes.forget();
-        assert!(listen(&mut notes, 100.0, LENGTH, true, true).is_none(), "忘れてと言われたら、集めたものも捨てる");
+        assert!(listen(&mut notes, 5.0, LENGTH, true, true).is_none(), "忘れてと言われたら、その回では集めない");
+        assert!(listen_in(&mut notes, 1, 0.0, LENGTH, true, true).is_some(), "はじめから聞き直したら、また集める");
+        assert!(listen_in(&mut notes, 1, 160.0, LENGTH, true, true).is_none(), "まとめるのは 1 回だけ");
+        assert!(listen_in(&mut notes, 2, 0.0, LENGTH, true, true).is_some());
     }
 
     #[test]

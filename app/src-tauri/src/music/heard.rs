@@ -59,7 +59,7 @@ pub struct Heard {
 pub fn clip(text: &str) -> String {
     let plain: String = text.chars().map(|c| if "（）()「」『』[]【】<>".contains(c) || c.is_control() { ' ' } else { c }).collect();
     let line = plain.split_whitespace().collect::<Vec<_>>().join(" ");
-    line.chars().take(NAME_CHARS).collect()
+    line.chars().take(NAME_CHARS).collect::<String>().trim_end().to_string()
 }
 
 impl Heard {
@@ -187,6 +187,8 @@ mod tests {
         let mut h = Heard::default();
         h.add(&listen("  ", "だれか", 100.0), "2026-12-24 10:00");
         assert!(h.songs.is_empty());
+        let long = format!("{} つづき", "あ".repeat(NAME_CHARS - 1));
+        assert_eq!(clip(&clip(&long)), clip(&long), "切ったところが空白でも、もう一度そろえて変わらない");
     }
 
     #[test]

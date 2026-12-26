@@ -391,8 +391,28 @@ struct Shelf {
     drop_now: bool,
     /// 区切りを出したが、まだ聞き終えていない（聞いた曲の記録に入っていない）曲（曲名, アーティスト名, 区切り）
     planned: Option<(String, String, plan::Plan)>,
+    /// 忘れるよう言われた曲。音を聞いているスレッドが受け取って、集めている途中のものも捨てる
+    forgot: Vec<Forgot>,
     /// チャットの頭脳（ネム・ネルカ）に、前に渡した文と、その会話の番号
     sent: [(u64, String); 2],
+}
+
+/// 忘れるよう言われたこと
+enum Forgot {
+    /// このことばのどれかを、曲名かアーティスト名にふくむ曲
+    Words(Vec<String>),
+    /// この曲（曲名, アーティスト名）の区切り
+    Plan(String, String),
+}
+
+impl Forgot {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn covers(&self, (title, artist): (&str, &str)) -> bool {
+        match self {
+            Self::Words(words) => named(words, title) || named(words, artist),
+            Self::Plan(t, a) => plain(title) == *t && plain(artist) == *a,
+        }
+    }
 }
 
 static SHELF: Mutex<Option<Shelf>> = Mutex::new(None);
@@ -481,6 +501,7 @@ pub fn forget(words: &[String]) {
             }
         }
         shelf.planned.take_if(|(title, artist, _)| named(words, title) || named(words, artist));
+        shelf.forgot.push(Forgot::Words(words.to_vec()));
         // いま流れている曲も、言われた言葉を含んでいれば忘れる
         if shelf.now.as_ref().is_some_and(|(title, artist, _)| named(words, title) || named(words, artist)) {
             shelf.now = None;
@@ -629,7 +650,6 @@ pub fn song_feel_clear(title: String, artist: String) -> Result<(), String> {
 /// 覚えた区切りを忘れる。次に通して聞いたら、また覚える
 #[tauri::command(async)]
 pub fn song_plan_clear(title: String, artist: String) {
-    let (title, artist) = (plain(&title), plain(&artist));
     with_shelf(|shelf| {
         shelf.planned.take_if(|(t, a, _)| *t == title && *a == artist);
         if let Some(heard) = shelf.heard.as_mut() {
@@ -637,6 +657,7 @@ pub fn song_plan_clear(title: String, artist: String) {
                 save_heard(heard);
             }
         }
+        shelf.forgot.push(Forgot::Plan(title, artist));
     });
 }
 
@@ -646,10 +667,16 @@ fn keep_plan(heard: plan::Heard) {
     let (title, artist) = (plain(&heard.title), plain(&heard.artist));
     let Some(plan) = heard.plan() else { return };
     with_shelf(|shelf| {
-        if !shelf.now.as_ref().is_some_and(|(t, a, _)| plain(t) == title && plain(a) == artist) {
-            return;
+        // 記録にもう入っている曲なら、すぐ残す。はじめての曲は、聞き終えて記録に入るまで待つ
+        if let Some(heard) = shelf.heard.as_mut() {
+            if heard.set_plan(&title, &artist, Some(plan.clone())) {
+                save_heard(heard);
+                return;
+            }
         }
-        shelf.planned = Some((title, artist, plan));
+        if shelf.now.as_ref().is_some_and(|(t, a, _)| plain(t) == title && plain(a) == artist) {
+            shelf.planned = Some((title, artist, plan));
+        }
     });
 }
 
@@ -812,6 +839,7 @@ pub fn watch(window: tauri::WebviewWindow) {
         let mut notes = plan::Notes::default();
         let mut known = false;
         let mut musical = false;
+        let mut forgot_at = 0.0;
         let mut noted: Option<(String, String)> = None;
         // テンポを調べたか確かめた、曲の鳴り始めの番号と曲名。同じ曲が続いているあいだは、調べ直さない
         let mut asked: Option<(u32, String, String)> = None;
@@ -840,7 +868,20 @@ pub fn watch(window: tauri::WebviewWindow) {
                 });
             }
             let peak = meter.peak();
-            if let Some(heard) = notes.place(listener.current_song().filter(|_| !known), listener.media.position_now(), listener.media.length, musical) {
+            // 忘れるよう言われた曲は、まだ記録に入っていなくても・止めているあいだでも、集めたものを捨てる
+            if t >= forgot_at {
+                forgot_at = t + SEND_EVERY;
+                for forgot in with_shelf(|shelf| std::mem::take(&mut shelf.forgot)) {
+                    let now = listener.current_song().is_some_and(|song| forgot.covers(song));
+                    if now || notes.song().is_some_and(|song| forgot.covers(song)) {
+                        notes.forget();
+                    }
+                    if now && matches!(forgot, Forgot::Words(_)) {
+                        listener.forget_current();
+                    }
+                }
+            }
+            if let Some(heard) = notes.place(listener.current_song().filter(|_| !known), listener.media.position_now(), listener.media.length, musical, listener.round) {
                 std::thread::spawn(move || keep_plan(heard));
             }
             if let Some((loopback, onsets)) = wave.as_mut() {
@@ -998,6 +1039,14 @@ mod tests {
         // 合うのを待っているあいだは「まだ」。待っていなければ、分からない（体が、音の大きさで見分ける）
         assert_eq!(chorus_now(None, None, true), (Some(CHORUS_NOT_YET), false));
         assert_eq!(chorus_now(None, None, false), (None, false));
+    }
+
+    #[test]
+    fn what_was_forgotten_covers_the_songs_it_names() {
+        let words = Forgot::Words(vec!["夜の".into()]);
+        assert!(words.covers(("夜の歌", "だれか")) && !words.covers(("朝の歌", "だれか")));
+        let plan = Forgot::Plan("夜の歌".into(), "だれか".into());
+        assert!(plan.covers(("夜の歌 ", "だれか")) && !plan.covers(("夜の歌", "べつの人")));
     }
 
     /// 120 BPM のキックと、ずっと鳴っている音
