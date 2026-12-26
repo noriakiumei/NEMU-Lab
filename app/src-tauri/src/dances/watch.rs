@@ -96,6 +96,12 @@ pub fn taping() -> bool {
     TAPING.load(Ordering::Relaxed)
 }
 
+/// 動画を見て覚えている最中か（見始めてから、読み終えて踊りを残すまで）。そのあいだは、流れている曲を、音でほかの踊りに結びつけない
+/// （先に結びつくと、いま覚えている踊りが「もう踊りのある曲」として捨てられる）
+pub fn busy() -> bool {
+    session().is_some()
+}
+
 /// 曲を聞く係から、届いた音（左右を混ぜたもの）を受け取る
 pub fn hear(rate: f64, samples: &[f64]) {
     let now = Instant::now();

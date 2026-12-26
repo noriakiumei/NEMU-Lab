@@ -799,7 +799,7 @@ pub fn watch(window: tauri::WebviewWindow) {
                     kept.extend(chorus.tune(payload.song, None, "", "", |_| None));
                 }
                 // 曲名に踊りのない曲は、置いてある音の特徴のどれかと合うかを聞く。「見て覚える」で見ている最中は、聞かない（見終えてから、踊りに結びつける）
-                let unknown = noted.as_ref().filter(|_| payload.playing && !danced && !crate::dances::watch::taping());
+                let unknown = noted.as_ref().filter(|_| payload.playing && !danced && !crate::dances::watch::busy());
                 guess.tune(unknown.map(|(title, artist)| (payload.song, title.as_str(), artist.as_str())), || {
                     unknown.map_or_else(Vec::new, |(title, artist)| crate::dances::sounds_to_guess(window.app_handle(), title, artist))
                 });

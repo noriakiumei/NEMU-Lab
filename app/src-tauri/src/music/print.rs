@@ -402,12 +402,22 @@ impl Matcher {
         if pairs.len() * 2 < n {
             return false;
         }
+        // `near` と同じく、帯ごとの平均を引いてから比べる（引かないと、同じ曲の別の所どうしも近く出る）
+        let count = pairs.len() as f32;
+        let (mut mx, mut my) = ([0.0f32; BANDS], [0.0f32; BANDS]);
+        for (x, y) in &pairs {
+            for k in 0..BANDS {
+                mx[k] += x[k] / count;
+                my[k] += y[k] / count;
+            }
+        }
         let (mut ab, mut aa, mut bb) = (0.0f32, 0.0f32, 0.0f32);
         for (x, y) in pairs {
             for k in 0..BANDS {
-                ab += x[k] * y[k];
-                aa += x[k] * x[k];
-                bb += y[k] * y[k];
+                let (p, q) = (x[k] - mx[k], y[k] - my[k]);
+                ab += p * q;
+                aa += p * p;
+                bb += q * q;
             }
         }
         aa > 1e-6 && bb > 1e-6 && ab / (aa * bb).sqrt() >= REPEAT
