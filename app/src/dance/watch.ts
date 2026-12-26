@@ -1,6 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import type { Dance } from "./dance";
+import { type Dance, parseDance } from "./dance";
 import { asDance, learnWithSound } from "./learn-file";
+import { mergeDance } from "./merge";
 import type { Shot } from "./video";
 
 // 見て覚える（決定 062）：使う人が再生している踊りの動画を、横で見て覚える。
@@ -90,7 +91,19 @@ async function watchOne(): Promise<{ dance: Dance | null; again: boolean }> {
     // 拍が音から読めない（曲に合わせた踊りではない。話している動画など）・音の特徴がない（曲のどこで踊るかが分からない）なら、覚えない
     if ((learned.soundSure ?? 0) < BEAT_SURE || !learned.sound) return { dance: null, again: false };
     const name = `見て覚えた踊り ${new Date().toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}`;
-    return { dance: { ...asDance(name, learned, "再生していた動画を見て覚えた"), id: `watch-${Date.now().toString(36)}` }, again: false };
+    const fresh = { ...asDance(name, learned, "再生していた動画を見て覚えた"), id: `watch-${Date.now().toString(36)}` };
+    // 同じ曲・同じ振り付けを前にも見ていたら、上書きせず、前の踊りに混ぜて精度を上げる（決定 062 の追記）。別の振り付けなら、別の踊りとして覚える
+    try {
+      // 同じ音の踊りが、振り付けごとにいくつかあることもある。順に試して、混ざったものを残す
+      for (const [raw, shift] of await invoke<[unknown, number][]>("dance_watch_like", { sound: learned.sound })) {
+        const kept = parseDance(raw);
+        const merged = kept && mergeDance(kept, fresh, shift);
+        if (merged) return { dance: merged.dance, again: false };
+      }
+    } catch (error) {
+      console.error("前に覚えた踊りに混ぜられなかった", error);
+    }
+    return { dance: fresh, again: false };
   } finally {
     clearInterval(alive);
     shots.length = 0;

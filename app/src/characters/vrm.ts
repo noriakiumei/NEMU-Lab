@@ -23,6 +23,8 @@ import { Coat } from "./coat";
 import { measureHands } from "./contact";
 import { measureTorso } from "./torso";
 import { CoatCloth } from "./coat-cloth";
+import { JointLimits } from "./joint-limits";
+import { ShoulderRhythm } from "./shoulder-rhythm";
 import { HumanoidBody, type HumanoidModel } from "./humanoid";
 import { mouthPart } from "./gesture/surface";
 import { headphones } from "./headphones";
@@ -220,13 +222,14 @@ async function shrinkTextures(vrm: VRM) {
 /**
  * VRM を読んで、人型の体にする。url か、ドラッグ＆ドロップされたファイル。
  * armFit は、腕を体に合わせる値（arm-fit.ts）。ネムより細い体のときに渡す。
- * cloth は、コートを布として動かすか（coat-cloth.ts）。布の骨が入ったモデル（nemu-next.vrm）でだけ使う
+ * cloth は、コートを布として動かすか（coat-cloth.ts）。布の骨が入ったモデル（nemu-next.vrm）でだけ使う。
+ * joints は、関節の動きの試作を使うか（shoulder-rhythm.ts、joint-limits.ts。設定の「関節の動き」）
  */
-export async function loadVrmBody(source: string | File, armFit?: ArmFit, cloth = false): Promise<HumanoidBody> {
-  return (await loadVrmCharacter(source, Math.random, armFit, cloth)).body;
+export async function loadVrmBody(source: string | File, armFit?: ArmFit, cloth = false, joints = false): Promise<HumanoidBody> {
+  return (await loadVrmCharacter(source, Math.random, armFit, cloth, joints)).body;
 }
 
-export async function loadVrmCharacter(source: string | File, random = Math.random, armFit?: ArmFit, cloth = (globalThis as { COAT?: boolean }).COAT ?? false) {
+export async function loadVrmCharacter(source: string | File, random = Math.random, armFit?: ArmFit, cloth = (globalThis as { COAT?: boolean }).COAT ?? false, joints = (globalThis as { JOINT?: boolean }).JOINT ?? false) {
   const loader = new GLTFLoader();
   loader.register((parser) => new VRMLoaderPlugin(parser));
   const gltf =
@@ -238,7 +241,7 @@ export async function loadVrmCharacter(source: string | File, random = Math.rand
   await shrinkTextures(vrm);
   // vrmModel が口の表情を分ける前に、口を開ける表情が動かすものを控えておく
   const open = [...(vrm.expressionManager?.getExpression("aa")?.binds ?? [])];
-  const model = vrmModel(vrm, random, cloth);
+  const model = vrmModel(vrm, random, cloth, joints);
   // 体は、作るときに腕を下ろした幅を測る。その前に入れておく
   model.rig.armFit = armFit;
   const lipMaterials = new Set(open.flatMap((bind) => (bind instanceof VRMExpressionTextureTransformBind ? [bind.material] : [])));
@@ -284,7 +287,7 @@ function measureSole(loaded: VRM, ankle: THREE.Vector3): Rig["sole"] {
   return { toe: box.max.z - ankle.z, heel: ankle.z - box.min.z, ankle: ankle.y - box.min.y };
 }
 
-function vrmModel(loaded: VRM, random: () => number, cloth: boolean): HumanoidModel {
+function vrmModel(loaded: VRM, random: () => number, cloth: boolean, joints: boolean): HumanoidModel {
   VRMUtils.removeUnnecessaryVertices(loaded.scene);
   // 骨をまとめると番号が 255 をこえることがある。8 ビットの番号のままだと別の骨に付いてしまうので、先に 16 ビットへ広げる
   loaded.scene.traverse((o) => { const g = (o as THREE.SkinnedMesh).isSkinnedMesh ? (o as THREE.SkinnedMesh).geometry : undefined, at = g?.getAttribute("skinIndex"); if (g && at?.array instanceof Uint8Array) g.setAttribute("skinIndex", new THREE.BufferAttribute(Uint16Array.from(at.array), 4)); });
@@ -375,11 +378,15 @@ function vrmModel(loaded: VRM, random: () => number, cloth: boolean): HumanoidMo
   // コートを布で動かす（設定の「3D モデル」で新しいモデルを選んだときだけ。cloth-choice.ts）。布にした骨は、VRM のゆれから外す
   let coatCloth: CoatCloth | null = null;
   if (cloth) {
-    coatCloth = new CoatCloth(loaded, [seatEdge]);
+    coatCloth = new CoatCloth(loaded, [seatEdge], joints);
     for (const joint of [...(loaded.springBoneManager?.joints ?? [])]) if (/^J_(coat|sleeve)_/.test(joint.bone.name)) loaded.springBoneManager!.deleteJoint(joint);
     hem.length = 0;
     (loaded as unknown as { coatCloth: CoatCloth }).coatCloth = coatCloth;
   }
+  // 関節の動きの試作（設定の「関節の動き」で選んだときだけ）。体の骨が決まったあと、服の計算の前に、曲がる範囲、肩の順で直す
+  const limits = joints ? new JointLimits(loaded) : null;
+  const rhythm = joints ? new ShoulderRhythm(loaded) : null;
+  Object.assign(loaded, { limits, rhythm });
   const coatShift = new THREE.Vector3();
   const edgeAt = new THREE.Vector3();
   /** ふちの角の丸みの度合い（0〜1） */
@@ -558,6 +565,15 @@ function vrmModel(loaded: VRM, random: () => number, cloth: boolean): HumanoidMo
       // ゆれは前のコマの位置から続けて計算するので、骨が 1 コマでも NaN になると、その先の服や髪がずっと消えたままになる。
       // 壊れたゆれだけを、はじめの形からやり直す（joints は根もとが先）
       for (const joint of loaded.springBoneManager?.joints ?? []) if (Number.isNaN(joint.bone.quaternion.x)) joint.reset();
+      rhythm?.reset();
+      if (limits) {
+        loaded.scene.updateWorldMatrix(false, true);
+        limits.update();
+      }
+      if (rhythm) {
+        loaded.scene.updateWorldMatrix(false, true);
+        rhythm.update();
+      }
       if (coatCloth) {
         loaded.scene.updateWorldMatrix(false, true);
         const dancing = m.groove?.dance;
