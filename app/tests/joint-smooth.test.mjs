@@ -60,14 +60,19 @@ function worst(start, seconds, settle = 0) {
 
 // 上限は、直したあとの値に少し余裕を足したもの
 for (const [id, seconds, limit] of [
-  ["motion-prone-press", 3.5, 8],
-  ["motion-squat-press", 2.5, 20],
-  ["motion-crouch", 4, 8],
-  ["motion-sit", 2, 8],
-  ["motion-type", 2, 8],
-  ["idle-toeTap", 4.4, 8],
-  ["idle-heelTap", 3.2, 8],
-  ["idle-footTest", 4, 8],
+  ["motion-prone-press", 3.5, 7],
+  ["motion-squat-press", 2.5, 8],
+  ["motion-crouch", 4, 3],
+  ["motion-sit", 2, 4],
+  ["motion-type", 2, 5],
+  ["idle-toeTap", 4.4, 6],
+  ["idle-heelTap", 3.2, 6],
+  ["idle-footTest", 4, 4],
+  ["motion-walk", 3, 8],
+  ["motion-hop", 1, 8],
+  ["motion-jump", 2, 8],
+  ["motion-leap", 5, 11],
+  ["motion-scroll", 3, 11],
 ]) {
   test(`${id}: no joint snaps from one frame to the next`, () => {
     const { value, bone, frame } = worst((actor) => clips.find((clip) => clip.id === id).start(actor), seconds);
