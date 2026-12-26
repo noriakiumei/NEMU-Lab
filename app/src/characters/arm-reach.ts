@@ -18,6 +18,9 @@ export interface HandGoal {
   fingers: readonly [number, number, number];
 }
 
+/** 腕が伸びきる手前で、ゆるめはじめる長さ（腕の長さとの比） */
+const STRETCH = 0.08;
+
 const target = new THREE.Vector3();
 const dir = new THREE.Vector3();
 const pole = new THREE.Vector3();
@@ -58,7 +61,11 @@ export function reachHand(pose: Pose, rig: Rig, side: "left" | "right", goal: Ha
   const b = handBone.position.length();
   const arm = a + b;
   target.set(s * (goal.out * arm - shoulderX(rig, side)), goal.up * arm, goal.front * arm);
-  const d = THREE.MathUtils.clamp(target.length(), Math.abs(a - b) + arm * 0.05, arm * 0.995);
+  // 伸びきる手前からなめらかに頭打ちにする（伸びきったところで急に止めると、ひじがカクッとなる）
+  const far = target.length();
+  const ease = arm * STRETCH;
+  const near = arm * 0.995 - ease;
+  const d = Math.max(Math.abs(a - b) + arm * 0.05, far <= near ? far : near + ease * (1 - Math.exp((near - far) / ease)));
   dir.copy(target).normalize();
   pole.set(s * goal.elbow[0], goal.elbow[1], goal.elbow[2]);
   pole.addScaledVector(dir, -pole.dot(dir)).normalize();

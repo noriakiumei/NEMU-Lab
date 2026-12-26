@@ -8,6 +8,8 @@ const STEP_HEIGHT = 0.12;
 const CLICK_STEP_HEIGHT = 0.045;
 const AIR_BLEND = 0.15;
 const EPSILON = 0.00001;
+/** ひざがまっすぐに近いとき、ももの前へ向けて曲げるための、小さな出っぱり（メートル。nudge） */
+const NUDGE_FRONT = 0.004;
 /** 歩きを切り返して足を踏みかえる間、ひざを伸ばし切らないために残す脚長の割合 */
 const TURN_KNEE_ROOM = 0.015;
 /** 元のポーズのひざの曲がり（メートル）：ここからここまでのあいだで、体の前へ曲げるのをやめて、元のポーズの向きに任せる */
@@ -86,6 +88,30 @@ export class Leg {
     this.upper.quaternion.slerp(upperPose, 1 - weight);
     this.lower.quaternion.slerp(lowerPose, 1 - weight);
     this.foot.quaternion.slerp(footPose, 1 - weight);
+  }
+
+  /**
+   * いまの形から、足首だけを target へ少し動かす。ひざの向きは、いまの形のまま（solve のように選び直さない）。
+   * ひざがまっすぐに近いときは、ももの前へ曲げる
+   */
+  nudge(target: THREE.Vector3, facing: THREE.Quaternion) {
+    const hip = this.upper.getWorldPosition(new THREE.Vector3());
+    const before = this.foot.getWorldPosition(new THREE.Vector3()).sub(hip).normalize();
+    const bend = this.lower.getWorldPosition(new THREE.Vector3()).sub(hip);
+    const thigh = bend.clone().normalize();
+    bend.addScaledVector(before, -bend.dot(before));
+    const front = new THREE.Vector3(0, 0, 1).applyQuaternion(this.upper.getWorldQuaternion(new THREE.Quaternion()));
+    front.addScaledVector(thigh, -front.dot(thigh)).normalize();
+    bend.addScaledVector(front, NUDGE_FRONT);
+    const axis = target.clone().sub(hip);
+    const distance = THREE.MathUtils.clamp(axis.length(), Math.abs(this.thigh - this.shin) + EPSILON, this.thigh + this.shin - EPSILON);
+    axis.normalize();
+    bend.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(before, axis));
+    bend.addScaledVector(axis, -bend.dot(axis)).normalize();
+    const along = (this.thigh ** 2 - this.shin ** 2 + distance ** 2) / (2 * distance);
+    this.aim(this.upper, this.lower, hip.clone().addScaledVector(axis, along).addScaledVector(bend, Math.sqrt(Math.max(0, this.thigh ** 2 - along ** 2))));
+    this.aim(this.lower, this.foot, target);
+    this.foot.quaternion.copy(this.foot.parent!.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(facing));
   }
 
   private aim(joint: THREE.Object3D, child: THREE.Object3D, target: THREE.Vector3) {

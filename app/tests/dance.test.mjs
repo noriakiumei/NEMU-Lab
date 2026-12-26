@@ -1260,7 +1260,8 @@ test("骨ごとの動き：体つきの同じモデルでは、その形のと�
   const dance = parseDance(raw);
   actor.setDances([dance]);
   const { hips, leftUpperArm } = rig.bones;
-  const home = hips.position.clone();
+  // 立っているあいだは、体の揺れを腰が少し遅れて追いかける（leg-spring.ts）ので、骨の元の場所で測る
+  const home = actor.body.hipsRest.clone();
   const leg = rig.bones.leftLowerLeg.position.length() + rig.bones.leftFoot.position.length();
   const seconds = (dance.beats * 60) / dance.bpm;
   let [seen, jump, last, end] = [0, 0, null, 0];

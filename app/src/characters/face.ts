@@ -2,7 +2,7 @@ import type { Motion } from "../character";
 import { faceAt } from "../dance/dance";
 import type { LipShape } from "../lip-sync";
 import type { Emotion } from "../messages";
-import type { Feeling } from "./feelings";
+import type { Burst, Feeling } from "./feelings";
 import { grooveFace } from "./groove-pose";
 import { idleFace } from "./idle-pose";
 import { patFace } from "./pat-pose";
@@ -41,6 +41,13 @@ export const FEELING_FACES: Record<Feeling, Face> = {
   pout: face("pout", "angry"),
   relief: face("relaxed", "relaxed"),
   cheer: face("happy", "happy"),
+};
+
+/** 気持ちがとくに強い文だけの、大げさな顔（feelings.ts の BURSTS）。曲に乗っているあいだは出さない */
+const BURST_FACES: Record<Burst, Face> = {
+  hyper: face("hyper", "happy"),
+  heart: face("heart", "happy"),
+  blank: face("blank", "surprised"),
 };
 
 /** 話のあとに残る気分の顔。長く出すので、目を閉じる顔は使わず、控えめにする。null は、ふだんの顔 */
@@ -139,6 +146,7 @@ export class FaceClock {
     const pat = patFace(m);
     if (pat) return { face: { expression: pat.expression, fallback: pat.fallback as Emotion, blush: pat.blush }, closed: 0 };
     if (this.dizzy > 0) return { face: face("dizzy", "sad"), closed: 0 };
+    if (m.feeling && m.burst && !m.groove) return { face: BURST_FACES[m.burst], closed: 0 };
     if (m.feeling) return { face: FEELING_FACES[m.feeling], closed: 0 };
     if (m.emotion !== "neutral") return { face: face(m.emotion, m.emotion), closed: 0 };
     if (doing || this.kept) return { face: doing ?? this.kept, closed: 0 };

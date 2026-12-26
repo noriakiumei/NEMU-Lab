@@ -25,7 +25,7 @@ const LANDMARKS: Record<JointName, number[]> = {
 type Frame = Record<JointName, Vec>;
 type Landmark = { x: number; y: number; z: number };
 /** 1 コマで見つかった人：体の大きさでの場所と、画面の中の足（どちらの単位も、脚の長さで割れば比べられる） */
-interface Found {
+export interface Found {
   frame: Frame;
   /** 画面の中の場所 */
   seen: Frame;
@@ -327,10 +327,12 @@ async function openLandmarker() {
     import("@mediapipe/tasks-vision/vision_wasm_internal.js?url"),
     import("@mediapipe/tasks-vision/vision_wasm_internal.wasm?url"),
   ]);
-  const files = { wasmLoaderPath: loader.default, wasmBinaryPath: binary.default };
+  // 別のスレッド（video-worker.ts）からも開くので、場所は全部書く
+  const at = (path: string) => new URL(path, self.location.origin).href;
+  const files = { wasmLoaderPath: at(loader.default), wasmBinaryPath: at(binary.default) };
   const open = (delegate: "GPU" | "CPU") =>
     PoseLandmarker.createFromOptions(files, {
-      baseOptions: { modelAssetPath: "/models/pose_landmarker_full.task", delegate },
+      baseOptions: { modelAssetPath: at("/models/pose_landmarker_full.task"), delegate },
       runningMode: "VIDEO",
       numPoses: 1,
     });
@@ -414,13 +416,12 @@ export function onGrid<T extends Found>(times: readonly number[], found: readonl
 }
 
 /** 撮った画像から人を読む（見つからなければ null）。画像は、読んだらすぐ手放す */
-export async function readShots(shots: readonly Shot[], signal?: AbortSignal): Promise<(Found | null)[]> {
+export async function readShots(shots: readonly Shot[]): Promise<(Found | null)[]> {
   const landmarker = await openLandmarker();
   try {
     const found: (Found | null)[] = [];
     let stamp = 0;
     for (const shot of shots) {
-      signal?.throwIfAborted();
       const image = await createImageBitmap(shot.image);
       try {
         // 時刻は、前より大きくなければいけない
@@ -431,8 +432,6 @@ export async function readShots(shots: readonly Shot[], signal?: AbortSignal): P
       } finally {
         image.close();
       }
-      // NEMU. の動きを止めないように、1 枚ごとに間を空ける
-      await new Promise((done) => setTimeout(done, 0));
     }
     return found;
   } finally {
