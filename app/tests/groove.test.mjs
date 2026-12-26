@@ -459,7 +459,7 @@ test("顔は、盛り上がりに合わせて変わる。替えるのは拍の�
     });
     assert.ok(changes > 5 && changes < 50, `${bpm} BPM で ${changes} 回`);
   }
-  assert.ok(faces[0].has("relaxed") && faces[2].has("sparkle") && faces[2].has("laugh"));
+  assert.ok(faces[0].has("cat") && faces[2].has("sparkle") && faces[2].has("laugh"));
   assert.ok(!faces[0].has("laugh"));
 });
 
@@ -621,6 +621,13 @@ test("少しのあいだ違うテンポに数え間違えられても、今の�
   speeds(60, (t) => (t > 30 && t < 36 ? at(t, 160, 30) : at(t, 120, 0)), (t, v) => {
     if (t > 20) assert.ok(v > 1.75 && v < 2.25, `${t.toFixed(1)} 秒で ${(v * 60).toFixed(0)} BPM`);
   });
+  // 3 分の 2・2 分の 3 に数え直されたときも、送られてきたテンポへ移る（倍や半分にならない）
+  for (const [a, b] of [[120, 80], [80, 120]]) {
+    speeds(70, (t) => (t > 30 ? at(t, b, 30) : at(t, a, 0)), (t, v, c) => {
+      if (t > 20) assert.ok(v * 60 > 70 && v * 60 < 135, `${a}→${b}：${t.toFixed(1)} 秒で ${(v * 60).toFixed(0)} BPM`);
+      if (t > 60) assert.ok(Math.abs(c.bpm - b) < 2, `${a}→${b}：${c.bpm.toFixed(0)}`);
+    });
+  }
   let last = null;
   let most = 0;
   speeds(70, (t) => (t > 30 ? at(t, 160, 30) : at(t, 120, 0)), (t, v, c) => {
@@ -629,4 +636,44 @@ test("少しのあいだ違うテンポに数え間違えられても、今の�
     if (t > 55) assert.ok(Math.abs(c.bpm - 160) < 2);
   });
   assert.ok(most < 0.45, `1 コマでの速さの変わり方 ${most.toFixed(2)} 拍/秒`);
+});
+
+test("鳴り始めの数え間違いは直る。直るとき・曲が替わるときも、速さは少しずつ変わる", () => {
+  const fastest = (heard, from = 0) => {
+    const v = [];
+    let end = 0;
+    speeds(40, heard, (t, now, c) => {
+      v.push(c.moving && t > from ? now : null);
+      end = c.bpm;
+    });
+    const second = Math.round(1 / DT);
+    return { most: Math.max(...v.map((now, i) => (now && v[i - second] ? now / v[i - second] : 1))), end };
+  };
+  const wrong = fastest((t) => ({ bpm: t < 10 ? 75 : 150, phase: (t * (t < 10 ? 75 : 150)) / 60 }));
+  assert.ok(Math.abs(wrong.end - 150) < 2 && wrong.most < 1.4, JSON.stringify(wrong));
+  const late = fastest((t) => (t < 5 ? { bpm: 0, phase: 0, confidence: 0 } : { bpm: 160, phase: (t * 160) / 60 }));
+  assert.ok(Math.abs(late.end - 160) < 2 && late.most < 1.4, JSON.stringify(late));
+  const next = fastest((t) => (t < 20 ? { bpm: 80, phase: (t * 80) / 60 } : { song: 2, bpm: 160, phase: (t * 160) / 60 }), 10);
+  assert.ok(Math.abs(next.end - 160) < 2 && next.most < 1.4, JSON.stringify(next));
+});
+
+test("サビだけ踊る曲でも、サビのあとで拍の位置がずれたとき、急に速くならない", () => {
+  const c = new GrooveClock();
+  c.setDances([{ id: "d", name: "d", bpm: 120, beats: 32, songs: [], poses: [] }]);
+  for (let t = 0; t < 70; t += DT) {
+    const phase = t * 2 + (t > 50 ? 0.45 : 0);
+    // サビは 10〜26 秒。過ぎたあとも、過ぎたサビから数え続ける
+    c.setMusic({ playing: true, song: 1, bpm: 120, phase, confidence: 0.6, energy: 1, dance: "d", part: "hype", chorus: t - 10 });
+    const before = c.beatNow;
+    c.update(DT, true);
+    if (t > 45) assert.ok((c.beatNow - before) / DT < 2.3, `${t.toFixed(1)} 秒`);
+  }
+});
+
+test("曲に乗っているあいだの顔に、半目（ジト目）を使わない", () => {
+  for (const feel of [null, "bouncy", "gentle", "sad", "intense", "cool"]) {
+    listen(230, { energy: heardAs(songLoud), feel }, (_t, g) => {
+      assert.ok(!g || g.face === null || ["cat", "happy", "sparkle", "laugh", "squeeze"].includes(g.face), `${feel}：${g?.face}`);
+    });
+  }
 });

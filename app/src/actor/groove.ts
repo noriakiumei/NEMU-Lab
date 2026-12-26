@@ -45,13 +45,13 @@ const TEMPO_FOLLOW = 2;
  * - PULL_MOST：拍の位置を寄せるときの、速さの変わり方の上限（テンポに対する割合）。半拍ずれていると、上限なしでは一瞬 1.6 倍の速さになる
  * - SAME_TEMPO：これより近ければ、同じテンポの測り方のぶれとみなす（割合）
  * - HOLD：STEADY 秒より長く同じテンポでノっていた曲で、別のテンポが送られてきても、これだけ続くまでは今のテンポのまま進む（音の細かい所の数え間違いが多いので）
- * - SHIFT：別のテンポへ移る速さ（TEMPO_FOLLOW の代わり）
+ * - SHIFT_MOST：揺れているあいだに、テンポを変える速さの上限（1 秒あたり、テンポに対する割合）。鳴り始めや曲の切りかわりでも、これより急には変えない
  */
 const PULL_MOST = 0.1;
 const SAME_TEMPO = 0.08;
 const STEADY = 15;
 const HOLD = 8;
-const SHIFT = 0.8;
+const SHIFT_MOST = 0.15;
 /** 決めた踊りのサビの、これより手前からは、拍の位置に急いで合わせる（拍） */
 const NEAR_CHORUS = 16;
 /** 送られてこなくなったら、曲が止まったとみなすまで（アプリの中の不具合で止まったときのため） */
@@ -222,12 +222,12 @@ const FAINT = style({ nod: 0.3, bounce: 0.1 });
 const STILL = style({});
 /**
  * 乗っているあいだの顔（characters/face.ts の表情。null は、ふだんの顔）。盛り上がりと、その場面の雰囲気（分からなければ usual）で決める。
- * その場面に入ったら、いちばん左の顔から。そのあとは FACE_BEATS 拍ごとに、ほかの顔へ替える。覚えた踊りのあいだは出さない（踊りの表情がある）
+ * その場面に入ったら、いちばん左の顔から。そのあとは FACE_BEATS 拍ごとに、ほかの顔へ替える（1 つだけなら替えない）。半目の顔（relaxed・sleepy。ジト目に見える）は使わない（本人、2026-12-26）。覚えた踊りのあいだは出さない（踊りの表情がある）
  */
 const FACES: readonly Record<SongFeel | "usual", readonly (string | null)[]>[] = [
-  { usual: ["relaxed", null], bouncy: ["cat", null], gentle: ["relaxed", null], sad: ["relaxed"], intense: [null, "cat"], cool: [null, "cat"] },
-  { usual: ["cat", "happy", null], bouncy: ["happy", "cat"], gentle: ["relaxed", "cat"], sad: ["relaxed", null], intense: ["cat", "sparkle"], cool: ["cat", null] },
-  { usual: ["sparkle", "happy", "laugh"], bouncy: ["laugh", "sparkle", "happy"], gentle: ["relaxed", "happy"], sad: ["relaxed", null], intense: ["sparkle", "laugh", "squeeze"], cool: ["cat", "sparkle"] },
+  { usual: [null, "cat"], bouncy: ["cat", null], gentle: ["cat", null], sad: [null], intense: [null, "cat"], cool: [null, "cat"] },
+  { usual: ["cat", "happy", null], bouncy: ["happy", "cat"], gentle: ["cat", null], sad: [null], intense: ["cat", "sparkle"], cool: ["cat", null] },
+  { usual: ["sparkle", "happy", "laugh"], bouncy: ["laugh", "sparkle", "happy"], gentle: ["cat", "happy"], sad: [null], intense: ["sparkle", "laugh", "squeeze"], cool: ["cat", "sparkle"] },
 ];
 /** 顔を替えるまでの長さ（拍。盛り上がりごと）。場面が変わったときは、次の 4 拍の区切りで替える。切りかえすぎると落ち着かない（本人の感想、2026-12-25） */
 const FACE_BEATS = [32, 16, 16] as const;
@@ -275,10 +275,12 @@ export class GrooveClock {
   /** 最後に届いたテンポ（体を揺らす速さにそろえたもの。tempo はこれに少しずつ寄る）と、拍のずれ */
   private heardTempo = 0;
   private beatOff = 0;
-  /** 同じテンポでノっている長さ・別のテンポが送られ続けている長さと、別のテンポへ移っている途中か */
+  /** 同じテンポでノっている長さ・別のテンポが送られ続けている長さ（秒） */
   private steadyFor = 0;
   private otherFor = 0;
-  private shifting = false;
+  /** 最後に使った、送られてきたテンポと、体を揺らすテンポにするための倍率 */
+  private lastBpm = 0;
+  private lastScale = 1;
   private chorusDance: Dance | null = null;
   private chorusRate = 1;
   /** いまの踊りを、音の大きさでなく、サビの始まりの時刻で始めた */
@@ -406,7 +408,7 @@ export class GrooveClock {
   /** 踊っている（移る途中も）か、決めた踊りのサビがもうすぐか */
   private get nearDance(): boolean {
     const at = this.chorusAt;
-    return this.style.dance !== null || this.inDance || this.full !== null || (at !== null && at > -NEAR_CHORUS);
+    return this.style.dance !== null || this.inDance || this.full !== null || (at !== null && at > -NEAR_CHORUS && at < this.assigned!.beats);
   }
 
   /** 決めた踊りを 1 拍に何拍進めるか。境目のテンポで行ったり来たりしないよう、大きく外れるまで選び直さない */
@@ -507,21 +509,23 @@ export class GrooveClock {
     if (locked) {
       scale = m.bpm > TEMPO_MAX ? 0.5 : m.bpm < TEMPO_MIN ? 2 : 1;
       if (settled && this.heardTempo > 0) {
-        // 倍・半分に数え直されただけなら、今の速さのまま揺れる
-        const far = (k: number) => Math.abs(Math.log2((m.bpm * k) / this.heardTempo));
-        for (const k of [0.5, 1, 2]) if (far(k) < far(scale)) scale = k;
-        const other = Math.abs((m.bpm * scale) / this.heardTempo - 1) > SAME_TEMPO;
+        const close = (k: number) => Math.abs((m.bpm * k) / this.heardTempo - 1) <= SAME_TEMPO && m.bpm * k > TEMPO_MIN * 0.94 && m.bpm * k < TEMPO_MAX * 1.06;
+        // 境目のテンポで、倍・半分を行ったり来たりしない。しばらくノっていた曲で倍・半分に数え直されただけなら、今の速さのまま揺れる
+        // （近い倍率を選ぶのではなく、ほぼ同じ速さになるときだけ。3 分の 2 に数え直されたときに、違う速さを選んでしまうので）
+        if (this.steadyFor >= STEADY) scale = [0.5, 1, 2].find(close) ?? scale;
+        else if (Math.abs(m.bpm / this.lastBpm - 1) <= SAME_TEMPO && close(this.lastScale)) scale = this.lastScale;
+        const other = !close(scale);
         this.otherFor = other ? this.otherFor + dt : 0;
         hold = other && this.steadyFor >= STEADY && this.otherFor < HOLD;
         if (other && !hold) this.steadyFor = 0;
       } else this.otherFor = 0;
       if (!hold) {
-        const first = this.heardTempo <= 0;
-        if (first || Math.abs((m.bpm * scale) / this.tempo - 1) <= SAME_TEMPO) this.shifting = false;
-        else if (!first && Math.abs((m.bpm * scale) / this.heardTempo - 1) > SAME_TEMPO) this.shifting = settled;
+        this.lastBpm = m.bpm;
+        this.lastScale = scale;
         this.heardTempo = m.bpm * scale;
         this.steadyFor += dt;
-        this.tempo += (this.heardTempo - this.tempo) * Math.min(1, dt * (this.shifting ? SHIFT : TEMPO_FOLLOW));
+        const most = settled && this.moving ? dt * SHIFT_MOST * this.tempo : Infinity;
+        this.tempo += clamp((this.heardTempo - this.tempo) * Math.min(1, dt * TEMPO_FOLLOW), -most, most);
       }
     }
     const beatBefore = this.beat;
@@ -531,7 +535,9 @@ export class GrooveClock {
       const heard = m.phase + ((this.time - this.heardAt) * m.bpm) / 60 + AHEAD / scale;
       const step = Math.min(scale, 1);
       this.beatOff = wrap(heard * scale - this.beat, step);
-      const pull = this.beatOff * Math.min(1, dt * PULL);
+      // テンポを変えている途中は、寄せる向きが何度も入れかわるので、だいたいそろってから寄せる
+      const shifting = settled && this.moving && Math.abs(this.tempo / this.heardTempo - 1) > SAME_TEMPO;
+      const pull = shifting ? 0 : this.beatOff * Math.min(1, dt * PULL);
       const most = !this.nearDance && this.moving && !this.waitBeat ? (dt * this.tempo * PULL_MOST) / 60 : Infinity;
       this.beat += clamp(pull, -most, most);
     }
@@ -718,7 +724,7 @@ export class GrooveClock {
     if (scene !== this.faceFor && (this.faceFor === "" || held > HALF_BAR - 0.5)) this.face = faces[0]!;
     else if (scene === this.faceFor && held > FACE_BEATS[level] - 0.5) {
       const others = faces.filter((f) => f !== this.face);
-      this.face = others[Math.floor(Math.random() * others.length)]!;
+      if (others.length > 0) this.face = others[Math.floor(Math.random() * others.length)]!;
     } else return;
     this.faceFor = scene;
     this.faceAt = this.beat;

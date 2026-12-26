@@ -112,6 +112,8 @@ test("話のあとは気分が顔に残り、夜ふけは、ときどきまぶ�
   assert.equal(run(new FaceClock(), 0.1, { mood: "surprise" }).name, null);
   const night = run(new FaceClock(), 60, (t) => ({ time: t, lateNight: true })).seen;
   assert.ok(night.includes("sleepy") && night.includes(null));
+  // 曲に乗っているあいだは、夜ふけでも眠そうな目にしない
+  assert.deepEqual(run(new FaceClock(), 60, (t) => ({ time: t, lateNight: true, mood: "drowsy", groove: { notice: 0, face: null } })).seen, [null]);
   assert.deepEqual(run(new FaceClock(), 60, (t) => ({ time: t })).seen, [null]);
   const yawn = { act: "yawn", t: 2, time: 4, w: 1, side: 1 };
   assert.equal(run(new FaceClock(), 0.1, { mood: "sad", idle: yawn }).name, "yawn");

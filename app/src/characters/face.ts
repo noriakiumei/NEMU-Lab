@@ -149,9 +149,10 @@ export class FaceClock {
     const groove = grooveFace(m);
     if (groove) return { face: face(groove.expression, groove.fallback), closed: Math.max(idle.closed, groove.closed) };
     if (idle.closed > 0) return { face: null, closed: idle.closed };
-    const mood = m.mood ? MOOD_FACES[m.mood] : null;
+    const mood = m.mood && !(m.groove && m.mood === "drowsy") ? MOOD_FACES[m.mood] : null;
     if (mood) return { face: mood, closed: 0 };
-    const nodding = m.lateNight && !m.think && m.time % NIGHT_CYCLE > NIGHT_CYCLE * (1 - NIGHT_SHARE);
+    // 曲に乗っているあいだは、眠そうな目にしない
+    const nodding = m.lateNight && !m.think && !m.groove && m.time % NIGHT_CYCLE > NIGHT_CYCLE * (1 - NIGHT_SHARE);
     return { face: nodding ? face("sleepy") : null, closed: 0 };
   }
 
