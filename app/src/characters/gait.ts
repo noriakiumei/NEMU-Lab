@@ -69,6 +69,8 @@ const STRETCH = 0.03;
 /** 足がそろった（ずれがない）とみなす大きさ */
 const EPS_POS = 0.004;
 const EPS_YAW = 0.012;
+/** 脚が届かなくなる分だけ腰を下げる速さ（1/秒） */
+const HARD_RATE = 30;
 /** 歩いているあいだ、ひざを伸ばしきらない（脚の長さのこの割合までで届くよう、腰を下げる） */
 const SOFT_KNEE = 0.985;
 /** ほかの動きに切り替わったとき、足の場所をもとのポーズへ戻す時間（秒） */
@@ -141,6 +143,12 @@ export interface GaitInput {
   strideScale?: number;
 }
 
+/** 足首の場所と、足の向き（どちらも足もとから見た値） */
+export interface AnklePut {
+  at: THREE.Vector3;
+  turn: THREE.Quaternion;
+}
+
 export class Gait {
   private readonly legs: Leg[];
   private readonly sole: NonNullable<Rig["sole"]>;
@@ -152,12 +160,15 @@ export class Gait {
   /** 引き継いだばかりで、足の場所に、もとのポーズのずれ（solve の dev）が入ったままになっている */
   private adopting = false;
   private weight = 0;
+  /** 前のコマで、足を運べる形で立っていた */
+  private stood = false;
   private velX = 0;
   private velZ = 0;
   private dirX = 1;
   private dirZ = 0;
   private stillT = 0;
   private dropSoft = 0;
+  private dropHard = 0;
   /** 前のコマで、その足に届かせるために腰を下げる必要があった量 */
   private readonly stretch = [0, 0];
   private input: GaitInput | null = null;
@@ -174,6 +185,9 @@ export class Gait {
   stride = 0;
   /** 足を運んでいる度合い（0〜1。歩く・踏み直すあいだ 1） */
   stepping = 0;
+  /** 最後に置いた足首の場所と向き（左・右の順。足もとから見た値）と、そのために腰を下げた量。ほかの歩き方へ引き継ぐのに使う */
+  put: AnklePut[] = [];
+  sunk = 0;
 
   constructor(rig: Rig, body: THREE.Object3D) {
     this.legs = legsOf(rig, body);
@@ -199,18 +213,24 @@ export class Gait {
     return this.active ? this.weight : 0;
   }
 
+  /** 進む向きへ踏み出した足が、いま床に着いたところ（両足が床についている）なら、その足（0 が左、1 が右）。ほかのときは -1 */
+  get landed(): number {
+    if (!this.active || this.speed < V_MIN || this.feet.some((foot) => foot.swing || foot.final)) return -1;
+    return this.feet.findIndex((foot) => foot.age < 0.02);
+  }
+
   /** 足のずれを消して、もとのポーズに戻す（動きを途中で作り直すとき） */
   reset() {
     this.engaged = false;
     this.adopting = false;
     this.weight = 0;
     this.velX = this.velZ = 0;
-    this.speed = this.accel = this.stride = this.stepping = this.dropSoft = this.swinging = 0;
+    this.speed = this.accel = this.stride = this.stepping = this.dropSoft = this.dropHard = this.swinging = 0;
     this.input = null;
   }
 
-  /** ほかの歩き方から引き継ぐ：足首が ankles（左・右の順。足もとから見た場所）にあるところから、足をそろえる */
-  take(ankles: readonly { x: number; z: number }[], yaw: number) {
+  /** ほかの歩き方から引き継ぐ：足首が ankles（左・右の順。足もとから見た場所）にあり、腰を drop だけ下げているところから、足をそろえる */
+  take(ankles: readonly { x: number; z: number }[], yaw: number, drop = 0) {
     if (!this.available) return;
     this.reset();
     this.plantHome(yaw);
@@ -219,6 +239,7 @@ export class Gait {
       foot.z = ankles[index].z;
       foot.final = false;
     });
+    this.dropSoft = drop;
     this.adopting = true;
     this.engaged = true;
     this.weight = 1;
@@ -280,9 +301,12 @@ export class Gait {
       const turning = f.turnTo !== null && Math.abs(turnBy(f.turnTo - f.yaw)) > FOLLOW_YAW;
       if (moving || leaving || turning || Math.abs(f.moveX) + Math.abs(f.moveZ) > 1e-7) {
         this.engaged = true;
+        // 立っていた足から始めるなら、足はもう床にあるので、はじめのコマから残す（ほかの脚の動きのあとだけ、なめらかに混ぜる）
+        if (this.stood) this.weight = 1;
         this.stillT = 0;
       }
     }
+    this.stood = f.enabled;
     if (!this.engaged) {
       this.stepping += (0 - this.stepping) * Math.min(1, dt * 10);
       this.swinging = 0;
@@ -691,9 +715,12 @@ export class Gait {
       const forward = new THREE.Vector3(Math.sin(mid), 0, Math.cos(mid)).applyQuaternion(rootFacing);
       return { leg, target, facing, forward };
     });
-    // 腰の上下は、ひざを伸ばしきらない高さへなめらかに寄せる。脚が届かなくなる分だけは、すぐ下げる
+    // 腰の上下は、ひざを伸ばしきらない高さへなめらかに寄せる。脚が届かなくなる分は、もっと早く下げる（1 コマで下げきると、着いた瞬間に体ががくんとする）
     this.dropSoft += (Math.max(0, needSoft) - this.dropSoft) * Math.min(1, dt * 14);
-    const drop = Math.max(this.dropSoft, needHard, 0) + sink;
+    this.dropHard += (Math.max(0, needHard) - this.dropHard) * Math.min(1, dt * HARD_RATE);
+    const drop = Math.max(this.dropSoft, this.dropHard) + sink;
+    this.put = targets.map(({ target, facing }) => ({ at: target.clone(), turn: facing.clone() }));
+    this.sunk = drop;
     for (const { leg, target, facing, forward } of targets) {
       // Actor があとで腰を下げる分を、いま解く足首の座標に織り込む
       target.y += drop;
