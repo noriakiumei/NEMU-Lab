@@ -11,7 +11,7 @@
 //! - いま何をしているかは、`life` のイベントと `life_now` のコマンドでフロントエンドに渡す（箱庭のウィンドウ・待機の動きで使う）
 //! - 1 日 1 回、頭脳（Claude Code・Codex）に新しい小さな出来事を書かせて混ぜる（`generate`）。書けなければ用意した文だけで動く
 
-mod calendar;
+pub mod calendar;
 mod catalog;
 mod nelka;
 mod sim;
@@ -454,6 +454,13 @@ pub fn life_now() -> Option<View> {
 /// いまの欲求（0〜100。`will` がネムの意思に使う）。箱庭がまだ始まっていなければ None
 pub fn needs() -> Option<sim::Needs> {
     RUNTIME.lock().ok()?.as_ref().map(|rt| rt.saved.state.needs.clone())
+}
+
+/// ネムの日記に書いた出来事のうち、`since` より後のもの（`will` が出来事として覚える）
+pub fn diary_since(since: Option<NaiveDateTime>) -> Vec<(NaiveDateTime, String)> {
+    let Ok(slot) = RUNTIME.lock() else { return Vec::new() };
+    let log = slot.as_ref().map_or(&[][..], |rt| &rt.saved.log);
+    log.iter().filter(|h| h.diary && since.is_none_or(|t| h.at > t)).map(|h| (h.at, h.text.clone())).collect()
 }
 
 /// 話している相手 `owner` から見た文。その子の日記に書かない出来事は None

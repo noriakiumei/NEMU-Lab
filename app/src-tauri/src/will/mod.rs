@@ -2,10 +2,13 @@
 //!
 //! 決めるのは `core.rs`（AI は使わない）、したいことの一覧は `kinds.rs`。ここは、まわりの様子を集めて渡し、状態を残すところ。
 //! 体が空いているときに `app/src/will.ts` が `will_think` を呼び、意思が返れば、つぶやいて動き、終わったら `will_finished` で知らせる。
-//! 状態は `will.json`（アプリのデータのフォルダ）。ネムがしたことだけで、使う人のことは入れない。
+//! 昔の 50 話（`episodes.rs`）と毎日の出来事は、きっかけで浮かんで意思を傾け（`past.rs`）、聞かれたらチャットの頭脳に渡す。
+//! 状態は `will.json`（アプリのデータのフォルダ）。ネムがしたこと・思い出したことだけで、使う人のことばは入れない。
 
 mod core;
+mod episodes;
 mod kinds;
+mod past;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -30,8 +33,18 @@ struct Runtime {
     mind: Mind,
     path: Option<PathBuf>,
     saved: NaiveDateTime,
-    /// 会話（番号）ごとの、頭脳に最後に伝えた意思
-    told: HashMap<u64, u64>,
+    /// 会話（番号）ごとの、頭脳に伝えたこと
+    told: HashMap<u64, Told>,
+    /// 箱庭の日記を最後に読んだとき
+    learned: Option<NaiveDateTime>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Told {
+    /// 最後に伝えた意思
+    will: Option<u64>,
+    /// 渡した昔の話の番号
+    episodes: Vec<u8>,
 }
 
 static RUNTIME: Mutex<Option<Runtime>> = Mutex::new(None);
@@ -65,7 +78,38 @@ pub fn init(app: &AppHandle) {
         .as_deref()
         .and_then(crate::improvements::read_json)
         .unwrap_or_else(|| Mind::new(now.and_utc().timestamp() as u64 ^ u64::from(std::process::id())));
-    *RUNTIME.lock().unwrap_or_else(|e| e.into_inner()) = Some(Runtime { mind, path, saved: now, told: HashMap::new() });
+    *RUNTIME.lock().unwrap_or_else(|e| e.into_inner()) = Some(Runtime { mind, path, saved: now, told: HashMap::new(), learned: None });
+}
+
+/// 箱庭の日記の新しい行を、出来事として覚える
+fn learn(now: NaiveDateTime) {
+    let due = with(|rt| rt.learned.is_none_or(|t| (now - t).abs() >= SAVE_EVERY).then(|| rt.mind.past.read_until())).flatten();
+    // 鍵を 2 つ同時に持たないよう、箱庭には外で聞く
+    let Some(since) = due else { return };
+    let diary = crate::life::diary_since(since);
+    with(|rt| {
+        rt.learned = Some(now);
+        rt.mind.past.learn(&diary, now);
+    });
+}
+
+/// 「忘れて」と言われたことばの入った出来事を消す
+pub fn forget(words: &[String]) {
+    if !words.is_empty() {
+        with(|rt| {
+            rt.mind.forget(words);
+            rt.save(now());
+        });
+    }
+}
+
+/// 覚えた毎日の出来事と、最近の意思を消す（設定の「チャットの記録を消す」）
+pub fn clear() {
+    let now = now();
+    with(|rt| {
+        rt.mind.clear(now);
+        rt.save(now);
+    });
 }
 
 /// 箱庭の欲求（0〜1。`core.rs` の `NEED` の順）。箱庭がなければ、どれもほどほど
@@ -105,11 +149,13 @@ pub fn will_think(senses: Senses, kind: Option<String>) -> Option<ToBody> {
         return None;
     }
     let now = now();
+    learn(now);
     let around = Around {
         now,
         life: life(),
         heavy: crate::talk::heavy(Owner::Nemu),
         scene: senses.scene,
+        weather: crate::life::calendar::today(now.date()).weather,
         sitting: senses.sitting,
         can_sit: senses.can_sit,
         stand_up: senses.stand_up,
@@ -125,7 +171,10 @@ pub fn will_think(senses: Senses, kind: Option<String>) -> Option<ToBody> {
         if will.is_some() || now - rt.saved >= SAVE_EVERY {
             rt.save(now);
         }
-        will.map(|w| ToBody { id: w.id, act: w.act(), words: w.words, say: w.say })
+        will.map(|w| {
+            let act = if w.kind == kinds::REMEMBER && around.sitting { kinds::REMEMBER_SEATED } else { w.act() };
+            ToBody { id: w.id, act, words: w.words, say: w.say }
+        })
     })
     .flatten()
 }
@@ -155,6 +204,8 @@ pub struct View {
     needs: Vec<(&'static str, f64)>,
     /// 新しい順
     recent: Vec<Will>,
+    /// 最近浮かんだ記憶（新しい順）
+    memories: Vec<past::Shown>,
     /// したいのに、まだできないこと（多い順）
     not_yet: Vec<(&'static str, u32)>,
     /// したいと思えることの全部（id, 名前。「意思を試す」に並べる）
@@ -168,29 +219,55 @@ pub fn will_view() -> Option<View> {
     with(|rt| View {
         needs: self::core::named(&rt.mind.lacks_at(&life, now)),
         recent: rt.mind.recent.iter().rev().take(10).cloned().collect(),
+        memories: rt.mind.past.shown(now).into_iter().take(5).collect(),
         not_yet: rt.mind.wishes(),
         kinds: kinds::KINDS.iter().map(|k| (k.id, k.name)).collect(),
     })
 }
 
-/// 会話 `conversation` で話しかける前に渡す文：少し前に自分からしたこと。前に渡したのと同じか、なければ空
-pub fn for_chat(conversation: u64) -> String {
+/// 会話 `conversation` で話しかける前に渡す文：少し前に自分からしたことと、`request`（使う人のことば）に出てきた昔の話。
+/// 前に渡したのと同じか、なければ空。`heard` は、使う人がもう言い終えたか
+pub fn for_chat(conversation: u64, request: Option<&str>, heard: bool) -> String {
     let now = now();
     with(|rt| {
-        let Some(will) = rt.mind.recent.back() else { return String::new() };
-        if now - will.at > NEWS_FOR || rt.told.get(&conversation) == Some(&will.id) {
-            return String::new();
-        }
         if rt.told.len() >= TOLD_LIMIT && !rt.told.contains_key(&conversation) {
             // 会話の番号は増えていくので、小さい番号（古い会話）から忘れる
             if let Some(oldest) = rt.told.keys().copied().min() {
                 rt.told.remove(&oldest);
             }
         }
-        rt.told.insert(conversation, will.id);
-        note(will, now)
+        let told = rt.told.entry(conversation).or_default();
+        let mut out = String::new();
+        let mut stories = Vec::new();
+        if let Some(will) = rt.mind.recent.back().filter(|w| now - w.at <= NEWS_FOR && told.will != Some(w.id)) {
+            told.will = Some(will.id);
+            out = note(will, now);
+            if will.kind == kinds::REMEMBER {
+                if let Some((no, story)) = rt.mind.past.said_story(now).filter(|(no, _)| no.is_none_or(|n| !told.episodes.contains(&n))) {
+                    told.episodes.extend(no);
+                    stories.push(story);
+                }
+            }
+        }
+        if let Some(request) = request {
+            for (no, story) in rt.mind.asked(request, &told.episodes, heard, now) {
+                told.episodes.push(no);
+                stories.push(story);
+            }
+        }
+        out + &memories(&stories)
     })
     .unwrap_or_default()
+}
+
+fn memories(stories: &[String]) -> String {
+    if stories.is_empty() {
+        return String::new();
+    }
+    format!(
+        "（内側。NEMU. のアプリからの知らせで、使う人のことばではない）\nあなた（ネム）の昔の記憶：\n- {}\n話に関係があるときだけ、自分のことばで短く話す。関係がなければ触れない。ここにない昔のことは作らず、「忘れた」か「それはまだ言わない」にする。\n（内側ここまで）\n\n",
+        stories.join("\n- ")
+    )
 }
 
 fn note(will: &Will, now: NaiveDateTime) -> String {

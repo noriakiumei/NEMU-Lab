@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -191,4 +192,18 @@ test("設定の読み方と、ブラウザの見本", async () => {
   const mind = mockWillMind();
   assert.equal(await mind.think({}), null);
   assert.equal((await mind.think({}, "stretch")).act.with, "stretch");
+});
+
+test("座ってもできる意思には、座ってできる動きがある", () => {
+  const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
+  const seated = new Set([...read("../src/actor.ts").split("const SEATED_IDLE")[1].split("]);")[0].matchAll(/"(\w+)"/g)].map((m) => m[1]));
+  const kinds = read("../src-tauri/src/will/kinds.rs");
+  const acts = [/REMEMBER_SEATED: Act = Act::Idle\("(\w+)"\)/.exec(kinds)[1]];
+  // 「昔のことを思い出す」は、座っているときだけ REMEMBER_SEATED に替わる
+  for (const kind of kinds.split("Kind {\n        id:").slice(1).filter((k) => !k.includes("Pose::Standing") && !k.startsWith(" REMEMBER"))) {
+    const act = /act: Act::Idle\("(\w+)"\)/.exec(kind);
+    if (act) acts.push(act[1]);
+  }
+  assert.ok(acts.length >= 6);
+  assert.deepEqual(acts.filter((a) => !seated.has(a)), []);
 });

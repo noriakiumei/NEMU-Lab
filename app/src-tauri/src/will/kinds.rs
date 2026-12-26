@@ -55,6 +55,12 @@ pub struct Kind {
     pub go: &'static [&'static str],
 }
 
+/// 浮かんだ記憶をつぶやくこと。ことばは `past.rs` が選ぶ（下の `maybe`〜`go` は、選べなかったときのもの）
+pub const REMEMBER: &str = "remember";
+
+/// 座っているときの、`REMEMBER` の動き（見上げる動きは、立っているときのもの）
+pub const REMEMBER_SEATED: Act = Act::Idle("look");
+
 pub const KINDS: &[Kind] = &[
     Kind {
         id: "stretch",
@@ -172,6 +178,19 @@ pub const KINDS: &[Kind] = &[
         maybe: &["ちょっと上、眺めようかな"],
         want: &["なんか眺めてたい"],
         go: &["ぼーっと見てる。休憩"],
+    },
+    Kind {
+        id: REMEMBER,
+        name: "昔のことを思い出す",
+        eases: &[(Curiosity, 0.15), (Quiet, 0.1)],
+        effort: 0.0,
+        big: false,
+        lively: false,
+        pose: Pose::Any,
+        act: Act::Idle("gazeUp"),
+        maybe: &["……なんか思い出しかけた"],
+        want: &["……なんか思い出しかけた"],
+        go: &["……なんか思い出しかけた"],
     },
     Kind {
         id: "shorts",
