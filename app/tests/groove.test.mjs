@@ -12,7 +12,9 @@ const vite = await createServer({
 });
 after(() => vite.close());
 const { GrooveClock, MIXES } = await vite.ssrLoadModule("/src/actor/groove.ts");
-const { PARTS } = await vite.ssrLoadModule("/src/actor/groove-parts.ts");
+const { PARTS, part: cut } = await vite.ssrLoadModule("/src/actor/groove-parts.ts");
+/** 踊りから切り出した乗り方の見本（いまの PARTS は空なので、しくみはこれで確かめる） */
+const PART = cut("watched-palms", "見本", 0, 2, 1, 1, ["bouncy"]);
 const { HeadphoneClock } = await vite.ssrLoadModule("/src/actor/headphones.ts");
 const { StrollDirector } = await vite.ssrLoadModule("/src/stroll.ts");
 const { Actor } = await vite.ssrLoadModule("/src/actor.ts");
@@ -43,13 +45,13 @@ const SONG = [[0, 0.5], [15, 0.36], [40, 0.5], [60, 0.68], [90, 0.5], [100, 0.36
 const songLoud = (t) => SONG.findLast(([from]) => t >= from)[1] * (1 + 0.04 * Math.sin(t * 5.1));
 
 /** 曲を流し続けて、コマごとの揺れを渡す。energy は時刻（秒）から決める */
-function listen(seconds, { bpm = 120, confidence = 0.6, energy = () => 1, feel = null, near = null } = {}, each) {
+function listen(seconds, { bpm = 120, confidence = 0.6, energy = () => 1, feel = null, near = null, wide = () => null, claps = () => null } = {}, each) {
   const c = new GrooveClock();
   let sent = 0;
   for (let t = 0; t < seconds; t += DT) {
     if (t - sent >= 0.1 || t === 0) {
       sent = t;
-      c.setMusic({ playing: true, song: 1, bpm, phase: (t * bpm) / 60, confidence, energy: energy(t), feel, near });
+      c.setMusic({ playing: true, song: 1, bpm, phase: (t * bpm) / 60, confidence, energy: energy(t), feel, near, wide: wide(t), claps: claps(t) });
     }
     each(t, c.update(DT, true), c);
   }
@@ -121,7 +123,7 @@ test("拍が分からないときは、拍に合わせる乗り方をせず、�
 
 /** 雰囲気ごとの、合う乗り方（actor/groove.ts の SUITS）が出ているか */
 const SUITING = {
-  gentle: (g, part) => g.drift > 0.4 || g.lull > 0.4 || g.heart > 0.4 || (g.sway > 0.4 && g.bounce < 0.3 && g.nod < 0.6) || part?.feels.includes("gentle"),
+  gentle: (g, part) => g.drift > 0.3 || g.lull > 0.4 || g.heart > 0.4 || (g.sway > 0.3 && g.bounce < 0.3 && g.nod < 0.6) || part?.feels.includes("gentle"),
   bouncy: (g, part) => ["twist", "swing", "march", "clap", "jump"].some((k) => g[k] > 0.4) || g.sway > 0.9 || part?.feels.includes("bouncy"),
   sad: (g) => g.lull > 0.4 || g.heart > 0.4 || g.drift > 0.4,
   cool: (g) => g.nod > 0.8 || ["march", "rock", "snap", "akimbo"].some((k) => g[k] > 0.4),
@@ -172,7 +174,7 @@ test("場面の雰囲気が変わったら、8 拍の区切りまでに乗り方
 });
 
 test("話しているあいだは、手を大きく使う乗り方をやめて、軽くうなずく", () => {
-  for (const kind of ["clap", "jump", "lull", "snap", "akimbo", "heart", PARTS[0]]) {
+  for (const kind of ["clap", "jump", "lull", "snap", "akimbo", "heart", PART]) {
     const amount = (g) => (kind.dance ? g.dance?.k ?? 0 : g[kind]);
     const c = new GrooveClock();
     c.only = kind;
@@ -210,7 +212,7 @@ function soles(rig) {
   return ["left", "right"].map((side) => ["toe", "heel"].map((end) => rig.bones[`${side}Foot`].localToWorld(new Vector3(0, -s.ankle, end === "toe" ? s.toe : -s.heel))));
 }
 
-for (const kind of ["sway", "drift", ...KINDS, ...MIXES, ...PARTS]) {
+for (const kind of ["sway", "drift", ...KINDS, ...MIXES, PART]) {
   test(`体で乗る（${nameOf(kind)}）：足が床の上を滑らず、床に沈まず、形が飛ばない`, () => {
     const actor = stand();
     const rig = actor.body.rig;
@@ -319,7 +321,7 @@ function leapAfter(kind, act, { seat = false, ready = () => true } = {}) {
   return { most, hips };
 }
 
-for (const kind of [...KINDS, ...MIXES, ...PARTS]) {
+for (const kind of [...KINDS, ...MIXES, PART]) {
   test(`座って乗っている途中で立ち上がっても、手が一瞬で飛ばない（${nameOf(kind)}）`, () => {
     const { most } = leapAfter(kind, (a) => a.sit(false), { seat: true });
     assert.ok(most < 0.12, `1 コマで ${most.toFixed(2)} m`);
@@ -334,7 +336,7 @@ for (const [name, act] of [["クリック", (a) => a.tap()], ["スクロール",
   });
 }
 
-for (const part of PARTS) {
+for (const part of [PART]) {
   test(`踊りから切り出した乗り方は、どのテンポの曲でも急ぎすぎない（${part.dance.name}）`, () => {
     for (const bpm of [70, 85, 100, 110, 115, 128, 150]) {
       const actor = stand();
@@ -446,10 +448,88 @@ test("動きの大きさは、曲の盛り上がりで 3 段階に変わる。�
   assert.ok(got.chorus.big / got.chorus.n > 0.95 && got.long.big / got.long.n > 0.95, show);
 });
 
+/** 大きさは同じで、左右の広がりだけが変わる曲（対数）：前奏（広い） → A メロ → B メロ → サビ（途中で一瞬静か） → 間奏 → サビ → 終わり */
+const WIDE = [[0, -3.6], [28, -4.5], [45, -4.15], [58, -3.8], [75, -4.5], [76.5, -3.8], [100, -5.2], [112, -3.8], [170, -4.8]];
+const wideAt = (t) => WIDE.findLast(([from]) => t >= from)[1] + 0.05 * Math.sin(t * 3.7);
+
+test("大きさをそろえて詰めた曲でも、左右の広がりから区切りを見分ける。始まりは控えめで、サビの途中では落ち着かない", () => {
+  const seen = [];
+  listen(190, { wide: wideAt }, (t, _g, c) => seen.push([t, c.level]));
+  const share = (from, to, ok) => {
+    const part = seen.filter(([t]) => t > from && t < to);
+    return part.filter(([, level]) => ok(level)).length / part.length;
+  };
+  assert.equal(share(0, 11, (l) => l === 0), 1, "始まり");
+  assert.equal(share(0, 45, (l) => l < 2), 1, "前奏は、音が広くてもサビとみなさない");
+  assert.ok(share(34, 45, (l) => l === 0) > 0.9, "A メロ");
+  assert.ok(share(62, 99, (l) => l === 2) > 0.99, `サビ ${share(62, 99, (l) => l === 2)}`);
+  assert.ok(share(104, 112, (l) => l === 0) > 0.8, "間奏");
+  assert.ok(share(118, 169, (l) => l === 2) > 0.99, "2 回めのサビ");
+  assert.equal(share(178, 190, (l) => l === 2), 0, "終わり");
+});
+
+test("曲の中の手拍子が聞こえるときは、同じ拍で手をたたく。左右の揺れは、サビの前では小さい", () => {
+  for (const odd of [0, 1]) {
+    let n = 0;
+    listen(400, { energy: heardAs((t) => songLoud(t % 220)), claps: (t) => (((t * 2 - odd) % 2) + 2) % 2 }, (t, g) => {
+      if (!g || t < 20 || g.clap < 0.1) return;
+      n++;
+      assert.equal(g.clapEvery, 2);
+      // 拍の数は 0 から進むので、曲の拍と偶数・奇数がずれることがある。打つ拍の、曲での位置を見る
+      const hit = t * 2 + (g.clapOn - g.beat);
+      assert.ok(Math.abs(((hit - odd + 1) % 2 + 2) % 2 - 1) < 0.2, `曲の ${hit.toFixed(2)} 拍で打つ`);
+    });
+    assert.ok(n > 0);
+  }
+  const most = [0, 0, 0];
+  for (let i = 0; i < 6; i++) {
+    let last = 0;
+    let since = 0;
+    listen(210, { energy: heardAs(songLoud) }, (t, g, c) => {
+      if (c.level !== last) [last, since] = [c.level, t];
+      // 段階が変わった直後は、前の乗り方から移る途中
+      if (g && t - since > 8) most[c.level] = Math.max(most[c.level], g.sway);
+    });
+  }
+  assert.ok(most[0] < 0.4 && most[0] < most[2], JSON.stringify(most));
+});
+
+test("打っているあいだに、曲の中の手拍子が反対の拍だと分かったら、少しずつ合わせ直す", () => {
+  const c = new GrooveClock();
+  c.only = "clap";
+  let last = null;
+  const on = [];
+  for (let t = 0, sent = -1; t < 40; t += DT) {
+    if (t - sent >= 0.1) {
+      sent = t;
+      c.setMusic({ playing: true, song: 1, bpm: 150, phase: t * 2.5, confidence: 0.6, energy: 1, claps: (((t * 2.5 - (t < 20 ? 0 : 1)) % 2) + 2) % 2 });
+    }
+    const g = c.update(DT, true);
+    if (!g || g.clap < 0.5) continue;
+    const at = (g.beat - g.clapOn) / 2;
+    if (last !== null) assert.ok(at - last >= 0 && at - last < 0.04, `${t.toFixed(2)} 秒で手が飛ぶ（${(at - last).toFixed(3)}）`);
+    last = at;
+    if (t > 17 && t < 20) on[0] = g.clapOn;
+    if (t > 35) on[1] = g.clapOn;
+  }
+  assert.ok(Math.abs(on[0] - on[1]) === 1, on.join(" → "));
+});
+
+test("曲の途中で止まって、また鳴り始めたときは、曲の始まりの控えめな乗り方に戻さない", () => {
+  const c = new GrooveClock();
+  for (let t = 0; t < 70; t += DT) {
+    const playing = t < 50 || t > 55;
+    c.setMusic({ playing, song: 1, bpm: 120, phase: t * 2, confidence: 0.6, energy: 1 });
+    c.update(DT, true);
+    if (t > 56) assert.equal(c.level, 1);
+  }
+});
+
 test("ずっと同じ大きさの曲では、段階が行ったり来たりしない", () => {
   let changes = 0;
   let last = null;
-  listen(300, { energy: heardAs((t) => 0.5 * (1 + 0.05 * Math.sin(t * 1.3))) }, (_t, _g, c) => {
+  listen(300, { energy: heardAs((t) => 0.5 * (1 + 0.05 * Math.sin(t * 1.3))) }, (t, _g, c) => {
+    if (t < 20) return; // 曲の始まりは、控えめに乗ってから、そこそこへ上がる
     if (last !== null && c.level !== last) changes++;
     last = c.level;
   });
@@ -462,9 +542,13 @@ test("顔は、盛り上がりに合わせて変わる。替えるのは拍の�
     let last;
     let since = 0;
     let changes = 0;
+    let level = 0;
+    let from = 0;
     listen(210, { bpm, energy: heardAs(songLoud) }, (t, g, c) => {
       if (!g || t < 8) return;
-      faces[c.level].add(g.face);
+      if (c.level !== level) [level, from] = [c.level, g.beat];
+      // 顔は次の 4 拍の区切りで替わる（替えたばかりなら、その次）。それまでは、前の場面の顔のまま
+      if (g.beat - from > 8) faces[c.level].add(g.face);
       if (last !== undefined && g.face !== last) {
         assert.ok(t - since > 1.4, `${bpm} BPM で ${(t - since).toFixed(2)} 秒しか続かない`);
         since = t;
@@ -541,7 +625,7 @@ test("話しているあいだは、曲の顔を出さない", () => {
 });
 
 test("「一部だけ」踊る曲で、盛り上がりが変わっても、踊り始める間が短くなりすぎない", () => {
-  const dance = { version: 1, id: "d", name: "d", songs: [], bpm: 120, beats: 16, source: "", frames: PARTS[0].dance.frames };
+  const dance = { version: 1, id: "d", name: "d", songs: [], bpm: 120, beats: 16, source: "", frames: PART.dance.frames };
   const starts = (energy) => {
     const c = new GrooveClock();
     c.setDances([dance]);

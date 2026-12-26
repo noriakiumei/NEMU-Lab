@@ -83,7 +83,7 @@ const CLAP = {
   x: 0.085, heel: 0.035, knee: 0.2, lean: 0.085, twist: 0.12, head: 0.11, headLag: 0.24, carry: 0.07, lift: 0.1,
 };
 /** 手拍子の進み（整数のところで打つ）。2 拍に 1 回のときは、2 拍め・4 拍めで打つ */
-const clapAt = (b: number, every: 1 | 2) => (every === 2 ? (b - 1) / 2 : b);
+const clapAt = (b: number, every: 1 | 2, on: number) => (every === 2 ? (b - on) / 2 : b);
 /**
  * ジャンプ：1 拍に 1 回跳ぶ。拍の少し前（land）に着いて沈み、拍のあと（leave）に跳ぶ（拍 = 0 からの進み）。
  * height は跳ぶ高さ・tuck は宙で足を引き上げる高さ（脚の長さとの比）、toe は宙でつま先を下げる角度、knee は着いたあとのひざの深さ
@@ -363,7 +363,7 @@ export function poseGroove(pose: Pose, rig: Rig, m: Motion, hip: HipSize): Groov
   };
   /** 手拍子：体で乗る大きさ・手拍子の進み・手が開いている度合い（ひじと胸の分、少し先） */
   const clapBody = clap * body * (0.75 + 0.35 * g.big);
-  const clapNow = clapAt(b, g.clapEvery);
+  const clapNow = clapAt(b, g.clapEvery, g.clapOn);
   const clapOpen = strike(clapNow + CLAP.lead / g.clapEvery, CLAP.hold, CLAP.top) * clap;
   const hop = jumpAt(b);
   const level = Math.max(g.nod, bounce, g.sway, g.drift * 0.7, twist, swing, march, clap, jump, rock, lull, snap, akimbo, heart);

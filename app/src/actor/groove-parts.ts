@@ -18,7 +18,7 @@ export interface GroovePart {
 }
 
 /** 踊り id の、from 拍めから beats 拍 */
-function part(id: string, name: string, from: number, beats: number, usual: number, slow: number, feels: readonly SongFeel[]): GroovePart {
+export function part(id: string, name: string, from: number, beats: number, usual: number, slow: number, feels: readonly SongFeel[]): GroovePart {
   const whole = watchedDances.find((d) => d.id === id);
   if (!whole) throw new Error(`踊りがない：${id}`);
   return { dance: { ...whole, id: `part-${id}`, name, beats, songs: [], frames: whole.frames.slice(from * PER_BEAT, (from + beats) * PER_BEAT) }, usual, slow, feels };
@@ -27,7 +27,5 @@ function part(id: string, name: string, from: number, beats: number, usual: numb
 // 「抱きしめて左右に揺れる」「両手を広げて胸で交差」「ヘッドホンに手を当てて揺れる」は、人がノるときにはしない動きなので外した（本人の指定、2026-12-24）。
 // 「ギターを弾くまね」も外した（本人の指定、2026-12-25）。
 // 「両手の人差し指」（中心に集めて、左右に広げる）も外した（本人の指定、2026-12-26）
-export const PARTS: readonly GroovePart[] = [
-  // 「心予報」
-  part("watched-palms", "手をひらいて合わせる", 0, 2, 1, 0.5, ["bouncy"]),
-];
+// 「手をひらいて合わせる」（顔の前で両手を開く）も、何の動きか分からないので外した（本人の講評、2026-12-26）。いまは 1 つもない
+export const PARTS: readonly GroovePart[] = [];
