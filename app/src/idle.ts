@@ -33,7 +33,8 @@ const TIMES: Record<IdleAct, number> = {
   yawn: 5,
   stretch: 3.8,
   neck: 3.2,
-  toeTap: 3.2,
+  // 最後の CLASP_OUT 秒で、後ろで組んだ手をほどく
+  toeTap: 4.6,
   scratch: 2.6,
   phone: 11,
   doze: Infinity,
@@ -134,6 +135,21 @@ function choices(stage: number, scene: Scene): [IdleAct, number][] {
   }
   if (stage >= 2) list.push(["phone", 4]);
   return list;
+}
+
+/** 台本のない動きの速さを、1 回ごとに変える幅と、1 回の途中で変える幅（1 に対する割合） */
+const PACE = 0.13;
+const PACE_DRIFT = 0.1;
+/** 速さを変えない動き：はっと気づく・倒れかけて起きる（速さが決め手の動き）、終わりのない居眠り */
+const STEADY: readonly IdleAct[] = ["startle", "nodOff", "doze"];
+
+/**
+ * 待機の動きが進む速さ。毎回・途中で少しずつ変えて、同じ動きが同じ時間割でくり返されないようにする。
+ * 時間の進み方だけを変えるので、通る形（手が体やコートに入らないように測った形）は変わらない
+ */
+function paceOf(c: IdleMotion): number {
+  if (c.pace === undefined) return 1;
+  return c.pace * (1 + PACE_DRIFT * Math.sin((2 * Math.PI * c.t) / c.time + (c.drift ?? 0)));
 }
 
 export class IdleClock {
@@ -249,14 +265,14 @@ export class IdleClock {
     const c = this.current;
     if (!this.fading) this.left = 1;
     if (c && this.fading) {
-      this.left -= dt / (GAZING.includes(c.act) ? GAZING_FADE_OUT : FADE_OUT);
+      this.left -= dt / (GAZING.includes(c.act) || c.act === "toeTap" ? GAZING_FADE_OUT : FADE_OUT);
       c.w = smooth(this.left);
       if (this.left <= 0) this.end();
       return this.current;
     }
     if (busy) return null;
     if (c) {
-      c.t += dt;
+      c.t += dt * paceOf(c);
       // 手を後ろで組んだ動きが、手を下ろし始めるところまで来た：次も手を組む動きなら、下ろさずにそのまま始める
       if (!this.linkTried && CLASPED.includes(c.act) && c.t >= c.time - CLASP_OUT) {
         this.linkTried = true;
@@ -300,7 +316,11 @@ export class IdleClock {
       const take = (this.lastTake[act] = takeOf(script, this.random, this.lastTake[act]));
       return { act, t: 0, time: take.total, w: 1, side, take };
     }
-    return { act, t: 0, time: TIMES[act], w: 1, side };
+    const motion: IdleMotion = { act, t: 0, time: TIMES[act], w: 1, side };
+    if (!this.scripted || STEADY.includes(act)) return motion;
+    // 真ん中が出やすく、端はたまに（乱数 2 つの平均）
+    const spread = this.random() + this.random() - 1;
+    return { ...motion, pace: 1 + PACE * spread, drift: 2 * Math.PI * this.random() };
   }
 
   private end() {

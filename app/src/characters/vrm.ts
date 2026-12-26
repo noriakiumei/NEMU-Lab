@@ -26,6 +26,7 @@ import { mouthPart } from "./gesture/surface";
 import { headphones } from "./headphones";
 import { seatDepthOf } from "./sit-pose";
 import type { ArmFit } from "./arm-fit";
+import { Blinker } from "./living";
 import { BONES, type BoneName, type Rig } from "./motion";
 import { PLACEHOLDER_HEIGHT } from "./placeholder";
 
@@ -98,8 +99,8 @@ const SWAY_MAX_X = 1;
 const SWAY_MAX_Y = 2;
 /** 服のゆれを受けとめる足場の面は、足場よりこれだけ上（メートル）。ゆれの骨より外にある布の厚みの分 */
 const FLOOR_ABOVE = 0.05;
-/** まばたき：1回の長さ（秒） */
-const BLINK_TIME = 0.16;
+/** 顔の向きを足し合わせる骨（振り向いたときのまばたきに使う） */
+const TURNING = ["hips", "spine", "chest", "neck", "head"] as const;
 /** 目がカーソルを追いかける速さ（大きいほど速い） */
 const EYE_FOLLOW = 18;
 /** 瞳を横へ動かす上限（lookLeft・lookRight の表情をかける度合い）。1 だと瞳が目の端まで寄って、白目が広く見える */
@@ -408,7 +409,7 @@ function vrmModel(loaded: VRM, random: () => number, cloth: boolean): HumanoidMo
   const eyeParts = flatFace ? splitParts(loaded.expressionManager!, ["blink", "blinkLeft", "blinkRight", HALF_CLOSED], "eyes") : [];
   // まばたきはこちらで決めるので、表情がまばたきを止める決まり（overrideBlink）は使わない
   for (const [base] of eyeParts) loaded.expressionManager!.getExpression(base)!.overrideBlink = "none";
-  let nextBlink = 2;
+  const blinker = new Blinker(random);
   const faceClock = new FaceClock();
   let lastShown: string | null = null;
   let easing = 0;
@@ -457,10 +458,10 @@ function vrmModel(loaded: VRM, random: () => number, cloth: boolean): HumanoidMo
       }
     }
 
-    const t = m.time - nextBlink; // まばたきを始めてからの時間
+    // 顔の向き（体の中で、首と背中が回した分）。踊り・曲に乗るあいだは、振り向きに合わせてまばたきしない
+    const yaw = m.groove ? undefined : TURNING.reduce((sum, bone) => sum + (bones[bone]?.rotation.y ?? 0), 0);
     // 0（開いている）〜1（閉じている）。カーソルが顔のごく近くに入ったときの一度だけのまばたき（m.look.blink）も重ねる
-    const blink = Math.max(t > 0 ? Math.max(0, 1 - Math.abs(t / (BLINK_TIME / 2) - 1)) : 0, m.look?.blink ?? 0);
-    if (t > BLINK_TIME) nextBlink = m.time + 2 + random() * 3;
+    const blink = Math.max(blinker.update(m.time, m.dt, yaw), m.look?.blink ?? 0);
     // 表情で目の絵を替えているあいだは、まばたきだけ（目を閉じる度合いは使わない）
     const closed = Math.max(blink, shown && shown !== MOUTH_ONLY ? 0 : want.closed);
     if (!flatFace) {

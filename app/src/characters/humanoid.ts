@@ -9,6 +9,7 @@ import { ClipFeet } from "./clip-feet";
 import { Gait } from "./gait";
 import { LeapFeet } from "./leap-feet";
 import { dozeHands, HUMANOID_IDLE_ACTS, idleWeight, gestureState, palmAmount, poseIdle, restState } from "./idle-pose";
+import { glanceAt, poseBreath } from "./living";
 import { gestureAt } from "./gesture/play";
 import { HeadSurface } from "./gesture/surface";
 import { posePat } from "./pat-pose";
@@ -168,6 +169,9 @@ const CLOSE_TUCK = 0.16;
 /** 目が向ききる角度（ラジアン）。頭はこれより大きく回るので、目のほうが先にカーソルへ向く */
 const EYE_YAW = 0.45;
 const EYE_PITCH = 0.3;
+/** 待機のしぐさで首を回すとき、目が先に向く時間（秒。首がこの先に向く角度だけ、目を先に向ける）と、向けるいちばん大きい量 */
+const EYE_LEAD = 0.18;
+const EYE_LEAD_MAX = 0.7;
 /** 目の向きを追いかける速さ（1 秒あたりの割合。目は速いが、1 コマでは飛ばさない） */
 const EYE_RATE = 30;
 /** 顔を向ける角度のうち、首の骨で回す割合（残りは頭の骨） */
@@ -428,6 +432,9 @@ export class HumanoidBody implements CharacterBody {
   /** 目を向ける向き（-1〜1。x は画面の右、y は上がプラス）。見るものがなければ 0 */
   private eyeX = 0;
   private eyeY = 0;
+  /** 待機の動きが頭に足した角度（いまのコマと、前のコマ） */
+  private idleHead = { yaw: 0, pitch: 0 };
+  private idleHeadLast = { yaw: 0, pitch: 0 };
   /** 画面に出す目の向き（eyeX・eyeY を、1 コマで飛ばないようになめらかにした値） */
   private eyeShownX = 0;
   private eyeShownY = 0;
@@ -735,12 +742,11 @@ export class HumanoidBody implements CharacterBody {
     this.drop = 0;
     this.rise = 0;
     // 呼吸：止まっているあいだは、胸と肩が上下するのが見えるくらいに
-    const breath = Math.sin(m.time * 2);
+    // 1 回ごとに長さと深さが違う（living.ts）。肩は、吐ききったときが下ろした位置になるように、少し上げておく
     const still = (1 - this.walkWeight) * (1 - m.held);
-    addRotation(pose, "spine", breath * 0.02, 0, 0);
-    addRotation(pose, "chest", -breath * 0.025 * still, 0, 0);
-    addRotation(pose, "rightShoulder", 0, 0, -(breath + 1) * 0.03 * still);
-    addRotation(pose, "leftShoulder", 0, 0, (breath + 1) * 0.03 * still);
+    poseBreath(pose, m.time, still, !!this.rig.bones.chest);
+    addRotation(pose, "rightShoulder", 0, 0, -0.03 * still);
+    addRotation(pose, "leftShoulder", 0, 0, 0.03 * still);
 
     this.keepFacing(m);
     this.updateWalk(dt, m);
@@ -781,7 +787,9 @@ export class HumanoidBody implements CharacterBody {
     const front = Math.max(this.poseTap(m), this.poseTyping(m), fold?.front ?? 0);
     this.posePoke(m);
     // 待機の動き（ほかの動きをしていないときだけ来る）
+    const headBefore = { yaw: pose.head?.y ?? 0, pitch: pose.head?.x ?? 0 };
     const idle = poseIdle(pose, this.rig, m, ARM_DOWN, { half: this.hipHalf, front: this.hipFront, down: this.hipDown });
+    this.idleHead = { yaw: (pose.head?.y ?? 0) - headBefore.yaw, pitch: (pose.head?.x ?? 0) - headBefore.pitch };
     this.slide += idle.slide;
     this.drop += idle.drop;
     this.rise += idle.rise;
@@ -965,6 +973,7 @@ export class HumanoidBody implements CharacterBody {
       // ふらふら眺めているあいだは、カーソルを見ない（撮った動きの首の向きのまま）
       this.lookAtCursor(m, sit?.turn ?? 0);
     }
+    this.livingEyes(m, dt);
     // 考え中は、目を上のほう・横へ泳がせる
     const e = think.eyes;
     this.eyeX += (e.x - this.eyeX) * e.w;
@@ -2897,6 +2906,28 @@ export class HumanoidBody implements CharacterBody {
     }
     if (this.restSince > REST_LAG) this.restYaw += (this.restTarget - this.restYaw) * Math.min(1, dt * this.restRate);
     return this.restYaw;
+  }
+
+  /**
+   * 待機のあいだの目：しぐさで首を回すときは、目が先に行き先を向く（首と目が同時に動くと、人形のように見える）。
+   * ただ立っている・腰かけているあいだは、見る場所を小さく替える。カーソルなど見るものがあれば、そちらに任せる
+   */
+  private livingEyes(m: Motion, dt: number) {
+    const { yaw, pitch } = this.idleHead;
+    const last = this.idleHeadLast;
+    const turning = dt > 0 && m.idle ? { yaw: (yaw - last.yaw) / dt, pitch: (pitch - last.pitch) / dt } : { yaw: 0, pitch: 0 };
+    this.idleHeadLast = { yaw, pitch };
+    const free = 1 - clamp(m.look ? (m.look.weight ?? 1) : 0, 0, 1);
+    if (free <= 0) return;
+    const lead = (speed: number, full: number) => clamp((speed * EYE_LEAD) / full, -EYE_LEAD_MAX, EYE_LEAD_MAX);
+    this.eyeX += lead(turning.yaw, EYE_YAW) * free;
+    this.eyeY -= lead(turning.pitch, EYE_PITCH) * free;
+    // 待機のしぐさをしていないときだけ（しぐさの最中は、手もとや行き先を見ている）
+    const idle = (m.idle ? 1 - idleWeight(m) : 1) * Math.max(m.rest, m.sit?.k ?? 0) * (1 - grooveAmount(m.groove)) * free;
+    if (idle <= 0) return;
+    const glance = glanceAt(m.time);
+    this.eyeX += glance.x * idle;
+    this.eyeY += glance.y * idle;
   }
 
   /**
