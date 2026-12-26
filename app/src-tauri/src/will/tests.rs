@@ -146,7 +146,7 @@ fn calling_the_user_is_rare_and_stops_when_unanswered() {
     assert!(calls.windows(2).all(|w| w[1].at - w[0].at >= Duration::minutes(120)));
     mind.calls.ignored = CALL_GIVE_UP;
     assert!(!mind.may_call(&a));
-    mind.cared(0.5, a.now);
+    mind.cared(0.5, false, a.now);
     mind.calls.count = CALLS_A_DAY;
     a.now += Duration::minutes(600);
     assert!(!mind.may_call(&a));
@@ -175,7 +175,7 @@ fn too_much_attention_makes_her_want_quiet() {
     let mut mind = Mind::new(4);
     let mut a = around(CALM);
     for _ in 0..8 {
-        mind.cared(0.3, a.now);
+        mind.cared(0.3, false, a.now);
     }
     let first = live(&mut mind, &mut a, 10).remove(0);
     assert!(["alone", "breathe", "sit", "look-up", "nap"].contains(&first.kind.as_str()), "{first:?}");
@@ -352,7 +352,7 @@ fn half_a_year_of_ups_and_downs_leaves_her_herself() {
             }
             // 使う人は、1 か月まるごと来ないこともある
             if !(60..90).contains(&day) && next(&mut dice) < 0.5 {
-                mind.cared(next(&mut dice), a.now);
+                mind.cared(next(&mut dice), false, a.now);
             }
             for _ in 0..60 {
                 a.now += Duration::seconds(30);
@@ -394,7 +394,7 @@ fn no_answer_is_taken_quietly_and_an_answer_gladly() {
         let will = mind.force("call", &a).unwrap();
         mind.finished(will.id, End::Done, a.now);
         if let Some(minutes) = answer {
-            mind.cared(0.3, a.now + Duration::minutes(minutes));
+            mind.cared(0.3, false, a.now + Duration::minutes(minutes));
         }
         mind.pass(a.now + Duration::minutes(15));
         mind
@@ -413,14 +413,71 @@ fn no_answer_is_taken_quietly_and_an_answer_gladly() {
 #[test]
 fn seeing_the_user_after_days_is_a_quiet_joy_not_a_reproach() {
     let mut mind = Mind::new(1);
-    mind.cared(0.2, at(9));
-    mind.cared(0.2, at(20));
+    mind.cared(0.2, false, at(9));
+    mind.cared(0.2, false, at(20));
     assert_eq!(mind.back, None);
     let later = at(20) + Duration::days(10);
-    mind.cared(0.2, later);
+    mind.cared(0.2, false, later);
     let feeling = mind.feeling(&mind.lacks(&CALM), Feeling::default(), later);
     assert_eq!(feeling.tone(), Tone::Happy);
-    assert_eq!(mind.mood_why(Tone::Happy, later), Some("久しぶりに顔を見たから"));
+    assert_eq!(mind.mood_why(Tone::Happy, later), Some("久しぶりに顔を見たから".into()));
+}
+
+#[test]
+fn a_long_talk_does_not_spoil_her_mood() {
+    let mut mind = Mind::new(1);
+    let mut now = at(15);
+    for _ in 0..40 {
+        mind.cared(0.4, true, now);
+        now += Duration::minutes(1);
+        let tone = mind.feeling(&mind.lacks(&CALM), Feeling::default(), now).tone();
+        assert!(!matches!(tone, Tone::Low | Tone::Prickly | Tone::Dull), "{tone:?}");
+        assert!(!mind.whens(tone, None, now).contains(&When::Crowded));
+    }
+    // 撫でられすぎて気分が動いても、使う人のせいにした理由は言わない
+    for _ in 0..40 {
+        mind.cared(0.4, false, now);
+    }
+    assert_eq!(mind.mood_why(Tone::Prickly, now), None);
+}
+
+#[test]
+fn what_was_forgotten_leaves_no_mood_reason() {
+    for clear in [false, true] {
+        let mut mind = Mind::new(1);
+        let mut a = around([0.5; 6]);
+        mind.learn(&[(a.now, "ドリームリンクの 10 連で爆死".into())], a.now);
+        assert_eq!(mind.mood_why(Tone::Low, a.now), Some("今日のガチャがだめだったから".into()));
+        for _ in 0..30 {
+            live(&mut mind, &mut a, 5);
+            if mind.recent.iter().any(|w| w.why.ends_with("取り返したいし")) {
+                break;
+            }
+        }
+        assert!(mind.recent.iter().any(|w| w.why.ends_with("取り返したいし")));
+        if clear {
+            mind.clear(a.now);
+        } else {
+            mind.forget(&["爆死".into()]);
+        }
+        assert_eq!(mind.mood_why(Tone::Low, a.now), None);
+        assert!(!mind.whens(Tone::Usual, None, a.now).contains(&When::Lost));
+        assert!(mind.recent.iter().all(|w| !w.why.contains("取り返したいし")));
+    }
+}
+
+#[test]
+fn working_beside_her_every_day_is_not_a_long_absence() {
+    let mut mind = Mind::new(1);
+    let mut a = around(CALM);
+    a.scene = Scene::Beside;
+    mind.cared(0.2, false, a.now);
+    for _ in 0..6 {
+        a.now += Duration::hours(12);
+        mind.think(&a);
+    }
+    mind.cared(0.2, false, a.now);
+    assert_eq!(mind.back, None);
 }
 
 /// 1 晩の意思を読む：`cargo test print_an_evening -- --ignored --nocapture`
@@ -435,9 +492,9 @@ fn print_an_evening() {
         mind.learn(&[day(50, "ネルカが肉じゃがを作ってくれた"), day(1, if seed == 1 { "ドリームリンクの 10 連で爆死" } else { "1 時間レスバして論破した" }), day(26, "ドリームリンクの 10 連で爆死"), day(4, "すやすやタイマーのバグを 1 つ直したら別のバグが 2 つ増えた")], a.now);
         for i in 0..18 {
             let tone = mind.feeling(&mind.lacks(&a.life), a.talk, a.now).tone();
-            println!("〔{}・{}〕", tone.name(), mind.mood_why(tone, a.now).unwrap_or("思い当たらない"));
+            println!("〔{}・{}〕", tone.name(), mind.mood_why(tone, a.now).unwrap_or("思い当たらない".into()));
             if i == 9 {
-                mind.cared(0.8, a.now);
+                mind.cared(0.8, false, a.now);
             }
             for w in live(&mut mind, &mut a, 10) {
                 println!("{} {}{}（{:?}・{}）", w.at.format("%H:%M"), if w.say { "" } else { "（思っただけ）" }, w.words, w.outcome, w.why);

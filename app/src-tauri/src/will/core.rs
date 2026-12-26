@@ -108,6 +108,8 @@ const NEWS_FOR: i64 = 180;
 const LONG_TIME: i64 = 40;
 /// かまわれた分がこれ以上なら、かまわれすぎ
 const CROWDED: f64 = 0.8;
+/// チャットだけで、かまわれた分がたまる上限
+const TALKED: f64 = 0.6;
 /// 気分のときの言い方を使う割合
 const IN_TONE: f64 = 0.7;
 /// 残しておく意思の数
@@ -330,7 +332,7 @@ impl Mind {
         if self.calls.ignored > 0 && !self.calls.noted && self.calls.last.is_some_and(|t| now - t >= Duration::minutes(ANSWER_IN)) {
             self.calls.noted = true;
             // 少しだけ。使う人のせいに聞こえないように、気分の理由には出さない
-            self.mood.feel(Happening { id: "unanswered", good: -0.1, stir: -0.05, why: String::new(), at: now }, now);
+            self.mood.feel(Happening { id: "unanswered", good: -0.1, stir: -0.05, why: String::new(), dated: false, at: now }, now);
         }
         // 終わりの知らせが来ないまま（アプリを閉じたなど）の意思は、止まったことにする
         for will in &mut self.recent {
@@ -374,7 +376,7 @@ impl Mind {
     }
 
     /// 気分 `tone` のもとになったこと
-    pub fn mood_why(&self, tone: Tone, now: NaiveDateTime) -> Option<&str> {
+    pub fn mood_why(&self, tone: Tone, now: NaiveDateTime) -> Option<String> {
         self.mood.why(tone, now)
     }
 
@@ -418,7 +420,7 @@ impl Mind {
             };
             let how = if new.bad { "だめだった" } else { "よかった" };
             let why = format!("{}が{how}から", new.name);
-            self.mood.feel(Happening { id: new.topic, good, stir, why, at: new.at }, now);
+            self.mood.feel(Happening { id: new.topic, good, stir, why, dated: true, at: new.at }, now);
             if new.contest && self.news.is_none_or(|n| n.0 <= new.at) {
                 self.news = Some((new.at.min(now), !new.bad));
             }
@@ -525,6 +527,9 @@ impl Mind {
     /// 少し考える。しきい値に届いたことがあれば、意思を 1 つ返す
     pub fn think(&mut self, around: &Around) -> Option<Will> {
         let seconds = self.pass(around.now).min(STEP_MAX);
+        if around.scene != Scene::Alone {
+            self.met(around.now);
+        }
         if around.scene == Scene::Together {
             return None;
         }
@@ -532,7 +537,7 @@ impl Mind {
         let moment = self.moment(around, &lacks);
         if let Some(good) = self.past.wander(&moment, &mut self.seed) {
             let why = self.past.about(around.now).map_or(String::new(), |about| format!("{about}{REMINDED}"));
-            self.mood.feel(Happening { id: "memory", good, stir: 0.0, why, at: around.now }, around.now);
+            self.mood.feel(Happening { id: "memory", good, stir: 0.0, why, dated: false, at: around.now }, around.now);
         }
         let (gap, ..) = around.pace.gaps();
         if self.recent.back().is_some_and(|w| around.now - w.at < Duration::seconds(gap)) {
@@ -717,26 +722,33 @@ impl Mind {
             End::Stopped if kind.id != REMEMBER => ("cut-short", -0.12, 0.1, "していたことが途中で止まったから"),
             _ => return,
         };
-        self.mood.feel(Happening { id, good, stir, why: why.into(), at: now }, now);
+        self.mood.feel(Happening { id, good, stir, why: why.into(), dated: false, at: now }, now);
+    }
+
+    /// 使う人の顔を見た（かまわれた・となりで PC を使っている）
+    fn met(&mut self, now: NaiveDateTime) {
+        if self.seen.replace(now).is_some_and(|t| now - t >= Duration::hours(LONG_TIME)) {
+            self.back = Some(now);
+            self.mood.feel(Happening { id: "back", good: 0.3, stir: 0.1, why: "久しぶりに顔を見たから".into(), dated: false, at: now }, now);
+        }
     }
 
     /// 使う人にかまってもらった（撫でる・クリック・チャット）。`much` は 0〜1
-    pub fn cared(&mut self, much: f64, now: NaiveDateTime) {
+    /// `talk` はチャット。話しただけでは、かまわれすぎにならない
+    pub fn cared(&mut self, much: f64, talk: bool, now: NaiveDateTime) {
         self.pass(now);
-        self.touched = (self.touched + much).min(2.0);
-        if self.seen.replace(now).is_some_and(|t| now - t >= Duration::hours(LONG_TIME)) {
-            self.back = Some(now);
-            self.mood.feel(Happening { id: "back", good: 0.25, stir: 0.1, why: "久しぶりに顔を見たから".into(), at: now }, now);
-        }
+        self.touched = if talk { self.touched.max((self.touched + much).min(TALKED)) } else { (self.touched + much).min(2.0) };
+        self.met(now);
         let answered = self.calls.ignored > 0 && !self.calls.noted;
         let (id, good, stir, why) = if answered {
             ("answered", 0.35, 0.2, "声をかけたら、応えてもらえたから")
-        } else if self.touched >= CROWDED {
-            ("crowded", -0.1, 0.05, "かまわれすぎたから")
+        } else if self.touched >= CROWDED && !talk {
+            // 使う人のせいに聞こえないように、理由には出さない
+            ("crowded", -0.1, 0.05, "")
         } else {
             ("cared", 0.25 * much, 0.15 * much, "かまってもらったから")
         };
-        self.mood.feel(Happening { id, good, stir, why: why.into(), at: now }, now);
+        self.mood.feel(Happening { id, good, stir, why: why.into(), dated: false, at: now }, now);
         let x = self.eased.entry(NEED[Need::Company as usize].id.into()).or_default();
         *x = (*x + 0.6 * much).min(1.0);
         self.calls.ignored = 0;
@@ -745,7 +757,10 @@ impl Mind {
     /// 「忘れて」と言われたことばの入った出来事と、それをもとにした意思を消す
     pub fn forget(&mut self, words: &[String]) {
         if self.past.forget(words) {
-            self.recent.retain(|w| !w.why.ends_with(REMINDED));
+            // 勝ち負けも、どの出来事のものか分からないので、まとめて消す
+            let of_news = |w: &Will| [When::Won, When::Lost].iter().any(|when| ways::note(*when).is_some_and(|n| w.why.ends_with(n)));
+            self.recent.retain(|w| !w.why.ends_with(REMINDED) && !of_news(w));
+            self.news = None;
             self.mood.forget_reasons();
         }
         self.recent.retain(|w| !words.iter().any(|word| w.words.contains(word.as_str())));

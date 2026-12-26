@@ -312,8 +312,8 @@ pub struct Shown {
 pub struct News {
     pub at: NaiveDateTime,
     pub topic: &'static str,
-    /// 「今日のガチャ」など
-    pub name: String,
+    /// 「ガチャ」など
+    pub name: &'static str,
     pub bad: bool,
     /// 勝ち負け・うまくいったかどうかのあることか
     pub contest: bool,
@@ -359,7 +359,7 @@ fn used(uses: &mut Vec<NaiveDateTime>, now: NaiveDateTime) {
     }
 }
 
-fn when(now: NaiveDateTime, at: NaiveDateTime) -> &'static str {
+pub(super) fn when(now: NaiveDateTime, at: NaiveDateTime) -> &'static str {
     match (now.date() - at.date()).num_days() {
         ..=0 => "今日の",
         1 => "昨日の",
@@ -393,7 +393,7 @@ impl Past {
             if self.keep(*at, text) {
                 news.extend(self.days.back().and_then(|e| {
                     let topic = e.topic()?;
-                    Some(News { at: e.at, topic: topic.id, name: format!("{}{}", when(now, e.at), topic.name), bad: e.bad, contest: ["gacha", "argue", "code"].contains(&topic.id) })
+                    Some(News { at: e.at, topic: topic.id, name: topic.name, bad: e.bad, contest: ["gacha", "argue", "code"].contains(&topic.id) })
                 }));
             }
         }

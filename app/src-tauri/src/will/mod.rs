@@ -33,6 +33,8 @@ const SAVE_EVERY: Duration = Duration::minutes(5);
 const NEWS_FOR: Duration = Duration::minutes(30);
 /// 会話から出た気分を聞き直す間隔
 const TALK_EVERY: Duration = Duration::minutes(1);
+/// 気分をチャットに渡すのは、これより最近に考えていたときだけ（設定が「しない」のときは渡さない）
+const AWAKE_FOR: Duration = Duration::minutes(60);
 /// `told` に覚えておく会話の数
 const TOLD_LIMIT: usize = 64;
 
@@ -46,6 +48,8 @@ struct Runtime {
     learned: Option<NaiveDateTime>,
     /// 会話から出た気分と、聞いたとき
     talk: Option<(NaiveDateTime, Feeling)>,
+    /// 最後に考えたとき（設定が「しない」なら、考えない）
+    thought: Option<NaiveDateTime>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -89,7 +93,7 @@ pub fn init(app: &AppHandle) {
         .as_deref()
         .and_then(crate::improvements::read_json)
         .unwrap_or_else(|| Mind::new(now.and_utc().timestamp() as u64 ^ u64::from(std::process::id())));
-    *RUNTIME.lock().unwrap_or_else(|e| e.into_inner()) = Some(Runtime { mind, path, saved: now, told: HashMap::new(), learned: None, talk: None });
+    *RUNTIME.lock().unwrap_or_else(|e| e.into_inner()) = Some(Runtime { mind, path, saved: now, told: HashMap::new(), learned: None, talk: None, thought: None });
 }
 
 /// 箱庭の日記の新しい行を、出来事として覚える
@@ -164,7 +168,8 @@ pub struct ToBody {
 }
 
 /// 少し考える。したいことが決まれば返す。`kind` は、確かめるために待たずに出す意思の種類（設定の「意思を試す」）
-#[tauri::command]
+// 会話の気分を聞くので（`talk`）、画面を止めないように別のスレッドで動かす
+#[tauri::command(async)]
 pub fn will_think(senses: Senses, kind: Option<String>) -> Option<ToBody> {
     // ネルカがデスクトップにいるあいだは、ネムの意思で体を動かさない
     if crate::place::out() != Some(Who::Nemu) {
@@ -187,6 +192,7 @@ pub fn will_think(senses: Senses, kind: Option<String>) -> Option<ToBody> {
         pace: senses.pace,
     };
     with(|rt| {
+        rt.thought = Some(now);
         let will = match &kind {
             Some(id) => rt.mind.force(id, &around),
             None => rt.mind.think(&around),
@@ -212,11 +218,11 @@ pub fn will_finished(id: u64, how: End) {
     });
 }
 
-/// 使う人にかまってもらった。`much` は、その強さ（0〜1）
+/// 使う人にかまってもらった。`much` は、その強さ（0〜1）。`talk` は、チャットか
 #[tauri::command]
-pub fn will_cared(much: f64) {
+pub fn will_cared(much: f64, talk: bool) {
     if much.is_finite() {
-        with(|rt| rt.mind.cared(much.clamp(0.0, 1.0), now()));
+        with(|rt| rt.mind.cared(much.clamp(0.0, 1.0), talk, now()));
     }
 }
 
@@ -239,7 +245,7 @@ pub struct View {
     kinds: Vec<(&'static str, &'static str)>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn will_view() -> Option<View> {
     let life = life();
     let now = now();
@@ -249,7 +255,7 @@ pub fn will_view() -> Option<View> {
         let lacks = mind.lacks(&life);
         let tone = mind.feeling(&lacks, talk, now).tone();
         View {
-            mood: (tone.name(), mind.mood_why(tone, now).map(str::to_string)),
+            mood: (tone.name(), mind.mood_why(tone, now)),
             ways: ways::names(&mind.whens(tone, None, now)),
             needs: self::core::named(&lacks),
             recent: rt.mind.recent.iter().rev().take(10).cloned().collect(),
@@ -262,12 +268,11 @@ pub fn will_view() -> Option<View> {
 
 /// 会話 `conversation` で話しかける前に渡す文：少し前に自分からしたことと、`request`（使う人のことば）に出てきた昔の話。
 /// 前に渡したのと同じか、なければ空。`heard` は、使う人がもう言い終えたか
-pub fn for_chat(conversation: u64, request: Option<&str>, heard: bool) -> String {
+pub fn for_chat(room: Room, conversation: u64, request: Option<&str>, heard: bool) -> String {
     let now = now();
     let life = life();
-    let talk = talk(now);
-    // 会話から出た気分があれば、それは `persona` が渡す。気分を 2 つ渡さない
-    let quiet = crate::persona::settled(Room::Nemu);
+    // この部屋の会話から出た気分があれば、それは `persona` が渡す。気分を 2 つ渡さない（だから、ここでは会話の分を重ねない）
+    let quiet = crate::persona::settled(room);
     with(|rt| {
         if rt.told.len() >= TOLD_LIMIT && !rt.told.contains_key(&conversation) {
             // 会話の番号は増えていくので、小さい番号（古い会話）から忘れる
@@ -277,12 +282,12 @@ pub fn for_chat(conversation: u64, request: Option<&str>, heard: bool) -> String
         }
         let told = rt.told.entry(conversation).or_default();
         let mut out = String::new();
-        if quiet {
+        if quiet && rt.thought.is_some_and(|t| now - t <= AWAKE_FOR) {
             let mind = rt.mind.at(now);
-            let tone = mind.feeling(&mind.lacks(&life), talk, now).tone();
+            let tone = mind.feeling(&mind.lacks(&life), Feeling::default(), now).tone();
             if told.mood.unwrap_or(Tone::Usual) != tone {
                 told.mood = Some(tone);
-                out = mood_note(tone, mind.mood_why(tone, now));
+                out = mood_note(tone, mind.mood_why(tone, now).as_deref());
             }
         }
         let mut stories = Vec::new();

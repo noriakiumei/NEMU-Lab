@@ -77,6 +77,11 @@ pub fn because(kind: &str, whens: &[When]) -> Option<&'static str> {
     now(whens).filter(|w| !w.because.is_empty() && of(w, kind) >= BECAUSE).max_by(|a, b| of(a, kind).total_cmp(&of(b, kind))).map(|w| w.because)
 }
 
+/// 場面 `when` の、理由に足すことば
+pub fn note(when: When) -> Option<&'static str> {
+    now(&[when]).map(|w| w.because).find(|b| !b.is_empty())
+}
+
 /// いま効いている決まり（設定に見せる）
 pub fn names(whens: &[When]) -> Vec<(&'static str, &'static str)> {
     now(whens).map(|w| w.name).collect()

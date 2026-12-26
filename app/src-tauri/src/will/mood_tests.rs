@@ -6,7 +6,7 @@ fn at(hour: u32) -> NaiveDateTime {
 }
 
 fn event(id: &str, good: f64, now: NaiveDateTime) -> Happening<'_> {
-    Happening { id, good, stir: 0.2, why: format!("{id}から"), at: now }
+    Happening { id, good, stir: 0.2, why: format!("{id}から"), dated: false, at: now }
 }
 
 const NO_TALK: Feeling = Feeling { good: 0.0, stir: 0.0, moved: 0.0 };
@@ -17,7 +17,7 @@ fn a_good_thing_lifts_her_and_she_comes_back_to_herself() {
     mood.feel(event("ガチャ", 0.35, at(20)), at(20));
     let feeling = |mood: &Mood, now| mood.now(now, 0.2, 0.2, NO_TALK);
     assert_eq!(feeling(&mood, at(20)).tone(), Tone::Happy);
-    assert_eq!(mood.why(Tone::Happy, at(20)), Some("ガチャから"));
+    assert_eq!(mood.why(Tone::Happy, at(20)), Some("ガチャから".into()));
     assert_eq!(mood.why(Tone::Low, at(20)), None);
     mood.pass(24.0 * 60.0);
     let next = at(20) + Duration::days(1);
@@ -72,4 +72,12 @@ fn mornings_are_dull_and_nights_are_not() {
     assert_eq!(mood.now(at(23), 0.3, 0.3, from_talk("喜び")).tone(), Tone::Happy);
     assert_eq!(mood.now(at(23), 0.3, 0.3, from_talk("悲しみ")).tone(), Tone::Low);
     assert_eq!(from_talk("平常"), NO_TALK);
+}
+
+#[test]
+fn the_reason_is_told_with_the_day_seen_from_now() {
+    let mut mood = Mood::default();
+    mood.feel(Happening { dated: true, ..event("ガチャが", -0.4, at(23)) }, at(23));
+    assert_eq!(mood.why(Tone::Low, at(23)), Some("今日のガチャがから".into()));
+    assert_eq!(mood.why(Tone::Low, at(23) + Duration::hours(2)), Some("昨日のガチャがから".into()));
 }

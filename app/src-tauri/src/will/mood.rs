@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, VecDeque};
 use chrono::{NaiveDateTime, Timelike};
 use serde::{Deserialize, Serialize};
 
+use super::past::when;
+
 /// 半分戻るまで（分）
 const GOOD_HALF: f64 = 150.0;
 const STIR_HALF: f64 = 60.0;
@@ -81,6 +83,7 @@ impl Feeling {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Felt {
     at: NaiveDateTime,
+    dated: bool,
     why: String,
     good: f64,
 }
@@ -94,6 +97,8 @@ pub struct Happening<'a> {
     pub stir: f64,
     /// 気分の理由として言うことば（「〇〇から」）
     pub why: String,
+    /// 理由の前に「今日の」「昨日の」を付けるか（言うときの日付で決める）
+    pub dated: bool,
     pub at: NaiveDateTime,
 }
 
@@ -180,7 +185,7 @@ impl Mood {
         self.stir = push(self.stir, h.stir * fresh * half(minutes, STIR_HALF));
         if by.abs() >= REASON && !h.why.is_empty() {
             self.felt.retain(|f| f.why != h.why);
-            self.felt.push_back(Felt { at: h.at, why: h.why, good: surprise });
+            self.felt.push_back(Felt { at: h.at, dated: h.dated, why: h.why, good: surprise });
             while self.felt.len() > KEEP {
                 self.felt.pop_front();
             }
@@ -200,14 +205,14 @@ impl Mood {
     }
 
     /// 気分 `tone` のもとになったこと（「〇〇から」）。思い当たらなければ None
-    pub fn why(&self, tone: Tone, now: NaiveDateTime) -> Option<&str> {
+    pub fn why(&self, tone: Tone, now: NaiveDateTime) -> Option<String> {
         let sign = match tone {
             Tone::Happy | Tone::Calm => 1.0,
             Tone::Low | Tone::Prickly => -1.0,
             Tone::Usual | Tone::Dull => return None,
         };
         let left = |f: &Felt| sign * f.good * half((now - f.at).num_seconds() as f64 / 60.0, GOOD_HALF);
-        self.felt.iter().filter(|f| left(f) >= REASON).max_by(|a, b| left(a).total_cmp(&left(b))).map(|f| f.why.as_str())
+        self.felt.iter().filter(|f| left(f) >= REASON).max_by(|a, b| left(a).total_cmp(&left(b))).map(|f| if f.dated { format!("{}{}", when(now, f.at), f.why) } else { f.why.clone() })
     }
 
     /// ふだんより、どれだけ沈んでいるか（0〜1）
