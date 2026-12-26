@@ -15,7 +15,7 @@ use chrono::{Duration, Local, NaiveDateTime};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
-use self::core::{Around, Mind, Outcome, Pace, Scene, Will};
+use self::core::{Around, End, Mind, Outcome, Pace, Scene, Will};
 use crate::memory::Owner;
 use crate::place::Who;
 
@@ -81,6 +81,7 @@ fn life() -> [f64; 6] {
 pub struct Senses {
     scene: Scene,
     sitting: bool,
+    can_sit: bool,
     stand_up: bool,
     walk: bool,
     dance: bool,
@@ -110,6 +111,7 @@ pub fn will_think(senses: Senses, kind: Option<String>) -> Option<ToBody> {
         heavy: crate::talk::heavy(Owner::Nemu),
         scene: senses.scene,
         sitting: senses.sitting,
+        can_sit: senses.can_sit,
         stand_up: senses.stand_up,
         walk: senses.walk,
         dance: senses.dance,
@@ -128,12 +130,12 @@ pub fn will_think(senses: Senses, kind: Option<String>) -> Option<ToBody> {
     .flatten()
 }
 
-/// 意思 `id` を体がし終えた（`stopped` なら、途中で止まった）
+/// 意思 `id` が、体で終わった
 #[tauri::command]
-pub fn will_finished(id: u64, stopped: bool) {
+pub fn will_finished(id: u64, how: End) {
     let now = now();
     with(|rt| {
-        rt.mind.finished(id, stopped, now);
+        rt.mind.finished(id, how, now);
         rt.save(now);
     });
 }
@@ -162,8 +164,9 @@ pub struct View {
 #[tauri::command]
 pub fn will_view() -> Option<View> {
     let life = life();
+    let now = now();
     with(|rt| View {
-        needs: self::core::named(&rt.mind.lacks(&life)),
+        needs: self::core::named(&rt.mind.lacks_at(&life, now)),
         recent: rt.mind.recent.iter().rev().take(10).cloned().collect(),
         not_yet: rt.mind.wishes(),
         kinds: kinds::KINDS.iter().map(|k| (k.id, k.name)).collect(),
@@ -197,6 +200,7 @@ fn note(will: &Will, now: NaiveDateTime) -> String {
         Outcome::Done => "した",
         Outcome::Stopped => "途中で止まった",
         Outcome::Dropped => "思い直してやめた",
+        Outcome::Never => "できなかった",
         Outcome::NotYet => "まだしていない（思っただけ）",
     };
     let ago = match (now - will.at).num_minutes() {

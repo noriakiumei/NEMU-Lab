@@ -1166,6 +1166,11 @@ export class Actor extends FollowActor {
     return (!this.sitClock.active || this.sitClock.seated) && this.canLeave && !this.idle && !this.gaze && !this.inMusic && this.scene !== "together";
   }
 
+  /** いまのところに座れるか（足場のない宙では座らない） */
+  get canSitHere(): boolean {
+    return this.ledgeAt(this.x, this.groundY).id !== AIR_LEDGE;
+  }
+
   /** 自分から立ってよいか（使う人が座らせたところからは、立たない） */
   get mayStandUp(): boolean {
     return this.seatOwn && this.sitClock.seated;

@@ -123,6 +123,8 @@ pub struct Around {
     pub heavy: bool,
     pub scene: Scene,
     pub sitting: bool,
+    /// いまのところに座れるか（足場のない宙では座らない）
+    pub can_sit: bool,
     /// 自分から立ってよいか（使う人が座らせたところからは、立たない）
     pub stand_up: bool,
     /// 自分から歩いてよいか・踊りがあるか
@@ -150,10 +152,21 @@ pub enum Outcome {
     Done,
     /// 途中で止まった
     Stopped,
+    /// 始められなかった（眺めるものがないなど）
+    Never,
     /// 思い直して、やめた
     Dropped,
     /// したいけれど、まだできない
     NotYet,
+}
+
+/// 体での終わり方（`app/src/will.ts` の `WillEnd`）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum End {
+    Done,
+    Stopped,
+    Never,
 }
 
 /// 出た意思 1 つ
@@ -251,6 +264,10 @@ impl Mind {
     fn pass(&mut self, now: NaiveDateTime) -> f64 {
         let seconds = self.clock.map_or(0.0, |c| (now - c).num_milliseconds() as f64 / 1000.0).max(0.0);
         self.clock = Some(now);
+        // 時計が戻った（PC の時刻を直した）ときは、先の時刻を今にする。そうしないと、戻った分だけ何も思わなくなる
+        for at in self.recent.iter_mut().map(|w| &mut w.at).chain(&mut self.said).chain(&mut self.calls.last).chain(self.unfinished.as_mut().map(|u| &mut u.at)) {
+            *at = now.min(*at);
+        }
         let minutes = seconds / 60.0;
         fade(&mut self.eased, |id| NEED.iter().find(|n| n.id == id).map_or(30.0, |n| n.back), minutes);
         fade(&mut self.bored, |_| BORED_FOR, minutes);
@@ -286,6 +303,13 @@ impl Mind {
         lacks
     }
 
+    /// `now` での足りなさ（見せるため。状態は変えない）
+    pub fn lacks_at(&self, life: &[f64; 6], now: NaiveDateTime) -> [f64; NEEDS] {
+        let mut then = self.clone();
+        then.pass(now);
+        then.lacks(life)
+    }
+
     /// `kind` をしてよい場面か。欲求がどれだけ強くても、ここは越えない（決定 071 の「外側の決まり」）
     fn allowed(&self, kind: &Kind, around: &Around) -> bool {
         let pose = match kind.pose {
@@ -298,6 +322,7 @@ impl Mind {
             Act::Dance => around.dance,
             Act::Stand => around.stand_up,
             Act::Call => self.may_call(around),
+            Act::Sit | Act::Idle("doze" | "kneeHug") => around.sitting || around.can_sit,
             _ => true,
         };
         pose && act && !(around.heavy && (kind.lively || kind.big))
@@ -375,7 +400,7 @@ impl Mind {
         if self.risen(best) < THRESHOLD {
             return None;
         }
-        Some(self.decide(&KINDS[best], &lacks, around))
+        Some(self.decide(&KINDS[best], &lacks, around, true))
     }
 
     fn risen(&self, i: usize) -> f64 {
@@ -387,18 +412,15 @@ impl Mind {
         let kind = super::kinds::find(id)?;
         self.pass(around.now);
         let lacks = self.lacks(&around.life);
-        let mut will = self.decide(kind, &lacks, around);
+        let mut will = self.decide(kind, &lacks, around, false);
         will.say = true;
-        if will.outcome == Outcome::Dropped {
-            will.outcome = Outcome::Doing;
-        }
         if let Some(kept) = self.recent.back_mut() {
             *kept = will.clone();
         }
         Some(will)
     }
 
-    fn decide(&mut self, kind: &Kind, lacks: &[f64; NEEDS], around: &Around) -> Will {
+    fn decide(&mut self, kind: &Kind, lacks: &[f64; NEEDS], around: &Around, may_drop: bool) -> Will {
         let again = self.resumes(kind, around.now);
         let need = driving(kind, lacks);
         // 言い方の強さは、もとの欲求の足りなさで決まる
@@ -410,7 +432,7 @@ impl Mind {
             Strength::Maybe
         };
         // 弱い気持ちは、口に出してから思い直すことがある
-        let dropped = strength == Strength::Maybe && kind.act != Act::NotYet && !again && next(&mut self.seed) < 0.12;
+        let dropped = may_drop && strength == Strength::Maybe && !matches!(kind.act, Act::NotYet | Act::Call) && !again && next(&mut self.seed) < 0.12;
         let outcome = if dropped {
             Outcome::Dropped
         } else if kind.act == Act::NotYet {
@@ -449,7 +471,7 @@ impl Mind {
         if will.say {
             self.said = Some(around.now);
         }
-        if kind.act == Act::Call && !dropped {
+        if kind.act == Act::Call {
             self.calls.count += 1;
             // 応えてもらえたら `answered` が 0 に戻す
             self.calls.ignored += 1;
@@ -483,20 +505,27 @@ impl Mind {
         }
     }
 
-    /// 意思 `id` を体がし終えた・途中で止まった
-    pub fn finished(&mut self, id: u64, stopped: bool, now: NaiveDateTime) {
+    /// 意思 `id` が、体で終わった
+    pub fn finished(&mut self, id: u64, how: End, now: NaiveDateTime) {
         let Some(will) = self.recent.iter_mut().find(|w| w.id == id && w.outcome == Outcome::Doing) else { return };
-        will.outcome = if stopped { Outcome::Stopped } else { Outcome::Done };
+        will.outcome = match how {
+            End::Done => Outcome::Done,
+            End::Stopped => Outcome::Stopped,
+            End::Never => Outcome::Never,
+        };
         let Some(kind) = super::kinds::find(&will.kind) else { return };
-        if stopped {
-            // 声をかけるのは、続きをせがまない
-            if kind.act != Act::Call {
+        // 声をかけたことは、応えてもらえたときに軽くなる（`cared`）。続きをせがまない
+        if kind.act == Act::Call {
+            return;
+        }
+        match how {
+            End::Done => self.ease(kind, 1.0),
+            End::Stopped => {
                 self.unfinished = Some(Unfinished { kind: kind.id.into(), at: now });
                 self.bored.insert(kind.id.into(), 0.2);
+                self.ease(kind, 0.2);
             }
-            self.ease(kind, 0.2);
-        } else if kind.act != Act::Call {
-            self.ease(kind, 1.0);
+            End::Never => {}
         }
     }
 

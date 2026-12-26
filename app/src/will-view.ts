@@ -5,13 +5,14 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { element, facts } from "./persona-view";
 import { readWillLevel, WILL_KEY, WILL_TRY_KEY } from "./will";
 
-type Past = { at: string; words: string; why: string; outcome: "doing" | "done" | "stopped" | "dropped" | "notYet" };
+type Past = { at: string; words: string; why: string; outcome: "doing" | "done" | "stopped" | "never" | "dropped" | "notYet" };
 type View = { needs: [string, number][]; recent: Past[]; notYet: [string, number][]; kinds: [string, string][] };
 
 const OUTCOMES: Record<Past["outcome"], string> = {
   doing: "しているところ",
   done: "した",
   stopped: "途中で止まった",
+  never: "できなかった",
   dropped: "やめた",
   notYet: "思っただけ",
 };

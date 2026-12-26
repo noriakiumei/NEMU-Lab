@@ -127,6 +127,8 @@ type Phase = "off" | "notice" | "approach" | "watch" | "shift" | "leave" | "cros
 /** 散歩の進み具合。main.ts が毎フレーム tick を呼ぶ */
 export class StrollDirector {
   phase: Phase = "off";
+  /** 最後の散歩を、おしまいまでしたか（途中でやめた・始まらなかったなら false） */
+  completed = false;
   target: StrollTarget | null = null;
   /** デバッグの表示用：最後に何をしたか */
   log: string[] = [];
@@ -172,6 +174,7 @@ export class StrollDirector {
       }
       const arrived = () => {
         this.phase = "off";
+        this.completed = true;
         this.sinceLast = 0;
         this.note("となりの画面に着いた");
       };
@@ -219,6 +222,7 @@ export class StrollDirector {
   private async begin(force: boolean) {
     const token = ++this.token;
     this.forced = force;
+    this.completed = false;
     if (this.screens && this.random() < CROSS_CHANCE && (await this.cross(token).catch(() => false))) return;
     if (token !== this.token) return;
     const frames = await this.findFrames().catch(() => [] as FrameRect[]);
@@ -371,6 +375,7 @@ export class StrollDirector {
     const end = () => {
       if (token !== this.token) return;
       this.phase = "off";
+      this.completed = true;
       this.target = null;
       this.sinceLast = 0;
       this.body.lookAt(null);

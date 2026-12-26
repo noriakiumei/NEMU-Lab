@@ -21,11 +21,15 @@ function make(act, { say = true, level = "mid" } = {}) {
   const log = [];
   const stage = {
     free: true,
+    ready: true,
+    walked: true,
+    wake: () => (log.push("wake"), (stage.idling = null)),
+    endWalk: () => (log.push("endWalk"), (stage.walking = false)),
     blocked: false,
     idling: null,
     walking: false,
     dancing: false,
-    senses: { scene: "alone", sitting: false, standUp: false, walk: true, dance: true },
+    senses: { scene: "alone", sitting: false, canSit: true, standUp: false, walk: true, dance: true },
     say: (words) => log.push(`say:${words}`),
     idle: (name) => (log.push(`idle:${name}`), (stage.idling = name)),
     walk: () => (log.push("walk"), (stage.walking = true)),
@@ -36,7 +40,7 @@ function make(act, { say = true, level = "mid" } = {}) {
   let asked = 0;
   const mind = {
     think: async (senses, kind) => (asked++, (mind.senses = senses), kind || act ? { id: asked, words: "したい", say, act } : null),
-    finished: (id, stopped) => log.push(`${stopped ? "stopped" : "done"}:${id}`),
+    finished: (id, how) => log.push(`${how}:${id}`),
     cared: (much) => log.push(`cared:${much}`),
   };
   const now = { level };
@@ -54,7 +58,7 @@ test("つぶやいてから、少し間をおいて動き、終わったら知�
   const w = make({ do: "idle", with: "stretch" });
   await w.run(5.2);
   assert.deepEqual(w.log, ["say:したい"]);
-  await w.run(1.5);
+  await w.run(4);
   assert.deepEqual(w.log, ["say:したい", "idle:stretch"]);
   w.stage.idling = null;
   await w.run(0.3);
@@ -88,7 +92,7 @@ test("つかまれたら、やめる", async () => {
   await w.run(5.5);
   w.stage.blocked = true;
   await w.run(0.2);
-  assert.deepEqual(w.log, ["walk", "stopped:1"]);
+  assert.deepEqual(w.log, ["walk", "endWalk", "stopped:1"]);
 });
 
 test("考えているあいだに指示が来たら、答えが来ても動かず、つぶやかない", async () => {
@@ -106,16 +110,56 @@ test("考えているあいだに指示が来たら、答えが来ても動か�
   assert.ok(w.log.includes("say:したい") && w.log.includes("seat:true"));
 });
 
-test("始まらない動きは、待ち続けない。長く続く動きは、したことにする", async () => {
+test("始まらなかった・途中で切れたことを、したとは言わない", async () => {
   const w = make({ do: "walk" }, { say: false });
   w.stage.walk = () => w.log.push("walk");
-  await w.run(5.5);
-  await w.run(16);
-  assert.equal(w.log[1], "done:1");
-  const phone = make({ do: "idle", with: "phone" }, { say: false });
-  await phone.run(5.5);
-  await phone.run(26);
-  assert.equal(phone.log[1], "done:1");
+  await w.run(21.5);
+  assert.deepEqual(w.log, ["walk", "never:1"]);
+  const cut = make({ do: "walk" }, { say: false });
+  await cut.run(8);
+  cut.stage.walked = cut.stage.walking = false;
+  await cut.run(0.2);
+  assert.deepEqual(cut.log, ["walk", "stopped:1"]);
+  const idle = make({ do: "idle", with: "stretch" }, { say: false });
+  await idle.run(5.8);
+  idle.stage.idling = null;
+  await idle.run(0.2);
+  assert.deepEqual(idle.log, ["idle:stretch", "stopped:1"]);
+});
+
+test("居眠りは、しばらくしたら起きる", async () => {
+  const w = make({ do: "idle", with: "doze" }, { say: false });
+  await w.run(100);
+  assert.deepEqual(w.log, ["idle:doze"]);
+  await w.run(27);
+  assert.deepEqual(w.log, ["idle:doze", "wake", "done:1"]);
+});
+
+test("つぶやいてから動くまでに打ち始めたら、動かない", async () => {
+  const w = make({ do: "idle", with: "stretch" });
+  await w.run(5.2);
+  w.stage.ready = false;
+  await w.run(1.5);
+  assert.deepEqual(w.log, ["say:したい", "stopped:1"]);
+});
+
+test("考えているあいだに指示が来て、答えが「なし」でも、また考えられる", async () => {
+  for (const reply of ["null", "error"]) {
+    const w = make(null);
+    let end;
+    w.mind.think = () => new Promise((resolve, reject) => (end = reply === "null" ? () => resolve(null) : () => reject(new Error("こわれた"))));
+    const error = console.error;
+    console.error = () => {};
+    await w.run(5.2);
+    w.runner.stop();
+    end();
+    await settle();
+    console.error = error;
+    let again = 0;
+    w.mind.think = async () => (again++, null);
+    await w.run(11);
+    assert.equal(again, 2, reply);
+  }
 });
 
 test("動きのない意思は、つぶやくだけ。答えられないときも、止まらない", async () => {

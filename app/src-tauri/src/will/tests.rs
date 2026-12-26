@@ -6,7 +6,7 @@ fn at(hour: u32) -> NaiveDateTime {
 
 /// 夜 9 時、ひとりで立っている。箱庭の欲求は `life`
 fn around(life: [f64; 6]) -> Around {
-    Around { now: at(21), life, heavy: false, scene: Scene::Alone, sitting: false, stand_up: false, walk: true, dance: true, pace: Pace::Mid }
+    Around { now: at(21), life, heavy: false, scene: Scene::Alone, sitting: false, can_sit: true, stand_up: false, walk: true, dance: true, pace: Pace::Mid }
 }
 
 const CALM: [f64; 6] = [0.2; 6];
@@ -17,7 +17,7 @@ fn live(mind: &mut Mind, around: &mut Around, minutes: i64) -> Vec<Will> {
     for _ in 0..minutes * 12 {
         around.now += Duration::seconds(5);
         if let Some(will) = mind.think(around) {
-            mind.finished(will.id, false, around.now + Duration::seconds(4));
+            mind.finished(will.id, End::Done, around.now + Duration::seconds(4));
             out.push(will);
         }
     }
@@ -70,7 +70,7 @@ fn doing_it_eases_the_lack_and_it_comes_back() {
     let body = Need::Body as usize;
     let before = mind.lacks(&a.life)[body];
     let will = mind.force("stretch", &a).unwrap();
-    mind.finished(will.id, false, a.now);
+    mind.finished(will.id, End::Done, a.now);
     let after = mind.lacks(&a.life)[body];
     assert!(after < before - 0.3);
     a.now += Duration::minutes(120);
@@ -159,7 +159,7 @@ fn what_was_stopped_is_picked_up_again() {
         let mut mind = Mind::new(seed);
         let mut a = around(CALM);
         let will = mind.force("dance", &a).unwrap();
-        mind.finished(will.id, true, a.now);
+        mind.finished(will.id, End::Stopped, a.now);
         let next = live(&mut mind, &mut a, 30);
         if let Some(w) = next.iter().find(|w| w.again) {
             assert_eq!(w.kind, "dance");
@@ -214,8 +214,32 @@ fn a_clock_that_went_back_does_no_harm() {
     let mut a = around(CALM);
     live(&mut mind, &mut a, 30);
     a.now -= Duration::hours(5);
-    live(&mut mind, &mut a, 30);
+    assert!(!live(&mut mind, &mut a, 30).is_empty());
     assert!(mind.lacks(&a.life).iter().all(|x| (0.0..=1.0).contains(x)));
+}
+
+#[test]
+fn in_the_air_she_does_not_sit_and_what_never_started_eases_nothing() {
+    let mut mind = Mind::new(1);
+    let mut a = around([1.0, 0.2, 0.2, 0.2, 0.2, 0.2]);
+    a.can_sit = false;
+    assert!(live(&mut mind, &mut a, 60).iter().all(|w| !["sit", "nap", "alone"].contains(&w.kind.as_str())));
+
+    let mut mind = Mind::new(1);
+    let before = mind.lacks(&a.life);
+    let will = mind.force("walk", &a).unwrap();
+    mind.finished(will.id, End::Never, a.now);
+    assert_eq!(mind.lacks(&a.life), before);
+    assert_eq!(mind.recent.back().unwrap().outcome, Outcome::Never);
+    assert!(mind.unfinished.is_none());
+}
+
+#[test]
+fn a_wish_that_was_asked_for_is_never_dropped() {
+    for seed in 0..60 {
+        let will = Mind::new(seed).force("look-up", &around([0.0; 6])).unwrap();
+        assert!(will.outcome == Outcome::Doing && !will.words.contains("やっぱ"), "{will:?}");
+    }
 }
 
 #[test]

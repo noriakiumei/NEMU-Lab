@@ -9,6 +9,8 @@ import type { Scene } from "./actor/scene";
 export const WILL_KEY = "nemu.will";
 /** 設定画面の「意思を試す」が、意思の種類を書く（storage のイベントで届く） */
 export const WILL_TRY_KEY = "nemu.will.try";
+/** チャットの入力欄に打つたびに、チャットの画面が時刻を書く（中身は書かない） */
+export const CHAT_TYPING_KEY = "nemu.chat.typing";
 export type WillLevel = "off" | "low" | "mid" | "high";
 export const WILL_DEFAULT: WillLevel = "low";
 
@@ -19,12 +21,15 @@ export function readWillLevel(value: string | null): WillLevel {
 /** 体での見せ方（src-tauri/src/will/kinds.rs の Act と同じ） */
 export type WillAct = { do: "idle"; with: IdleAct } | { do: "walk" | "sit" | "stand" | "dance" | "call" | "notYet" };
 export type Will = { id: number; words: string; say: boolean; act: WillAct };
-export type Senses = { scene: Scene; sitting: boolean; standUp: boolean; walk: boolean; dance: boolean; pace: Exclude<WillLevel, "off"> };
+export type Senses = { scene: Scene; sitting: boolean; canSit: boolean; standUp: boolean; walk: boolean; dance: boolean; pace: Exclude<WillLevel, "off"> };
+
+/** どう終わったか。never は、始められなかった（眺めるものがないなど） */
+export type WillEnd = "done" | "stopped" | "never";
 
 /** 意思を決めるところ（Tauri では Rust のコマンド） */
 export interface WillMind {
   think(senses: Senses, kind?: string): Promise<Will | null>;
-  finished(id: number, stopped: boolean): void;
+  finished(id: number, how: WillEnd): void;
   cared(much: number): void;
 }
 
@@ -32,6 +37,8 @@ export interface WillMind {
 export interface WillStage {
   /** 体が空いていて、自分から動いてよい */
   readonly free: boolean;
+  /** つぶやいたあと、動き出す直前に見直す：打ち始めた・話し始めた・曲が鳴り始めたなどなら false */
+  readonly ready: boolean;
   /** していることを、いますぐやめるとき（つかまれた・家に戻った・踊っている途中で使う人が打ち始めたなど） */
   readonly blocked: boolean;
   readonly senses: Omit<Senses, "pace">;
@@ -39,8 +46,13 @@ export interface WillStage {
   idle(act: IdleAct): void;
   /** いましている待機の動き */
   readonly idling: IdleAct | null;
+  /** 居眠りから起きる */
+  wake(): void;
   walk(): void;
   readonly walking: boolean;
+  /** 最後の散歩を、おしまいまでしたか */
+  readonly walked: boolean;
+  endWalk(): void;
   seat(on: boolean): void;
   dance(): void;
   readonly dancing: boolean;
@@ -51,9 +63,12 @@ export interface WillStage {
 const THINK_EVERY = 5;
 /** つぶやいてから動き出すまで（秒）。先に気持ちが見えてから動く */
 const BEFORE = 0.8;
-/** 始まるのを待つ長さ・見せる動きをし終えたとみなす長さ（秒） */
+/** 始まるのを待つ長さ（秒） */
 const START_WAIT = 15;
-const LONG_ENOUGH = 25;
+/** これより早く終わった待機の動きは、途中で切れたとみなす（秒） */
+const CUT = 2;
+/** 居眠りは終わりがないので、これだけ眠ったら起きる（秒） */
+const NAP = 120;
 /** 立ち上がるのを待つ長さ（秒） */
 const STAND_UP = 2;
 /** かまわれたことを知らせる間隔（秒） */
@@ -82,11 +97,13 @@ export class WillRunner {
   /** 指示・会話などが来た：していることをやめる */
   stop() {
     this.token++; // 聞いている途中の答えも、使わない
+    this.asking = false;
     const doing = this.doing;
     if (!doing) return;
     this.doing = null;
-    if (doing.will.act.do === "dance" && doing.started) this.stage.endDance();
-    this.mind.finished(doing.will.id, true);
+    if (doing.started && doing.will.act.do === "dance") this.stage.endDance();
+    if (doing.started && doing.will.act.do === "walk") this.stage.endWalk();
+    this.mind.finished(doing.will.id, "stopped");
   }
 
   /** 使う人にかまってもらった（撫でる・クリック・チャット） */
@@ -128,8 +145,7 @@ export class WillRunner {
     if (!will) return;
     // 聞いているあいだに指示が来た・ふさがった
     if (token !== this.token || (!kind && !this.stage.free)) {
-      if (token !== this.token) this.asking = false;
-      if (will.act.do !== "notYet") this.mind.finished(will.id, true);
+      if (will.act.do !== "notYet") this.mind.finished(will.id, "stopped");
       return;
     }
     if (will.say) this.stage.say(will.words);
@@ -141,6 +157,10 @@ export class WillRunner {
     if (doing.t < 0) return;
     const { act } = doing.will;
     if (!doing.started) {
+      if (!this.stage.ready) {
+        this.stop();
+        return;
+      }
       // 歩く・踊るのに座っていたら、先に立つ（ふだんは、立っているときしか思わない。「意思を試す」のとき）
       if ((act.do === "walk" || act.do === "dance") && this.stage.senses.sitting) {
         this.stage.seat(false);
@@ -152,13 +172,21 @@ export class WillRunner {
       return;
     }
     if (act.do === "sit" || act.do === "stand" || act.do === "call") {
-      if (doing.t > 2) this.finish(doing);
+      if (doing.t > 2) this.finish(doing, "done");
       return;
     }
     const on = act.do === "idle" ? this.stage.idling === act.with : act.do === "walk" ? this.stage.walking : this.stage.dancing;
     if (on) doing.shown += dt;
-    // 長く続く動き（スマホ・うとうと）は、続けたまま、したことにする
-    if (doing.shown > 0 ? !on || (act.do === "idle" && doing.shown > LONG_ENOUGH) : doing.t > START_WAIT) this.finish(doing);
+    if (doing.shown === 0) {
+      if (doing.t > START_WAIT) this.finish(doing, "never");
+    } else if (on) {
+      if (act.do !== "idle" || doing.shown < NAP) return;
+      this.stage.wake();
+      this.finish(doing, "done");
+    } else {
+      const whole = act.do === "walk" ? this.stage.walked : act.do === "dance" || doing.shown >= CUT;
+      this.finish(doing, whole ? "done" : "stopped");
+    }
   }
 
   private start(act: WillAct) {
@@ -175,10 +203,10 @@ export class WillRunner {
     }
   }
 
-  private finish(doing: Doing) {
+  private finish(doing: Doing, how: WillEnd) {
     if (this.doing !== doing) return;
     this.doing = null;
-    this.mind.finished(doing.will.id, false);
+    this.mind.finished(doing.will.id, how);
   }
 }
 
