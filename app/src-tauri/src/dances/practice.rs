@@ -45,6 +45,8 @@ struct State {
     files: Vec<String>,
     /// 最後にしたこと（設定に出す）
     last: String,
+    /// 見て覚える（`watch.rs`）。はじめはしない
+    watch: bool,
 }
 
 /// 画面側で読んでいる最中のファイル
@@ -125,6 +127,26 @@ fn print(parts: &[&str]) -> String {
     format!("{h:016x}")
 }
 
+/// 「見て覚える」をするか
+pub(super) fn watching(app: &AppHandle) -> bool {
+    with(app, |s| s.watch)
+}
+
+pub(super) fn set_watching(app: &AppHandle, on: bool) {
+    with(app, |s| s.watch = on);
+}
+
+/// この曲は、使う人が踊りを外したか
+pub(super) fn is_declined(app: &AppHandle, title: &str, artist: &str) -> bool {
+    let mark = print(&[title, artist]);
+    with(app, |s| s.songs.contains(&mark))
+}
+
+/// 最後にしたことを残す（設定に出す。曲名は入れない）
+pub(super) fn note(app: &AppHandle, what: &str) {
+    with(app, |s| s.last = format!("{} {what}", chrono::Local::now().format("%m/%d %H:%M")));
+}
+
 /// 使う人が踊りを外した曲を覚えておく（曲名は残さない）
 pub fn declined(app: &AppHandle, songs: &[Song]) {
     if !songs.is_empty() {
@@ -203,7 +225,7 @@ fn learn_song(app: &AppHandle) -> bool {
     let found = super::with(|dances| {
         let song = next_song(&played, dances, &state)?;
         let mut dance = choose(&stock(), dances, song.bpm)?;
-        dance.songs.push(Song { title: song.title.clone(), artist: song.artist.clone(), own: true, part: None, at: vec![] });
+        dance.songs.push(Song { title: song.title.clone(), artist: song.artist.clone(), own: true, part: None, at: vec![], each: vec![] });
         let mut next = dances.clone();
         put(&mut next, dance.clone());
         if next.len() > super::MAX_DANCES {
@@ -415,7 +437,7 @@ mod tests {
         let mut state = State { level: 2, ..State::default() };
         assert_eq!(next_song(&songs, &[], &state).unwrap().title, "b");
         let mut dance = stock().remove(0);
-        dance.songs.push(Song { title: "b".into(), artist: String::new(), own: false, part: None, at: vec![] });
+        dance.songs.push(Song { title: "b".into(), artist: String::new(), own: false, part: None, at: vec![], each: vec![] });
         assert_eq!(next_song(&songs, &[dance], &state).unwrap().title, "d");
         // 使う人が踊りを外した曲に、また付けない
         state.songs = vec![print(&["b", ""]), print(&["d", ""])];
@@ -458,7 +480,7 @@ mod tests {
         }
         // もう何曲も踊っているものより、ほかの近い踊りを選ぶ
         let mut busy = choose(&all, &[], 99.0).unwrap();
-        busy.songs = (0..6).map(|i| Song { title: i.to_string(), artist: String::new(), own: true, part: None, at: vec![] }).collect();
+        busy.songs = (0..6).map(|i| Song { title: i.to_string(), artist: String::new(), own: true, part: None, at: vec![], each: vec![] }).collect();
         assert_ne!(choose(&all, std::slice::from_ref(&busy), 99.0).unwrap().id, busy.id);
     }
 

@@ -109,7 +109,7 @@
               <div class="stack">
                 <span class="row-text">
                   <span id="cloth-title" class="row-title">3D モデル</span>
-                  <span class="row-note">「いまのモデル」は、いままでどおりです。「新しいモデル」は作り直しているところで、服を布として動かし、踊るときは、前もって計算した布の動きを当てはめます。切りかえると、ネムを読みなおします。</span>
+                  <span class="row-note">「いまのモデル」は、いままでどおりです。「新しいモデル」は作り直しているところで、服を布として動かします。切りかえると、ネムを読みなおします。</span>
                 </span>
                 <div id="cloth" class="segmented" role="radiogroup" aria-labelledby="cloth-title">
                   <label><input type="radio" name="cloth" value="now" />いまのモデル</label>
@@ -207,7 +207,7 @@
                 <button id="voice-try" class="button" type="button"><span data-icon="voice"></span>聞く</button>
               </div>
             </section>
-            <section id="voice-setup" class="card" data-ui="voice-setup" aria-labelledby="voice-setup-title" hidden>
+            <section id="voice-setup" class="card" data-ui="voice-setup" data-fold="open" aria-labelledby="voice-setup-title" hidden>
               <h3 id="voice-setup-title" class="card-title">この PC の声を入れる</h3>
               <p class="card-note">NEMU. の声をこの PC の中で作るために、次のものを取って入れます。押すまでは何も取りません。取ったものは、決まった中身と同じかを確かめてから使います。取ったあとは、ネットにつながずに声を作れます。話しているあいだはメモリを約 2 GB 使います。</p>
               <div id="voice-setup-items"></div>
@@ -413,6 +413,13 @@
                 <button id="dance-folder" class="button is-text" type="button">練習のフォルダを開く</button>
                 <span id="dance-last" class="row-note"></span>
               </div>
+              <label class="row">
+                <span class="row-text">
+                  <span class="row-title">見て覚える</span>
+                  <span class="row-note">ブラウザーで踊りの動画を再生しているあいだ、そのウィンドウを見て、映っている人の踊りを覚えます。YouTube・TikTok・X・ニコニコ動画のどれでも同じです。見るのは、流れている曲の名前で題名が始まる、ブラウザーのウィンドウだけです。動画は保存しません。残すのは、体の動きと、曲のその場所を聞き分けるための音の特徴だけです。</span>
+                </span>
+                <input id="dance-watch" class="switch" type="checkbox" role="switch" />
+              </label>
               <details class="more stack">
                 <summary>踊りを探す</summary>
                 <p class="card-note">聞いた曲を選ぶか曲名を書いて「探す」を押すと、欄の曲名だけをニコニコ動画の検索へ送り、MMD のモーションなどの配布先と利用条件を並べます。人が踊っている動画（踊ってみた）を探すページも開けます。押すまでは何も送りません。ダウンロードはしないので、条件を確かめて自分で手に入れ、練習のフォルダに入れてください。</p>

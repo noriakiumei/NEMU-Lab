@@ -6,6 +6,7 @@
 
 pub mod find;
 pub mod practice;
+pub mod watch;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -23,6 +24,8 @@ const MAX_CLOTH: u64 = 16 * 1024 * 1024;
 const CHORUS_LEAD: f64 = 1.0;
 /// 音で見つけたサビの始まりが、もう書いてある始まりからこの秒数より近ければ、同じサビとみなして書き足さない
 const CHORUS_SAME: f64 = 5.0;
+/// サビの始まりどうしがこの秒数より近ければ、同じ番のサビの中のくり返しとみなす（何番めのサビかを数えるとき）
+const CHORUS_REPEAT: f64 = 30.0;
 /// 1 つの曲に書くサビの始まりの数の上限
 const MAX_CHORUSES: usize = 8;
 /// 動画の音の長さの上限（サンプル数。16 kHz で 62 秒）
@@ -42,6 +45,14 @@ pub struct Song {
     /// サビの始まり（曲の何秒目か。使う人が書く。踊りにサビの音の特徴があれば、聞き分けて見つけたものも足す）。空なら、音の大きさでサビを見分ける
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub at: Vec<f64>,
+    /// サビごとの踊り方（1 番めのサビから順に `upper` 上半身だけ・`full` 全身）。足りない分は、終わりのものを続ける
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "styles")]
+    pub each: Vec<String>,
+}
+
+/// サビごとの踊り方を読む。手で書いた形が違っても、踊りのファイルごと読めなくしない（どのサビも全身にする）
+fn styles<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<String>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(from)?).unwrap_or_default())
 }
 
 impl Song {
@@ -54,6 +65,19 @@ impl Song {
         let now = position.filter(|_| self.part.as_deref() == Some("hype"))?;
         let passed = self.at.iter().copied().filter(|at| *at <= now + CHORUS_LEAD).reduce(f64::max);
         passed.or_else(|| self.at.iter().copied().reduce(f64::min)).map(|at| now - at)
+    }
+
+    /// 始まりから `since` 秒たった（始まる前は負）サビを、上半身だけで踊るか。何番めのサビかは、曲の中でその前にあるサビの数で決める。
+    /// 続けてくり返すサビ（`CHORUS_REPEAT`）は、まとめて 1 つと数える。まだ書いていないサビでも、音で聞き分けた時刻から数えられる。
+    /// いまの場所が分からなければ、全身で踊る
+    pub fn upper(&self, position: Option<f64>, since: Option<f64>) -> bool {
+        let (Some(now), Some(since)) = (position, since) else { return false };
+        let start = now - since;
+        let mut starts: Vec<f64> = self.at.iter().copied().filter(|at| *at < start - CHORUS_SAME).collect();
+        starts.sort_by(f64::total_cmp);
+        starts.push(start);
+        let before = starts.windows(2).filter(|pair| pair[1] - pair[0] >= CHORUS_REPEAT).count();
+        self.each.get(before).or(self.each.last()).is_some_and(|style| style == "upper")
     }
 }
 
@@ -301,7 +325,7 @@ pub fn dance_cloth(id: String) -> tauri::ipc::Response {
 /// 踊る曲の候補：いま流れている曲と、最近聞いた曲
 #[tauri::command(async)]
 pub fn dance_songs() -> Vec<Song> {
-    crate::music::songs().into_iter().map(|(title, artist)| Song { title, artist, own: false, part: None, at: vec![] }).collect()
+    crate::music::songs().into_iter().map(|(title, artist)| Song { title, artist, own: false, part: None, at: vec![], each: vec![] }).collect()
 }
 
 /// 動画の音（16 kHz、−1〜1）から、サビの音の特徴を作る。start は、音のはじめから、踊りのはじめの拍までの秒数。短すぎる・長すぎる音は None
@@ -324,7 +348,7 @@ mod tests {
     use super::*;
 
     fn dance(id: &str, songs: &[(&str, &str)]) -> Dance {
-        let songs = songs.iter().map(|(t, a)| Song { title: t.to_string(), artist: a.to_string(), own: false, part: None, at: vec![] }).collect();
+        let songs = songs.iter().map(|(t, a)| Song { title: t.to_string(), artist: a.to_string(), own: false, part: None, at: vec![], each: vec![] }).collect();
         let mut rest = Map::new();
         rest.insert("name".into(), Value::from("踊り"));
         Dance { id: id.into(), songs, rest }
@@ -431,8 +455,51 @@ mod tests {
     }
 
     #[test]
+    fn each_chorus_can_be_danced_in_its_own_way() {
+        let mut song = Song { title: "a".into(), artist: String::new(), own: false, part: Some("hype".into()), at: vec![78.7, 167.7], each: vec!["upper".into(), "full".into()] };
+        let now = |song: &Song, at: f64| song.upper(Some(at), song.since_chorus(Some(at)));
+        assert!(now(&song, 30.0), "1 番のサビの前");
+        assert!(now(&song, 80.0));
+        assert!(!now(&song, 167.0), "2 番のサビの少し前から");
+        assert!(!now(&song, 175.0));
+        // 音で聞き分けた時刻は、書いてある時刻と少しずれる
+        assert!(song.upper(Some(80.0), Some(0.2)));
+        assert!(!song.upper(Some(170.0), Some(3.4)));
+        // 3 つめからは、終わりのものを続ける
+        song.at.push(200.0);
+        assert!(!now(&song, 201.0));
+        // まだ何も書いていない曲。1 番を聞いて書き足したあとの 2 番
+        song.at.clear();
+        assert!(song.upper(Some(83.0), Some(4.0)));
+        song.at.push(79.0);
+        assert!(!song.upper(Some(171.0), Some(3.0)));
+        assert!(!song.upper(None, Some(3.0)));
+        // 1 番のサビの中のくり返しが書き足されても、1 番のまま。2 番もずれない
+        song.at = vec![167.7, 92.0, 78.7];
+        assert!(now(&song, 95.0));
+        assert!(!now(&song, 170.0));
+        song.each.clear();
+        assert!(!song.upper(Some(80.0), Some(1.0)));
+    }
+
+    #[test]
+    fn the_ways_to_dance_survive_writing_a_chorus() {
+        let text = |each: &str| format!(r#"{{"version":1,"id":"a","songs":[{{"title":"a","artist":"","part":"hype"{each}}}],"upper":{{"size":[1]}}}}"#);
+        let mut dance: Dance = serde_json::from_str(&text(r#","each":["upper","full"]"#)).unwrap();
+        assert!(add_chorus(&mut dance, "a", "", 78.7));
+        let saved = serde_json::to_value(&dance).unwrap();
+        assert_eq!(saved["songs"][0]["each"], serde_json::json!(["upper", "full"]));
+        assert_eq!(saved["upper"], serde_json::json!({ "size": [1] }));
+        // 書いていない・形の違うものは、空として読み、書き戻さない
+        for each in ["", r#","each":"upper""#, r#","each":null"#, r#","each":[1]"#] {
+            let dance: Dance = serde_json::from_str(&text(each)).unwrap();
+            assert!(serde_json::to_value(&dance).unwrap()["songs"][0].get("each").is_none(), "{each}");
+        }
+    }
+
+    #[test]
     fn the_nearest_chorus_is_counted_from_its_start() {
-        let mut song = Song { title: "a".into(), artist: String::new(), own: false, part: Some("hype".into()), at: vec![60.0, 73.0] };
+        let mut song = Song { title: "a".into(), artist: String::new(), own: false, part: Some("hype".into()), at: vec![60.0, 73.0], each: vec![] };
         assert_eq!(song.since_chorus(Some(50.0)), Some(-10.0));
         assert_eq!(song.since_chorus(Some(65.0)), Some(5.0));
         assert_eq!(song.since_chorus(Some(72.5)), Some(-0.5), "次のサビの少し前からは、次のサビで数える");

@@ -20,6 +20,8 @@ const LEAVE = 0.22;
 const REST = 2.2;
 /** 触られて、びくっとする長さ（秒） */
 const JOLT = 0.34;
+/** 手が離れてから、撫でられている形がゆるむ速さになるまでの時間（秒） */
+const LOOSEN = 0.15;
 /** 手が離れたあとの余韻の長さ（秒）。これより短く撫でただけなら、余韻は出さない */
 const AFTER = 2.6;
 const AFTER_MIN = 0.7;
@@ -134,7 +136,9 @@ export class PatClock {
 
     const p = this.pat;
     if (!p) return null;
-    p.k += ((this.on ? 1 : 0) - p.k) * Math.min(1, dt * (this.on ? 9 : 6));
+    // 手が離れた瞬間に、体がぱっと起き上がらないよう、ゆるみはじめはゆっくり
+    const loosen = 6 * smooth((this.time - this.endedAt) / LOOSEN);
+    p.k += ((this.on ? 1 : 0) - p.k) * Math.min(1, dt * (this.on ? 9 : loosen));
     // 手の場所へ、ばねで少し遅れてついていく（行きすぎて戻るので、頭がゆれて見える）
     const to = this.on && c ? clamp((c.x - head.x) / head.r, -1, 1) : 0;
     this.swayV += (130 * (to - p.sway) - 13 * this.swayV) * dt;

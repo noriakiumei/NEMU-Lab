@@ -13,9 +13,14 @@ export const WALK_DECEL = 0.6;
 export const WALK_LEAD = 0.1;
 /** 画面の左右の端から、これより外には出ない（CSS ピクセル） */
 export let EDGE = 60;
-/** はねる時間（秒）と高さ（メートル） */
-export const HOP_TIME = 0.45;
+/** はねる：かがむ（すぐ応えるように短く）・宙にいる・着地してひざで受けとめて立つ時間（秒）と、高さ（メートル。宙にいる時間は、この高さを重力で落ちる時間に合わせてある） */
+export const HOP_READY = 0.13;
+export const HOP_AIR = 0.38;
+export const HOP_LAND = 0.32;
+export const HOP_TIME = HOP_READY + HOP_AIR + HOP_LAND;
 export const HOP_HEIGHT = 0.18;
+/** はねる高さを、1 回ごとに変える幅（1 に対する割合） */
+export const HOP_VARY = 0.14;
 /** 歩いてきて、後ろを向いて跳んで押すとき、足をそろえて正面を向くまで待つ時間（秒） */
 export const LEAP_SETTLE = 0.35;
 /** 割り込み前の表示から次のポーズへ移る時間（秒） */

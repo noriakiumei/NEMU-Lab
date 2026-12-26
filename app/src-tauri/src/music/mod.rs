@@ -10,7 +10,7 @@
 //! 曲を聞いているあいだは、出ている音の波形も読んで、音の鳴り始めを帯ごとに見る（`onset.rs`。決定 050）。音量だけだと、
 //! 音を大きく詰めた曲でテンポを間違えやすい。波形は、鳴り始めの強さを出したら捨てる。残さず、どこにも送らない。
 //!
-//! 波形からは、曲の雰囲気も読む（`mood.rs`。決定 062）。使う人が貼ったコメントがあれば、そちらを先に使う。
+//! 波形からは、曲の雰囲気も読む（`mood.rs`。決定 063）。使う人が貼ったコメントがあれば、そちらを先に使う。
 //!
 //! 踊りにサビの音の特徴が置いてある曲では、波形から同じ特徴を出して、サビのどこかを聞き分ける（`print.rs`。決定 058）。
 //! これも、比べたら捨てる。持っているのは、直近 3 秒ぶんの特徴だけ。
@@ -88,6 +88,8 @@ pub struct MusicPayload {
     pub chorus: Option<f64>,
     /// `chorus` を、流れている音を聞き分けて決めたか（`print.rs`。拍までちょうど合っている）
     pub chorus_heard: bool,
+    /// いまの（まだなら次の）サビは、上半身だけで踊るか（`dances.rs` の `Song::upper`）
+    pub upper: bool,
     /// いまの場面の雰囲気。使う人が貼ったコメント（`about.rs`）か、音（`mood.rs`）から読んだもの
     pub feel: Option<Feel>,
     /// 音から読んだ雰囲気がはっきり分けられないときの、もう 1 つの雰囲気
@@ -290,6 +292,7 @@ impl Listener {
             part: None,
             chorus: None,
             chorus_heard: false,
+            upper: false,
             feel: None,
             near: None,
         })
@@ -666,9 +669,10 @@ pub fn watch(window: tauri::WebviewWindow) {
         // 最後に波形が届いた時刻。音は出ているのに届かなければ、出力先が替わったとみなして開き直す
         let mut wave_at = 0.0;
         let mut found: Vec<Attack> = Vec::new();
+        let mut taped: Vec<f64> = Vec::new();
         // サビを音で聞き分ける係（決定 058）
         let mut chorus = print::Chorus::default();
-        // 曲の雰囲気を、音から読む係（決定 062）
+        // 曲の雰囲気を、音から読む係（決定 063）
         let mut mood = mood::Judge::default();
         let mut noted: Option<(String, String)> = None;
         // テンポを調べたか確かめた、曲の鳴り始めの番号と曲名。同じ曲が続いているあいだは、調べ直さない
@@ -699,11 +703,20 @@ pub fn watch(window: tauri::WebviewWindow) {
             if let Some((loopback, onsets)) = wave.as_mut() {
                 found.clear();
                 let rate = loopback.rate();
+                // 「見て覚える」の最中は、音も渡す（`dances/watch.rs`）
+                let taping = crate::dances::watch::taping();
+                taped.clear();
                 let alive = loopback.read(|sample| {
                     found.extend(onsets.push(sample));
                     mood.sample(rate, sample);
                     chorus.sample(rate, sample);
+                    if taping {
+                        taped.push(sample);
+                    }
                 });
+                if taping {
+                    crate::dances::watch::hear(rate, &taped);
+                }
                 // 何も鳴っていないあいだは、波形も届かない
                 if !found.is_empty() || peak <= AUDIBLE {
                     wave_at = t;
@@ -741,6 +754,7 @@ pub fn watch(window: tauri::WebviewWindow) {
                 }
             }
             if let Some(mut payload) = payload {
+                crate::dances::watch::playing(noted.as_ref().filter(|_| payload.playing).map(|(title, artist)| (payload.song, title.as_str(), artist.as_str())));
                 // 聞き分けて分かったサビの始まり。踊り終わってから・曲が替わってから、その曲に書き足す（次からは、サビの頭から踊れる）
                 let mut kept: Vec<print::Found> = Vec::new();
                 let mut danced = false;
@@ -752,6 +766,7 @@ pub fn watch(window: tauri::WebviewWindow) {
                         kept.extend(chorus.tune(payload.song, hype.then_some(id.as_str()), title, artist, crate::dances::sound_for));
                         kept.extend(chorus.take_found(t));
                         (payload.chorus, payload.chorus_heard) = chorus_now(chorus.now(t), song.since_chorus(listener.media.position_now()), chorus.waiting(t));
+                        payload.upper = song.upper(listener.media.position_now(), payload.chorus);
                         (payload.dance, payload.part) = (Some(id), song.part);
                     }
                     // 貼ったコメント → 音から読んだもの → 前に聞いたときに読んだもの、の順

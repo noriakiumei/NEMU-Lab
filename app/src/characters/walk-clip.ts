@@ -26,6 +26,8 @@ interface Clip {
   contact?: number[][];
   bones: Record<string, number[][]>;
 }
+/** 脚の骨 */
+const LEG = /Leg|Foot|Toes/;
 const DEFAULT_CLIP = "body";
 const CLIPS: Record<string, Clip> = { body, nelka, normal, active, youthful, feminine, masculine, elderly, exhausted };
 
@@ -44,6 +46,13 @@ export function clipStep(clip: Clip, rig: Rig) {
   return (clip.cyclePerLeg / 2) * (rig.thigh + rig.shin);
 }
 
+/** 左右の足が 1 歩ずつ進む周期の、cycle（0 で左足、0.5 で右足が床に着く。gait.ts と同じ）にあたる phase（π で 1 歩）。足が着くコマが分からない歩きでは null */
+export function clipPhase(clip: Clip, cycle: number): number | null {
+  const left = clip.contact?.[0];
+  const lands = left ? left.findIndex((on, i) => on > 0 && !(left[(i + left.length - 1) % left.length] > 0)) : -1;
+  return lands < 0 ? null : 2 * Math.PI * (cycle + lands / clip.samples);
+}
+
 /** 歩きで骨盤が動く量（メートル）：下がる・体の左へ寄る・前へ出る */
 export interface ClipMove {
   drop: number;
@@ -53,8 +62,8 @@ export interface ClipMove {
   planted?: [boolean, boolean];
 }
 
-/** walkPose と同じく、phase は π で1歩。骨盤が動く量を返す */
-export function clipPose(clip: Clip, pose: Pose, rig: Rig, phase: number, weight: number): ClipMove {
+/** walkPose と同じく、phase は π で1歩。upper は脚のほか（骨盤・上半身・腕）の度合い（省くと weight と同じ）。骨盤が動く量を返す */
+export function clipPose(clip: Clip, pose: Pose, rig: Rig, phase: number, weight: number, upper = weight): ClipMove {
   if (weight <= 0) return { drop: 0, shift: 0, slide: 0 };
   const n = clip.samples;
   let u = ((phase / (2 * Math.PI)) % 1) * n;
@@ -65,15 +74,16 @@ export function clipPose(clip: Clip, pose: Pose, rig: Rig, phase: number, weight
   for (const [name, frames] of Object.entries(clip.bones)) {
     const a = frames[i];
     const b = frames[j];
+    const w = LEG.test(name) ? weight : upper;
     addRotation(
       pose,
       name as BoneName,
-      (a[0] + (b[0] - a[0]) * f) * weight,
-      (a[1] + (b[1] - a[1]) * f) * weight,
-      (a[2] + (b[2] - a[2]) * f) * weight,
+      (a[0] + (b[0] - a[0]) * f) * w,
+      (a[1] + (b[1] - a[1]) * f) * w,
+      (a[2] + (b[2] - a[2]) * f) * w,
     );
   }
-  const leg = (rig.thigh + rig.shin) * weight;
+  const leg = (rig.thigh + rig.shin) * upper;
   const at = (d?: number[]) => (d ? (d[i] + (d[j] - d[i]) * f) * leg : 0);
   return { drop: at(clip.dropPerLeg), shift: at(clip.shiftPerLeg), slide: at(clip.slidePerLeg), planted: clip.contact && [clip.contact[0][i] > 0, clip.contact[1][i] > 0] };
 }

@@ -11,8 +11,8 @@ import {
   CROUCH_UP,
   DRAG_START,
   EDGE_LIP,
-  HOP_HEIGHT,
   HOP_TIME,
+  HOP_VARY,
   JUMP_AIR,
   JUMP_CROUCH,
   JUMP_HEIGHT,
@@ -48,7 +48,7 @@ import {
   TRANSITION_TURN,
   TYPE_READY,
 } from "./actor/timing";
-import { castShadow, easeClick, smooth } from "./actor/curves";
+import { type HopShape, hopAt, castShadow, easeClick, smooth } from "./actor/curves";
 import { turnToward } from "./characters/motion";
 import { POCKET_FOLD_TIME, FOLD_FLY, FOLD_JOIN_UNTIL, FOLD_STORED } from "./characters/pocket-fold-pose";
 import { OPEN_TIME, openTabTimeline, type OpenTabPop } from "./characters/open-tab-pose";
@@ -1326,6 +1326,7 @@ export class Actor extends FollowActor {
     // 腰かけているときは、座ったまま小さくはずむ
     this.startMotion(undefined, () => {
       this.hopT = 0;
+      this.hopSize = 1 + HOP_VARY * (Math.random() + Math.random() - 1);
     }, true);
   }
 
@@ -1761,12 +1762,13 @@ export class Actor extends FollowActor {
     const poke = this.updatePoke(dt);
     const typing = this.updateTyping(dt);
     const pocket = this.updatePocket(dt);
-    let hop = 0;
+    let hopShape: HopShape | null = null;
     if (this.hopT >= 0) {
       this.hopT += dt;
-      hop = Math.max(0, Math.sin((this.hopT / HOP_TIME) * Math.PI)) * HOP_HEIGHT;
       if (this.hopT > HOP_TIME) this.hopT = -1;
+      else hopShape = hopAt(this.hopT, this.hopSize);
     }
+    const hop = hopShape?.lift ?? 0;
     const activeCue = this.headBumpTime !== null || this.dragging || this.held > 0.15 || this.floating > 0.15 ||
       jump || low || leap || tap || poke || typing || pocket || scroll ? null : cue;
     // 頭を撫でられる。ほかの動きをしているあいだは始めない（つかむ・回す・押すなどが先）
@@ -1926,6 +1928,7 @@ export class Actor extends FollowActor {
       restTurn: this.links.turn,
       lift: this.lift,
       hop,
+      hopShape,
       floating: this.floating,
       floatLift: this.floatLift,
       held: this.held,
@@ -1967,7 +1970,7 @@ export class Actor extends FollowActor {
       talking: this.talking,
     };
     const busy =
-      !!(activeCue || this.walk || jump || leap || low || tap || typing || pocket || scroll || hop || pat || (this.press?.settle ?? 0) > 0) ||
+      !!(activeCue || this.walk || jump || leap || low || tap || typing || pocket || scroll || hopShape || pat || (this.press?.settle ?? 0) > 0) ||
       this.held > 0.01 ||
       this.floating > 0.01 ||
       this.crouchAmount > 0.01;

@@ -233,6 +233,19 @@ export async function setupDanceSettings() {
       await loadLevel().catch(console.error);
     }
   });
+  const watch = document.querySelector<HTMLInputElement>("#dance-watch")!;
+  const loadWatch = async () => {
+    if (isTauri()) watch.checked = await invoke<boolean>("dance_watching");
+  };
+  watch.addEventListener("change", async () => {
+    try {
+      if (isTauri()) await invoke("dance_watching_set", { on: watch.checked });
+    } catch (error) {
+      console.error(error);
+      status.textContent = "「見て覚える」を変えられませんでした";
+      await loadWatch().catch(console.error);
+    }
+  });
   document.querySelector("#dance-folder")!.addEventListener("click", () => {
     if (isTauri()) void invoke("dance_practice_open").catch((error) => {
       console.error(error);
@@ -296,5 +309,5 @@ export async function setupDanceSettings() {
       void loadLevel().catch(console.error);
     });
   }
-  await Promise.all([load(), loadLevel().catch(console.error)]);
+  await Promise.all([load(), loadLevel().catch(console.error), loadWatch().catch(console.error)]);
 }

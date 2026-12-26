@@ -6,13 +6,17 @@ export function setupImprovementsView(status: HTMLElement) {
   const list = document.querySelector<HTMLElement>("#improvements")!;
   const count = document.querySelector<HTMLElement>("#improvements-count")!;
   const switches = new Map<Improvement, HTMLInputElement>();
+  /** 場所ごとの見出しの、オンの数を書き直す */
+  const titles: (() => void)[] = [];
 
   for (const area of IMPROVEMENT_AREAS) {
-    const title = document.createElement("h4");
-    title.className = "improvement-area";
-    title.textContent = area.label;
+    const items = IMPROVEMENTS.filter((x) => x.area === area.id);
+    const group = document.createElement("details");
+    group.className = "fold-group";
+    const title = document.createElement("summary");
     const rows = document.createElement("div");
-    for (const item of IMPROVEMENTS.filter((x) => x.area === area.id)) {
+    titles.push(() => (title.textContent = `${area.label}（${items.length} 個のうち ${items.filter((x) => improved(x.id)).length} 個がオン）`));
+    for (const item of items) {
       const row = document.createElement("label");
       row.className = "row";
       const words = document.createElement("span");
@@ -37,7 +41,8 @@ export function setupImprovementsView(status: HTMLElement) {
       row.append(words, input);
       rows.append(row);
     }
-    list.append(title, rows);
+    group.append(title, rows);
+    list.append(group);
   }
   document.querySelector("#improvements-all")!.addEventListener("click", () => {
     setImprovements(IMPROVEMENTS.map((x) => x.id));
@@ -49,6 +54,7 @@ export function setupImprovementsView(status: HTMLElement) {
   });
   watchImprovements(() => {
     for (const [item, input] of switches) input.checked = improved(item.id);
+    for (const show of titles) show();
     count.textContent = `${IMPROVEMENTS.length} 個のうち ${IMPROVEMENTS.filter((x) => improved(x.id)).length} 個がオンです。`;
   });
 }

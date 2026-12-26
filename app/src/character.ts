@@ -66,6 +66,8 @@ export interface Motion {
   /** 床から浮いている高さ（カーソルになって浮く分・ジャンプ・押すときに跳ぶ分の合計）と、クリックされてはねている高さ */
   lift: number;
   hop: number;
+  /** はねているあいだの、ひざ・腕の形（actor/curves.ts の hopAt）。はねていなければ null か省く */
+  hopShape?: import("./actor/curves").HopShape | null;
   /** カーソルになって浮いている度合いと、そのために浮いている高さ */
   floating: number;
   floatLift: number;
@@ -257,6 +259,9 @@ export interface IdleMotion {
   take?: import("./characters/gesture/script").GestureTake;
   /** 前の動きから、手を腰のうしろで組んだまま始まる（idle.ts の CLASPED。いったん下ろしてまた組まない） */
   clasped?: boolean;
+  /** 台本のない動きの、この回の速さ（1 がふつう）と、途中の速さの変わり方（ラジアン）。t はこの速さで進む（idle.ts の paceOf） */
+  pace?: number;
+  drift?: number;
 }
 
 /**
@@ -301,8 +306,8 @@ export interface Groove {
   akimbo: number;
   heart: number;
   clasp: number;
-  /** 覚えた踊りを踊っている様子：踊り・度合い（0〜1）・踊りの何拍めか。踊っていなければ null。stay は、足を床の上で動かさない（踊りから切り出した乗り方） */
-  dance: { dance: Dance; k: number; at: number; stay?: boolean } | null;
+  /** 覚えた踊りを踊っている様子：踊り・度合い（0〜1）・踊りの何拍めか。踊っていなければ null。stay は、足を床の上で動かさない（踊りから切り出した乗り方）。upper は、上半身だけで踊る（踊りの upper を使う） */
+  dance: { dance: Dance; k: number; at: number; stay?: boolean; upper?: boolean } | null;
   /** 曲の鳴り始めに「お？」と気づく度合い（0〜1。0.7 秒くらいで上がって下がる） */
   notice: number;
   /** 曲の盛り上がりに合わせた顔（表情の名前）。null は、ふだんの顔 */

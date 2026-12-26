@@ -301,6 +301,119 @@ async function openLandmarker() {
   return open("GPU").catch(() => open("CPU"));
 }
 
+/** コマごとに見つかった人（`FPS` の間隔）から、関節の動きを作る */
+function skeletonOf(found: readonly (Found | null)[]): Skeleton {
+  const read = (key: "frame" | "seen") => dropSpikes(fillGaps(found.map((f) => f && f[key])));
+  const heels = heelsUp(found, FPS);
+  const hands = handsOnScreen(read("seen"), FPS);
+  const sink = sinkOnScreen(read("seen"), FPS);
+  return { fps: FPS, frames: standOnFloor(matchScreen(read("frame"), read("seen"), FPS), leaps(found, FPS), read("seen")), faced: true, ...(heels.length > 0 ? { heels } : {}), ...(hands.length > 0 ? { hands } : {}), ...(sink.length > 0 ? { sink } : {}) };
+}
+
+/** 見て覚える（決定 062）：撮った画像は間隔がそろっていないので、時刻つきで扱う */
+export interface Shot {
+  /** 見始めてからの秒数 */
+  at: number;
+  image: Blob;
+}
+/** 見て覚えるのに要る長さ（秒）と、人が映っていないとみなす間（秒）、となりの画像を使ってよい間（秒） */
+export const MIN_SEEN_SECONDS = 8;
+const SEEN_BREAK = 2;
+const SEEN_NEAR = 0.2;
+
+/** 人が映っていたいちばん長い区間（秒）。`SEEN_BREAK` より長く見えなかったら、そこで切る。なければ null */
+export function longestSeen(times: readonly number[], seen: readonly boolean[]): [number, number] | null {
+  let best: [number, number] | null = null;
+  let from: number | null = null;
+  let last = 0;
+  const close = () => {
+    if (from !== null && (!best || last - from > best[1] - best[0])) best = [from, last];
+  };
+  times.forEach((t, i) => {
+    if (!seen[i]) return;
+    if (from === null || t - last > SEEN_BREAK) {
+      close();
+      from = t;
+    }
+    last = t;
+  });
+  close();
+  return best;
+}
+
+const mix = (a: number, b: number, u: number) => a + (b - a) * u;
+const mixFrame = (a: Frame, b: Frame, u: number) => Object.fromEntries(Object.keys(a).map((j) => [j, a[j as JointName].map((v, k) => mix(v, b[j as JointName][k]!, u))])) as Frame;
+const mixPair = (a: [number, number], b: [number, number], u: number): [number, number] => [mix(a[0], b[0], u), mix(a[1], b[1], u)];
+/** 2 枚のあいだの人 */
+function between(a: Found, b: Found, u: number): Found {
+  return {
+    frame: mixFrame(a.frame, b.frame, u),
+    seen: mixFrame(a.seen, b.seen, u),
+    foot: mix(a.foot, b.foot, u),
+    leg: mix(a.leg, b.leg, u),
+    ...(a.toe !== undefined && b.toe !== undefined ? { toe: mix(a.toe, b.toe, u) } : {}),
+    ...(a.heel && b.heel ? { heel: mixPair(a.heel, b.heel, u) } : {}),
+    ...(a.lift && b.lift ? { lift: mixPair(a.lift, b.lift, u) } : {}),
+  };
+}
+
+/** 時刻つきで見つかった人を、`from` 秒目から `FPS` の間隔に並べ直す。前後の画像が近ければ、そのあいだを取る。遠ければ、見つからなかったコマ */
+export function onGrid<T extends Found>(times: readonly number[], found: readonly (T | null)[], from: number, to: number): (Found | null)[] {
+  const out: (Found | null)[] = [];
+  let k = 0;
+  for (let i = 0; i < Math.floor((to - from) * FPS); i++) {
+    const t = from + (i + 0.5) / FPS;
+    while (k + 1 < times.length && times[k + 1]! <= t) k++;
+    const [a, b] = [found[k], found[k + 1]];
+    const [ta, tb] = [times[k]!, times[k + 1]];
+    if (a && b && tb !== undefined && ta <= t && tb - ta <= SEEN_NEAR) out.push(between(a, b, (t - ta) / (tb - ta || 1)));
+    else if (a && Math.abs(t - ta) <= SEEN_NEAR / 2) out.push(a);
+    else if (b && tb !== undefined && Math.abs(tb - t) <= SEEN_NEAR / 2) out.push(b);
+    else out.push(null);
+  }
+  return out;
+}
+
+/** 撮った画像から人を読む（見つからなければ null）。画像は、読んだらすぐ手放す */
+export async function readShots(shots: readonly Shot[], signal?: AbortSignal): Promise<(Found | null)[]> {
+  const landmarker = await openLandmarker();
+  try {
+    const found: (Found | null)[] = [];
+    let stamp = 0;
+    for (const shot of shots) {
+      signal?.throwIfAborted();
+      const image = await createImageBitmap(shot.image);
+      try {
+        // 時刻は、前より大きくなければいけない
+        stamp = Math.max(stamp + 1, Math.round(shot.at * 1000));
+        const { worldLandmarks, landmarks } = landmarker.detectForVideo(image, stamp);
+        const [points, seen] = [worldLandmarks[0], landmarks[0]];
+        found.push(points && seen ? { frame: fromLandmarks(points), seen: onScreen(seen, image.width, image.height), ...feetOnScreen(seen, image.width, image.height) } : null);
+      } finally {
+        image.close();
+      }
+      // NEMU. の動きを止めないように、1 枚ごとに間を空ける
+      await new Promise((done) => setTimeout(done, 0));
+    }
+    return found;
+  } finally {
+    landmarker.close();
+  }
+}
+
+/** 読んだ人から、いちばん長く映っていた区間の関節の動きを作る。from・to は、その区間（見始めてからの秒）。短すぎれば null */
+export function seenSkeleton(times: readonly number[], found: readonly (Found | null)[]): { skeleton: Skeleton; from: number; to: number } | null {
+  const span = longestSeen(times, found.map((f) => f !== null));
+  if (!span || span[1] - span[0] < MIN_SEEN_SECONDS) return null;
+  const [from, to] = [span[0], Math.min(span[1], span[0] + MAX_VIDEO_SECONDS)];
+  try {
+    return { skeleton: skeletonOf(onGrid(times, found, from, to)), from, to };
+  } catch {
+    // 区間の中でも、人が見えないコマが多すぎた
+    return null;
+  }
+}
+
 /** 動画を読む。progress は 0〜1。signal で途中でやめられる */
 export async function readVideo(file: File, progress: (done: number) => void, signal: AbortSignal): Promise<Skeleton> {
   const url = URL.createObjectURL(file);
@@ -334,11 +447,7 @@ export async function readVideo(file: File, progress: (done: number) => void, si
       found.push(points && seen ? { frame: fromLandmarks(points), seen: onScreen(seen, video.videoWidth, video.videoHeight), ...feetOnScreen(seen, video.videoWidth, video.videoHeight) } : null);
       if (i % 5 === 0) progress(i / count);
     }
-    const read = (key: "frame" | "seen") => dropSpikes(fillGaps(found.map((f) => f && f[key])));
-    const heels = heelsUp(found, FPS);
-    const hands = handsOnScreen(read("seen"), FPS);
-    const sink = sinkOnScreen(read("seen"), FPS);
-    return { fps: FPS, frames: standOnFloor(matchScreen(read("frame"), read("seen"), FPS), leaps(found, FPS), read("seen")), faced: true, ...(heels.length > 0 ? { heels } : {}), ...(hands.length > 0 ? { hands } : {}), ...(sink.length > 0 ? { sink } : {}) };
+    return skeletonOf(found);
   } finally {
     landmarker?.close();
     video.removeAttribute("src");

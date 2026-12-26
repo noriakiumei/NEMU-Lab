@@ -30,6 +30,7 @@ import { setupScreenSettings } from "./screen-settings";
 import { setupConsent } from "./consent";
 import { setupPcCare } from "./pc-care";
 import { onDelete } from "./ask-twice";
+import { foldList, setupCardFolds } from "./fold";
 import { setupImprovementsView } from "./improvements-view";
 import { setupSettingsSearch } from "./settings-search";
 
@@ -178,6 +179,9 @@ for (const section of document.querySelectorAll<HTMLElement>("section[data-ui]")
   if (kind === "user" && inDebug) panels[0].append(section);
   if (kind !== "user" && !inDebug) debugPanel.append(section);
 }
+// 欄を移し終えてから、見出しで畳めるようにする
+setupCardFolds(panels);
+for (const id of ["dances", "dance-songs", "routines", "routine-tries"]) foldList(document.querySelector<HTMLElement>(`#${id}`)!, id);
 onDelete(document.querySelector<HTMLButtonElement>("#clear-chat")!, async () => {
   try {
     await clearChat();
