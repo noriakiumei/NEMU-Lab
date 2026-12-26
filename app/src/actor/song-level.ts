@@ -43,6 +43,8 @@ const ENTER = 0.5;
 const LEAVE = 0.2;
 /** 段階が変わったら、これより短い時間では変えない（秒） */
 const HOLD = 3;
+/** 盛り上がるほうは、サビの頭に遅れないよう、早く変える（秒） */
+const HOLD_UP = 1;
 /** サビのあいだに一瞬静かになっても落ち着かないよう、これだけ続いてから下げる（秒） */
 const CALM_AFTER = 3;
 /** 曲の始まり：この長さ（秒）は 0、次の長さまでは 1 より上げない。はっきり盛り上がったら（ここまでの真ん中よりこれだけ上。対数）、早めに終える */
@@ -131,7 +133,7 @@ export class SongLevel {
     if (this.opening && (this.time > OPENING_MILD || (this.time > OPENING && mixed((s) => s.rise) > OPENING_RISE))) this.opening = false;
     if (this.opening) next = this.time < OPENING ? 0 : next === 2 ? 1 : next;
     this.lower = next < this.level ? this.lower + dt : 0;
-    if (next !== this.level && this.since >= HOLD && (this.level < 2 || next > this.level || this.lower >= CALM_AFTER)) {
+    if (next !== this.level && this.since >= (next > this.level ? HOLD_UP : HOLD) && (this.level < 2 || next > this.level || this.lower >= CALM_AFTER)) {
       this.level = next;
       this.since = 0;
       this.lower = 0;

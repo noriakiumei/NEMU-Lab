@@ -13,7 +13,7 @@ use super::beat::Beat;
 /// 1 秒に見る回数
 const FPS: f64 = 100.0;
 /// 広がりをならす長さ・これだけ聞くまでは答えない長さ（秒）
-const SMOOTH: f64 = 1.5;
+const SMOOTH: f64 = 1.0;
 const WARMUP: f64 = 3.0;
 /// 左右で違う成分が、同じ成分のこの割合より小さければ、左右に分かれていない音とみなす
 const MONO: f64 = 0.03;
@@ -127,7 +127,7 @@ impl Section {
         }
         let [same, other, between] = std::array::from_fn(|k| sum[k] / f64::max(count[k], 1.0));
         let (strong, weak) = (same.max(other), same.min(other));
-        (strong > weak * STRONGER && strong > between * STANDS_OUT && strong > SILENT).then(|| beat.phase + if same > other { 0.0 } else { 1.0 })
+        (strong > weak * STRONGER && strong > between * STANDS_OUT && strong > SILENT).then_some(beat.phase + if same > other { 0.0 } else { 1.0 })
     }
 }
 
