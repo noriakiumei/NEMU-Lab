@@ -9,6 +9,7 @@
 
 mod core;
 mod episodes;
+mod hidden;
 mod kinds;
 mod log;
 mod mood;
@@ -304,6 +305,8 @@ pub struct View {
     mood: (&'static str, Option<String>),
     /// いま効いている人柄（こういうときは, こうする）
     ways: Vec<(&'static str, &'static str)>,
+    /// ネムが自分で気づいていない決まりと、ついた習慣
+    unaware: Vec<(String, String)>,
     needs: Vec<(&'static str, f64)>,
     /// 新しい順
     recent: Vec<Will>,
@@ -326,9 +329,11 @@ pub fn will_view() -> Option<View> {
         let mind = rt.mind.at(now);
         let lacks = mind.lacks(&life);
         let tone = mind.feeling(&lacks, talk, now).tone();
+        let whens = mind.whens(tone, None, now);
         View {
             mood: (tone.name(), mind.mood_why(tone, now)),
-            ways: ways::names(&mind.whens(tone, None, now)),
+            ways: ways::names(&whens, true),
+            unaware: ways::names(&whens, false).into_iter().map(|(when, does)| (when.to_string(), does.to_string())).chain(mind.habits.named().into_iter().take(5)).collect(),
             needs: self::core::named(&lacks),
             recent: rt.mind.recent.iter().rev().take(10).cloned().collect(),
             thoughts: rt.mind.thoughts.iter().rev().take(3).cloned().collect(),
@@ -448,11 +453,14 @@ mod tests {
             again: false,
             say: true,
             need: Default::default(),
+            cause: "本当は、いつもの癖".into(),
             mood: String::new(),
             scene: None,
         };
         let text = note(&will, at + Duration::minutes(4));
         assert!(text.starts_with("（内側。") && text.contains("（内側ここまで）"));
         assert!(text.contains("4 分前") && text.contains("のびをする（した）") && text.contains("体が固まってきたから"));
+        // 本当の原因は、頭脳に渡さない（渡すと話してしまう）
+        assert!(!text.contains("いつもの癖"));
     }
 }

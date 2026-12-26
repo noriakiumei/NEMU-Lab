@@ -127,7 +127,7 @@ struct Gone {
 
 impl Gone {
     fn has(&self, w: &Will) -> bool {
-        self.words.iter().any(|x| w.words.contains(x.as_str()) || w.why.contains(x.as_str())) || about_day(&w.why, &self.topics)
+        self.words.iter().any(|x| w.words.contains(x.as_str()) || w.why.contains(x.as_str())) || about_day(w, &self.topics)
     }
 }
 
@@ -329,6 +329,14 @@ fn summary(lines: &[Line]) -> String {
             out += &format!("- {name}：{n} 回（{}%）\n", (n * 100 + lines.len() / 2) / lines.len());
         }
     }
+    let slips: Vec<&Line> = lines.iter().filter(|l| !l.will.cause.is_empty()).collect();
+    if !slips.is_empty() {
+        out += "\n## ネムも気づいていない、本当の原因\n\n| 本当の原因 | 回数 | 多いこと | ネムが言った理由 |\n|---|---|---|---|\n";
+        for (cause, n) in top(slips.iter().map(|l| l.will.cause.as_str()), 10) {
+            let most = |of: &dyn Fn(&Line) -> &str| top(slips.iter().filter(|l| l.will.cause == cause).map(|l| of(l)), 1)[0].0.to_string();
+            out += &format!("| {cause} | {n} | {} | {} |\n", most(&|l| &l.name), most(&|l| &l.will.why));
+        }
+    }
     out
 }
 
@@ -345,6 +353,7 @@ pub mod tests {
             words: format!("{kind}したい"),
             strength: Strength::Want,
             why: "刺激がほしかったから".into(),
+            cause: String::new(),
             outcome,
             again: false,
             say: false,
