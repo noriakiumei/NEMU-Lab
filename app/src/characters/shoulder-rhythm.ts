@@ -52,14 +52,17 @@ export class ShoulderRhythm {
   readonly thorax = { c: new THREE.Vector3(), r: new THREE.Vector3(), q: new THREE.Quaternion() };
   private readonly scap: { SC: THREE.Vector3; AC: THREE.Vector3; GL: THREE.Vector3; REF: THREE.Vector3; C: THREE.Vector3; rad: THREE.Vector3; pos: THREE.Vector3 }[] = [];
   private readonly v1 = new THREE.Vector3(); private readonly v2 = new THREE.Vector3(); private readonly v3 = new THREE.Vector3(); private readonly b1 = new THREE.Quaternion(); private readonly b2 = new THREE.Quaternion();
+  private readonly colTurn = new THREE.Quaternion(); private readonly colUp = new THREE.Quaternion();
   /** 肩甲骨つきの肩を 1 つ動かす。cp＝鎖骨の前後、ce＝鎖骨の上下、up＝肩甲骨の上向きの回り（度） */
   private moveScapula(n: number, cp: number, ce: number, up: number, f: THREE.Quaternion, fi: THREE.Quaternion) {
     const { sg, clav, arm } = this.sides[n]!, sc = this.scap[n]!, { v1, v2, v3, b1, b2, a, c, p, r1, r2 } = this;
-    clav.position.copy(sc.pos); clav.updateWorldMatrix(false, true);
+    const col = clav.parent!.name.startsWith("J_rig_clavicle") ? clav.parent! : null; if (col) col.quaternion.identity();
+    clav.position.copy(sc.pos); (col ?? clav).updateWorldMatrix(false, true);
     const S = this.vrm.scene.getWorldScale(v1).x, cpos = this.chest.getWorldPosition(this.d), Wd = (v: THREE.Vector3, out: THREE.Vector3) => out.copy(v).multiplyScalar(S).applyQuaternion(f).add(cpos);
     // 鎖骨：付け根を中心に、前後と上下に回す。先（AC）の場所が決まる
     r1.setFromAxisAngle(Y, -sg * cp * RAD); r2.setFromAxisAngle(Z, sg * ce * RAD); r1.multiply(r2);
     const ac = v1.copy(sc.AC).sub(sc.SC).applyQuaternion(r1).add(sc.SC);
+    if (col) this.colTurn.copy(f).multiply(r1).multiply(fi);
     // 肩甲骨：上向きの回りは腕の上げ方から。たて軸まわりの向きは、内側のふちの点が胸の丸みに乗るように二分法で解く
     b1.setFromAxisAngle(Z, sg * up * RAD);
     const err = (yaw: number) => { b2.setFromAxisAngle(Y, sg * yaw * RAD).premultiply(b1); v2.copy(sc.REF).applyQuaternion(b2).add(ac).sub(sc.C); return (v2.x / sc.rad.x) ** 2 + (v2.y / sc.rad.y) ** 2 + (v2.z / sc.rad.z) ** 2 - 1; };
@@ -71,6 +74,8 @@ export class ShoulderRhythm {
     r2.copy(f).multiply(b2).multiply(fi);
     const P = this.pts[n]!; Wd(sc.SC, P[0]!); Wd(ac, P[1]!); Wd(v3.copy(sc.REF).applyQuaternion(b2).add(ac), P[3]!);
     clav.getWorldPosition(v2).sub(Wd(sc.AC, v3)).applyQuaternion(r2).add(P[1]!);
+    // 作り直し中のモデルには鎖骨の骨がある：付け根を中心に、同じだけ回す。肩の骨は、そのうえで世界の場所と向きから決め直す
+    if (col) { col.parent!.getWorldQuaternion(this.colUp); col.quaternion.copy(this.colUp).invert().multiply(this.colTurn).multiply(this.colUp); col.updateWorldMatrix(false, true); col.getWorldQuaternion(p); }
     clav.position.copy(clav.parent!.worldToLocal(v2)); c.premultiply(r2); clav.quaternion.copy(p.invert()).multiply(c); arm.quaternion.copy(c.invert()).multiply(a);
     clav.updateWorldMatrix(false, true); arm.getWorldPosition(P[2]!);
     Wd(sc.C, this.thorax.c); this.thorax.r.copy(sc.rad).multiplyScalar(S); this.thorax.q.copy(f);
@@ -100,7 +105,7 @@ export class ShoulderRhythm {
   }
 
   /** 前のコマで動かした肩の骨の場所を、もとへ戻す。体の骨を読む前（曲がる範囲の計算より前）に呼ぶ */
-  reset() { for (const [n, sc] of this.scap.entries()) { const c = this.sides[n]!.clav; c.position.copy(sc.pos); c.updateWorldMatrix(false, true); } }
+  reset() { for (const [n, sc] of this.scap.entries()) { const c = this.sides[n]!.clav, col = c.parent!.name.startsWith("J_rig_clavicle") ? c.parent! : null; if (col) col.quaternion.identity(); c.position.copy(sc.pos); (col ?? c).updateWorldMatrix(false, true); } }
 
   /** 体の骨が決まったあと、服の計算の前に呼ぶ */
   update() {

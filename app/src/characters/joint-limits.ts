@@ -17,13 +17,13 @@ const a = new THREE.Quaternion(), c = new THREE.Quaternion(), r = new THREE.Quat
 /** 骨を、世界の向きで r だけ回す */
 function turn(bone: THREE.Object3D, by: THREE.Quaternion) { bone.getWorldQuaternion(a).premultiply(by); bone.parent!.getWorldQuaternion(c); bone.quaternion.copy(c.invert()).multiply(a); bone.updateWorldMatrix(false, true); }
 /** 骨の世界の向きを q にする */
-function face(bone: THREE.Object3D, q: THREE.Quaternion) { bone.parent!.getWorldQuaternion(c); bone.quaternion.copy(c.invert()).multiply(q); bone.updateWorldMatrix(false, true); }
+export function face(bone: THREE.Object3D, q: THREE.Quaternion) { bone.parent!.getWorldQuaternion(c); bone.quaternion.copy(c.invert()).multiply(q); bone.updateWorldMatrix(false, true); }
 /** 2 本の骨（上・下）の曲げ（度。まっすぐが 0） */
 function bend(upper: THREE.Object3D, lower: THREE.Object3D, end: THREE.Object3D) { upper.getWorldPosition(d); lower.getWorldPosition(e); end.getWorldPosition(h); return 180 - u.copy(d).sub(e).angleTo(w.copy(h).sub(e)) / RAD; }
 /** 曲げを by 度だけ変える（正で深く） */
 function flex(upper: THREE.Object3D, lower: THREE.Object3D, end: THREE.Object3D, by: number) { upper.getWorldPosition(d); lower.getWorldPosition(e); end.getWorldPosition(h); u.copy(d).sub(e); w.copy(h).sub(e); u.cross(w); if (u.lengthSq() < 1e-12) return; turn(lower, r.setFromAxisAngle(u.normalize(), -by * RAD)); }
 /** 先（end）を target へ。曲げは max 度まで */
-function reach(upper: THREE.Object3D, lower: THREE.Object3D, end: THREE.Object3D, target: THREE.Vector3, max: number) {
+export function reach(upper: THREE.Object3D, lower: THREE.Object3D, end: THREE.Object3D, target: THREE.Vector3, max: number) {
   upper.getWorldPosition(d); lower.getWorldPosition(e); end.getWorldPosition(h); const l1 = d.distanceTo(e), l2 = e.distanceTo(h), near = Math.sqrt(l1 * l1 + l2 * l2 - 2 * l1 * l2 * Math.cos((180 - max) * RAD));
   const want = clamp(target.distanceTo(d), near, l1 + l2 - 1e-5), now = 180 - bend(upper, lower, end), to = Math.acos(clamp((l1 * l1 + l2 * l2 - want * want) / (2 * l1 * l2), -1, 1)) / RAD;
   flex(upper, lower, end, now - to);

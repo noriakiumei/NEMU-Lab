@@ -25,6 +25,7 @@ import { measureTorso } from "./torso";
 import { CoatCloth } from "./coat-cloth";
 import { JointLimits } from "./joint-limits";
 import { ShoulderRhythm } from "./shoulder-rhythm";
+import { RigJoints } from "./rig-joints";
 import { HumanoidBody, type HumanoidModel } from "./humanoid";
 import { mouthPart } from "./gesture/surface";
 import { headphones } from "./headphones";
@@ -386,7 +387,8 @@ function vrmModel(loaded: VRM, random: () => number, cloth: boolean, joints: boo
   // 関節の動きの試作（設定の「関節の動き」で選んだときだけ）。体の骨が決まったあと、服の計算の前に、曲がる範囲、肩の順で直す
   const limits = joints ? new JointLimits(loaded) : null;
   const rhythm = joints ? new ShoulderRhythm(loaded) : null;
-  Object.assign(loaded, { limits, rhythm });
+  const extra = joints ? RigJoints.find(loaded) : null;
+  Object.assign(loaded, { limits, rhythm, extra });
   const coatShift = new THREE.Vector3();
   const edgeAt = new THREE.Vector3();
   /** ふちの角の丸みの度合い（0〜1） */
@@ -565,7 +567,7 @@ function vrmModel(loaded: VRM, random: () => number, cloth: boolean, joints: boo
       // ゆれは前のコマの位置から続けて計算するので、骨が 1 コマでも NaN になると、その先の服や髪がずっと消えたままになる。
       // 壊れたゆれだけを、はじめの形からやり直す（joints は根もとが先）
       for (const joint of loaded.springBoneManager?.joints ?? []) if (Number.isNaN(joint.bone.quaternion.x)) joint.reset();
-      rhythm?.reset();
+      rhythm?.reset(); extra?.reset();
       if (limits) {
         loaded.scene.updateWorldMatrix(false, true);
         limits.update();
@@ -573,6 +575,7 @@ function vrmModel(loaded: VRM, random: () => number, cloth: boolean, joints: boo
       if (rhythm) {
         loaded.scene.updateWorldMatrix(false, true);
         rhythm.update();
+        if (extra) { extra.update(); loaded.scene.updateWorldMatrix(false, true); }
       }
       if (coatCloth) {
         loaded.scene.updateWorldMatrix(false, true);
