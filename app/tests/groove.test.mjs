@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { after, afterEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Scene, Vector3 } from "three";
 import { createServer } from "vite";
@@ -22,6 +22,15 @@ const { createPlaceholderBody } = await vite.ssrLoadModule("/src/characters/plac
 const { soleOf } = await vite.ssrLoadModule("/src/characters/motion.ts");
 const { PX_PER_METER } = await vite.ssrLoadModule("/src/stage.ts");
 const DT = 1 / 60;
+const { random } = Math;
+afterEach(() => { Math.random = random; });
+/** 乱数の種を決めて、毎回同じ結果にする（その試験が終わるまで） */
+function seedRandom(seed) {
+  Math.random = () => {
+    seed = (seed * 48271) % 2147483647;
+    return seed / 2147483647;
+  };
+}
 /** 1 度に 1 つだけ出る乗り方（人の動きから取ったものと、手で作ったもの） */
 const KINDS = ["twist", "swing", "march", "clap", "jump", "rock", "lull", "snap", "akimbo", "heart"];
 /** 乗り方の名前（踊りから切り出した乗り方は、踊りの名前） */
@@ -211,6 +220,8 @@ function share(kind, level, feel) {
 
 // 乗り方の候補は盛り上がりで変わるので、合うものと合わないものの両方がある段階で比べる（そこそこの段階は、はじめからほとんどが「はねる」に合う）
 test("雰囲気が分かっている曲では、合う乗り方が多くなる", () => {
+  // 「激しい」の、雰囲気が分からないときの割合は 0.76〜0.87 で揺れ、たまに条件（分かっているときの 0.99 ÷ 1.15 = 0.86）を越える
+  seedRandom(1);
   for (const [kind, level] of [["gentle", 0], ["gentle", 2], ["sad", 1], ["sad", 2], ["bouncy", 2], ["intense", 2], ["cool", 1]]) {
     const usual = share(kind, level, null);
     const known = share(kind, level, kind);
@@ -221,13 +232,8 @@ test("雰囲気が分かっている曲では、合う乗り方が多くなる",
 
 test("場面の雰囲気が変わったら、8 拍の区切りまでに乗り方を選び直す", () => {
   let changed = 0;
-  // 選び方は乱数なので、まれに合わないものばかり続く。毎回同じ結果になるよう、乱数の種を決めておく
-  const { random } = Math;
-  let seed = 1;
-  Math.random = () => {
-    seed = (seed * 48271) % 2147483647;
-    return seed / 2147483647;
-  };
+  // 選び方は乱数なので、まれに合わないものばかり続く。毎回同じ結果になるようにする
+  seedRandom(1);
   for (let n = 0; n < 40; n++) {
     const c = new GrooveClock();
     let gentle = false;
@@ -241,7 +247,6 @@ test("場面の雰囲気が変わったら、8 拍の区切りまでに乗り方
     }
     changed += gentle ? 1 : 0;
   }
-  Math.random = random;
   assert.ok(changed > 36, `40 回のうち ${changed} 回`);
 });
 
