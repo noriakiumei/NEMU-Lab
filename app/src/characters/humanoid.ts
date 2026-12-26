@@ -74,6 +74,8 @@ const SIDESTEP_ALONG = 0.6;
 const WALK_IN = 0.4;
 const WALK_OUT = 0.3;
 const WALK_ARRIVE = 0.15;
+/** 1 歩の大きさ（ふだんの歩きを 1 とする）がこれより小さければ、もう立っているとみなす */
+const WALK_STILL = 0.1;
 /** 歩き出すとき、床に残っている足と体の向きのねじれの上限と、その手前で回る速さをゆるめはじめる残り（ラジアン） */
 const TWIST_MAX = 0.8;
 const TWIST_EASE = 0.35;
@@ -1520,6 +1522,8 @@ export class HumanoidBody implements CharacterBody {
     const speed = dt > 0 ? Math.abs(moved) / dt / PX_PER_METER : 0; // メートル/秒
     const hint = m.walk ?? null;
     let aimed = false;
+    // 立っているところからの歩き出し。着いた直後は、歩いている度合いが残っていても、もう立っている
+    let standing = this.walkWeight === 0;
     if (hint) {
       const last = this.walkLeft;
       // 着く直前は、残りの距離が 0 になったり、丸めの誤差で符号が変わったりする。それは新しい行き先としない
@@ -1528,7 +1532,11 @@ export class HumanoidBody implements CharacterBody {
       if (last === null || (!arriving && (Math.sign(last) !== Math.sign(hint.left) || Math.abs(hint.left) > Math.abs(last) + 4))) {
         // 新しい行き先：近ければ向きを変えずに足を運び（横へ・後ろへ）、遠いか、もう進む向きを向いていれば、進む向きへ向いて歩く
         this.walkDir = Math.sign(hint.left) || this.walkDir;
-        if (this.walkWeight === 0) this.walkFrom = this.restYaw;
+        if (standing) this.walkFrom = this.restYaw;
+        else if (last === null && this.clipWalk && this.steps.size < WALK_STILL) {
+          standing = true;
+          this.walkFrom = this.yaw;
+        }
         const along = Math.sin(this.walkFrom) * this.walkDir;
         this.walkFace = (hint.face ?? (along > SIDESTEP_ALONG || Math.abs(hint.left) / PX_PER_METER >= SIDESTEP)) ? 1 : 0;
         this.stopYaw = this.walkFace ? this.walkAim(true) : this.walkFrom;
@@ -1546,7 +1554,6 @@ export class HumanoidBody implements CharacterBody {
     this.walkLeft = hint ? hint.left : null;
     // 行き先が分かっているときは、動き出す前から進む向きへ向きはじめる
     this.walkOn = hint ? hint.eta > WALK_ARRIVE : speed > 0.15;
-    const starting = this.walkWeight === 0;
     this.walkWeight = clamp(this.walkWeight + (this.walkOn ? dt / WALK_IN : -dt / WALK_OUT), 0, 1);
     // 向きを変えるときは、目と首が先に向く（行き先を見てから、体を向けて歩き出す）
     const ahead = this.turnWant - this.yaw;
@@ -1561,7 +1568,7 @@ export class HumanoidBody implements CharacterBody {
     // 立っているところから歩き出すときは、体重を移して、進む側の足を踏みかえる（gait）。その足が着いたら、次の 1 歩から止まるまで、ずっと clip で歩く
     const zero = clip && this.gait.available ? clipPhase(clip, 0) : null;
     if (clip && zero !== null) {
-      if (starting && this.walkWeight > 0) {
+      if (standing && this.walkWeight > 0) {
         this.turnStart = true;
         this.upper.reset();
       }

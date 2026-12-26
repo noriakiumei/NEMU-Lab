@@ -311,6 +311,45 @@ test("walk: the foot that carries the body stays put from the first step to the 
   }
 });
 
+test("walk: sent back right after arriving, the feet step around before the body travels", () => {
+  // 着いた直後（歩きの形がまだ残っているあいだ）も、しばらく立ってからも、同じように踏みかえて歩き出す
+  for (const wait of [0, 1, 3, 6, 9, 15, 30]) {
+    const s = stand();
+    const { actor, body, feet, rest } = s;
+    try {
+      actor.x = 400;
+      let done = false;
+      actor.walkTo(1000, () => { done = true; });
+      for (let i = 0; i < 600 && !done; i++) actor.update(DT);
+      assert.ok(done);
+      for (let i = 0; i < wait; i++) actor.update(DT);
+      done = false;
+      actor.walkTo(400, () => { done = true; });
+      const from = [null, null];
+      const start = actor.x;
+      let worst = 0;
+      let faced = null;
+      let lifted = 0;
+      for (let i = 0; i < 600 && !done; i++) {
+        actor.update(DT);
+        const at = feet.map((foot) => foot.getWorldPosition(new Vector3()));
+        if (Math.abs(actor.x - start) < 1) lifted = Math.max(lifted, ...at.map((point, k) => point.y - rest[k]));
+        if (Math.abs(actor.x - start) > 0.3 * PX_PER_METER) faced ??= Math.sin(body.yaw);
+        at.forEach((point, k) => {
+          const alone = at[1 - k].y - rest[1 - k] > 0.03 && Math.abs(point.y - rest[k]) < 0.004;
+          if (!alone) from[k] = null;
+          else worst = Math.max(worst, Math.hypot(point.x - (from[k] ??= point).x, point.z - from[k].z));
+        });
+      }
+      assert.ok(lifted > 0.03, `after ${wait} frames: no foot stepped before the body travelled`);
+      assert.ok(faced < -0.8, `after ${wait} frames: facing ${faced.toFixed(2)} after 30 cm`);
+      assert.ok(worst < 0.02, `after ${wait} frames: the standing foot slid ${(worst * 100).toFixed(1)} cm`);
+    } finally {
+      body.dispose();
+    }
+  }
+});
+
 for (const to of [-1, 1]) {
   test(`walk: starting from the front, the weight shifts and a foot steps before the body travels (toward ${to})`, () => {
     const s = stand();
