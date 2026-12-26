@@ -431,7 +431,11 @@ impl Past {
     /// 「忘れて」と言われたことばの入った出来事を消す。消した出来事の話題（「ガチャ」など）を返す
     pub fn forget(&mut self, words: &[String]) -> Vec<&'static str> {
         let hit = |e: &Event| words.iter().any(|w| e.text.contains(w.as_str()));
-        let gone = self.days.iter().filter(|e| hit(e)).filter_map(Event::topic).map(|t| t.name).collect();
+        // 出来事がもう薄れて消えていても、ことばから話題が分かれば、それも返す（記録には残っているので）
+        let said = TOPICS.iter().filter(|t| words.iter().any(|w| w.contains(t.name) || t.good.iter().chain(t.bad).any(|x| w.contains(x))));
+        let mut gone: Vec<_> = self.days.iter().filter(|e| hit(e)).filter_map(Event::topic).chain(said).map(|t| t.name).collect();
+        gone.sort_unstable();
+        gone.dedup();
         self.days.retain(|e| !hit(e));
         self.tidy();
         gone

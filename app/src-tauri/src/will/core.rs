@@ -274,6 +274,8 @@ pub struct Mind {
     last_id: u64,
     /// 記録（`log.rs`）に書いた、最後の意思
     logged: u64,
+    /// 体で見せることを、最後に考えたとき（高まりを進める時計。思うだけのときは進めない）
+    considered: Option<NaiveDateTime>,
     clock: Option<NaiveDateTime>,
     /// したことで軽くなっている分（欲求の id → 0〜1。時間がたつと 0 に戻る）
     eased: BTreeMap<String, f64>,
@@ -335,8 +337,8 @@ impl Mind {
         Self { seed, ..Self::default() }
     }
 
-    /// 時間を進める。前に考えてからの秒数を返す
-    fn pass(&mut self, now: NaiveDateTime) -> f64 {
+    /// 時間を進める
+    fn pass(&mut self, now: NaiveDateTime) {
         let seconds = self.clock.map_or(0.0, |c| (now - c).num_milliseconds() as f64 / 1000.0).max(0.0);
         self.clock = Some(now);
         // 時計が戻った（PC の時刻を直した）ときは、先の時刻を今にする。そうしないと、戻った分だけ何も思わなくなる
@@ -368,7 +370,6 @@ impl Mind {
         if self.unfinished.as_ref().is_some_and(|u| now - u.at > Duration::minutes(RESUME_FOR)) {
             self.unfinished = None;
         }
-        seconds
     }
 
     /// いまの足りなさ（0〜1）。`NEED` と同じ順
@@ -551,13 +552,14 @@ impl Mind {
 
     /// 少し考える。しきい値に届いたことがあれば、意思を 1 つ返す
     pub fn think(&mut self, around: &Around) -> Option<Will> {
-        let seconds = self.pass(around.now).min(STEP_MAX);
+        self.pass(around.now);
         if around.scene != Scene::Alone {
             self.met(around.now);
         }
         if !around.body || around.scene == Scene::Together {
             return None;
         }
+        let seconds = self.considered.replace(around.now).map_or(0.0, |t| (around.now - t).num_milliseconds() as f64 / 1000.0).clamp(0.0, STEP_MAX);
         let lacks = self.lacks(&around.life);
         let moment = self.moment(around, &lacks);
         if let Some(good) = self.past.wander(&moment, &mut self.seed) {
@@ -785,13 +787,14 @@ impl Mind {
 
     /// まだ記録していない意思（終わり方の決まったところまで。古い順）
     pub fn unlogged(&self) -> Vec<Will> {
-        let mut new: Vec<&Will> = self.recent.iter().chain(&self.thoughts).filter(|w| w.id > self.logged).collect();
+        let mut new: Vec<&Will> = self.recent.iter().chain(&self.thoughts).filter(|w| w.id > self.logged && !w.need.0.is_empty()).collect();
         new.sort_by_key(|w| w.id);
         new.into_iter().take_while(|w| w.outcome != Outcome::Doing).cloned().collect()
     }
 
     pub fn logged(&mut self, id: u64) {
         self.logged = self.logged.max(id);
+        self.last_id = self.last_id.max(id);
     }
 
     /// したことで、気分が動く
@@ -843,7 +846,7 @@ impl Mind {
             self.mood.forget_reasons();
             self.news = None;
         }
-        let keep = |w: &Will| !about_day(&w.why, &gone) && !words.iter().any(|word| w.words.contains(word.as_str()));
+        let keep = |w: &Will| !about_day(&w.why, &gone) && !words.iter().any(|x| w.words.contains(x.as_str()) || w.why.contains(x.as_str()));
         self.recent.retain(keep);
         self.thoughts.retain(keep);
         gone

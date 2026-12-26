@@ -42,8 +42,6 @@ const BODY_QUIET: Duration = Duration::seconds(12);
 const PONDER_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 /// 使う人が何をしていたかを、体から聞いたとおりとみなす長さ
 const SCENE_FOR: Duration = Duration::minutes(3);
-/// `まとめ.md` を書き直す間隔
-const SUMMARY_EVERY: Duration = Duration::minutes(30);
 /// `told` に覚えておく会話の数
 const TOLD_LIMIT: usize = 64;
 
@@ -61,11 +59,8 @@ struct Runtime {
     thought: Option<NaiveDateTime>,
     /// 体から最後に聞いた、まわりの様子
     seen: Option<(NaiveDateTime, Senses)>,
-    /// 記録を残すフォルダ
-    log: PathBuf,
-    /// 記録に書き足したまま、まだまとめていないか・最後にまとめたとき
-    unsummed: bool,
-    summed: Option<NaiveDateTime>,
+    /// 記録を書く人
+    log: log::Writer,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -89,37 +84,15 @@ fn with<T>(work: impl FnOnce(&mut Runtime) -> T) -> Option<T> {
 }
 
 impl Runtime {
-    /// 状態と、終わり方の決まった意思の記録を残す。`changed` でなければ、状態はときどき
+    /// 終わり方の決まった意思を記録に渡し、状態を残す。`changed` でなければ、状態はときどき
     fn keep(&mut self, changed: bool, now: NaiveDateTime) {
         let new = self.mind.unlogged();
         if let Some(last) = new.last() {
-            // 書けなければ、次のときにもう一度書く
-            match log::append(&self.log, &new) {
-                Ok(()) => {
-                    self.mind.logged(last.id);
-                    self.unsummed = true;
-                }
-                Err(e) => eprintln!("ネムの意思の記録を残せなかった: {e}"),
-            }
+            self.mind.logged(last.id);
+            self.log.add(new);
         }
         if changed || now - self.saved >= SAVE_EVERY {
             self.save(now);
-        }
-    }
-
-    fn summarize(&mut self, now: NaiveDateTime) {
-        self.summed = Some(now);
-        match log::summarize(&self.log) {
-            Ok(()) => self.unsummed = false,
-            Err(e) => eprintln!("ネムの意思のまとめを書けなかった: {e}"),
-        }
-    }
-
-    /// 記録から、`words` の入った意思と、`topics` の出来事をもとにした意思を消す
-    fn scrub(&self, words: &[String], topics: &[&str]) {
-        let gone = |w: &Will| words.iter().any(|x| w.words.contains(x.as_str())) || self::core::about_day(&w.why, topics);
-        if let Err(e) = log::scrub(&self.log, gone) {
-            eprintln!("ネムの意思の記録から消せなかった: {e}");
         }
     }
 
@@ -135,15 +108,21 @@ impl Runtime {
     }
 }
 
+fn log_dir() -> PathBuf {
+    crate::folder::root().join("will")
+}
+
 /// 起動したときに 1 回呼ぶ
 pub fn init(app: &AppHandle) {
     let path = app.path().app_data_dir().ok().map(|d| d.join("will.json"));
     let now = now();
-    let mind = path
+    let mut mind: Mind = path
         .as_deref()
         .and_then(crate::improvements::read_json)
         .unwrap_or_else(|| Mind::new(now.and_utc().timestamp() as u64 ^ u64::from(std::process::id())));
-    *RUNTIME.lock().unwrap_or_else(|e| e.into_inner()) = Some(Runtime { mind, path, saved: now, told: HashMap::new(), learned: None, talk: None, thought: None, seen: None, log: crate::folder::root().join("will"), unsummed: true, summed: None });
+    // 状態を残す前に終わっていても、同じ意思を 2 回書かない・同じ番号を使わない
+    mind.logged(log::last_id(&log_dir()));
+    *RUNTIME.lock().unwrap_or_else(|e| e.into_inner()) = Some(Runtime { mind, path, saved: now, told: HashMap::new(), learned: None, talk: None, thought: None, seen: None, log: log::Writer::start(log_dir()) });
     std::thread::spawn(|| loop {
         std::thread::sleep(PONDER_EVERY);
         if crate::tray::is_quitting() {
@@ -161,17 +140,12 @@ fn ponder() {
         learn(now);
         let around = around(now, None);
         with(|rt| {
-            // 時間を進め、記憶を浮かべてから思う（体が空いていないので、`think` は意思を返さない）
+            // 体が空いていないので、`think` は時間を進めるだけで、意思を返さない
             rt.mind.think(&around);
             rt.mind.ponder(&around);
             rt.keep(false, now);
         });
     }
-    with(|rt| {
-        if rt.unsummed && rt.summed.is_none_or(|t| (now - t).abs() >= SUMMARY_EVERY) {
-            rt.summarize(now);
-        }
-    });
 }
 
 /// 箱庭の日記の新しい行を、出来事として覚える
@@ -202,7 +176,7 @@ pub fn forget(words: &[String]) {
     if !words.is_empty() {
         with(|rt| {
             let topics = rt.mind.forget(words);
-            rt.scrub(words, &topics);
+            rt.log.scrub(words.to_vec(), topics);
             rt.save(now());
         });
     }
@@ -213,7 +187,7 @@ pub fn clear() {
     let now = now();
     with(|rt| {
         rt.mind.clear(now);
-        rt.scrub(&[], &past::Past::topics());
+        rt.log.scrub(Vec::new(), past::Past::topics());
         rt.save(now);
     });
 }
@@ -316,18 +290,9 @@ pub fn will_cared(much: f64, talk: bool) {
 /// 設定の「記録のフォルダを開く」：まとめを書き直してから、エクスプローラーで開く
 #[tauri::command(async)]
 pub fn will_log_open() -> Result<(), String> {
-    let now = now();
-    let Some(dir) = with(|rt| {
-        rt.summarize(now);
-        rt.log.clone()
-    }) else {
-        return Err("まだ準備中".into());
-    };
-    if !dir.join(log::SUMMARY).exists() {
-        return Err("記録を書けなかった".into());
-    }
+    with(|rt| rt.log.clone()).ok_or("まだ準備中")?.summarize()?;
     #[cfg(windows)]
-    std::process::Command::new("explorer.exe").arg(&dir).spawn().map_err(|e| format!("フォルダを開けなかった: {e}"))?;
+    std::process::Command::new("explorer.exe").arg(log_dir()).spawn().map_err(|e| format!("フォルダを開けなかった: {e}"))?;
     Ok(())
 }
 

@@ -330,7 +330,8 @@ fn the_same_situation_brings_out_the_same_nemu() {
         assert!(count(&late, "dance") + count(&late, "walk") > count(&morning, "dance") + count(&morning, "walk"));
         let (won, lost) = (ate(20, Some("10 連で限定が来た"), seeds.clone()), ate(20, Some("ドリームリンクの 10 連で爆死"), seeds));
         assert!(count(&won, "dance") > count(&lost, "dance"));
-        assert!(count(&won, "alone") < count(&lost, "alone"));
+        let quiet = |w: &[Will]| count(w, "alone") + count(w, "breathe");
+        assert!(quiet(&won) < quiet(&lost));
         assert!(count(&won, "game") < count(&lost, "game"));
     }
 }
@@ -485,7 +486,7 @@ fn working_beside_her_every_day_is_not_a_long_absence() {
 #[ignore = "読むため"]
 fn write_a_week() {
     let dir = std::path::PathBuf::from(std::env::var("NEMU_WILL_OUT").expect("NEMU_WILL_OUT に、書き出すフォルダ"));
-    let (mut mind, mut dice) = (Mind::new(7), 9);
+    let (mut mind, mut dice, mut kept) = (Mind::new(7), 9, Vec::new());
     let mut a = around([0.4; 6]);
     // 箱庭のかわり：欲求は少しずつたまり、ときどき満たされる
     let fills = [0.0006, 0.0011, 0.0016, 0.0008, 0.0007, 0.0009];
@@ -512,12 +513,12 @@ fn write_a_week() {
             mind.ponder(&a);
             let new = mind.unlogged();
             if let Some(last) = new.last() {
-                super::super::log::append(&dir, &new).unwrap();
                 mind.logged(last.id);
+                kept.extend(new);
             }
         }
     }
-    super::super::log::summarize(&dir).unwrap();
+    super::super::log::tests::write_week(&dir, kept);
 }
 
 /// 1 晩の意思を読む：`cargo test print_an_evening -- --ignored --nocapture`
@@ -599,4 +600,39 @@ fn the_log_waits_for_what_she_is_still_doing() {
     assert_eq!(mind.unlogged().iter().map(|w| w.outcome).collect::<Vec<_>>(), [Outcome::Done, Outcome::Thought]);
     mind.logged(2);
     assert!(mind.unlogged().is_empty());
+}
+
+#[test]
+fn thinking_while_busy_does_not_change_when_she_moves() {
+    // 5 分ずつ、体が空く・ふさがるをくり返す。ふさがっているあいだに思っていても、動く時刻は変わらない
+    let run = |ponder: bool, seed: u64| {
+        let mut mind = Mind::new(seed);
+        let mut a = around([0.4, 0.4, 0.8, 0.4, 0.4, 0.4]);
+        let mut n = 0;
+        for i in 0..240 * 12 {
+            a.now += Duration::seconds(5);
+            a.body = i / 60 % 2 == 0;
+            if !a.body && !ponder {
+                continue;
+            }
+            if let Some(will) = mind.think(&a) {
+                mind.finished(will.id, End::Done, a.now);
+                n += 1;
+            }
+            if ponder {
+                mind.ponder(&a);
+            }
+        }
+        n
+    };
+    let (with, without): (i32, i32) = ((0..20).map(|s| run(true, s)).sum(), (0..20).map(|s| run(false, s)).sum());
+    assert!((with - without).abs() * 12 < without, "{with} {without}");
+}
+
+#[test]
+fn forgetting_a_word_also_finds_its_topic_after_the_event_is_gone() {
+    let mut mind = Mind::new(1);
+    assert_eq!(mind.forget(&["ガチャの話".into()]), ["ガチャ"]);
+    assert_eq!(mind.forget(&["10 連で爆死した".into()]), ["ガチャ"]);
+    assert!(mind.forget(&["きのうの天気".into()]).is_empty());
 }
