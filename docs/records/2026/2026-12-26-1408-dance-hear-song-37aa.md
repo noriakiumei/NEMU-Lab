@@ -8,16 +8,16 @@
 
 <!-- 自動：ここから（dev.mjs record が書き直す。手で直さない） -->
 - ブランチ：`feature/dance-hear-song`
-- 基準：`f16f2f8`（origin/main との分かれ目）
-- 変わった場所：app（2）、app/src-tauri（7）、app/src（1）、docs/decisions（1）（コミットしていないもの 11 件）
+- 基準：`f16f2f8`（origin/main との分かれ目。手元の origin/main は 4 コミット先）
+- 変わった場所：app（2）、app/src-tauri（8）、app/src（1）、docs/decisions（1）、docs/records（1）
 - 変えた共通の境目：Tauri の IPC
 - 領域の仕様：docs/voice.md、DESIGN.md、docs/ui.md、docs/decisions/037-ai-consent-and-copilot-key.md
 - 試験（`dev.mjs test` が残したもの。動かしていないものは通ったことにしない）：
-  - 軽いチェック：落ちた（`f16f2f8`＋コミットしていない変更、2026-12-26 14:08 JST）
-  - フロントエンド：落ちた（`f16f2f8`＋コミットしていない変更、2026-12-26 14:08 JST）
+  - 軽いチェック：通った（`cb27921`、2026-12-26 14:21 JST）。そのあとに変わった：app/src-tauri/src/dances.rs、app/src-tauri/src/dances/watch.rs、app/src-tauri/src/music/mod.rs ほか 1 件（今の差分の証拠ではない）
+  - フロントエンド：通った（`cb27921`、2026-12-26 14:21 JST）。そのあとに変わった：app/src-tauri/src/dances.rs、app/src-tauri/src/dances/watch.rs、app/src-tauri/src/music/mod.rs ほか 1 件（今の差分の証拠ではない）
   - 選ばれたが動かしていない：アプリ全体（Windows・インストーラー）
-- 状態：作業中（最終保存 2026-12-26 14:08 JST）
-<!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"f16f2f8f755cf10862a39d68585a199d6f968726","result":"failed","dirty":true},{"job":"frontend","name":"フロントエンド","sha":"f16f2f8f755cf10862a39d68585a199d6f968726","result":"failed","dirty":true}] -->
+- 状態：作業中（最終保存 2026-12-26 14:30 JST）
+<!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"cb2792124dc77a076950f14b9c8160c293cc5d6b","result":"passed","dirty":false},{"job":"frontend","name":"フロントエンド","sha":"cb2792124dc77a076950f14b9c8160c293cc5d6b","result":"passed","dirty":false}] -->
 <!-- 自動：ここまで -->
 
 ## 目的
