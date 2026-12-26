@@ -30,7 +30,7 @@ function turned(from, to) {
 }
 
 /** 動きを始めから seconds 秒動かして、骨の回り方が 1 コマで変わった量のいちばん大きいところ（度/コマ²） */
-function worst(start, seconds, settle = 0) {
+function worst(start, seconds, settle = 0, change = null) {
   const random = Math.random;
   Math.random = half;
   try {
@@ -41,6 +41,7 @@ function worst(start, seconds, settle = 0) {
     const history = BONES.map(() => []);
     let most = { value: 0 };
     for (let i = 0; i < seconds * 60; i++) {
+      if (change && i === change.at) change.to(actor);
       actor.update(DT);
       BONES.forEach((bone, index) => {
         const poses = history[index];
@@ -61,14 +62,19 @@ function worst(start, seconds, settle = 0) {
 
 // 上限は、直したあとの値に少し余裕を足したもの
 for (const [id, seconds, limit] of [
-  ["motion-prone-press", 3.5, 8],
-  ["motion-squat-press", 2.5, 20],
-  ["motion-crouch", 4, 8],
-  ["motion-sit", 2, 8],
-  ["motion-type", 2, 8],
-  ["idle-toeTap", 4.4, 8],
-  ["idle-heelTap", 3.2, 8],
-  ["idle-footTest", 4, 8],
+  ["motion-prone-press", 3.5, 7],
+  ["motion-squat-press", 2.5, 8],
+  ["motion-crouch", 4, 3],
+  ["motion-sit", 2, 4],
+  ["motion-type", 2, 5],
+  ["idle-toeTap", 4.4, 6],
+  ["idle-heelTap", 3.2, 6],
+  ["idle-footTest", 4, 4],
+  ["motion-walk", 3, 8],
+  ["motion-hop", 1, 8],
+  ["motion-jump", 2, 8],
+  ["motion-leap", 5, 11],
+  ["motion-scroll", 3, 11],
 ]) {
   test(`${id}: no joint snaps from one frame to the next`, () => {
     const { value, bone, frame } = worst((actor) => clips.find((clip) => clip.id === id).start(actor), seconds);
@@ -100,3 +106,22 @@ test("groove mixes: no joint snaps on the beat", () => {
     assert.ok(value < 13, `${mix.name}: ${bone} changed its turn by ${value.toFixed(1)} deg/frame² at frame ${frame}`);
   }
 });
+
+// 押している途中で別の動きに切りかえても、遅れていた分や足の置き直しで、関節が飛ばない
+const hop = (actor) => actor.hop();
+const jump = (actor) => actor.jump();
+const walk = (actor) => actor.walkTo(actor.x - 300, undefined, "instructed");
+for (const [how, at, name, to] of [
+  ["drop", 7, "hop", hop], // 台へ跳んでいるところ
+  ["drop", 115, "hop", hop], // 高いところではねて、画面の上に頭をぶつける
+  ["drop", 115, "jump", jump],
+  ["prone", 79, "hop", hop], // 脚を後ろへ投げ出したところ
+  ["prone", 79, "walk", walk],
+]) {
+  test(`${how} press interrupted by ${name} at frame ${at}: no joint snaps`, () => {
+    const start = clips.find((clip) => clip.id === `motion-${how}-press`).start;
+    const { value, bone, frame } = worst(start, 3.5, 0, { at, to });
+    if (process.env.SHOW) console.log(how, at, name, value.toFixed(1), bone, frame);
+    assert.ok(value < 16, `${bone} changed its turn by ${value.toFixed(1)} deg/frame² at frame ${frame}`);
+  });
+}

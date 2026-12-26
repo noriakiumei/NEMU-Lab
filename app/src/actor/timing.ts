@@ -14,9 +14,9 @@ export const WALK_LEAD = 0.1;
 /** 画面の左右の端から、これより外には出ない（CSS ピクセル） */
 export let EDGE = 60;
 /** はねる：かがむ（すぐ応えるように短く）・宙にいる・着地してひざで受けとめて立つ時間（秒）と、高さ（メートル。宙にいる時間は、この高さを重力で落ちる時間に合わせてある） */
-export const HOP_READY = 0.13;
+export const HOP_READY = 0.18;
 export const HOP_AIR = 0.38;
-export const HOP_LAND = 0.32;
+export const HOP_LAND = 0.36;
 export const HOP_TIME = HOP_READY + HOP_AIR + HOP_LAND;
 export const HOP_HEIGHT = 0.18;
 /** はねる高さを、1 回ごとに変える幅（1 に対する割合） */
@@ -110,9 +110,9 @@ export const PRESS_HOLD_MIN = 0.2;
 /** 押す場所で下のアプリにクリックを通す半径（CSS ピクセル） */
 export const PRESS_CLICK_RADIUS = 24;
 /** ジャンプ：かがむ時間、跳んでいる時間、着地してから立つまでの時間（秒）と、跳ぶ高さ（メートル） */
-export const JUMP_CROUCH = 0.16;
+export const JUMP_CROUCH = 0.22;
 export const JUMP_AIR = 0.5;
-export const JUMP_LAND = 0.24;
+export const JUMP_LAND = 0.32;
 export const JUMP_HEIGHT = 0.45;
 
 /** しゃがむ：下がる時間と立ち上がる時間（秒）、しゃがんでいる長さを指定しなかったときの長さ（秒） */
