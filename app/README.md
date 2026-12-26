@@ -115,7 +115,7 @@ AI に任せた作業は `tasks.json` に残る（`src-tauri/src/tasks.rs`）。
 
 ## ネムの意思
 
-ネムは、欲求（眠い・体がかたい・刺激がほしいなど）がたまると、自分から「ちょっと歩こうかな」「踊りたい」と思って、つぶやいて動く（`src-tauri/src/will/` と `src/will.ts`。決めた理由と作る段階は [`docs/decisions/071-nemu-will.md`](../docs/decisions/071-nemu-will.md)）。AI への呼び出しは増えない。
+ネムは、欲求（眠い・体がかたい・刺激がほしいなど）がたまると、自分から「ちょっと歩こうかな」「踊りたい」と思って、つぶやいて動く（`src-tauri/src/will/` と `src/will.ts`。決めた理由と作る段階は [`docs/decisions/073-nemu-will.md`](../docs/decisions/073-nemu-will.md)）。AI への呼び出しは増えない。
 
 - 何をしたいかは `will/core.rs` が決める。したいことの一覧と言葉は `will/kinds.rs`。できることを増やすときは、ここに 1 つ足す
 - 体で見せるのは `src/will.ts`。体が空いているときだけ 5 秒ごとに聞き、指示・会話・つかむ・家に戻るなどが来たら、すぐやめる
