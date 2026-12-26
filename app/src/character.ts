@@ -3,7 +3,7 @@ import type { CuePose } from "./cue-board";
 import type { Emotion } from "./messages";
 import type { Dance } from "./dance/dance";
 import type { LipShape } from "./lip-sync";
-import type { Feeling } from "./characters/feelings";
+import type { Burst, Feeling } from "./characters/feelings";
 
 // キャラの決まり。アプリ（actor.ts）は「いつ・どこへ・何をしているか」を決め、
 // キャラの体（CharacterBody）は「それをどう見せるか」を決める。
@@ -162,6 +162,8 @@ export interface Motion {
   emotion: Emotion;
   /** 返事を話しているときの、いまの文の気持ち（emotion より細かい）。返事を話していなければ null か省く */
   feeling?: Feeling | null;
+  /** いまの文で、大げさな顔をするか（たまにだけ）。しなければ null か省く */
+  burst?: Burst | null;
   /** 話のあとに残っている気分。残っていなければ null か省く */
   mood?: Feeling | null;
   /** 夜ふけ（眠い時間）か */

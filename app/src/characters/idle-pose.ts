@@ -1363,7 +1363,7 @@ export function poseIdle(pose: Pose, rig: Rig, m: Motion, armDown: number, hip: 
 }
 
 /**
- * 待機の動きのときの顔。expression は NEMU. のモデルに足してある表情の名前（yawn・sleepy・drowsy・squeeze・laugh・cat・sparkle）か
+ * 待機の動きのときの顔。expression は NEMU. のモデルに足してある表情の名前（yawn・sleepy・drowsy・squeeze・laugh・cat・sparkle・blank）か
  * VRM の決まった表情（surprised・sad・relaxed）。closed は目を閉じている度合い（0〜1）。しゃべって表情を変えているあいだは何もしない
  */
 export function idleFace(m: Motion): { expression: string | null; closed: number } {
@@ -1436,10 +1436,12 @@ export function idleFace(m: Motion): { expression: string | null; closed: number
       return k > 0.16 && k < 0.86 ? { expression: null, closed: 0.3 } : none;
     case "nodOff": {
       if (!m.sit) return none;
-      // まぶたが重くなって閉じる → 寝ている → はっと目を開ける → 思い出すあいだは、ふだんの顔
+      // まぶたが重くなって閉じる → 寝ている → はっと目を開ける → ぽかんとする → 思い出すあいだは、ふだんの顔
       if (i.t < NOD_OFF.chin[0]) return { expression: "drowsy", closed: 0.2 + 0.8 * smooth(i.t / NOD_OFF.chin[0]) };
       if (i.t < NOD_OFF.wake) return { expression: null, closed: 1 };
       if (i.t < NOD_OFF.wake + 1.1) return { expression: "surprised", closed: 0 };
+      // 何をしていたか、一瞬わからなくて、ぽかんとする
+      if (i.t < NOD_OFF.wake + 2) return { expression: "blank", closed: 0 };
       return none;
     }
     default:
