@@ -216,6 +216,9 @@ const LEVEL_SIZE = [0.7, 0.92, 1.1] as const;
 const SWAY_SIZE = [0.6, 0.75, 1] as const;
 /** 曲の中の手拍子が聞こえるときに、手拍子の選ばれやすさを何倍にするか */
 const CLAP_ALONG = 2;
+/** 反対の拍で打っていると分かってから、これだけ続いたら合わせ直す（拍）。合わせ直すときに、1 拍でずらす量（拍） */
+const CLAP_WRONG = 6;
+const CLAP_SHIFT = 0.25;
 /** 雰囲気ごとの、乗る大きさ（何倍か）。踊りには使わない */
 const FEEL_SIZE: Record<SongFeel, number> = { bouncy: 1, gentle: 0.8, sad: 0.75, intense: 1.1, cool: 1 };
 const INTRO = style({ nod: 0.9, bounce: 0.5, sway: 0.5 });
@@ -327,7 +330,9 @@ export class GrooveClock {
   /** 手拍子を何拍に 1 回打つか。打っていないあいだに決める */
   private clapEvery: 1 | 2 = 1;
   /** 2 拍に 1 回打つとき、偶数・奇数のどちらの拍で打つか。曲の中の手拍子が聞こえていれば、それに合わせる */
-  private clapOn: 0 | 1 = 1;
+  private clapOn = 1;
+  /** 曲の中の手拍子が、打っているのと反対の拍で聞こえ続けている長さ（拍） */
+  private clapOff = 0;
   /** 静かに揺れる動きの、1 往復の拍。揺れていないあいだに決める */
   private long: 4 | 8 = 4;
   private noticeT = -1;
@@ -463,8 +468,9 @@ export class GrooveClock {
   setMusic(music: Music) {
     // 同じ曲でも、語りや広告で止まったあとは、また乗り始める
     if (music.playing && (music.song !== this.song || !this.music?.playing)) {
+      const again = music.song === this.song;
       this.song = music.song;
-      this.startSong();
+      this.startSong(again);
     }
     if (!music.playing) this.stopSong();
     const feel = music.feel ?? null;
@@ -478,15 +484,16 @@ export class GrooveClock {
     this.heardAt = this.time;
   }
 
-  private startSong() {
+  /** again は、同じ曲が途中で止まって、また鳴り始めたとき */
+  private startSong(again: boolean) {
     this.heardTempo = 0;
     this.steadyFor = 0;
     this.otherFor = 0;
     this.placeTo = { x: 0, up: 0 };
     this.growTo = 1;
-    this.songLevel.start();
+    this.songLevel.start(again);
     this.danceTurn = -Infinity;
-    this.level = 0;
+    this.level = this.songLevel.level;
     this.phase = "notice";
     this.left = between(NOTICE);
     this.noticeT = 0;
@@ -661,7 +668,8 @@ export class GrooveClock {
       const heard = this.heardClap;
       this.clapEvery = heard !== null || this.tempo > CLAP_HALF || s.drift > 0 ? 2 : 1;
       this.clapOn = heard ?? 1;
-    }
+      this.clapOff = 0;
+    } else this.matchClap(perBeat);
     this.clap = ease(this.clap, want.clap);
     this.jump = ease(this.jump, want.jump);
     this.rock = ease(this.rock, want.rock);
@@ -718,6 +726,22 @@ export class GrooveClock {
     if (!m || m.claps == null || this.lastScale !== 1) return null;
     const at = this.beat - m.claps - ((this.time - this.heardAt) * m.bpm) / 60;
     return Math.round(at) % 2 === 0 ? 0 : 1;
+  }
+
+  /** 打っているあいだに、曲の中の手拍子が反対の拍だと分かったら、数拍かけて少しずつずらして合わせる */
+  private matchClap(beats: number) {
+    const on = Math.round(this.clapOn);
+    if (this.clapOn !== on) {
+      const next = this.clapOn + beats * CLAP_SHIFT;
+      this.clapOn = next >= Math.ceil(this.clapOn) ? Math.ceil(this.clapOn) % 2 : next;
+      return;
+    }
+    const heard = this.clapEvery === 2 ? this.heardClap : null;
+    if (heard === null) return;
+    this.clapOff = heard === on ? 0 : this.clapOff + beats;
+    if (this.clapOff < CLAP_WRONG) return;
+    this.clapOff = 0;
+    this.clapOn += beats * CLAP_SHIFT;
   }
 
   /** 曲の盛り上がりを見て、いまの乗り方が合わなくなったら、次の区切りで選び直す（盛り上がったときは、早めに） */

@@ -102,15 +102,16 @@ export class SongLevel {
   private lower = 0;
   private opening = true;
 
-  /** 曲が鳴り始めた */
-  start() {
-    this.level = 0;
+  /** 曲が鳴り始めた。again は、同じ曲が途中で止まって、また鳴り始めたとき（曲の始まりを過ぎていれば、広がりはそのまま比べ、控えめに戻さない） */
+  start(again = false) {
+    const midway = again && !this.opening;
+    this.level = midway ? 1 : 0;
     this.average = 0;
     this.loud = new Scale(SPREAD);
-    this.wide = new Scale(WIDE_SPREAD);
+    if (!midway) this.wide = new Scale(WIDE_SPREAD);
     this.next = EVERY;
     this.time = this.since = this.lower = 0;
-    this.opening = true;
+    this.opening = !midway;
   }
 
   update(dt: number, energy: number, feel: SongFeel | null, wide: number | null = null): Level {

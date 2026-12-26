@@ -494,6 +494,37 @@ test("曲の中の手拍子が聞こえるときは、同じ拍で手をたた�
   assert.ok(most[0] < 0.4 && most[0] < most[2], JSON.stringify(most));
 });
 
+test("打っているあいだに、曲の中の手拍子が反対の拍だと分かったら、少しずつ合わせ直す", () => {
+  const c = new GrooveClock();
+  c.only = "clap";
+  let last = null;
+  const on = [];
+  for (let t = 0, sent = -1; t < 40; t += DT) {
+    if (t - sent >= 0.1) {
+      sent = t;
+      c.setMusic({ playing: true, song: 1, bpm: 150, phase: t * 2.5, confidence: 0.6, energy: 1, claps: (((t * 2.5 - (t < 20 ? 0 : 1)) % 2) + 2) % 2 });
+    }
+    const g = c.update(DT, true);
+    if (!g || g.clap < 0.5) continue;
+    const at = (g.beat - g.clapOn) / 2;
+    if (last !== null) assert.ok(at - last >= 0 && at - last < 0.04, `${t.toFixed(2)} 秒で手が飛ぶ（${(at - last).toFixed(3)}）`);
+    last = at;
+    if (t > 17 && t < 20) on[0] = g.clapOn;
+    if (t > 35) on[1] = g.clapOn;
+  }
+  assert.ok(Math.abs(on[0] - on[1]) === 1, on.join(" → "));
+});
+
+test("曲の途中で止まって、また鳴り始めたときは、曲の始まりの控えめな乗り方に戻さない", () => {
+  const c = new GrooveClock();
+  for (let t = 0; t < 70; t += DT) {
+    const playing = t < 50 || t > 55;
+    c.setMusic({ playing, song: 1, bpm: 120, phase: t * 2, confidence: 0.6, energy: 1 });
+    c.update(DT, true);
+    if (t > 56) assert.equal(c.level, 1);
+  }
+});
+
 test("ずっと同じ大きさの曲では、段階が行ったり来たりしない", () => {
   let changes = 0;
   let last = null;
