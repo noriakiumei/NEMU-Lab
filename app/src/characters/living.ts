@@ -48,6 +48,29 @@ export function poseBreath(pose: Pose, time: number, w: number, chest: boolean) 
   addRotation(pose, "leftShoulder", 0, 0, rise * 0.03);
 }
 
+/**
+ * くり返すゆれ（-1〜1）。rate はふつうの速さ（ラジアン/秒）。速さも大きさもゆっくり変わるので、同じ波にならない。
+ * salt を替えると、別の体の部分のゆれになる。遅れてついてくる部分には、少し前の時刻を渡す
+ */
+export function swayAt(time: number, rate: number, salt = 0): number {
+  const t = time * rate;
+  const phase = t + 0.9 * Math.sin(t * 0.17 + salt) + 0.5 * Math.sin(t * 0.071 + 2 * salt);
+  return (0.8 + 0.2 * Math.sin(t * 0.23 + 3 * salt)) * Math.sin(phase);
+}
+
+/** こっくりの、ふつうの間隔（秒）と、ゆっくり落ちていく割合（残りで、はっと戻る） */
+const NOD_TIME = 3.1;
+const NOD_FALL = 0.72;
+
+/** うとうとして、こっくりする深さ（0〜1）。ゆっくり落ちて、はっと戻る。間隔も深さも 1 回ごとに違う */
+export function nodOffAt(time: number): number {
+  const phase = time / NOD_TIME + 0.12 * Math.sin(time * 0.37) + 0.05 * Math.sin(time * 0.83 + 1);
+  const n = Math.floor(phase);
+  const u = phase - n;
+  const deep = 0.8 + 0.2 * chance(n, 27);
+  return deep * (u < NOD_FALL ? smooth(u / NOD_FALL) : 1 - smooth((u - NOD_FALL) / (1 - NOD_FALL)));
+}
+
 /** 目を向ける場所を替える間隔（秒）と、動かす大きさ（目が向ききる角度を 1 として） */
 const GLANCE_TIME = 1.7;
 const GLANCE = { x: 0.24, y: 0.12 };
