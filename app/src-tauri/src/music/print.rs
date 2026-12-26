@@ -33,6 +33,8 @@ const WINDOW: f64 = 3.0;
 /// 合ったとみなす近さ（−1〜1）と、2 番めに近い所との差
 const NEAR: f32 = 0.6;
 const CLEAR: f32 = 0.12;
+/// 並びの中の 2 か所を、同じ音（くり返し）とみなす近さ
+const REPEAT: f32 = 0.8;
 /// 合ったあと、この近さを下回ったまま、この秒数がたてば、外れたとみなす（曲を飛ばした・止めた）
 const LOST: f32 = 0.4;
 const LOST_AFTER: f64 = 1.5;
@@ -285,6 +287,11 @@ impl Matcher {
 
     /// 流れている音のコマを 1 つ入れる。合っていれば、踊りのはじめの拍から何秒たったところかを返す（始まる前は負）
     pub fn push(&mut self, frame: Option<Frame>) -> Option<f64> {
+        self.listen(frame, true)
+    }
+
+    /// `push` と同じ。search が false なら、まだ合っていないあいだは、コマをためるだけで探さない（探すのは重い。`Guess` が、ときどき `promising` で確かめる）
+    fn listen(&mut self, frame: Option<Frame>, search: bool) -> Option<f64> {
         let window = (WINDOW * FPS) as usize;
         self.live.push_back(frame);
         if self.live.len() > window {
@@ -316,17 +323,17 @@ impl Matcher {
             self.live.clear();
             return None;
         }
-        if self.live.len() < window {
+        if self.live.len() < window || !search {
+            self.guess = None;
             return None;
         }
         // まだ合っていない：並びのすべての所と比べて、いちばん近い所を探す
         let scores = self.scores(window);
-        let (best, &top) = scores.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1))?;
-        let second = scores.iter().enumerate().filter(|(i, _)| i.abs_diff(best) > 6).map(|(_, s)| *s).fold(-1.0, f32::max);
-        if top < NEAR || top - second < CLEAR {
+        let Some(best) = self.clear_best(&scores, window) else {
             self.guess = None;
             return None;
-        }
+        };
+        let top = scores[best];
         // 2 コマ続けて、同じ所（1 コマ進んだ所）がいちばん近かったら、合ったとみなす。
         // 並びのはじめでは、正しい所をまだ比べられず、1 コマずれた所が先に近くなる
         let before = self.guess.replace(best);
@@ -343,6 +350,67 @@ impl Matcher {
         self.good = 0;
         self.guess = None;
         Some(self.seconds(place))
+    }
+
+    /// まだ合っていないとき、いまの音が、並びのどこかにはっきり近いか（合ったとみなす前の、1 回ぶんの確かめ）
+    fn promising(&self) -> bool {
+        let window = (WINDOW * FPS) as usize;
+        if self.lock.is_some() || self.live.len() < window {
+            return false;
+        }
+        self.clear_best(&self.scores(window), window).is_some()
+    }
+
+    /// いちばん近い所。十分に近く、ほかの所よりはっきり近いときだけ返す。
+    /// 並びの中に同じ音が何度か入っていると（くり返し再生される短い動画・サビが 2 回入った音）、同じくらい近い所がいくつもできる。
+    /// それが、並びの中で同じ音どうしなら、迷わず、はじめの 1 つを選ぶ
+    fn clear_best(&self, scores: &[f32], window: usize) -> Option<usize> {
+        let (best, &top) = scores.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1))?;
+        if top < NEAR {
+            return None;
+        }
+        // 同じくらい近い所を、ひと続きごとにまとめて、それぞれの山を取る
+        let mut first = best;
+        let mut i = 0;
+        while i < scores.len() {
+            if i.abs_diff(best) <= 6 || top - scores[i] >= CLEAR {
+                i += 1;
+                continue;
+            }
+            let mut peak = i;
+            while i < scores.len() && i.abs_diff(best) > 6 && top - scores[i] < CLEAR {
+                if scores[i] > scores[peak] {
+                    peak = i;
+                }
+                i += 1;
+            }
+            // 並びの、その所と、いちばん近い所が、同じ音でなければ、どちらか決められない
+            if !self.repeats(peak + window, best + window, window) {
+                return None;
+            }
+            first = first.min(peak);
+        }
+        Some(first)
+    }
+
+    /// 並びの `a` コマめで終わる `n` コマと、`b` コマめで終わる `n` コマが、同じ音か（くり返し）
+    fn repeats(&self, a: usize, b: usize, n: usize) -> bool {
+        if a < n || b < n || a > self.print.len() || b > self.print.len() {
+            return false;
+        }
+        let pairs: Vec<(&Frame, &Frame)> = self.print[a - n..a].iter().zip(&self.print[b - n..b]).filter_map(|(x, y)| Some((x.as_ref()?, y.as_ref()?))).collect();
+        if pairs.len() * 2 < n {
+            return false;
+        }
+        let (mut ab, mut aa, mut bb) = (0.0f32, 0.0f32, 0.0f32);
+        for (x, y) in pairs {
+            for k in 0..BANDS {
+                ab += x[k] * y[k];
+                aa += x[k] * x[k];
+                bb += y[k] * y[k];
+            }
+        }
+        aa > 1e-6 && bb > 1e-6 && ab / (aa * bb).sqrt() >= REPEAT
     }
 
     /// 流れている音の直近の `window` コマと、並びのすべての所との近さ（`near` と同じ値。比べられない所は −1）。
@@ -592,6 +660,75 @@ impl Chorus {
     }
 }
 
+/// 曲名に踊りのない曲を聞き始めてから、これより長く（秒）どの踊りとも合わなければ、その曲では聞き分けるのをやめる
+const GUESS_FOR: f64 = 300.0;
+/// 合ったあと、比べて確かに近かった長さが、これより長ければ（秒）、その踊りの曲だとみなす（`HELD` より長い。違う曲に、踊りを結びつけないため）
+const GUESS_HELD: f64 = 5.0;
+/// 踊りごとに、この数のコマに 1 回だけ、どこかに近いかを確かめる（毎コマ探すと、踊りが 40 個で 1 コアの半分近くを使う）。
+/// 近ければ、`GUESS_LOOK` コマのあいだ、毎コマ探して、合ったとみなせるかを見る
+const GUESS_EVERY: u64 = 10;
+const GUESS_LOOK: u64 = 2 * FPS as u64;
+
+/// 曲名に踊りのない曲を、音だけで聞き分ける係（決定 062 の追記）。動画で見て覚えた踊りは、動画の題名に結びついている。
+/// 同じ曲を別の名前で流しても（配信の曲そのもの）、踊りに置いてある音の特徴のどれかと合えば、その踊りの曲だと分かる。
+/// OS に触らない。`music/mod.rs` の測るスレッドが使う
+#[derive(Default)]
+pub struct Guess {
+    /// いまの曲（鳴り始めの番号と名前）。同じあいだは、作り直さない
+    key: Option<(u32, String, String)>,
+    /// 踊りの id と、その音の特徴と照らし合わせるもの、毎コマ探すのをいつまで続けるか（聞いたコマの数）
+    ears: Vec<(String, Matcher, u64)>,
+    printer: Option<Printer>,
+    /// 聞いたコマの数。`GUESS_FOR` を過ぎたら、やめる
+    heard: u64,
+}
+
+impl Guess {
+    /// いま流れている、曲名に踊りのない曲に合わせる（そういう曲でなければ None）。替わったら、sounds で踊りの音の特徴を取り出して、聞き分け始める
+    pub fn tune(&mut self, song: Option<(u32, &str, &str)>, sounds: impl FnOnce() -> Vec<(String, Sound)>) {
+        let key = song.map(|(n, title, artist)| (n, title.to_string(), artist.to_string()));
+        if key == self.key {
+            return;
+        }
+        self.ears = if key.is_some() { sounds().iter().map(|(id, sound)| (id.clone(), Matcher::new(sound), 0)).collect() } else { Vec::new() };
+        (self.key, self.printer, self.heard) = (key, None, 0);
+    }
+
+    /// 出ている音の波形を 1 つ入れる。どれかの踊りと合い続けたら、その踊りの id と、いまの曲の名前を 1 回だけ返す
+    pub fn sample(&mut self, rate: f64, sample: f64) -> Option<(String, String, String)> {
+        if self.ears.is_empty() {
+            return None;
+        }
+        let Self { ears, printer, heard, .. } = self;
+        let mut found = None;
+        printer.get_or_insert_with(|| Printer::new(rate)).push(sample, |frame| {
+            *heard += 1;
+            for (i, (id, matcher, look)) in ears.iter_mut().enumerate() {
+                if matcher.listen(frame, *heard < *look).is_some() {
+                    if matcher.held() >= GUESS_HELD && found.is_none() {
+                        found = Some(id.clone());
+                    }
+                } else if *heard >= *look && (*heard + i as u64).is_multiple_of(GUESS_EVERY) && matcher.promising() {
+                    // 踊りごとに、確かめるコマをずらす（同じコマに重ならないように）
+                    *look = *heard + GUESS_LOOK;
+                }
+            }
+        });
+        if found.is_some() || self.heard as f64 > GUESS_FOR * FPS {
+            // 見つけた・見つからなかった。この曲では、もう聞き分けない
+            self.ears.clear();
+        }
+        let (_, title, artist) = self.key.as_ref()?;
+        found.map(|id| (id, title.clone(), artist.clone()))
+    }
+
+    /// 波形が届かなくなった（出力先が替わった・外れた）
+    pub fn lost(&mut self) {
+        self.printer = None;
+        self.ears.iter_mut().for_each(|(_, matcher, _)| matcher.reset());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -670,6 +807,36 @@ mod tests {
         // 別の曲・重なりが短い
         assert_eq!(shift(&sound_of(&song(8, 40.0, RATE)[(17.0 * RATE) as usize..(30.0 * RATE) as usize], 0.0), &kept), None);
         assert_eq!(shift(&sound_of(&whole[(10.0 * RATE) as usize..(23.0 * RATE) as usize], 0.0), &kept), None, "3.5 秒しか重ならない");
+    }
+
+    #[test]
+    fn a_song_with_no_dance_is_told_by_its_sound_alone() {
+        // 見て覚えた踊りが 2 つ。それぞれ、別の曲の 20〜32 秒め
+        let (a, b) = (song(7, 40.0, RATE), song(8, 40.0, RATE));
+        let sounds = || vec![("watch-a".to_string(), chorus_of(&a)), ("watch-b".to_string(), chorus_of(&b))];
+        let mut guess = Guess::default();
+        let play = |guess: &mut Guess, whole: &[f64], rate: f64| -> Vec<(f64, (String, String, String))> {
+            whole.iter().enumerate().filter_map(|(n, &s)| guess.sample(rate, 0.5 * s).map(|found| (n as f64 / rate, found))).collect()
+        };
+        // 曲 b を、別の名前・別の細かさで流す。サビに入って 6 秒ほど合い続けたら、1 回だけ分かる
+        guess.tune(Some((1, "配信の曲", "歌う人")), sounds);
+        let found = play(&mut guess, &song(8, 40.0, 48_000.0), 48_000.0);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].1, ("watch-b".to_string(), "配信の曲".to_string(), "歌う人".to_string()));
+        assert!(found[0].0 > 26.0 && found[0].0 < 31.5, "{:.1} 秒め", found[0].0);
+        // 同じ曲のあいだは、もう聞き分けない。曲が替われば、また聞き分ける
+        guess.tune(Some((1, "配信の曲", "歌う人")), || unreachable!("同じ曲では、作り直さない"));
+        assert!(play(&mut guess, &a, RATE).is_empty());
+        guess.tune(Some((2, "次の曲", "")), sounds);
+        assert_eq!(play(&mut guess, &a, RATE).iter().map(|(_, found)| found.0.as_str()).collect::<Vec<_>>(), ["watch-a"]);
+        // どの踊りの曲でもない・サビがすぐ切れる（4 秒）・曲名に踊りがある（None）なら、何も返さない
+        guess.tune(Some((3, "知らない曲", "")), sounds);
+        assert!(play(&mut guess, &song(9, 40.0, RATE), RATE).is_empty());
+        guess.tune(Some((4, "切れる曲", "")), sounds);
+        let cut: Vec<f64> = a[..(24.0 * RATE) as usize].iter().chain(&song(9, 16.0, RATE)).copied().collect();
+        assert!(play(&mut guess, &cut, RATE).is_empty());
+        guess.tune(None, || unreachable!("踊りのある曲では、取り出さない"));
+        assert!(play(&mut guess, &a, RATE).is_empty());
     }
 
     #[test]

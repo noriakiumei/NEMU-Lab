@@ -195,6 +195,8 @@ pub fn run() {
             dances::practice::dance_practice_open,
             dances::practice::dance_practice_read,
             dances::practice::dance_practice_done,
+            dances::dance_hearing,
+            dances::dance_hearing_set,
             dances::watch::dance_watching,
             dances::watch::dance_watching_set,
             dances::watch::dance_watch_start,

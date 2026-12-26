@@ -672,6 +672,9 @@ pub fn watch(window: tauri::WebviewWindow) {
         let mut taped: Vec<f64> = Vec::new();
         // サビを音で聞き分ける係（決定 058）
         let mut chorus = print::Chorus::default();
+        // 曲名に踊りのない曲を、音だけで聞き分ける係（決定 062 の追記）。分かった踊りの id と、その曲の名前
+        let mut guess = print::Guess::default();
+        let mut guessed: Option<(String, String, String)> = None;
         // 曲の雰囲気を、音から読む係（決定 063）
         let mut mood = mood::Judge::default();
         let mut noted: Option<(String, String)> = None;
@@ -710,6 +713,9 @@ pub fn watch(window: tauri::WebviewWindow) {
                     found.extend(onsets.push(sample));
                     mood.sample(rate, sample);
                     chorus.sample(rate, sample);
+                    if let Some(found) = guess.sample(rate, sample) {
+                        guessed = Some(found);
+                    }
                     if taping {
                         taped.push(sample);
                     }
@@ -730,6 +736,7 @@ pub fn watch(window: tauri::WebviewWindow) {
                     wave = None;
                     listener.no_wave();
                     chorus.lost();
+                    guess.lost();
                 }
             }
             let payload = listener.step(t, peak);
@@ -790,6 +797,15 @@ pub fn watch(window: tauri::WebviewWindow) {
                 }
                 if !danced {
                     kept.extend(chorus.tune(payload.song, None, "", "", |_| None));
+                }
+                // 曲名に踊りのない曲は、置いてある音の特徴のどれかと合うかを聞く。「見て覚える」で見ている最中は、聞かない（見終えてから、踊りに結びつける）
+                let unknown = noted.as_ref().filter(|_| payload.playing && !danced && !crate::dances::watch::taping());
+                guess.tune(unknown.map(|(title, artist)| (payload.song, title.as_str(), artist.as_str())), || {
+                    unknown.map_or_else(Vec::new, |(title, artist)| crate::dances::sounds_to_guess(window.app_handle(), title, artist))
+                });
+                if let Some((id, title, artist)) = guessed.take() {
+                    let app = window.app_handle().clone();
+                    std::thread::spawn(move || crate::dances::heard_song(&app, &id, &title, &artist));
                 }
                 // ファイルに書いて体に知らせるあいだ、測るのを止めないように、別のスレッドで
                 if !kept.is_empty() {

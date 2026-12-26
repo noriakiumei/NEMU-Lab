@@ -47,6 +47,8 @@ struct State {
     last: String,
     /// 見て覚える（`watch.rs`）。はじめはしない
     watch: bool,
+    /// 流れている曲を、音で聞き分けて、覚えた踊りの曲に足すのをやめる（はじめは、足す）
+    deaf: bool,
 }
 
 /// 画面側で読んでいる最中のファイル
@@ -134,6 +136,15 @@ pub(super) fn watching(app: &AppHandle) -> bool {
 
 pub(super) fn set_watching(app: &AppHandle, on: bool) {
     with(app, |s| s.watch = on);
+}
+
+/// 流れている曲を、音で聞き分けて、覚えた踊りの曲に足すか
+pub(super) fn hearing(app: &AppHandle) -> bool {
+    with(app, |s| !s.deaf)
+}
+
+pub(super) fn set_hearing(app: &AppHandle, on: bool) {
+    with(app, |s| s.deaf = !on);
 }
 
 /// この曲は、使う人が踊りを外したか
