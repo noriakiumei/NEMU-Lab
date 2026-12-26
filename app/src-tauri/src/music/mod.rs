@@ -85,6 +85,8 @@ pub struct MusicPayload {
     pub chorus: Option<f64>,
     /// `chorus` を、流れている音を聞き分けて決めたか（`print.rs`。拍までちょうど合っている）
     pub chorus_heard: bool,
+    /// いまの（まだなら次の）サビは、上半身だけで踊るか（`dances.rs` の `Song::upper`）
+    pub upper: bool,
     /// 使う人が貼ったコメントから読んだ、いまの場面の雰囲気（`about.rs`）
     pub feel: Option<Feel>,
 }
@@ -285,6 +287,7 @@ impl Listener {
             part: None,
             chorus: None,
             chorus_heard: false,
+            upper: false,
             feel: None,
         })
     }
@@ -738,6 +741,7 @@ pub fn watch(window: tauri::WebviewWindow) {
                         kept.extend(chorus.tune(payload.song, hype.then_some(id.as_str()), title, artist, crate::dances::sound_for));
                         kept.extend(chorus.take_found(t));
                         (payload.chorus, payload.chorus_heard) = chorus_now(chorus.now(t), song.since_chorus(listener.media.position_now()), chorus.waiting(t));
+                        payload.upper = song.upper(listener.media.position_now(), payload.chorus);
                         (payload.dance, payload.part) = (Some(id), song.part);
                     }
                     payload.feel = with_about(|about| about.get(&plain(title), &plain(artist)).and_then(|s| s.feel(listener.media.position)));

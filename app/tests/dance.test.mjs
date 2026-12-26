@@ -1216,6 +1216,43 @@ test("骨ごとの動き：体つきの同じモデルでは、その形のと�
   actor.dispose?.();
 });
 
+test("サビごとの踊り方：上半身だけの動きは、そのサビに入るときに選び、踊り終わるまで替えない", () => {
+  const actor = stand();
+  const { rig, danceSize } = actor.body;
+  const raw = withTake(danceSize);
+  // 上半身だけのほうは、腰を横へ動かさない
+  const upper = { ...raw.take, frames: raw.take.frames.map((f) => f.with(0, 0)) };
+  const songs = [{ title: "a", artist: "", part: "hype", at: [10, 90], each: ["upper", "full"] }];
+  const dance = parseDance({ ...raw, songs, upper });
+  assert.deepEqual(dance.upper, upper);
+  assert.deepEqual(dance.songs[0].each, ["upper", "full"]);
+  assert.equal(parseDance({ ...raw, songs: [{ ...songs[0], each: ["upper", "x"] }] }).songs[0].each, undefined);
+  assert.equal(parseDance({ ...raw, upper: { ...upper, perBeat: 0 } }).upper, undefined);
+  assert.equal(parseDance({ ...raw, upper: { ...upper, size: upper.size.map((v) => v * 2) } }).upper, undefined, "体つきが take と違う");
+  assert.equal(parseDance({ ...raw, take: undefined, upper }).upper, undefined, "全身の動きがなければ、上半身だけの動きも使わない");
+  const home = rig.bones.hips.position.clone();
+  const moved = (d, isUpper) => {
+    applyTake(rig, d, 1, 1, home, isUpper);
+    return Math.abs(rig.bones.hips.position.x - home.x);
+  };
+  assert.ok(moved(dance, false) > 0.01);
+  assert.ok(moved(dance, true) < 1e-6);
+  assert.ok(moved(parseDance(raw), true) > 0.01, "上半身だけの動きがなければ、全身で踊る");
+  for (const first of [true, false]) {
+    const g = new GrooveClock();
+    g.setDances([dance]);
+    const seen = new Set();
+    for (let t = -4; t < (dance.beats * 60) / dance.bpm; t += DT) {
+      // 途中で届く値が変わっても、踊り方は変わらない
+      g.setMusic({ playing: true, song: 1, bpm: dance.bpm, phase: ((((t * dance.bpm) / 60) % 1) + 1) % 1, confidence: 0.6, energy: 1, dance: "test", part: "hype", chorus: t, upper: t < 3 ? first : !first });
+      g.update(DT, true);
+      if (g.dancing && !g.dancing.part) seen.add(g.dancing.upper);
+    }
+    assert.deepEqual([...seen], [first]);
+  }
+  actor.dispose?.();
+});
+
 test("骨ごとの動き：体つきの違うモデル・踊りから切り出した乗り方・座っているときは使わない", () => {
   const { danceSize } = stand().body;
   const dance = parseDance(withTake(danceSize));

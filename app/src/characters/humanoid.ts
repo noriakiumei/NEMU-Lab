@@ -1061,12 +1061,12 @@ export class HumanoidBody implements CharacterBody {
     }
     if (this.hipsRest) {
       if (take > 0) {
-        const { dance, at } = m.groove!.dance!;
+        const { dance, at, upper } = m.groove!.dance!;
         // drop は上で (1 - take) を掛けてあるので、混ぜる前の分へ戻す
         const land = take < 1 && this.object.parent
-          ? landing(this.rig, dance, at, take, this.hipsRest, this.leapFeet.feet(), (this.drop - this.rise) / (1 - take))
+          ? landing(this.rig, dance, at, take, this.hipsRest, this.leapFeet.feet(), (this.drop - this.rise) / (1 - take), upper)
           : null;
-        applyTake(this.rig, dance, at, take, this.hipsRest);
+        applyTake(this.rig, dance, at, take, this.hipsRest, upper);
         if (land) this.leapFeet.putFeet(land.spots, this.yaw, this.object.parent!, land.weight);
       }
       else this.rig.bones.hips!.position.copy(this.hipsRest);

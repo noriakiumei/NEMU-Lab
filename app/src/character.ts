@@ -300,8 +300,8 @@ export interface Groove {
   jump: number;
   point: number;
   rock: number;
-  /** 覚えた踊りを踊っている様子：踊り・度合い（0〜1）・踊りの何拍めか。踊っていなければ null。stay は、足を床の上で動かさない（踊りから切り出した乗り方） */
-  dance: { dance: Dance; k: number; at: number; stay?: boolean } | null;
+  /** 覚えた踊りを踊っている様子：踊り・度合い（0〜1）・踊りの何拍めか。踊っていなければ null。stay は、足を床の上で動かさない（踊りから切り出した乗り方）。upper は、上半身だけで踊る（踊りの upper を使う） */
+  dance: { dance: Dance; k: number; at: number; stay?: boolean; upper?: boolean } | null;
   /** 曲の鳴り始めに「お？」と気づく度合い（0〜1。0.7 秒くらいで上がって下がる） */
   notice: number;
   /** 曲の盛り上がりに合わせた顔（表情の名前）。null は、ふだんの顔 */

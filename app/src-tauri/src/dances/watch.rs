@@ -172,7 +172,7 @@ fn bind(mut dance: Dance, title: String, artist: String, has_dance: bool, declin
         return None;
     }
     // 音の特徴で、見たところを聞き分けて踊る
-    dance.songs = vec![Song { title, artist, own: true, part: Some("hype".into()), at: vec![] }];
+    dance.songs = vec![Song { title, artist, own: true, part: Some("hype".into()), at: vec![], each: vec![] }];
     Some(dance)
 }
 
@@ -390,7 +390,7 @@ mod tests {
     #[test]
     fn the_song_of_a_watched_dance_is_decided_here() {
         let bound = bind(dance("watch-a"), "見ていた曲".into(), "歌う人".into(), false, false).expect("残す");
-        assert_eq!(bound.songs, [Song { title: "見ていた曲".into(), artist: "歌う人".into(), own: true, part: Some("hype".into()), at: vec![] }]);
+        assert_eq!(bound.songs, [Song { title: "見ていた曲".into(), artist: "歌う人".into(), own: true, part: Some("hype".into()), at: vec![], each: vec![] }]);
         assert_eq!(bind(dance("watch-a"), "見ていた曲".into(), String::new(), true, false), None, "見ているあいだに踊りが付いた");
         assert_eq!(bind(dance("watch-a"), "見ていた曲".into(), String::new(), false, true), None, "使う人が外した");
         assert_eq!(bind(dance("dance-a"), "見ていた曲".into(), String::new(), false, false), None, "見て覚えた踊りではない");
