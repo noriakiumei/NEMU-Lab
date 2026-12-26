@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import type { Low } from "../character";
 import { clamp } from "../stage";
-import { DROP_HOP, DROP_SPEED, GRAVITY } from "./timing";
+import { DROP_HOP, DROP_SPEED, GRAVITY, HOP_AIR, HOP_HEIGHT, HOP_LAND, HOP_READY } from "./timing";
 
 // 低いところを押す動きの段取りの型と、動きの曲線などの小さな道具（actor.ts とその下の actor/ のファイルで使う）。
 
@@ -68,6 +68,33 @@ export function fallCurve(height: number): { air: number; lift: (t: number) => n
       const a = samples[n]!;
       return a + ((samples[Math.min(n + 1, samples.length - 1)]! - a) * (i - n));
     },
+  };
+}
+
+/** はねる（hop）の様子。lift は床からの高さ（メートル）、bend はひざの曲げ、air は宙にいる度合い、arms は腕が浮く度合い（どれも 0〜1） */
+export interface HopShape {
+  lift: number;
+  bend: number;
+  air: number;
+  arms: number;
+}
+
+/**
+ * はねてから t 秒の形：軽くかがむ → 床をけって、重力のとおりに上がって落ちる → ひざで受けとめて立つ。
+ * 腕は体より少し遅れて浮き、着地のあとに下りる。size は高さの倍率
+ */
+export function hopAt(t: number, size = 1): HopShape {
+  const arch = (u: number) => (u > 0 && u < 1 ? 4 * u * (1 - u) : 0);
+  const air = arch((t - HOP_READY) / HOP_AIR);
+  // かがみは、足が離れるときには伸びきっている。着地は、すばやく沈んで、ゆっくり立つ
+  const ready = t < HOP_READY ? Math.sin(Math.PI * smooth(t / HOP_READY)) : 0;
+  const land = clamp((t - HOP_READY - HOP_AIR) / HOP_LAND, 0, 1);
+  const caught = land < 0.28 ? smooth(land / 0.28) : 1 - smooth((land - 0.28) / 0.72);
+  return {
+    lift: HOP_HEIGHT * size * air,
+    bend: 0.3 * ready + 0.34 * size * caught,
+    air,
+    arms: smooth((t - HOP_READY * 0.7) / 0.2) * (1 - smooth((t - HOP_READY - HOP_AIR * 0.72) / 0.34)),
   };
 }
 

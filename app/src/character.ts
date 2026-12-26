@@ -66,6 +66,8 @@ export interface Motion {
   /** 床から浮いている高さ（カーソルになって浮く分・ジャンプ・押すときに跳ぶ分の合計）と、クリックされてはねている高さ */
   lift: number;
   hop: number;
+  /** はねているあいだの、ひざ・腕の形（actor/curves.ts の hopAt）。はねていなければ null か省く */
+  hopShape?: import("./actor/curves").HopShape | null;
   /** カーソルになって浮いている度合いと、そのために浮いている高さ */
   floating: number;
   floatLift: number;

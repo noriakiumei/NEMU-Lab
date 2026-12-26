@@ -61,6 +61,8 @@ export class ActorBase {
   /** よける動き。notice はカーソルに気づいて見ている、walk は歩いてよけている、rest はよけ終わって一息 */
   protected dodge: { phase: "notice" | "walk" | "rest"; t: number; to: number } | null = null;
   protected hopT = -1; // -1 ははねていない
+  /** この回にはねる高さの倍率 */
+  protected hopSize = 1;
   /** いま何をしているか（#163）と、その状態になってからの時間、状態のゆれの強さ（0〜1） */
   protected state: AgentState = "idle";
   protected stateT = 0;
