@@ -20,7 +20,7 @@ export interface FrameRect {
 }
 
 /** 使う人が聞いている曲の様子（src-tauri/src/music/ の MusicPayload と同じ形） */
-export type SongFeel = "bouncy" | "gentle" | "intense";
+export type SongFeel = "bouncy" | "gentle" | "sad" | "intense" | "cool";
 
 export interface Music {
   /** 曲を聞いているか */
@@ -43,7 +43,7 @@ export interface Music {
   chorus?: number | null;
   /** chorus を、流れている音を聞き分けて決めたか（踊りに置いてあるサビの音の特徴と照らし合わせた。拍までちょうど合っている） */
   chorusHeard?: boolean;
-  /** いまの場面の雰囲気（はねる・ゆったり・激しい。設定の「曲の雰囲気」）。分からなければ null */
+  /** いまの場面の雰囲気（はねる・ゆったり・しっとり・激しい・かっこいい。流れている音か、設定の「曲の雰囲気」に貼ったコメントから読む）。分からなければ null */
   feel?: SongFeel | null;
 }
 
