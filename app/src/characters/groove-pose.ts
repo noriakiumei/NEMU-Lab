@@ -91,6 +91,15 @@ const clapAt = (b: number, every: 1 | 2) => (every === 2 ? (b - 1) / 2 : b);
 const JUMP = { land: 0.18, leave: 0.27, height: 0.15, tuck: 0.05, toe: 0.4, knee: 0.3 };
 /** 静かに揺れる：体の前で手を重ね、少しうつむいて、ゆっくり左右へ。頭は遅れて傾く */
 const LULL = { x: 0.06, heel: 0.012, lean: 0.055, head: 0.11, headLag: 0.1, bow: 0.1, knee: 0.03, twist: 0.03 };
+/**
+ * 指を鳴らす：2 拍め・4 拍めで、腰の横の両手の指を鳴らす。鳴らす前に手首を軽く持ち上げ、鳴らす拍で落とす。
+ * 体は 2 拍で左右に乗せかえ、鳴らす拍でひざが沈む。lift・open は手を持ち上げる高さと開く長さ（arm-reach.ts の長さ）
+ */
+const SNAP = { x: 0.07, heel: 0.03, lean: 0.06, twist: 0.1, head: 0.07, knee: 0.17, lift: 0.24, open: 0.08, hold: 0.12, top: 0.72 };
+/** 腰に手を当てて：片方の足に体重を乗せたまま、上体を少し後ろへ引いて深くうなずき、空いた足のかかとで拍を取る。every 拍ごとに、乗せる足を替える */
+const AKIMBO = { x: 0.06, lean: 0.05, back: 0.1, knee: 0.17, tap: 0.055, twist: 0.06, head: 0.07, every: 8 };
+/** 片手を胸に当てて：ゆっくり大きく左右へ。顔は少し上げる（up）。breath は、いちばん寄ったところで胸が開く角度 */
+const HEART = { x: 0.085, heel: 0.022, lean: 0.075, head: 0.08, up: 0.1, knee: 0.05, breath: 0.05 };
 /** 手を決めた場所へ動かす乗り方で、ひじが手より先に動く長さと、手首があとからついてくる長さ（拍） */
 const ARM_LEAD = 0.07;
 const WRIST_LAG = 0.13;
@@ -255,6 +264,37 @@ function foldedHand(b: number, mine: 1 | -1, side: number): HandGoal {
   };
 }
 
+const SNAPPING: HandGoal = { out: 0.74, up: -0.52, front: 0.5, elbow: [0.8, -1, -0.5], palm: [-0.9, 0.3, 0.1], fingers: [-0.1, 0.35, 1] };
+const ON_HIPS: HandGoal = { out: 0.6, up: -0.66, front: 0.16, elbow: [1, 0, -0.35], palm: [-0.9, -0.3, -0.3], fingers: [-0.55, -0.25, 0.9] };
+const ON_HEART: HandGoal = { out: 0.02, up: -0.24, front: 0.46, elbow: [1, -0.8, 0], palm: [0, 0, -1], fingers: [-1, 0.25, 0] };
+
+/** 指を鳴らす手。鳴らすところ（偶数番めの拍）で手首が落ちる。右の手のほうが大きい */
+function snapHand(b: number, mine: 1 | -1): HandGoal {
+  const at = (b - 1) / 2 - 0.012 * mine;
+  const size = (mine === -1 ? 1.1 : 0.8) * (1 + UNEVEN * chance(Math.floor(at), mine === 1 ? 31 : 32));
+  const up = strike(at, SNAP.hold, SNAP.top) * size;
+  const early = strike(at + 0.03, SNAP.hold, SNAP.top) * size;
+  const late = strike(at - 0.03, SNAP.hold, SNAP.top) * size;
+  return {
+    ...moved(SNAPPING, SNAP.open * up + 0.03 * wander(b, 33, 2), SNAP.lift * up, -0.05 * up),
+    elbow: [0.8 + 0.3 * early, -1, -0.5],
+    fingers: [-0.1, 0.1 + 0.7 * late, 1],
+  };
+}
+
+/** 腰に当てた手。体が沈むのに、少しだけついていく */
+function hipHand(b: number, mine: 1 | -1, leaning: number): HandGoal {
+  const dip = pulse(b - 0.12, 0.2, 0.3);
+  const goal = moved(ON_HIPS, 0.02 * wander(b, mine === 1 ? 34 : 35, 4) - 0.02 * mine * leaning, 0.03 * dip + 0.04 * mine * leaning, 0.03 * mine * leaning);
+  return { ...goal, fingers: [-0.55, -0.25 - 0.15 * dip + 0.08 * mine * leaning, 0.9] };
+}
+
+/** 胸に当てた手。息をするように、ゆっくり少しだけ動く */
+const heartHand = (b: number, side: number): HandGoal => ({
+  ...moved(ON_HEART, 0.015 * wander(b, 36, 4) - 0.02 * side, 0.02 * Math.sin((Math.PI * b) / 4), 0),
+  fingers: [-1, 0.25 + 0.12 * side, 0],
+});
+
 /** 曲に合わせて揺れる動きを、ポーズに足す */
 export function poseGroove(pose: Pose, rig: Rig, m: Motion, hip: HipSize): GrooveResult {
   const out: GrooveResult = { drop: 0, rise: 0, shift: 0, slide: 0 };
@@ -285,14 +325,29 @@ export function poseGroove(pose: Pose, rig: Rig, m: Motion, hip: HipSize): Groov
   const { twist, swing, march } = g;
   // 形を決めて動かす乗り方。大きくしすぎると手や足が決めた場所を越えるので、1 まで
   const [clap, jump, rock, lull] = [g.clap, g.jump, g.rock, g.lull].map((k) => Math.min(1, k)) as [number, number, number, number];
+  const [snap, akimbo, heart] = [g.snap, g.akimbo, g.heart].map((k) => Math.min(1, k)) as [number, number, number];
   /** 静かに揺れる：long 拍で 1 往復（lag は往復に対する遅れ） */
   const slow = (lag: number) => Math.cos((2 * Math.PI * b) / g.long - 2 * Math.PI * lag);
+  /** 片方に寄ったところで少しとどまる、ゆっくりの揺れ */
+  const held = (lag: number) => {
+    const c = slow(lag);
+    return Math.sign(c) * Math.abs(c) ** 0.8;
+  };
+  /** 指を鳴らすところで沈む度合い（2 拍に 1 回） */
+  const snapSink = pulse((b - 1) / 2, 0.12, 0.2);
+  /** 腰に手を当てて：体重を乗せている側（1 で体の左）。every 拍ごとの替わり目に、2 拍かけて乗せかえる */
+  const leaning = (lag: number) => {
+    const u = (b - lag) / AKIMBO.every;
+    const n = Math.floor(u);
+    const from = n % 2 === 0 ? -1 : 1;
+    return from * (2 * smooth((u - n) * (AKIMBO.every / 2)) - 1);
+  };
   /** 手拍子：体で乗る大きさ・手拍子の進み・手が開いている度合い（ひじと胸の分、少し先） */
   const clapBody = clap * (0.75 + 0.35 * g.big);
   const clapNow = clapAt(b, g.clapEvery);
   const clapOpen = strike(clapNow + CLAP.lead / g.clapEvery, CLAP.hold, CLAP.top) * clap;
   const hop = jumpAt(b);
-  const level = Math.max(g.nod, bounce, g.sway, g.drift * 0.7, twist, swing, march, clap, jump, rock, lull);
+  const level = Math.max(g.nod, bounce, g.sway, g.drift * 0.7, twist, swing, march, clap, jump, rock, lull, snap, akimbo, heart);
 
   // twist：腰が回り、上半身は逆へ回って、顔は前を向いたまま
   const hipTurn = (TWIST.hips * twist + MARCH.hips * march) * turn;
@@ -302,10 +357,14 @@ export function poseGroove(pose: Pose, rig: Rig, m: Motion, hip: HipSize): Groov
   if (legs > 0) {
     const knee =
       (KNEE.base + KNEE.beat * sink) * bounce + DRIFT.knee * g.drift + TWIST.knee * twist + SWING.knee * sink * swing + MARCH.knee * sink * march +
-      (KNEE.base + CLAP.knee * sink) * clapBody + JUMP.knee * hop.sink * jump + ROCK.knee * sink * rock + LULL.knee * lull;
-    const x = (SWAY_X * side + DRIFT.x * drift + (SWING.x * swing + MARCH.x * march + CLAP.x * clapBody) * turn + LULL.x * lull * slow(0)) * leg * legs;
+      (KNEE.base + CLAP.knee * sink) * clapBody + JUMP.knee * hop.sink * jump + ROCK.knee * sink * rock + LULL.knee * lull +
+      (KNEE.base + SNAP.knee * snapSink) * snap + (KNEE.base + AKIMBO.knee * sink) * akimbo + HEART.knee * heart;
+    const x = (SWAY_X * side + DRIFT.x * drift + (SWING.x * swing + MARCH.x * march + CLAP.x * clapBody + SNAP.x * snap) * turn + LULL.x * lull * slow(0) + HEART.x * heart * held(0) + AKIMBO.x * akimbo * leaning(0)) * leg * legs;
     // 足踏みは、拍で片方の足に乗りきり、反対の足のかかとがいちばん上がる。乗せかえは拍と拍のあいだ
-    const free = SWAY_HEEL * Math.abs(side) + DRIFT.heel * Math.abs(drift) + (SWING.heel * swing + MARCH.heel * march + CLAP.heel * clapBody) * Math.abs(turn) + LULL.heel * lull * Math.abs(slow(0));
+    // 符号が、浮かす側（プラスで体の右のかかと）。乗り方が混ざっているときに、浮かす側が急に替わらないよう、符号を付けたまま足す
+    const free =
+      SWAY_HEEL * side + DRIFT.heel * drift + (SWING.heel * swing + MARCH.heel * march + CLAP.heel * clapBody + SNAP.heel * snap) * turn + (LULL.heel * lull + HEART.heel * heart) * slow(0) +
+      AKIMBO.tap * akimbo * Math.max(0, 1 - sink) * smooth(Math.abs(leaning(0)) * 1.5 - 0.5) * Math.sign(leaning(0));
     const both = ROCK.heel * rock * Math.max(0, 1 - sink);
     // 沈む深さは bendLegs と同じ。上半身を少し前へかがめるのも同じ
     const depth = knee * legs;
@@ -320,8 +379,8 @@ export function poseGroove(pose: Pose, rig: Rig, m: Motion, hip: HipSize): Groov
       down: bendLegs({}, rig, depth, true) + part.down,
       x: out.shift,
       z: out.slide,
-      yaw: (SWAY_TWIST * side + DRIFT.twist * drift + LULL.twist * lull * slow(0) + hipTurn) * legs + part.yaw,
-      heel: { left: ((x < 0 ? free : 0) + both) * leg * legs, right: ((x > 0 ? free : 0) + both) * leg * legs },
+      yaw: (SWAY_TWIST * side + DRIFT.twist * drift + LULL.twist * lull * slow(0) + AKIMBO.twist * akimbo * leaning(0) + hipTurn) * legs + part.yaw,
+      heel: { left: (Math.max(0, -free) + both) * leg * legs, right: (Math.max(0, free) + both) * leg * legs },
       tall: both * leg * legs * 0.6,
       tuck: JUMP.tuck * leg * flying,
       toe: JUMP.toe * flying,
@@ -329,20 +388,21 @@ export function poseGroove(pose: Pose, rig: Rig, m: Motion, hip: HipSize): Groov
   }
   // 座っているとき：背中で沈み、上半身で左右に揺れる（手はふちについたまま）
   const seated = 1 - legs;
-  const seatBob = sink * Math.max(bounce, clap * 0.6, jump, rock);
-  addRotation(pose, "spine", SEATED_BOB * seatBob * seated, 0, -SEATED_SWAY * (side + 1.4 * drift + 0.8 * (swing + clapBody) * turn + 1.2 * lull * slow(0)) * seated);
+  const seatBob = sink * Math.max(bounce, clap * 0.6, jump, rock, akimbo);
+  addRotation(pose, "spine", SEATED_BOB * seatBob * seated, 0, -SEATED_SWAY * (side + 1.4 * drift + 0.8 * (swing + clapBody + snap) * turn + 1.2 * (lull + heart) * slow(0)) * seated);
 
   // 上半身：体重を乗せた側へ傾き、腰を少しひねる。胸は沈むときに少し前へ
   // swing は、腰を出した側と逆へ上半身が傾く（立っているときだけ）。march は、乗った足の側へ少しだけ
   // rock は、腰が前へ出る拍で後ろへ反り、腰を引く拍で前へ倒れる
   const lean =
-    SWAY_LEAN * side + DRIFT.lean * drifted(0.15) + (MARCH.lean * march - SWING.lean * swing * legs) * turn + CLAP.lean * clapBody * turnLate(0.08) + LULL.lean * lull * slow(0.03);
-  const pitch = -ROCK.lean * rock * turn + 0.03 * lull;
-  const clapTurn = CLAP.twist * clapBody * turnLate(0.12);
+    SWAY_LEAN * side + DRIFT.lean * drifted(0.15) + (MARCH.lean * march - SWING.lean * swing * legs) * turn + CLAP.lean * clapBody * turnLate(0.08) + LULL.lean * lull * slow(0.03) +
+    SNAP.lean * snap * turnLate(0.08) + HEART.lean * heart * held(0.03) - AKIMBO.lean * akimbo * leaning(0.3);
+  const pitch = -ROCK.lean * rock * turn + 0.03 * lull - AKIMBO.back * akimbo * (1 - 0.6 * sink) - HEART.breath * heart * slow(0.05) ** 2;
+  const clapTurn = (CLAP.twist * clapBody + SNAP.twist * snap) * turnLate(0.12);
   addRotation(pose, "spine", pitch * 0.6, clapTurn - SWAY_TWIST * 0.5 * side + chestTurn * 0.5, -lean * 0.6);
   addRotation(pose, "chest", 0.03 * sink * (bounce + clapBody) + pitch * 0.4, chestTurn * 0.5, -lean * 0.4);
   // 手を使う乗り方：上体は 4 拍かけてゆっくり向きを変える。手拍子は、開くときに胸も少し開く
-  const roam = ROAM * Math.max(clap, jump, rock) * (Math.sin((Math.PI * b) / 2) + 0.5 * wander(b, 22, 4));
+  const roam = ROAM * Math.max(clap, jump, rock, snap, akimbo) * (Math.sin((Math.PI * b) / 2) + 0.5 * wander(b, 22, 4));
   addRotation(pose, "spine", 0, roam, 0);
   addRotation(pose, "head", 0, -roam * 0.5, 0);
   addRotation(pose, "chest", -0.05 * clapOpen, 0, 0);
@@ -350,9 +410,10 @@ export function poseGroove(pose: Pose, rig: Rig, m: Motion, hip: HipSize): Groov
   addRotation(
     pose,
     "head",
-    NOD * g.nod * (nod - 0.35) - 0.1 * g.notice - ROCK.head * rock * turnLate(0.12) + LULL.bow * lull,
+    NOD * g.nod * (nod - 0.35) - 0.1 * g.notice - ROCK.head * rock * turnLate(0.12) + LULL.bow * lull - HEART.up * heart + AKIMBO.back * 0.7 * akimbo,
     -(hipTurn * legs + chestTurn + clapTurn * 0.6) * 0.8 + TWIST.head * twist * turnLate(0.25),
-    -SWAY_HEAD * sideLate(HEAD_LAG) - DRIFT.head * drifted(DRIFT.headLag) + 0.09 * g.notice + SWING.head * swing * legs * turnLate(0.1) - CLAP.head * clapBody * turnLate(CLAP.headLag) - LULL.head * lull * slow(LULL.headLag),
+    -SWAY_HEAD * sideLate(HEAD_LAG) - DRIFT.head * drifted(DRIFT.headLag) + 0.09 * g.notice + SWING.head * swing * legs * turnLate(0.1) - CLAP.head * clapBody * turnLate(CLAP.headLag) - LULL.head * lull * slow(LULL.headLag) -
+      SNAP.head * snap * turnLate(0.24) - HEART.head * heart * slow(0.09) + AKIMBO.head * akimbo * leaning(0.8),
   );
   addRotation(pose, "spine", -0.025 * g.notice, 0, 0);
   // 肩：沈んだあとに、少しはずむ
@@ -387,7 +448,10 @@ export function poseGroove(pose: Pose, rig: Rig, m: Motion, hip: HipSize): Groov
     reachHand(pose, rig, arm, jumpHand(b, mine), smooth(jump));
     reachHand(pose, rig, arm, rockHand(b, mine, pace), smooth(rock));
     reachHand(pose, rig, arm, foldedHand(b, mine, slow(0.05)), smooth(lull));
-    const fist = Math.max(0.55 * jump, 0.8 * rock);
+    reachHand(pose, rig, arm, snapHand(b, mine), smooth(snap));
+    reachHand(pose, rig, arm, hipHand(b, mine, leaning(0.2)), smooth(akimbo));
+    if (mine === -1) reachHand(pose, rig, arm, heartHand(b, held(0.1)), smooth(heart));
+    const fist = Math.max(0.55 * jump, 0.8 * rock, (0.35 + 0.35 * pulse((b - 1) / 2, 0.02, 0.15)) * snap, 0.4 * akimbo);
     // 手拍子の手は、力を抜いて指を少し曲げる
     const loose = clap * (0.06 + 0.1 * strike(clapNow - 0.05 / g.clapEvery, CLAP.hold, CLAP.top)) + 0.12 * lull;
     curlFingers(pose, arm, Math.max(fist, loose));
@@ -398,7 +462,7 @@ export function poseGroove(pose: Pose, rig: Rig, m: Motion, hip: HipSize): Groov
 /** 曲に乗っている度合い（0〜1）。いちばん強く出ている乗り方で見る */
 export function grooveAmount(g: Motion["groove"]): number {
   if (!g) return 0;
-  return Math.min(1, Math.max(g.nod, g.bounce, g.sway, g.drift, g.twist, g.swing, g.march, g.clap, g.jump, g.rock, g.lull, g.dance?.k ?? 0));
+  return Math.min(1, Math.max(g.nod, g.bounce, g.sway, g.drift, g.twist, g.swing, g.march, g.clap, g.jump, g.rock, g.lull, g.snap, g.akimbo, g.heart, g.dance?.k ?? 0));
 }
 
 /** 宙にいる進み（0〜1）から、体の高さ（0〜1） */

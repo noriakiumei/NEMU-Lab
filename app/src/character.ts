@@ -301,6 +301,10 @@ export interface Groove {
   jump: number;
   rock: number;
   lull: number;
+  /** 指を鳴らす・腰に手を当てて・片手を胸に当てて（0〜1） */
+  snap: number;
+  akimbo: number;
+  heart: number;
   /** 覚えた踊りを踊っている様子：踊り・度合い（0〜1）・踊りの何拍めか。踊っていなければ null。stay は、足を床の上で動かさない（踊りから切り出した乗り方）。upper は、上半身だけで踊る（踊りの upper を使う） */
   dance: { dance: Dance; k: number; at: number; stay?: boolean; upper?: boolean } | null;
   /** 曲の鳴り始めに「お？」と気づく度合い（0〜1。0.7 秒くらいで上がって下がる） */
