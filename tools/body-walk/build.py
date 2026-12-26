@@ -12,7 +12,7 @@ G = 9.81
 N = 96  # 1 周期のコマ数。u = 0 で左のかかと、u = 0.5 で右のかかとが着く
 SPEED = 300 / 220  # ふだんの歩く速さ（メートル/秒）
 STEP = 0.52  # 1 歩の長さ（メートル）
-KNEE_ROOM = 0.0055  # 脚をいちばん伸ばすところで残す長さ（メートル）。少ないと、伸びきる前後でひざの角度が急に変わる
+KNEE_ROOM = 0.008  # 脚をいちばん伸ばすところで残す長さ（メートル）。少ないと、伸びきる前後でひざの角度が急に変わる
 LAND_SPEED = 0.5  # 置く直前の足の速さを、床に対して止まる速さへ、どれだけ近づけておくか（1 で止まっている）
 ROUND = 3.0  # 足の通り道の角を丸める幅（コマ）
 STANCE = 0.62  # 足が床についている割合
@@ -67,13 +67,13 @@ def smooth(x):
 
 # ---- 足：かかと → 足の裏 → つま先の付け根の順に、床に残す点を移す ----
 BALL_Z, BALL_Y = off('leftFoot', 'leftToes')[2], rest['leftToes'][1]
-STRIKE, TOE_OFF, FLAT, RISE = deg(14), deg(52), 0.15, 0.33
+STRIKE, TOE_OFF, FLAT, RISE = deg(14), deg(52), 0.15, 0.35
 
 
 def stance(p):
     """支えているあいだの、足首（進む向き・高さ）、足の傾き、つま先の曲げ。足の裏全体がついているときの足首を 0 とする"""
     p = np.asarray(p, float)
-    pitch = -STRIKE * (1 - smooth(p / FLAT)) + TOE_OFF * np.clip((p - RISE) / (STANCE - RISE), 0, 2) ** 1.9
+    pitch = -STRIKE * (1 - smooth(p / FLAT)) + TOE_OFF * np.clip((p - RISE) / (STANCE - RISE), 0, 2) ** 1.7
     c, s = np.cos(pitch), np.sin(pitch)
     # つま先が下がる向き（+）の回転：前 (z) は z cos + y sin、上 (y) は y cos - z sin
     heel = np.array([-(-SOLE['heel'] * c - SOLE['ankle'] * s) - SOLE['heel'], -(-SOLE['ankle'] * c + SOLE['heel'] * s)])
@@ -150,10 +150,10 @@ eul = lambda x, y, z: R.from_euler('XYZ', np.stack(np.broadcast_arrays(x * np.on
 def style():
     """骨盤・上半身・腕の、世界から見た向き。振り子のように、脚と逆へ動かす"""
     q = {}
-    q['hips'] = eul(deg(3), -deg(6) * cos(0.02), deg(3.2) * cos(0.14))
-    q['spine'] = eul(deg(3.5), -deg(1.5) * cos(0.03), deg(1.0) * cos(0.14))
-    q['chest'] = eul(deg(4) + deg(.8) * cos(.06, 2), deg(5) * cos(0.04), -deg(1.6) * cos(0.15))
-    q['neck'] = eul(deg(3.5), deg(2) * cos(0.05), -deg(.6) * cos(0.15))
+    q['hips'] = eul(deg(4), -deg(6) * cos(0.02), deg(3.2) * cos(0.14))
+    q['spine'] = eul(deg(6), -deg(1.5) * cos(0.03), deg(1.0) * cos(0.14))
+    q['chest'] = eul(deg(7.5) + deg(.8) * cos(.06, 2), deg(5) * cos(0.04), -deg(1.6) * cos(0.15))
+    q['neck'] = eul(deg(5), deg(2) * cos(0.05), -deg(.6) * cos(0.15))
     q['head'] = eul(deg(2) + deg(.9) * cos(.10, 2), deg(.6) * cos(0.06), deg(.8) * cos(0.2))
     local = {}
     for side, sg, ph in (('left', 1, .5), ('right', -1, 0.)):
@@ -243,11 +243,12 @@ def zmp(P, q):
 
 
 # ---- 床を押す点の目標：支えている足のかかとから親指の付け根へ。両足がついているあいだに、もう片方の足へ移す ----
+# 早く前へ移すほど、骨盤が足より前へ出る（遅いと、着いた足に体がなかなか乗らず、体が後ろに残って見える）
 def target():
     cop = {}
     for side, f in feet.items():
         p = u if side == 'left' else (u + .5) % 1
-        k = PchipInterpolator([0, .08, .2, .42, .56, STANCE, 1], [-.075, -.05, 0, .085, .105, .115, .115])(p)
+        k = PchipInterpolator([0, .04, .10, .24, .42, STANCE, 1], [-.06, -.02, .035, .10, .135, .15, .15])(p)
         lat = f['sg'] * (WIDTH - .008 * smooth((p - .3) / .25))
         cop[side] = np.stack([lat, k + SPEED * T * (MID - p)], 1)
     ds = STANCE - .5
@@ -260,13 +261,13 @@ def optimise():
     goal, share = target()
     sx, sz = np.zeros(N), np.zeros(N)
     # 骨盤の高さ：両足がついた直後に低く、片足で立つ真ん中で高い
-    amp = 0.0155
+    amp = 0.0125
     wave = -amp * cos(.055, 2)
     base = None
     lipm = lambda e, h: np.fft.irfft(np.fft.rfft(e) / (1 + (np.arange(N // 2 + 1) * omega) ** 2 * h / G), N)
     for it in range(25):
         hip = np.stack([sx, np.zeros(N) + wave, sz], 1) + np.array([0, hip0[1], 0])
-        # 支えている脚が、伸びきらない（ひざ 13 度ぶん残す。切り返しで足を踏みかえるときの余裕）高さまで下げる
+        # 支えている脚が、伸びきらない（ひざ 18 度ぶん残す。切り返しで足を踏みかえるときの余裕）高さまで下げる
         lo, hi = -.15, .02
         for _ in range(30):
             mid = (lo + hi) / 2
