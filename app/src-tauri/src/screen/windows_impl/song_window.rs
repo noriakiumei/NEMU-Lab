@@ -65,7 +65,7 @@ mod tests {
         assert!(names("あの曲 踊ってみた - YouTube - Google Chrome", "あの曲 踊ってみた"));
         assert!(names("(3) あの曲 踊ってみた - YouTube", "あの曲 踊ってみた"), "知らせの数は飛ばす");
         assert!(names("Love", "Love"));
-        assert!(!names("受信トレイ - I Love You - メール", "Love"), "途中に入っているだけ");
+        assert!(!names("メール - I Love You - 下書き", "Love"), "途中に入っているだけ");
         assert!(!names("Lovely day - YouTube", "Love"), "言葉の途中で切れている");
         assert!(!names("(仮) あの曲", "あの曲"));
         assert!(!names("なにか", ""));
