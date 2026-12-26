@@ -21,6 +21,8 @@ export default defineConfig({
     // Rust のビルドで書き換わるファイルまで見張ると、エラーが出て重くなる
     watch: { ignored: ["**/src-tauri/**"] },
   },
+  // 別のスレッドで動かすファイル（dance/video-worker.ts）も、部品を後から読み込めるようにする
+  worker: { format: "es" },
   build: {
     target: "es2022",
     rolldownOptions: { input: ["index.html", "settings.html", "preview.html", "dance-video.html", "motion-inspector.html"] },
