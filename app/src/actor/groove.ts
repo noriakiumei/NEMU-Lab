@@ -751,7 +751,7 @@ export class GrooveClock {
       if (part && this.tempo * rate > want.bpm * PART_HURRY) rate /= 2;
       // サビのどこかを音で聞き分けた曲では、拍に丸めず、聞き分けたとおりに合わせる
       const snap = (v: number) => (this.music?.chorusHeard ? v : Math.round(v));
-      this.dancing = { dance: want, from: at === null ? Math.round(this.beat) : snap(this.beat * Math.max(1, rate) - at / Math.min(1, rate)) / Math.max(1, rate), rate, part, upper: !part && at !== null && !!this.music?.upper && !!want.upper, until: null };
+      this.dancing = { dance: want, from: at === null ? Math.round(this.beat) : snap(this.beat * Math.max(1, rate) - at / Math.min(1, rate)) / Math.max(1, rate), rate, part, upper: !part && at !== null && !!this.music?.upper && (!!want.upper || !want.take), until: null };
     }
     const now = this.dancing;
     const apart = at === null || !now ? 0 : (this.beat - now.from) * now.rate - at;

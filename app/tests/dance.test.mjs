@@ -16,6 +16,7 @@ const { applyTake, landing, takeAmount } = await vite.ssrLoadModule("/src/charac
 const { allDances, CHANNELS, danceAt, danceRate, faceAt, HANDS_TOUCH, heelBob, LEG_CHANNELS, MORE_CHANNELS, parseDance, parseSound, PER_BEAT, readStarts, TAKE_UNIT, TOE_CHANNELS, writeStarts } = await vite.ssrLoadModule("/src/dance/dance.ts");
 const { beatOfMotion, beatOfSound, clapTrains, facesOf, findClaps, learnDance, shapeClaps, toChannels } = await vite.ssrLoadModule("/src/dance/learn.ts");
 const { cutSound, learnWithSound } = await vite.ssrLoadModule("/src/dance/learn-file.ts");
+const { mergeDance, mirrorRow, TRIPLES } = await vite.ssrLoadModule("/src/dance/merge.ts");
 const { BEAT_SURE, spread } = await vite.ssrLoadModule("/src/dance/watch.ts");
 const { readBvh } = await vite.ssrLoadModule("/src/dance/bvh.ts");
 const { readVmd } = await vite.ssrLoadModule("/src/dance/vmd.ts");
@@ -1509,4 +1510,143 @@ test("関節の速さが、急に変わらない：はじめから入ってい�
     actor.dispose?.();
   }
   assert.deepEqual(rough, [], "1 コマ（1/60 秒）での速さの変わり方（度）");
+});
+
+// ---- 同じ曲の動画を何本か見て、1 つの踊りの精度を上げる（決定 062 の追記） ----
+
+const ALL = [...CHANNELS, ...LEG_CHANNELS, ...MORE_CHANNELS, ...TOE_CHANNELS];
+/** 左腕を 4 拍で上げ下げし、右腕は横で小さく揺らす踊りの、beat 拍めの形（左右で違うので、反転すると別の動きになる） */
+function trueRow(beat, other = false) {
+  const row = Object.fromEntries(ALL.map((name) => [name, 0]));
+  const turn = 2 * Math.PI * beat;
+  const up = (other ? 0.5 : 0.9) * Math.sin(turn / (other ? 3 : 4));
+  Object.assign(row, { leftArmX: Math.cos(up), leftArmY: Math.sin(up), leftForeX: Math.cos(up * 1.2), leftForeY: Math.sin(up * 1.2) });
+  const out = 0.25 * Math.sin(turn / 8);
+  Object.assign(row, { rightArmX: -Math.cos(out), rightArmZ: Math.sin(out), rightForeX: -Math.cos(out), rightForeZ: Math.sin(out) });
+  Object.assign(row, { x: 0.1 * Math.sin(turn / 2), roll: 0.08 * Math.sin(turn / 4 + 1), leftFootX: 0.15 * Math.max(0, Math.sin(turn / 4)), yaw: 0.2 * Math.sin(turn / 8), leftToe: 0.3, rightToe: -0.2 });
+  // 両手は開いたまま（手拍子はない）
+  Object.assign(row, { handsX: 0.9, handsY: 0.1 * Math.sin(turn / 4), handsZ: 0, leftThighY: -1, leftShinY: -1, rightThighY: -1, rightShinY: -1 });
+  return ALL.map((name) => row[name]);
+}
+/** 読み違いを足した踊り。from 拍めから beats 拍ぶん。late は、読んだ時刻の遅れ（区切り） */
+function readDance(id, seed, { from = 0, beats = 32, noise = 0.06, late = 0, other = false } = {}) {
+  const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  const frames = Array.from({ length: beats * PER_BEAT }, (_, i) => trueRow(from + (i - late) / PER_BEAT, other).map((v) => Math.round((v + (rnd() - 0.5) * 2 * noise) * 1000) / 1000));
+  return parseDance({ version: 1, id, name: id, songs: [{ title: "あの曲", artist: "" }], bpm: 120, beats, source: "", frames, sound: { version: 1, start: 0, frames: Array.from({ length: 80 }, () => Array(16).fill(1)) } });
+}
+/** 腕の向きの、正しい形からのずれ（2 乗平均の平方根） */
+function armError(dance, from = 0) {
+  const at = ALL.flatMap((name, i) => (/Arm|Fore/.test(name) ? [i] : []));
+  const sum = dance.frames.reduce((total, row, k) => total + at.reduce((s, i) => s + (row[i] - trueRow(from + k / PER_BEAT)[i]) ** 2, 0), 0);
+  return Math.sqrt(sum / dance.frames.length / at.length);
+}
+const spreadOf = (dance, name) => {
+  const v = dance.frames.map((row) => row[ALL.indexOf(name)]);
+  const mean = v.reduce((s, x) => s + x, 0) / v.length;
+  return Math.sqrt(v.reduce((s, x) => s + (x - mean) ** 2, 0) / v.length);
+};
+const BEAT = 60 / 120;
+
+test("同じ振り付けの 2 本めは、前に覚えた踊りに混ぜる：読み違いが減り、動きは小さくならず、長さ・曲・音の特徴は前のまま", () => {
+  const kept = readDance("watch-a", 1);
+  // 2 本めは、4 拍前から映っていて、音でそろえた時刻が 1 区切りずれている
+  const fresh = readDance("watch-b", 2, { from: -4, beats: 40 });
+  const merged = mergeDance(kept, fresh, -4 * BEAT + BEAT / PER_BEAT);
+  assert.ok(merged, "混ぜる");
+  assert.equal(merged.mirrored, false);
+  assert.ok(Math.abs(merged.lag + BEAT / PER_BEAT) <= BEAT / PER_BEAT / 2, `動きで合わせ直す：${merged.lag}`);
+  const { dance } = merged;
+  assert.deepEqual([dance.id, dance.bpm, dance.beats, dance.songs, dance.sound, dance.seen], [kept.id, kept.bpm, kept.beats, kept.songs, kept.sound, 2]);
+  assert.ok(parseDance(dance), "そのまま読める踊り");
+  assert.equal(parseDance(dance).seen, 2);
+  assert.ok(armError(dance) < 0.8 * Math.min(armError(kept), armError(fresh, -4)), `${armError(dance)}（前 ${armError(kept)}・あと ${armError(fresh, -4)}）`);
+  const truth = readDance("watch-t", 1, { noise: 0 });
+  for (const name of ["x", "roll", "leftFootX", "yaw"]) assert.ok(spreadOf(dance, name) > 0.98 * spreadOf(truth, name), `${name} の動きが小さくなった`);
+  const arm = (row) => Math.hypot(row[ALL.indexOf("leftArmX")], row[ALL.indexOf("leftArmY")], row[ALL.indexOf("leftArmZ")]);
+  const mean = (d) => d.frames.reduce((s, row) => s + arm(row), 0) / d.frames.length;
+  assert.ok(Math.abs(mean(dance) - mean(kept)) < 0.01, "腕の向きの長さは、縮まない");
+  // 3 本めは、3 分の 1 だけ効く
+  const third = mergeDance(dance, readDance("watch-c", 3), 0);
+  assert.equal(third.dance.seen, 3);
+  assert.ok(armError(third.dance) < armError(dance));
+  assert.equal(parseDance({ ...kept, seen: 1 }).seen, undefined);
+  assert.equal(parseDance({ ...kept, seen: 2.5 }).seen, undefined);
+});
+
+test("時刻がずれて混ざっても、動きは小さくならない（ずれを直せないほど離れた読み違いがあっても）", () => {
+  const kept = readDance("watch-a", 1);
+  // 読んだ時刻が 1.4 区切り遅れている（きざみの 0.5 では、ぴったりには合わない）
+  const merged = mergeDance(kept, readDance("watch-b", 2, { late: 1.4 }), 0);
+  assert.ok(merged);
+  // 読み違いのない形の大きさと比べる（読み違いが減るぶん、揺れは前より小さくなってよい）
+  const clean = readDance("watch-t", 1, { noise: 0 });
+  for (const name of ["x", "roll", "leftFootX", "yaw"]) assert.ok(spreadOf(merged.dance, name) > 0.98 * spreadOf(clean, name), `${name}：${spreadOf(merged.dance, name) / spreadOf(clean, name)}`);
+});
+
+test("左右が反転した動画は、直してから混ぜる。別の振り付け・別の所・重なりの短い動画は、混ぜない", () => {
+  const kept = readDance("watch-a", 1);
+  const fresh = readDance("watch-b", 2);
+  const flipped = { ...fresh, frames: fresh.frames.map(mirrorRow) };
+  assert.deepEqual(flipped.frames.map(mirrorRow), fresh.frames, "2 回入れ替えると、もとに戻る");
+  const merged = mergeDance(kept, flipped, 0);
+  assert.equal(merged?.mirrored, true);
+  assert.deepEqual(merged.dance.frames, mergeDance(kept, fresh, 0).dance.frames);
+  assert.equal(mergeDance(kept, readDance("watch-c", 3, { other: true }), 0), null, "別の振り付け");
+  assert.equal(mergeDance(kept, fresh, 2 * BEAT), null, "同じ踊りの、2 拍ずれた所");
+  assert.equal(mergeDance(kept, readDance("watch-d", 4, { beats: 8 }), -27 * BEAT), null, "重なりが 5 拍しかない");
+  // つま先の向きのない、古い読み方の踊りは、混ぜない（前の踊りの値を削らない）
+  assert.equal(mergeDance(kept, { ...fresh, frames: fresh.frames.map((row) => row.slice(0, 45)) }, 0), null);
+  assert.equal(mergeDance({ ...kept, frames: kept.frames.map((row) => row.slice(0, 45)) }, fresh, 0).dance.frames[0].length, 45);
+  assert.deepEqual(TRIPLES.map((i) => ALL[i]), ["leftArmX", "leftForeX", "rightArmX", "rightForeX", "leftThighX", "leftShinX", "rightThighX", "rightShinX", "handsX"], "足の場所は、向きの 3 つ組ではない");
+});
+
+test("一部だけ重なる動画は、重なった所だけを変え、つなぎ目で形が飛ばない", () => {
+  const kept = readDance("watch-a", 1, { noise: 0.01 });
+  // 8〜24 拍めだけが映っていて、腰がいつも 0.2 だけ左に読まれている
+  const part = readDance("watch-b", 2, { from: 8, beats: 16, noise: 0.01 });
+  const x = ALL.indexOf("x");
+  const fresh = { ...part, frames: part.frames.map((row) => row.map((v, i) => (i === x ? v + 0.2 : v))) };
+  const merged = mergeDance(kept, fresh, 8 * BEAT);
+  assert.ok(merged);
+  assert.ok(Math.abs(merged.beats - 16) < 0.5);
+  const { frames } = merged.dance;
+  frames.forEach((row, k) => (k < 8 * PER_BEAT || k >= 24 * PER_BEAT) && assert.deepEqual(row, kept.frames[k], `${k} 番めは、重なっていない`));
+  assert.ok(Math.abs(frames[16 * PER_BEAT][x] - kept.frames[16 * PER_BEAT][x] - 0.1) < 0.03, "まん中では、半分ずつ");
+  const jump = (rows) => Math.max(...rows.map((row, k) => Math.abs(row[x] - rows.at(k - 1)[x])));
+  assert.ok(jump(frames) < jump(kept.frames) + 0.02, `つなぎ目：${jump(frames)}（前は ${jump(kept.frames)}）`);
+  // 終わりまで重なり、はじめは重ならない動画：踊りの終わりからはじめへ戻る所でも、形が飛ばない
+  const tail = readDance("watch-c", 3, { from: 16, beats: 16, noise: 0.01 });
+  const late = mergeDance(kept, { ...tail, frames: tail.frames.map((row) => row.map((v, i) => (i === x ? v + 0.2 : v))) }, 16 * BEAT);
+  assert.ok(jump(late.dance.frames) < jump(kept.frames) + 0.02, `終わりからはじめ：${jump(late.dance.frames)}`);
+  // 動いていない所の読み違いも、混ぜると小さくなる
+  const still = ALL.indexOf("rightFootX");
+  const noisy = mergeDance(readDance("watch-a", 1), readDance("watch-b", 2), 0).dance;
+  assert.ok(spreadOf(noisy, "rightFootX") < 0.8 * spreadOf(readDance("watch-a", 1), "rightFootX"), `${still}：${spreadOf(noisy, "rightFootX")}`);
+});
+
+test("上半身だけで踊る：骨ごとの動きのない踊り（見て覚えた踊りなど）でも、足と腰を動かさずに、腕は踊る", () => {
+  const made = readDance("watch-a", 1, { noise: 0 });
+  // 足を大きく横へ出す踊りにする
+  const dance = { ...made, frames: made.frames.map((row) => row.map((v, i) => (ALL[i] === "leftFootX" ? v * 3 : v))) };
+  const run = (upper) => {
+    const actor = stand();
+    actor.setDances([dance]);
+    const { rig } = actor.body;
+    const at = (name) => rig.bones[name].getWorldPosition(new Vector3());
+    const [foot, hips, hand] = [at("leftFoot"), at("hips"), at("leftHand")];
+    const far = { foot: 0, hips: 0, hand: 0 };
+    for (let t = -2; t < 10; t += DT) {
+      actor.setMusic({ playing: true, song: 7, bpm: dance.bpm, phase: ((((t * dance.bpm) / 60) % 1) + 1) % 1, confidence: 0.6, energy: 1, dance: dance.id, part: "hype", chorus: t, upper });
+      actor.update(DT);
+      far.foot = Math.max(far.foot, at("leftFoot").distanceTo(foot));
+      far.hips = Math.max(far.hips, Math.hypot(at("hips").x - hips.x, at("hips").z - hips.z));
+      far.hand = Math.max(far.hand, at("leftHand").distanceTo(hand));
+    }
+    actor.dispose?.();
+    return far;
+  };
+  const [full, upper] = [run(false), run(true)];
+  assert.ok(full.foot > 0.02 && full.hand > 0.2, `全身：足 ${full.foot}・手 ${full.hand}`);
+  assert.ok(upper.foot < 0.6 * full.foot && upper.hips < 0.01, `上半身だけ：足 ${upper.foot}・腰 ${upper.hips}`);
+  assert.ok(upper.hand > 0.2, `上半身だけ：手 ${upper.hand}`);
 });
