@@ -249,6 +249,6 @@ fn forgetting_and_a_clock_that_went_back() {
     past.force(start + Duration::hours(4), &mut 1);
     past.clamp(start - Duration::days(1));
     assert!(past.log.iter().all(|s| s.at < start));
-    assert!(past.forget(&["爆死".into()]));
+    assert!(past.forget(&["爆死".into()]) == ["ガチャ"]);
     assert!(past.days.is_empty() && past.day_uses.is_empty() && past.log.len() == 1);
 }

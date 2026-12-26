@@ -117,6 +117,7 @@ fn main() {
             "will_finished",
             "will_cared",
             "will_view",
+            "will_log_open",
             "dances_list",
             "dance_cloth",
             "dance_save",

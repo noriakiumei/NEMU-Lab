@@ -6,7 +6,7 @@ fn at(hour: u32) -> NaiveDateTime {
 
 /// 夜 9 時、ひとりで立っている。箱庭の欲求は `life`
 fn around(life: [f64; 6]) -> Around {
-    Around { now: at(21), life, heavy: false, scene: Scene::Alone, weather: Weather::Sunny, talk: Feeling::default(), sitting: false, can_sit: true, stand_up: false, walk: true, dance: true, pace: Pace::Mid }
+    Around { now: at(21), life, heavy: false, scene: Scene::Alone, weather: Weather::Sunny, talk: Feeling::default(), body: true, sitting: false, can_sit: true, stand_up: false, walk: true, dance: true, pace: Pace::Mid }
 }
 
 const CALM: [f64; 6] = [0.2; 6];
@@ -330,7 +330,8 @@ fn the_same_situation_brings_out_the_same_nemu() {
         assert!(count(&late, "dance") + count(&late, "walk") > count(&morning, "dance") + count(&morning, "walk"));
         let (won, lost) = (ate(20, Some("10 連で限定が来た"), seeds.clone()), ate(20, Some("ドリームリンクの 10 連で爆死"), seeds));
         assert!(count(&won, "dance") > count(&lost, "dance"));
-        assert!(count(&won, "alone") < count(&lost, "alone"));
+        let quiet = |w: &[Will]| count(w, "alone") + count(w, "breathe");
+        assert!(quiet(&won) < quiet(&lost));
         assert!(count(&won, "game") < count(&lost, "game"));
     }
 }
@@ -480,6 +481,46 @@ fn working_beside_her_every_day_is_not_a_long_absence() {
     assert_eq!(mind.back, None);
 }
 
+/// 1 週間分の記録とまとめを作って読む：`NEMU_WILL_OUT=<フォルダ> cargo test write_a_week -- --ignored`
+#[test]
+#[ignore = "読むため"]
+fn write_a_week() {
+    let dir = std::path::PathBuf::from(std::env::var("NEMU_WILL_OUT").expect("NEMU_WILL_OUT に、書き出すフォルダ"));
+    let (mut mind, mut dice, mut kept) = (Mind::new(7), 9, Vec::new());
+    let mut a = around([0.4; 6]);
+    // 箱庭のかわり：欲求は少しずつたまり、ときどき満たされる
+    let fills = [0.0006, 0.0011, 0.0016, 0.0008, 0.0007, 0.0009];
+    for _ in 0..7 {
+        a.now = (a.now + Duration::days(1)).date().and_hms_opt(10, 0, 0).unwrap();
+        for i in 0..13 * 720 {
+            a.now += Duration::seconds(5);
+            if i % 12 == 0 {
+                for (x, fill) in a.life.iter_mut().zip(fills) {
+                    *x = if next(&mut dice) < 0.004 { 0.1 } else { (*x + fill * 2.0 * next(&mut dice)).min(1.0) };
+                }
+            }
+            if i % 360 == 0 {
+                a.scene = [Scene::Alone, Scene::Beside, Scene::Beside, Scene::Together][(next(&mut dice) * 4.0) as usize];
+                a.body = next(&mut dice) < 0.6;
+                if next(&mut dice) < 0.08 {
+                    let text = ["10 連で限定が来た", "ドリームリンクの 10 連で爆死", "1 時間レスバして論破した", "深夜のレスバを晒された"][(next(&mut dice) * 4.0) as usize];
+                    mind.learn(&[(a.now, text.into())], a.now);
+                }
+            }
+            if let Some(will) = mind.think(&a) {
+                mind.finished(will.id, if next(&mut dice) < 0.1 { End::Stopped } else { End::Done }, a.now);
+            }
+            mind.ponder(&a);
+            let new = mind.unlogged();
+            if let Some(last) = new.last() {
+                mind.logged(last.id);
+                kept.extend(new);
+            }
+        }
+    }
+    super::super::log::tests::write_week(&dir, kept);
+}
+
 /// 1 晩の意思を読む：`cargo test print_an_evening -- --ignored --nocapture`
 #[test]
 #[ignore = "読むため"]
@@ -502,4 +543,96 @@ fn print_an_evening() {
         }
         println!("浮かんだ記憶：{:?}", mind.past.shown(a.now));
     }
+}
+#[test]
+fn she_always_has_something_in_mind_and_it_does_not_change_what_she_does() {
+    let life = [0.45, 0.5, 0.6, 0.45, 0.35, 0.5];
+    // 家にいても・話していても、2 分とあけずに何かを思う。体は動かさない
+    for scene in [Scene::Alone, Scene::Beside, Scene::Together] {
+        let mut a = Around { body: false, scene, ..around(life) };
+        let mut mind = Mind::new(3);
+        let mut thoughts = Vec::new();
+        for _ in 0..240 * 12 {
+            a.now += Duration::seconds(5);
+            assert!(mind.think(&a).is_none());
+            thoughts.extend(mind.ponder(&a).cloned());
+        }
+        assert!(thoughts.windows(2).all(|w| (60..=120).contains(&(w[1].at - w[0].at).num_seconds())), "{scene:?}");
+        assert!(thoughts.iter().all(|w| w.outcome == Outcome::Thought && !w.say && !w.words.is_empty() && !w.mood.is_empty() && w.need.1 > 0.0));
+        let kinds: std::collections::BTreeSet<_> = thoughts.iter().map(|w| w.kind.as_str()).collect();
+        assert!(kinds.len() >= 10, "{kinds:?}");
+        // 同じことを続けて思わない
+        assert!(thoughts.windows(2).all(|w| w[0].kind != w[1].kind));
+    }
+    // 思っても、体ですることの多さは変わらない
+    let acted = |ponder: bool| {
+        (0..20u64).map(|seed| {
+            let mut mind = Mind::new(seed);
+            let mut a = around(life);
+            let mut n = 0;
+            for _ in 0..120 * 12 {
+                a.now += Duration::seconds(5);
+                if let Some(will) = mind.think(&a) {
+                    mind.finished(will.id, End::Done, a.now);
+                    n += 1;
+                }
+                if ponder {
+                    mind.ponder(&a);
+                }
+            }
+            n
+        }).sum::<i32>()
+    };
+    let (with, without) = (acted(true), acted(false));
+    assert!((with - without).abs() * 10 < without, "{with} {without}");
+}
+
+#[test]
+fn the_log_waits_for_what_she_is_still_doing() {
+    let mut mind = Mind::new(1);
+    let mut a = around(CALM);
+    let will = mind.force("stretch", &a).unwrap();
+    a.now += Duration::seconds(70);
+    mind.ponder(&a).unwrap();
+    // している途中のものを追いこして書かない（書いたあとで終わり方が変わらないように）
+    assert!(mind.unlogged().is_empty());
+    mind.finished(will.id, End::Done, a.now);
+    assert_eq!(mind.unlogged().iter().map(|w| w.outcome).collect::<Vec<_>>(), [Outcome::Done, Outcome::Thought]);
+    mind.logged(2);
+    assert!(mind.unlogged().is_empty());
+}
+
+#[test]
+fn thinking_while_busy_does_not_change_when_she_moves() {
+    // 5 分ずつ、体が空く・ふさがるをくり返す。ふさがっているあいだに思っていても、動く時刻は変わらない
+    let run = |ponder: bool, seed: u64| {
+        let mut mind = Mind::new(seed);
+        let mut a = around([0.4, 0.4, 0.8, 0.4, 0.4, 0.4]);
+        let mut n = 0;
+        for i in 0..240 * 12 {
+            a.now += Duration::seconds(5);
+            a.body = i / 60 % 2 == 0;
+            if !a.body && !ponder {
+                continue;
+            }
+            if let Some(will) = mind.think(&a) {
+                mind.finished(will.id, End::Done, a.now);
+                n += 1;
+            }
+            if ponder {
+                mind.ponder(&a);
+            }
+        }
+        n
+    };
+    let (with, without): (i32, i32) = ((0..20).map(|s| run(true, s)).sum(), (0..20).map(|s| run(false, s)).sum());
+    assert!((with - without).abs() * 12 < without, "{with} {without}");
+}
+
+#[test]
+fn forgetting_a_word_also_finds_its_topic_after_the_event_is_gone() {
+    let mut mind = Mind::new(1);
+    assert_eq!(mind.forget(&["ガチャの話".into()]), ["ガチャ"]);
+    assert_eq!(mind.forget(&["10 連で爆死した".into()]), ["ガチャ"]);
+    assert!(mind.forget(&["きのうの天気".into()]).is_empty());
 }
