@@ -530,6 +530,25 @@ test("本物の曲が流れていても、「踊ってみる」で 1 回り踊�
   assert.ok(Math.abs(actor.grooveClock.bpm - 100) < 1);
 });
 
+test("見本の途中でやめると、鳴り始めた曲にすぐ合わせる。曲がなければ、曲のふりも終わる", () => {
+  for (const music of [true, false]) {
+    const actor = stand();
+    actor.sampleDance(parseDance(first[0]));
+    let t = 0;
+    for (; t < 6; t += DT) actor.update(DT);
+    assert.ok(actor.inMusic && !actor.hearsMusic);
+    if (music) play(actor, t, 100);
+    assert.equal(actor.hearsMusic, music);
+    actor.leaveSample();
+    for (const end = t + 4; t < end; t += DT) {
+      if (music) play(actor, t, 100);
+      actor.update(DT);
+    }
+    assert.equal(actor.inMusic, music);
+    if (music) assert.ok(Math.abs(actor.grooveClock.bpm - 100) < 1);
+  }
+});
+
 test("ヘッドホンを着けていなくても、踊っているときに話しかけられたら、踊りをやめて聞く", () => {
   const actor = stand();
   actor.setDances([parseDance(first[0])]);

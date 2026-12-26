@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 
 // 実行：app/ で `node --test tests/will.test.mjs`
-// ネムの意思を体で見せるところ（決定 071、src/will.ts）。何をしたいかの決め方は src-tauri/src/will/ のテスト
+// ネムの意思を体で見せるところ（決定 073、src/will.ts）。何をしたいかの決め方は src-tauri/src/will/ のテスト
 
 const vite = await createServer({
   root: fileURLToPath(new URL("../", import.meta.url)),
@@ -27,6 +27,7 @@ function make(act, { say = true, level = "mid" } = {}) {
     wake: () => (log.push("wake"), (stage.idling = null)),
     endWalk: () => (log.push("endWalk"), (stage.walking = false)),
     blocked: false,
+    music: false,
     idling: null,
     walking: false,
     dancing: false,
@@ -206,4 +207,18 @@ test("座ってもできる意思には、座ってできる動きがある", ()
   }
   assert.ok(acts.length >= 6);
   assert.deepEqual(acts.filter((a) => !seated.has(a)), []);
+});
+
+test("意思で踊っているあいだに本物の曲が鳴り始めたら、踊りをやめて曲に譲る", async () => {
+  const w = make({ do: "dance" }, { say: false });
+  await w.run(7);
+  w.stage.music = true;
+  await w.run(0.2);
+  assert.deepEqual(w.log, ["dance", "endDance", "stopped:1"]);
+  // ほかの動きは、曲が鳴り始めても続ける（体が、終わってから乗る）
+  const idle = make({ do: "idle", with: "stretch" }, { say: false });
+  await idle.run(5.8);
+  idle.stage.music = true;
+  await idle.run(0.2);
+  assert.deepEqual(idle.log, ["idle:stretch"]);
 });
