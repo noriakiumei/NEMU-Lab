@@ -118,3 +118,63 @@ test("切ってあるとき・手の太さが分からないモデルでは、�
     wrists(rig).forEach((p, i) => assert.ok(p.distanceTo(before[i]) < 1e-9));
   }
 });
+
+/** 太さ 0.1 の、まっすぐな筒の体。腕のつけ根は、筒の表面のすぐ内側（0.09） */
+function withTorso() {
+  const { rig, chest } = body();
+  rig.torso = { low: -0.5, top: 0.3, rows: Array.from({ length: 41 }, () => new Float32Array(36).fill(0.1)), bones: [{ name: "chest", at: new Vector3() }] };
+  return { rig, chest };
+}
+/** 左腕を真下へ下ろして、内へ angle だけ寄せる。右腕は、横へ離しておく。bend は、ひじを前へ曲げる角度 */
+function hang({ bones }, angle, bend = 0) {
+  for (const [side, s, a] of [["left", 1, angle], ["right", -1, -0.9]]) {
+    bones[`${side}UpperArm`].rotation.set(0, 0, -s * (Math.PI / 2 + a));
+    bones[`${side}LowerArm`].rotation.set(0, -s * bend, 0);
+    bones[`${side}Hand`].rotation.set(0, 0, 0);
+  }
+}
+/** 体の真ん中の軸から、左の手首までの横の長さ */
+const across = (rig, chest) => {
+  const p = wrists(rig)[0];
+  return Math.hypot(p.x - chest.position.x, p.z - chest.position.z);
+};
+
+test("下ろした腕が体の中に入っていたら、腕ごと体の外へ開く。反対の腕は動かさない", () => {
+  const { rig, chest } = withTorso();
+  const contact = new HandContact(rig);
+  hang(rig, 0.2);
+  const other = wrists(rig)[1];
+  assert.ok(across(rig, chest) < 0.06);
+  run(rig, contact, 60, () => hang(rig, 0.2));
+  assert.ok(across(rig, chest) > 0.095 && across(rig, chest) < 0.115, `手首 ${across(rig, chest)}`);
+  assert.ok(wrists(rig)[1].distanceTo(other) < 1e-6);
+});
+
+test("体の外にある腕と、体を見ないように頼まれた腕（ポケットに入れる手）は、動かさない", () => {
+  for (const [angle, on] of [[-0.3, true], [0.2, false]]) {
+    const { rig } = withTorso();
+    const contact = new HandContact(rig);
+    hang(rig, angle);
+    const before = wrists(rig);
+    for (let n = 0; n < 30; n++) {
+      hang(rig, angle);
+      contact.apply(DT, true, on);
+    }
+    wrists(rig).forEach((p, i) => assert.ok(p.distanceTo(before[i]) < 1e-6, `${angle}`));
+  }
+});
+
+test("腕が体を横切って戻るあいだ、手が 1 コマで飛ばない", () => {
+  const { rig } = withTorso();
+  const contact = new HandContact(rig);
+  const seen = [];
+  for (let n = 0; n <= 180; n++) {
+    hang(rig, -0.3 + 0.6 * Math.sin((Math.PI * n) / 180) ** 2, 0.6);
+    contact.apply(DT);
+    seen.push(wrists(rig)[0]);
+  }
+  for (let n = 2; n < seen.length; n++) {
+    const change = seen[n].clone().addScaledVector(seen[n - 1], -2).add(seen[n - 2]).length();
+    assert.ok(change < 0.004, `${n} コマ目で ${change}`);
+  }
+});

@@ -70,6 +70,8 @@ export interface Rig {
   armFit?: import("./arm-fit").ArmFit;
   /** 手と指の太さ（測れるモデルだけ。contact.ts）。手と手が重ならないようにするのに使う */
   hands?: import("./contact").HandShape;
+  /** 腰から肩の下までの、服を含めた太さ（測れるモデルだけ。torso.ts）。手と腕が体に入らないようにするのに使う */
+  torso?: import("./torso").TorsoShape;
   /** 口のまわりの頂点（gesture/surface.ts）。口をおさえる手の行き先に使う */
   mouth?: readonly import("./gesture/surface").MouthPart[];
 }
