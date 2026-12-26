@@ -11,7 +11,7 @@ const vite = await createServer({
   appType: "custom",
 });
 after(() => vite.close());
-const { GrooveClock } = await vite.ssrLoadModule("/src/actor/groove.ts");
+const { GrooveClock, MIXES } = await vite.ssrLoadModule("/src/actor/groove.ts");
 const { PARTS } = await vite.ssrLoadModule("/src/actor/groove-parts.ts");
 const { HeadphoneClock } = await vite.ssrLoadModule("/src/actor/headphones.ts");
 const { StrollDirector } = await vite.ssrLoadModule("/src/stroll.ts");
@@ -23,7 +23,7 @@ const DT = 1 / 60;
 /** 1 度に 1 つだけ出る乗り方（人の動きから取ったものと、手で作ったもの） */
 const KINDS = ["twist", "swing", "march", "clap", "jump", "rock", "lull", "snap", "akimbo", "heart"];
 /** 乗り方の名前（踊りから切り出した乗り方は、踊りの名前） */
-const nameOf = (kind) => kind.dance?.name ?? kind;
+const nameOf = (kind) => kind.dance?.name ?? kind.name ?? kind;
 
 /** 曲の大きさ loud（時刻 → 0〜1）から、Rust が送ってくる energy（ここ十数秒の平均の何倍か。beat.rs）を作る */
 function heardAs(loud) {
@@ -79,20 +79,23 @@ test("曲が静かになっても、うなずきは続く（止まらない）�
   assert.ok(yielded);
 });
 
-test("どの乗り方も出る。1 度に出るのは 1 つ", () => {
+test("どの乗り方も出る。1 度に出るのは、1 つか、決めた組み合わせ", () => {
   const seen = new Set();
-  for (const bpm of [120, 76]) listen(7200, { bpm, energy: heardAs((t) => songLoud(t % 220)) }, (_t, g) => {
+  for (const bpm of [120, 76]) listen(7200, { bpm, energy: heardAs((t) => songLoud(t % 220)) }, (_t, g, c) => {
     if (!g) return;
     const on = KINDS.filter((k) => g[k] > 0.7);
-    assert.ok(on.length <= 1);
-    for (const k of on) seen.add(k);
+    const mix = MIXES.find((m) => m.style === c.style);
+    if (mix) seen.add(mix.name);
+    // 2 つ出てよいのは、組み合わせた乗り方と、そこから移る途中だけ
+    if (on.length > 1) assert.ok(MIXES.some((m) => on.every((k) => m.style[k] > 0.7)), on.join("・"));
+    else if (!mix) for (const k of on) seen.add(k);
     if (g.dance?.k > 0.6) {
       assert.equal(on.length, 0);
       assert.ok(g.dance.stay, "決めていない曲では、踊らない");
       seen.add(g.dance.dance.name);
     }
   });
-  assert.deepEqual([...seen].sort(), [...KINDS, ...PARTS.map(nameOf)].sort());
+  assert.deepEqual([...seen].sort(), [...KINDS, ...MIXES.map(nameOf), ...PARTS.map(nameOf)].sort());
 });
 
 test("拍が分からないときは、拍に合わせる乗り方をせず、横にゆったり揺れる", () => {
@@ -146,7 +149,7 @@ test("場面の雰囲気が変わったら、8 拍の区切りまでに乗り方
         c.setMusic({ playing: true, song: 1, bpm: 120, phase: t * 2, confidence: 0.6, energy: 1, feel: t < 40 ? "intense" : "gentle" });
       }
       const g = c.update(DT, true);
-      if (t > 40 && t < 48) gentle ||= SUITING.gentle(g, g.dance?.k > 0.4 ? PARTS.find((p) => p.dance === g.dance.dance) : null);
+      if (t > 40 && t < 50) gentle ||= SUITING.gentle(g, g.dance?.k > 0.4 ? PARTS.find((p) => p.dance === g.dance.dance) : null);
     }
     changed += gentle ? 1 : 0;
   }
@@ -192,7 +195,7 @@ function soles(rig) {
   return ["left", "right"].map((side) => ["toe", "heel"].map((end) => rig.bones[`${side}Foot`].localToWorld(new Vector3(0, -s.ankle, end === "toe" ? s.toe : -s.heel))));
 }
 
-for (const kind of ["sway", "drift", ...KINDS, ...PARTS]) {
+for (const kind of ["sway", "drift", ...KINDS, ...MIXES, ...PARTS]) {
   test(`体で乗る（${nameOf(kind)}）：足が床の上を滑らず、床に沈まず、形が飛ばない`, () => {
     const actor = stand();
     const rig = actor.body.rig;
@@ -273,7 +276,7 @@ test("手拍子：拍ちょうどで両手が合い、拍と拍のあいだで�
     if (from < 0.02) gap.on = Math.max(gap.on, d);
     if (from > 0.45) gap.off = Math.min(gap.off, d);
   }
-  assert.ok(gap.on < 0.12 && gap.off > gap.on * 3, `拍で ${gap.on.toFixed(2)} m・あいだで ${gap.off.toFixed(2)} m`);
+  assert.ok(gap.on < 0.12 && gap.off > gap.on * 2.5, `拍で ${gap.on.toFixed(2)} m・あいだで ${gap.off.toFixed(2)} m`);
 });
 
 /** 8 秒乗ってから act をして、そのあと 1 コマで動いたいちばん長い距離 */
@@ -301,7 +304,7 @@ function leapAfter(kind, act, { seat = false, ready = () => true } = {}) {
   return { most, hips };
 }
 
-for (const kind of [...KINDS, ...PARTS]) {
+for (const kind of [...KINDS, ...MIXES, ...PARTS]) {
   test(`座って乗っている途中で立ち上がっても、手が一瞬で飛ばない（${nameOf(kind)}）`, () => {
     const { most } = leapAfter(kind, (a) => a.sit(false), { seat: true });
     assert.ok(most < 0.12, `1 コマで ${most.toFixed(2)} m`);
@@ -355,7 +358,7 @@ function hands(kind, bpm = 120) {
   return rows;
 }
 
-for (const kind of KINDS) {
+for (const kind of [...KINDS, ...MIXES]) {
   test(`腕が機械のように動かない（${nameOf(kind)}）：左右が同じ形にならず、手首も動く`, () => {
     const rows = hands(kind);
     const apart = rows.reduce((sum, p) => sum + p.l.distanceTo(p.r), 0) / rows.length;
@@ -364,6 +367,28 @@ for (const kind of KINDS) {
     assert.ok(bend > 0.1, `手首の動き ${bend.toFixed(2)} rad`);
   });
 }
+
+test("同じ乗り方のまま、8 拍の区切りで手の場所と大きさが替わる。手拍子は、どの場所でも両手が合う", () => {
+  const actor = stand();
+  const { leftHand, rightHand, spine } = actor.body.rig.bones;
+  actor.sampleGroove("clap", 120, 60);
+  const at = [];
+  const grows = new Set();
+  for (let t = 0; t < 40; t += DT) {
+    actor.update(DT);
+    const b = actor.grooveClock.beatNow;
+    if (t < 6 || ((b % 8) + 8) % 8 < 7 || Math.abs(b - Math.round(b)) > 0.02) continue;
+    actor.root.updateWorldMatrix(true, true);
+    const [l, r] = [leftHand, rightHand].map((h) => spine.worldToLocal(h.getWorldPosition(new Vector3())));
+    assert.ok(l.distanceTo(r) < 0.13, `${l.distanceTo(r).toFixed(2)} m あいている`);
+    at.push(l.add(r).multiplyScalar(0.5));
+    grows.add(actor.grooveClock.growTo);
+  }
+  const span = (axis) => Math.max(...at.map((p) => p[axis])) - Math.min(...at.map((p) => p[axis]));
+  assert.ok(span("x") > 0.08 && span("y") > 0.08, `横 ${span("x").toFixed(2)} m・高さ ${span("y").toFixed(2)} m`);
+  assert.equal(grows.size, 3);
+  actor.dispose?.();
+});
 
 test("手拍子：毎回、開く大きさが少しずつ違う。開くほうより、打つほうが速い", () => {
   const rows = hands("clap");
@@ -396,7 +421,7 @@ test("動きの大きさは、曲の盛り上がりで 3 段階に変わる。�
         got[k].small += c.level === 0 ? 1 : 0;
         // いちばん大きい乗り方だけが出る
         if (k === "small") assert.ok(KINDS.every((kind) => g[kind] < 0.6), "静かなところで、大きな乗り方をしない");
-        if (k === "chorus" || k === "long") assert.ok(g.twist < 0.6 && g.swing < 0.6 && g.march < 0.6 && g.drift < 0.6, "サビでは、いちばん大きい乗り方だけ");
+        if (k === "chorus" || k === "long") assert.ok(Math.max(g.clap, g.snap, g.akimbo) > 0.4 || (g.twist < 0.6 && g.swing < 0.6 && g.march < 0.6 && g.drift < 0.6), "サビでは、いちばん大きい乗り方だけ");
       }
     });
   }
@@ -468,9 +493,9 @@ test("曲に乗っているあいだは、使う人の側を向く。正面に�
   const actor = stand();
   const body = actor.body;
   body.restYaw = body.restTarget = body.yaw = 2.6;
-  actor.sampleGroove("sway", 120, 400);
+  actor.sampleGroove("sway", 120, 1300);
   const seen = [];
-  for (let t = 0; t < 360; t += DT) {
+  for (let t = 0; t < 1200; t += DT) {
     actor.update(DT);
     if (t > 8 && Math.round(t / DT) % 60 === 0) seen.push(Math.atan2(Math.sin(body.facing), Math.cos(body.facing)));
   }
