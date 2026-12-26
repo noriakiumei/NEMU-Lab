@@ -598,7 +598,7 @@ fn stays_small_and_fast() {
     }
 }
 
-/// まだ言い終わったと決まっていないことばでも、手がかりは同じになる。決まるまでは何も覚えない（決定 070）
+/// まだ言い終わったと決まっていないことばでも、手がかりは同じになる。決まるまでは何も覚えない（決定 071）
 #[test]
 fn words_not_finished_yet_give_the_same_cues_and_leave_nothing() {
     let said = "仕事の話はもうしたくない";
@@ -611,7 +611,7 @@ fn words_not_finished_yet_give_the_same_cues_and_leave_nothing() {
     assert_eq!(cues(2, When::Now), early);
 }
 
-/// 先に渡した手がかりが要らなくなったら、そう伝える。先に渡していなければ何も言わない（決定 070）
+/// 先に渡した手がかりが要らなくなったら、そう伝える。先に渡していなければ何も言わない（決定 071）
 #[test]
 fn cues_that_no_longer_hold_are_taken_back() {
     let mut sent = (1, "前の手がかり".to_string());
