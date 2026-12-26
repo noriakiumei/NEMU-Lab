@@ -342,6 +342,8 @@ pub enum SampleMotion {
     GrooveSnap,
     GrooveAkimbo,
     GrooveHeart,
+    /// 今ある乗り方を組み合わせたものを、順に全部
+    GrooveMixes,
     /// 踊りの振り付けから切り出した乗り方を、順に全部
     GrooveParts,
     /// はじめから入っている踊りを 1 回り踊る
