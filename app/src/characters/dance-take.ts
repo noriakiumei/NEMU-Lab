@@ -67,9 +67,9 @@ const spot = new THREE.Vector3();
 const nextSpot = new THREE.Vector3();
 const read = (out: THREE.Quaternion, frame: number[], b: number) => out.fromArray(frame, 3 + b * 4).normalize();
 
-/** 踊りの at 拍めの形を、いまの骨の形へ k だけ混ぜる。hips は、立っているときの腰の骨の場所 */
-export function applyTake(rig: Rig, dance: Dance, at: number, k: number, hips: THREE.Vector3) {
-  const take = dance.take!;
+/** 踊りの at 拍めの形を、いまの骨の形へ k だけ混ぜる。hips は、立っているときの腰の骨の場所。upper なら、上半身だけの動きを使う */
+export function applyTake(rig: Rig, dance: Dance, at: number, k: number, hips: THREE.Vector3, upper = false) {
+  const take = (upper && dance.upper) || dance.take!;
   // 踊りのはじめの拍より前（負）は、そのまま
   const into = at < 0 ? at : at % dance.beats;
   const [a, b, u] = around(take, into);
@@ -97,10 +97,10 @@ const LEG_BONES = ["hips", "leftUpperLeg", "leftLowerLeg", "leftFoot", "rightUpp
  * 骨の向きを混ぜるだけだと、上げた足が、横へ動いているうちに床へ着いてすべる。先に横を寄せて、立つ場所の真上から下ろす。
  * from は、混ぜる前の足首の場所（画面の中）、floor は、混ぜる前の形で腰を下げている分。床についている足は null（混ぜたまま）
  */
-export function landing(rig: Rig, dance: Dance, at: number, k: number, hips: THREE.Vector3, from: readonly THREE.Vector3[], floor: number): { spots: (THREE.Vector3 | null)[]; weight: number } {
+export function landing(rig: Rig, dance: Dance, at: number, k: number, hips: THREE.Vector3, from: readonly THREE.Vector3[], floor: number, upper = false): { spots: (THREE.Vector3 | null)[]; weight: number } {
   const bones = Object.fromEntries(LEG_BONES.flatMap((name) => (rig.bones[name] ? [[name, rig.bones[name]]] : []))) as Rig["bones"];
   const kept = Object.values(bones).map((bone) => ({ bone: bone!, q: bone!.quaternion.clone(), p: bone!.position.clone() }));
-  applyTake({ ...rig, bones }, dance, at, 1, hips);
+  applyTake({ ...rig, bones }, dance, at, 1, hips, upper);
   const spots = [bones.leftFoot, bones.rightFoot].map((foot, i) => {
     const start = from[i];
     if (!foot || !start) return null;

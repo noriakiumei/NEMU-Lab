@@ -66,7 +66,10 @@ export interface DanceSong {
   part?: Exclude<DancePart, "full">;
   /** サビの始まり（曲の何秒目か）。書いていなければ、音の大きさでサビを見分ける */
   at?: number[];
+  /** サビごとの踊り方。1 番めのサビから順に、upper は上半身だけ、full は全身。足りない分は、終わりのものを続ける。書いていなければ、どのサビも全身 */
+  each?: ChorusStyle[];
 }
+export type ChorusStyle = "upper" | "full";
 
 /**
  * サビの音の特徴（決定 058。src-tauri/src/music/print.rs の Sound と同じ形）。踊りを覚えた動画の音を、1 秒に 20 回、16 の高さの帯の強さにしたもの。
@@ -143,6 +146,8 @@ export interface Dance {
   sound?: DanceSound;
   /** 骨ごとの動き。ないとき・体つきの違うモデルでは、frames で踊る */
   take?: DanceTake;
+  /** 上半身だけで踊るときの、骨ごとの動き（足は床につけたまま）。拍と表情は take と同じ */
+  upper?: DanceTake;
   /** 表情。なければ、目を輝かせる */
   faces?: DanceFace[];
 }
@@ -196,6 +201,9 @@ const text = (v: unknown, max: number) => (typeof v === "string" ? v.slice(0, ma
 /** サビの始まりを読む。数でないものは捨て、早い順に並べる */
 const starts = (v: unknown): number[] => (Array.isArray(v) ? v.filter((n) => Number.isFinite(n) && n >= 0).slice(0, 20).sort((a, b) => a - b) : []);
 
+/** サビごとの踊り方を読む。読めないものが混じっていれば、全部捨てる（順番がずれないように） */
+const eachOf = (v: unknown): Pick<DanceSong, "each"> => (Array.isArray(v) && v.length > 0 && v.length <= 20 && v.every((s) => s === "upper" || s === "full") ? { each: v } : {});
+
 /** 「1:02、2:45」のように書いたサビの始まりを、秒にする。読めないものがあれば null */
 export function readStarts(written: string): number[] | null {
   const words = written.normalize("NFKC").split(/[、,\s]+/).filter(Boolean);
@@ -223,9 +231,10 @@ export function parseDance(raw: unknown): Dance | null {
   }
   const sound = parseSound(d.sound);
   const take = parseTake(d.take, beats);
+  const upper = parseTake(d.upper, beats);
   const faces = parseFaces(d.faces, beats);
-  const songs = (Array.isArray(d.songs) ? d.songs : []).map((s) => ({ title: text(s?.title, 200), artist: text(s?.artist, 200), ...(s?.own === true ? { own: true as const } : {}), ...(s?.part === "hype" || s?.part === "some" ? { part: s.part } : {}), ...(starts(s?.at).length > 0 ? { at: starts(s?.at) } : {}) })).filter((s) => s.title);
-  return { version: 1, id: d.id, name: text(d.name, 60) || d.id, ...(d.unsure === true ? { unsure: true as const } : {}), ...(d.hands === "point" || d.hands === "grip" ? { hands: d.hands } : {}), ...(typeof d.shoulder === "number" && d.shoulder >= 0.15 && d.shoulder <= 0.7 ? { shoulder: d.shoulder } : {}), songs, bpm, beats, source: text(d.source, 300), frames, ...(sound ? { sound } : {}), ...(take ? { take } : {}), ...(faces.length > 0 ? { faces } : {}) };
+  const songs = (Array.isArray(d.songs) ? d.songs : []).map((s) => ({ title: text(s?.title, 200), artist: text(s?.artist, 200), ...(s?.own === true ? { own: true as const } : {}), ...(s?.part === "hype" || s?.part === "some" ? { part: s.part } : {}), ...(starts(s?.at).length > 0 ? { at: starts(s?.at) } : {}), ...(eachOf(s?.each)) })).filter((s) => s.title);
+  return { version: 1, id: d.id, name: text(d.name, 60) || d.id, ...(d.unsure === true ? { unsure: true as const } : {}), ...(d.hands === "point" || d.hands === "grip" ? { hands: d.hands } : {}), ...(typeof d.shoulder === "number" && d.shoulder >= 0.15 && d.shoulder <= 0.7 ? { shoulder: d.shoulder } : {}), songs, bpm, beats, source: text(d.source, 300), frames, ...(sound ? { sound } : {}), ...(take ? { take } : {}), ...(take && upper ? { upper } : {}), ...(faces.length > 0 ? { faces } : {}) };
 }
 
 /** 踊りの at 拍めの形。最後まで行ったら、はじめに戻って続ける */
