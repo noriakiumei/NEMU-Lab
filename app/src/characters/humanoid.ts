@@ -1,5 +1,5 @@
 import { poseMocapJump } from "./mocap-jump";
-import { HEAD_EASY, HeadAim, softLimit } from "./gaze";
+import { HEAD_EASY, HeadAim, softLimit, Spring } from "./gaze";
 import * as THREE from "three";
 import { KEY_BOUNCE } from "../character";
 import { GAZING } from "../idle";
@@ -7,6 +7,8 @@ import type { CharacterBody, IdleAct, Low, LowReach, Motion } from "../character
 import { CUE_PICKUP, CUE_REACH_START, cueBoardLayout, cueEase, cueFacing, cueGrip, type CuePose } from "../cue-board";
 import { ClipFeet, TAKE_TIME } from "./clip-feet";
 import { Gait } from "./gait";
+import { LegSprings } from "./leg-spring";
+import { JointSprings, SPRING } from "./joint-spring";
 import { LeapFeet } from "./leap-feet";
 import { dozeHands, HUMANOID_IDLE_ACTS, idleWeight, gestureState, palmAmount, poseIdle, restState } from "./idle-pose";
 import { glanceAt, poseBreath } from "./living";
@@ -167,6 +169,11 @@ const SWING_AT_TAKEOFF = 0.75;
 const SWING_ON = 3;
 /** ani_ジャンプ：跳んでいる時間のうち、はじめに床をけってひざと腕を伸ばす割合 */
 const JUMP_PUSH = 0.18;
+/** 後ろ（画面のほう）を向くばねの時間（秒。小さいほど速い） */
+const SCREEN_TIME = 0.5;
+/** 脚と腰の高さを追いかけるばねの速さ（1/秒。leg-spring.ts）。押す場所が決まっている動きの足は、着く時刻がずれないように速くする */
+const LEG_RATE = 45;
+const LEG_RATE_TOUCH = 90;
 /** かがんで脚を縮め、再び伸ばすまでを 1 としたとき、足が床を離れるところ（0.5 でいちばん深くかがむ） */
 const JUMP_TAKEOFF = 0.65;
 /** 手を伸ばす上腕の、回る側を替えるときに、前の側から移すコマ数 */
@@ -177,6 +184,8 @@ const POKE_AHEAD = { front: 0.17, below: 0.08, room: 0.03 };
 const JUMP_CATCH = 0.45;
 /** ani_ジャンプ：着く手前で、ひざをゆるめておく深さ（伸びきった脚で着くと、着いた瞬間にひざがかくんと曲がる） */
 const JUMP_READY = 0.14;
+/** 跳んで押す動き（leap）：床を離れるときと着くときに、ひざをゆるめておく深さ */
+const LEAP_READY = 0.2;
 /** 後ろを向いて押すとき、画面の中の押す場所を見る：目から画面までの距離（メートル） */
 const GAZE_DEPTH = 0.6;
 /** カーソルが顔のごく近くに入ったとき、顎を引く角度（ラジアン） */
@@ -445,6 +454,7 @@ export class HumanoidBody implements CharacterBody {
   private handsFront = 0;
   /** スクロールで後ろを向いている度合い（0〜1） */
   private facingScreen = 0;
+  private readonly screenTurn = new Spring();
   private scrollSway = 1;
   /** 体の向き（ラジアン。0 が正面、プラスで画面の右を向く） */
   private yaw = 0;
@@ -482,6 +492,8 @@ export class HumanoidBody implements CharacterBody {
   private leapHand = 0;
   /** 描いた回数と、手を伸ばす腕（reachArm）の前のコマの向き */
   private frame = 0;
+  private readonly springs: JointSprings;
+  private readonly legSprings: LegSprings;
   private readonly reached: Partial<Record<"left" | "right", { frame: number; from: THREE.Quaternion; goal: THREE.Quaternion; swap: number }>> = {};
   /**
    * 跳んで押すいちばん上で、指先（leanPivot。足もとの真ん中から画面の右・上へ。メートル）を中心に体全体を傾ける角度
@@ -534,6 +546,8 @@ export class HumanoidBody implements CharacterBody {
     this.rig = model.rig;
     this.leapFeet = new LeapFeet(this.rig, this.object);
     this.gait = new Gait(this.rig, this.object);
+    this.springs = new JointSprings(this.rig);
+    this.legSprings = new LegSprings(this.rig, this.object);
     this.clipFeet = new ClipFeet(this.rig, this.object);
     this.legObjects = new Set(BONES.flatMap((name) => (/Leg|Foot|Toe/.test(name) && this.rig.bones[name]) || []));
     this.poseObjects = [this.object, ...BONES.flatMap((name) => this.rig.bones[name] ?? [])];
@@ -749,6 +763,7 @@ export class HumanoidBody implements CharacterBody {
     this.walkCut = this.walkWeight > 0;
     this.walkWeight = this.turnWeight = 0;
     this.handsFront = this.facingScreen = 0;
+    this.screenTurn.reset();
   }
 
   pose(m: Motion) {
@@ -857,7 +872,8 @@ export class HumanoidBody implements CharacterBody {
     this.handsFront += (front - this.handsFront) * Math.min(1, dt * 8);
     // 後ろを向くのは、くるりと回るので、手を出すより少しゆっくり
     // スクロールの終わりに手を下ろすあいだも、後ろを向いたまま（向きは戻さない）
-    this.facingScreen = m.leap ? back : this.facingScreen + ((m.scroll ? 1 : 0) - this.facingScreen) * Math.min(1, dt * 6);
+    if (m.leap) this.screenTurn.reset(back);
+    this.facingScreen = m.leap ? back : this.screenTurn.update(m.scroll ? 1 : 0, SCREEN_TIME, Infinity, dt);
 
     // 体の向き：立つ向きは 360° のどこでもよく、話す・しゃがむ・体の前で手を動かす・つかまれるあいだも、その向きのまま動く。
     // 歩くときは進む向きへ。スクロールのときは、画面を見るために後ろを向く。
@@ -1041,6 +1057,8 @@ export class HumanoidBody implements CharacterBody {
     // 体が細いキャラは、下ろしている腕を体へ寄せる（動きを全部足し終わってから）
     if (this.rig.armFit) fitArms(pose, this.rig.armFit);
     applyPose(this.rig, pose);
+    // 前のコマでばねが動かした腰の高さを戻してから、足を置く
+    if (this.hipsRest) this.rig.bones.hips!.position.copy(this.hipsRest);
     if (this.object.parent) {
       if (this.feetPut < this.frame - 1 && Math.abs(wrap(this.turnWant - this.yaw)) < 0.1) this.clipYield = false;
       if (this.clipYield) this.clipFeet.loosen();
@@ -1094,6 +1112,24 @@ export class HumanoidBody implements CharacterBody {
       tap && m.tap ? this.shoulder + (Math.min(tap.above, this.reach) - this.shoulder) * m.tap.k : 0);
   }
 
+  /** 脚と腰の高さを、ばねで追いかける（leg-spring.ts） */
+  private springLegs(m: Motion, rate: number | null, offsetY: number) {
+    const root = this.object.parent?.position.y ?? 0;
+    // つかまれている・浮いている・寝そべっているあいだは、足が床にない
+    const off = rate === null || m.held > 0 || m.floating > 0 || m.low?.kind === "edge";
+    // 向きを変えながら踏みかえる動きは、足の運びをそのまま見せる（着く時刻と、体の向きがずれないように）
+    const steps = m.tap || m.leap ? LEG_RATE_TOUCH : m.scroll || this.facingScreen > 0.0001 ? null : LEG_RATE;
+    this.legSprings.apply(m.dt, off ? null : LEG_RATE, root - offsetY + m.lift + m.hop, root, off ? null : steps, this.walkWeight);
+  }
+
+  /** 胴・頭・腕の関節を追いかけるばねの速さ（joint-spring.ts）。曲に乗っているあいだは null（そのまま見せる） */
+  private springRate(m: Motion): number | null {
+    if (grooveAmount(m.groove) > 0 || m.cue) return null;
+    if (m.headBump) return m.headBump.flinch > 0.5 ? SPRING.hit : SPRING.touch;
+    if (m.tap || m.low || m.leap || m.poke || m.scroll || m.typing || m.pocket || m.headphones) return SPRING.touch;
+    return THREE.MathUtils.lerp(SPRING.free, SPRING.walk, this.walkWeight);
+  }
+
   get crownHeight(): number {
     const { head } = this.rig.bones;
     if (!head) return this.height;
@@ -1106,6 +1142,10 @@ export class HumanoidBody implements CharacterBody {
 
   settle(m: Motion, dx: number, dy: number, offsetY: number) {
     this.poseHeadBump(m.headBump);
+    // 動きの切りかえ（actor.ts の transition）も終えた、いちばん最後の角度を追いかける
+    const rate = this.springRate(m);
+    this.springs.apply(m.dt, rate);
+    this.springLegs(m, rate, offsetY);
     this.placePhone();
     this.cardTitle = m.pocket?.title ?? "";
     this.placeCard();
@@ -1164,6 +1204,8 @@ export class HumanoidBody implements CharacterBody {
 
   reset() {
     this.model.reset?.();
+    this.springs.reset();
+    this.legSprings.reset();
   }
 
   pointTapOffset(above: number): number | null {
@@ -1746,6 +1788,7 @@ export class HumanoidBody implements CharacterBody {
     let otherCurl = GIRL_ELBOW; // 左ひじを曲げる角度
     let otherAim = GIRL_OUT; // 曲げた左の前腕を、真正面から外（左）へ向ける角度
     let bend = 0; // ひざを曲げる度合い
+    let loose = 0; // そのうち、床を離れる前後と着く前にゆるめておく分
     let knock = 0.6; // 内またの度合い
     let air = false;
     let side = 0; // 片腕を高いところへ伸ばす体の形（poseSide）の度合い
@@ -1825,7 +1868,7 @@ export class HumanoidBody implements CharacterBody {
       case "push": {
         // 曲げたひざを一気に伸ばして床をける（だんだん速く）。腕はひじを曲げたまま、前へ振り出す。最後につま先で押す
         const k = l.k;
-        bend = deep * (1 - k * k);
+        bend = deep - (deep - LEAP_READY) * (0.5 * k * k + 0.5 * ease(k));
         press = ELBOW_BACK + (SWING_AT_TAKEOFF - ELBOW_BACK) * k * k;
         curl = ELBOW_BENT;
         curlAim = GIRL_OUT;
@@ -1842,7 +1885,9 @@ export class HumanoidBody implements CharacterBody {
         const u = l.k;
         air = true;
         // ひざは伸びて床を離れる。空中では少したたみ、落ちながら着地に向けて伸ばす
-        bend = 0.12 * Math.sin(Math.PI * u);
+        // 床を離れるときと着くときは、ひざを少しゆるめておく（伸びきった脚で着くと、着いた瞬間にひざがかくんと曲がる）
+        loose = LEAP_READY * (1 - ease(Math.min(1, u / 0.3)) + ease(clamp((u - 0.6) / 0.4, 0, 1)));
+        bend = 0.12 * Math.sin(Math.PI * u) + loose;
         knock = 1 - 0.2 * Math.sin(Math.PI * u);
         // 上がりながら、腕を伸ばしていき、上半身も左へ傾けていく。いちばん上で、背伸びと同じ「いちばん高く手が届く形」になる：
         // 右腕はまっすぐ上、右肩が上がり、上半身は左へ曲がる。体全体も少し左へ傾き、右手の指先がいちばん上、左足がいちばん下になる。
@@ -1881,7 +1926,7 @@ export class HumanoidBody implements CharacterBody {
         // 腕は少し前と横に出してバランスをとり、下ろす
         const depth = clamp(0.6 + 0.45 * l.height, 0.7, 1);
         const k = l.k;
-        bend = depth * (k < 0.45 ? Math.sin((k / 0.45) * (Math.PI / 2)) : 1 - ease((k - 0.45) / 0.55));
+        bend = k < 0.5 ? LEAP_READY + (depth - LEAP_READY) * ease(k / 0.5) : depth * (1 - ease((k - 0.5) / 0.5));
         knock = 1 - 0.4 * ease(clamp((k - 0.5) / 0.5, 0, 1));
         toes = 0.3 * (1 - Math.min(1, k / 0.2));
         press = 2.2 * (1 - ease(Math.min(1, k / 0.5))) + 0.35 * Math.sin(Math.PI * k);
@@ -1923,7 +1968,8 @@ export class HumanoidBody implements CharacterBody {
     // 左の手首は、ほんの少し左前へ向ける
     addRotation(pose, "leftHand", 0, -GIRL_WRIST * 0.6 * arms, GIRL_WRIST * arms);
     const legs = bendLegs(pose, this.rig, bend, !air);
-    if (!air) this.drop += legs;
+    // ゆるめたひざの分は、足が床へ届くように腰を下げておく
+    this.drop += air ? legs * (loose / Math.max(bend, 1e-6)) : legs;
     this.poseKnock(pose, knock * arms);
     // 顔は、押す場所を見続ける（lookAtCursor）
     addRotation(pose, "spine", spine * arms, 0, 0);
@@ -2891,6 +2937,7 @@ export class HumanoidBody implements CharacterBody {
       this.restYaw = this.restTarget = this.stopYaw = this.walkFrom = this.turnFrom = this.turnWant = this.yaw;
       this.scrollFrom = this.lowFrom = this.yaw;
       this.facingScreen = 0;
+      this.screenTurn.reset();
       this.restSince = REST_LAG;
       this.wanderT = REST_AFTER[0] + Math.random() * (REST_AFTER[1] - REST_AFTER[0]);
     }
