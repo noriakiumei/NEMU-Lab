@@ -187,7 +187,8 @@ function swingLegs(seat: Pose, m: Motion, mocap: boolean) {
   const t = m.time;
   const fast = (2 * Math.PI * t) / SWING.time;
   const slow = (2 * Math.PI * t) / DANGLE.time;
-  const still = 1 - a - sw.a;
+  // じっと座っているあいだの振れ幅は、ゆっくり大きくなったり、ほとんど止まったりする
+  const still = (1 - a - sw.a) * (0.65 + 0.3 * Math.sin(t * 0.29 + 1) + 0.15 * Math.sin(t * 0.67));
   for (const [side, phase] of [["left", 0], ["right", Math.PI]] as const) {
     // すねを前後に振る（前へ上がるのはマイナス）。足首は少し遅れてついてくる（フォロースルー）
     const shin = -Math.sin(fast + phase) * SWING.shin * proceduralSwing - Math.sin(slow + phase) * DANGLE.shin * still;
