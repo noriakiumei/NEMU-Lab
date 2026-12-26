@@ -231,7 +231,9 @@ mod tests {
     use std::io::Write;
     use std::sync::atomic::Ordering;
 
-    use crate::chat::early::Step;
+    use crate::chat::early::{may_change, Early, Step};
+    use crate::chat::Room;
+    use std::time::Duration;
     use crate::chat::STOP;
 
     use super::*;
@@ -371,19 +373,33 @@ mod tests {
         }
     }
 
+    fn early(text: &str) -> Early {
+        Early { room: Room::Nemu, text: text.into(), fresh: false }
+    }
+
     /// 先に渡したことばで話し終わったら、同じ返事を受け取る（もう一度は渡さない）
     #[test]
     fn an_early_answer_is_used_when_the_user_is_done() {
         let _stop = STOP_IN_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let mut agent = Agent::spawn(Brain::Claude, fake("claude-early"), work_dir().unwrap()).unwrap();
         for said in ["こんにちは", "思い出す"] {
-            agent.ask_early(said, said, after(30, Step::Go)).unwrap();
-            assert_eq!(agent.early.take().as_deref(), Some(said));
+            agent.ask_early(early(said), said, after(30, Step::Go)).unwrap();
             assert!(!agent.replay.is_empty(), "待っているあいだに届いた行をためている");
-            agent.asked = true;
+            assert!(!may_change(), "引き継ぐまで、何かを変える道具は使えない");
+            agent.take_early(Room::Nemu, Some(said), |_, _| String::new()).unwrap();
+            assert!(agent.asked && may_change());
             let reply = agent.claude_turn(None, "").unwrap();
             assert_eq!(reply.text, if said == "思い出す" { "思い出した".to_string() } else { format!("聞いた：{said}") });
             assert!(!agent.unheard && agent.replay.is_empty() && !agent.asked);
+        }
+        // 部屋かことばが違う・先に渡していない手がかりがあるなら、捨てて頼み直す
+        let same = Some("こんにちは");
+        for (room, request, cues) in [(Room::Nelka, same, ""), (Room::Nemu, Some("別のこと"), ""), (Room::Nemu, None, ""), (Room::Nemu, same, "手がかり")] {
+            agent.ask_early(early("こんにちは"), "こんにちは", after(3, Step::Go)).unwrap();
+            agent.take_early(room, request, |_, _| cues.to_string()).unwrap();
+            assert!(!agent.asked && agent.unheard && agent.early.is_none() && may_change());
+            assert_eq!(std::mem::take(&mut agent.cues), cues, "頼み直すときに渡す");
+            assert_eq!(agent.claude_turn(None, "カレー").unwrap().text, "聞いた：カレー");
         }
     }
 
@@ -395,11 +411,24 @@ mod tests {
         // 途中で止める・もう書き終えている・道具（決まっていなくても自分でやめる）
         for (said, step) in [("長い", after(3, Step::Drop)), ("ラーメン", after(30, Step::Drop)), ("道具", after(usize::MAX, Step::Wait))] {
             agent.unheard = false;
-            agent.ask_early(said, said, step).unwrap();
+            // 捨てた返事から呼ばれた道具は、止まったあとに順番が来ても、何も変えない
+            let late = std::thread::spawn(|| {
+                std::thread::sleep(Duration::from_millis(40));
+                may_change()
+            });
+            agent.ask_early(early(said), said, step).unwrap();
             assert!(agent.unheard && agent.early.is_none() && agent.replay.is_empty(), "{said}");
+            if said == "長い" {
+                assert!(!late.join().unwrap(), "{said}");
+            }
+            assert!(may_change());
             let reply = agent.claude_turn(None, "カレー").unwrap();
             assert_eq!(reply.text, "聞いた：カレー", "{said} のあと");
         }
+        // 用意したまま頭脳が終わっても、道具は使えるように戻る
+        agent.ask_early(early("ラーメン"), "ラーメン", after(1, Step::Go)).unwrap();
+        drop(agent);
+        assert!(may_change());
     }
 
     /// Antigravity：1 つの CLI に 2 回話しかけられ、返事の文だけを返す（使う人のことばの写し・道具は入れない）

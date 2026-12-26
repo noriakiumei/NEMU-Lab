@@ -135,6 +135,7 @@ impl Agent {
             full: false,
             agy_step: None,
             early: None,
+            cues: String::new(),
             asked: false,
             unheard: false,
             replay: Default::default(),

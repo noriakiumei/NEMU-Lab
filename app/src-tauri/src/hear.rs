@@ -598,6 +598,8 @@ fn heard_text(app: &AppHandle, text: String, key: bool) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         if let Err(e) = crate::chat::send_heard(app.clone(), text).await {
+            // 断られたら、先の用意も要らない
+            forget_early();
             crate::voice::stage(&app, "終わり");
             say(&app, &e, Emotion::Neutral);
         }
@@ -807,7 +809,7 @@ mod engine {
                     pending.clear();
                     vad.reset();
                     quick.reset();
-                    if said.finish() {
+                    if std::mem::take(&mut said).quiet() {
                         on_pause(None);
                     }
                     // NEMU. の声に合わせて下げた倍率を、使う人の声に持ち越さない
@@ -836,7 +838,7 @@ mod engine {
             }
             let mut paused = None;
             while let Some(segment) = quick.front() {
-                paused = Some(said.paused(segment.start().max(0) as usize, segment.samples(), VAD_RATE as usize).to_vec());
+                paused = said.paused(segment.start().max(0) as usize, segment.samples(), VAD_RATE as usize).map(<[f32]>::to_vec);
                 quick.pop();
             }
             if said.resumed(quick.detected()) {
@@ -846,8 +848,9 @@ mod engine {
             }
             while let Some(segment) = vad.front() {
                 let samples = segment.samples().to_vec();
+                let end = segment.start().max(0) as usize + samples.len();
                 vad.pop();
-                on_segment(Audio { samples, rate: VAD_RATE }, said.finish());
+                on_segment(Audio { samples, rate: VAD_RATE }, said.finish(end, VAD_RATE as usize));
             }
         }
         drop(stream);

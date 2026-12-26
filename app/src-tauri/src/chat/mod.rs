@@ -394,7 +394,7 @@ pub async fn chat_send(
         return Err("いま考えているところだよ。ちょっと待ってね".into());
     }
     // 声で話しかけられて、同じことばで先に用意していれば続きを使う。ほかは捨てる（`early.rs`）
-    early::decide(VOICE_TURN.load(Ordering::SeqCst).then_some(text.as_str()));
+    early::decide(VOICE_TURN.load(Ordering::SeqCst).then_some((room, text.as_str())));
     STOP.store(false, Ordering::SeqCst);
     *LAST_CHOICE.lock().unwrap_or_else(|e| e.into_inner()) = Some((brain, Setup { model: model.clone(), effort: effort.clone() }));
     if announces_answer(room) {
@@ -604,6 +604,11 @@ fn answer(
             (room::group_prompt(owner, &heard, turn), room::heard_line(&heard), request)
         }
     };
+    // 先の用意を止められなければ、起動し直して、はじめから話しかける
+    if agent.take_early(room, request, |a, fresh| a.cues_for(room, request, fresh, false)).is_err() {
+        *slot = None;
+        prepare(slot, owner, brain, exe, setup, light, crate::confirm::full_access(app))?;
+    }
     *SPEAKING.lock().unwrap_or_else(|e| e.into_inner()) = Some((room, owner, may_pass));
     let aloud = !QUIET.load(Ordering::SeqCst);
     let speech = aloud.then(|| begin_speech(app, owner, room));
@@ -762,6 +767,7 @@ pub fn ask_quietly(app: &AppHandle, brain: Option<Brain>, text: &str, request: O
     if BUSY.swap(true, Ordering::SeqCst) {
         return Err("いまチャットの返事を考えているところだよ".into());
     }
+    early::cancel();
     STOP.store(false, Ordering::SeqCst);
     *YIELDS.lock().unwrap_or_else(|e| e.into_inner()) = yields;
     QUIET.store(true, Ordering::SeqCst);
@@ -853,6 +859,7 @@ pub fn follow_up(app: &AppHandle, origin: Origin, brain: Brain, setup: Setup, ta
             }
             std::thread::sleep(Duration::from_millis(500));
         }
+        early::cancel();
         // 頼んだ会話の CLI が残っているときだけ続ける。確認してからターンを送るまで同じロックを保持する。
         // ルーティンの頭脳が任せた作業なら、ルーティンの頭脳に返す
         let mine = |slot: &mut Option<Agent>| {
@@ -1224,8 +1231,9 @@ fn pick(brain: Option<Brain>) -> Result<(Brain, PathBuf), String> {
 /// 先に渡したことばへの返事を捨てたあと、次に話しかけるときに添える（`early.rs`）
 const UNHEARD: &str = "（NEMU. のアプリから：すぐ前のことばは、使う人が言い終わる前に届いたもの。それへのあなたの返事は、使う人に届いていない。次が、言い終えたことば）\n\n";
 
-/// 頭脳に渡す文：使う人のことば `prompt` の前に、日記・知らせ・いまの気分などを付ける。渡した分は、次から付けない
-fn compose(app: &AppHandle, agent: &mut Agent, room: Room, prompt: &str, request: Option<&str>) -> String {
+/// 頭脳に渡す文：使う人のことば `prompt` の前に、日記・知らせ・いまの気分などを付ける。渡した分は、次から付けない。
+/// `ahead` なら、まだ言い終わったと決まっていないことば（`early.rs`）
+fn compose(app: &AppHandle, agent: &mut Agent, room: Room, prompt: &str, request: Option<&str>, ahead: bool) -> String {
     let owner = agent.owner;
     // 会話の最初のひとことの前に、今日と昨日の日記を入れる（OpenClaw の startup context）
     // 前に話してから箱庭であったことも入れる（新しい会話のはじめは、日記ごと入るので入れない）
@@ -1238,16 +1246,9 @@ fn compose(app: &AppHandle, agent: &mut Agent, room: Room, prompt: &str, request
     let note = if switched { room::switch_note(owner, room) } else { String::new() };
     // ルーティン（別の軽い頭脳）で使う人に話しかけたことを、チャットの頭脳にも伝える
     let told = if agent.light { String::new() } else { take_notes(owner) };
-    // 記憶・人格（V2）：いまの気分・関係・思い出したこと。ふだんと変わらなければ空
-    let inner = crate::persona::context(owner, room, agent.conversation, agent.fresh);
-    // 会話の短期記憶（V2.1）：気持ちの推測・言い直し・話したくない話題・通知で見せたひとこと。ルーティンは頼みの文に入れてある
-    let inner = if agent.light {
-        inner
-    } else {
-        let toast = request.and_then(|_| crate::tasks::toasted(room)).map(|(_, text)| text);
-        // 使う人が聞いている曲・最近聞いた曲（決定 050）。曲の話についていけるように
-        inner + &crate::talk::for_chat(owner, room, agent.conversation, agent.fresh, toast.as_deref()) + &crate::music::for_chat(owner, agent.conversation)
-    };
+    let inner = std::mem::take(&mut agent.cues) + &agent.cues_for(room, request, agent.fresh, ahead);
+    // 使う人が聞いている曲・最近聞いた曲（決定 050）。曲の話についていけるように
+    let inner = if agent.light { inner } else { inner + &crate::music::for_chat(owner, agent.conversation) };
     // 性格のつまみ（設定）：ネムだけ。ふだんのまま・前に渡したのと同じなら空
     let inner = if owner == Owner::Nemu { inner + &crate::dials::for_chat(app, agent.conversation) } else { inner };
     let unheard = if std::mem::take(&mut agent.unheard) { UNHEARD } else { "" };
@@ -1266,19 +1267,13 @@ fn speak(app: &AppHandle, slot: &mut Option<Agent>, room: Room, prompt: &str, sa
     let agent = slot.as_mut().ok_or("依頼元の会話が終了した")?;
     let origin = Origin { conversation: agent.conversation, room };
     memory::set_chat(app, agent.brain, agent.setup.clone(), origin, request);
-    // 同じことばを先に渡してあれば、その続きを受け取る（`early.rs`）
-    let sent = if agent.early.is_some() && agent.early.as_deref() == request {
-        agent.early = None;
-        agent.asked = true;
-        String::new()
-    } else {
-        if let Err(e) = agent.drop_early() {
-            memory::end_turn();
-            *slot = None;
-            return Err(e);
-        }
-        compose(app, agent, room, prompt, request)
-    };
+    // 先の用意が残っていたら捨てる（使うものは、もう `answer` が受け取った）
+    if let Err(e) = agent.drop_early() {
+        memory::end_turn();
+        *slot = None;
+        return Err(e);
+    }
+    let sent = if agent.asked { String::new() } else { compose(app, agent, room, prompt, request, false) };
     // 返事の頭のリアクション（［👍］）は、本文から外して別に持つ
     let result = agent.turn(Some(app), &sent).map(|r| match room::split_reaction(&r.text) {
         (Some(emoji), rest) => Reply { text: rest.to_string(), reaction: Some(emoji), ..r },
@@ -1327,12 +1322,13 @@ fn flush_if_long(app: &AppHandle) {
         }
         FLUSHING.store(true, Ordering::SeqCst);
         QUIET.store(true, Ordering::SeqCst);
+        early::cancel();
         STOP.store(false, Ordering::SeqCst);
         if let Ok(mut agents) = AGENTS.lock() {
             let slot = &mut agents[owner as usize];
             if let Some(agent) = slot.as_mut() {
                 agent.flushed = true;
-                if agent.turn(Some(app), memory::FLUSH_PROMPT).is_err() {
+                if agent.drop_early().and_then(|_| agent.turn(Some(app), memory::FLUSH_PROMPT)).is_err() {
                     *slot = None;
                 }
             }
@@ -1385,7 +1381,9 @@ struct Agent {
     /// Antigravity：最後に返事の文が来た手順の番号（道具のあとの文と区切るため）
     agy_step: Option<u64>,
     /// 先に渡して、返事を用意させていることば（`early.rs`）
-    early: Option<String>,
+    early: Option<early::Early>,
+    /// 先の用意に入っていなかった手がかり。頼み直すときに渡す
+    cues: String,
     /// 次の `turn` のことばは、もう渡してある
     asked: bool,
     /// 先に渡したことばへの返事を捨てた（使う人に届いていない）。次に話しかけるときに伝える
@@ -1396,6 +1394,9 @@ struct Agent {
 
 impl Drop for Agent {
     fn drop(&mut self) {
+        if self.early.is_some() {
+            early::open();
+        }
         // CLI が起動したシェルなども残さない
         crate::ai::kill_tree(&mut self.child);
         // この会話はもうない（任せた作業の結果を返さない。`report_session`）

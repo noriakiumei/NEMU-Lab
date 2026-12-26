@@ -24,7 +24,7 @@ use std::time::Duration;
 use chrono::{DateTime, Local, NaiveDateTime, Timelike};
 use nemu_experience::{
     decide_behavior, new_id, Act, ActionIntent, BackupJob, BodySignals, CheckedBackup, Command, Goal, IntentKind, Listed, Note, Personality,
-    Room as Place, Store, View, DAY, SUPERSEDED,
+    Room as Place, SessionKey, Store, View, DAY, SUPERSEDED,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Listener, Manager};
@@ -344,10 +344,7 @@ fn listen(db: &mut Store, place: Place, text: &str, body: BodySignals) -> Result
     }
     let (_, c, view) = chosen.ok_or("no turn")?;
     let key = db.switch(place)?;
-    let terms = signals::terms(text);
-    let mut notes = db.relevant(&key, &terms, NOTES)?;
-    // たったいま言ったことは「思い出した」と言わない
-    notes.retain(|n| !said.iter().any(|s| s.ends_with(&n.text)));
+    let (terms, notes) = recall(db, &key, text, &said)?;
     let ids: Vec<String> = notes.iter().map(|n| n.id.clone()).collect();
     db.observe(&key, &c.request, &ids, false)?;
     let person = db.person(place)?;
@@ -355,6 +352,32 @@ fn listen(db: &mut Store, place: Place, text: &str, body: BodySignals) -> Result
     let behavior = decide_behavior(&c, &view, &person, body, &goals, db.behavior_revision()?);
     let hint = if hold { Some(HOLD_HINT.to_string()) } else { hint(&view) };
     Ok((Turn { place, request: c.request, hint, terms, notes }, if hold { None } else { behavior.intent }))
+}
+
+/// 言われたこと `text` で思い出すこと。たったいま言ったこと（`said`）は「思い出した」と言わない
+fn recall(db: &Store, key: &SessionKey, text: &str, said: &[String]) -> Result<(Vec<String>, Vec<Note>), String> {
+    let terms = signals::terms(text);
+    let mut notes = db.relevant(key, &terms, NOTES)?;
+    notes.retain(|n| !said.iter().any(|s| s.ends_with(&n.text)));
+    Ok((terms, notes))
+}
+
+/// まだ言い終わったと決まっていないことば `text` で、`listen` が思い出すはずのこと。何も覚えない
+/// （中核が決める行為による方針は、覚えないと分からないので付かない。`chat/early.rs` が、あとで比べて足りなければ頼み直す）
+fn foresee(db: &mut Store, place: Place, text: &str) -> Result<Turn, String> {
+    let whole = command(db, place, "say", clip_bytes(text), "")?;
+    let mut turn = Turn { place, request: String::new(), hint: None, terms: Vec::new(), notes: Vec::new() };
+    if whole.is_private() || text.trim().is_empty() {
+        return Ok(turn);
+    }
+    let mut said = signals::read(text);
+    if said.is_empty() {
+        said.push(whole.text);
+    }
+    let key = db.switch(place)?;
+    (turn.terms, turn.notes) = recall(db, &key, text, &said)?;
+    turn.hint = said.iter().any(|line| signals::holds(line)).then(|| HOLD_HINT.to_string());
+    Ok(turn)
 }
 
 const HOLD_HINT: &str = "使う人の希望を優先する。引き止めず、頼まれるまで手を出さない";
@@ -370,13 +393,15 @@ fn hint(view: &View) -> Option<String> {
     })
 }
 
-/// `owner` の頭脳に、部屋 `room` で話しかける前に渡す文。伝えることがないか、同じ会話（`conversation`）で前に渡したのと同じなら空
-pub fn context(owner: Owner, room: Room, conversation: u64, fresh: bool) -> String {
+/// `owner` の頭脳に、部屋 `room` で話しかける前に渡す文。伝えることがないか、同じ会話（`conversation`）で前に渡したのと同じなら空。
+/// `ahead` は、まだ `heard` していない（言い終わったと決まっていない）ことば。あれば、それを聞いたものとして作る
+pub fn context(owner: Owner, room: Room, conversation: u64, fresh: bool, ahead: Option<&str>) -> String {
     attempt(|e, db| {
         let place = place(room);
         let key = db.switch(place)?;
         let standing = if fresh { db.standing(&key, NOTES)? } else { Vec::new() };
-        let turn = e.turn.as_ref().filter(|t| t.place == place);
+        let ahead = ahead.map(|text| foresee(db, place, text)).transpose()?;
+        let turn = ahead.as_ref().or(e.turn.as_ref()).filter(|t| t.place == place);
         let mut notes: Vec<&Note> = turn.map(|t| t.notes.iter().collect()).unwrap_or_default();
         for n in &standing {
             if notes.iter().all(|x| x.id != n.id) {

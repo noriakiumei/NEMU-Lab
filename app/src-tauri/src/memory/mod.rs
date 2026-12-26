@@ -521,10 +521,7 @@ fn tell_sibling(owner: Owner, text: &str) -> String {
 
 /// 何かを変える道具。使う人がまだ話している途中（返事の用意を先に始めているだけ。`chat/early.rs`）なら、使わせない
 async fn acting(work: impl FnOnce() -> String + Send + 'static) -> Result<String, ErrorData> {
-    if crate::chat::early::waiting() {
-        return Ok("使う人がまだ話している途中なので、いまは使えない".into());
-    }
-    blocking(work).await
+    blocking(move || if crate::chat::early::may_change() { work() } else { "使う人がまだ話している途中なので、いまは使えない".into() }).await
 }
 
 /// 道具の中身は、ファイルの読み書きや NEMU. の体を動かす準備で止まることがあるので、tokio のスレッドの外でする

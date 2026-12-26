@@ -597,3 +597,16 @@ fn stays_small_and_fast() {
         assert!(!sealed.windows("大会".len()).any(|w| w == "大会".as_bytes()));
     }
 }
+
+/// まだ言い終わったと決まっていないことばでも、手がかりは同じになる。決まるまでは何も覚えない（決定 069）
+#[test]
+fn words_not_finished_yet_give_the_same_cues_and_leave_nothing() {
+    let said = "仕事の話はもうしたくない";
+    let cues = |conversation, ahead| for_chat(Owner::Nelka, Room::Nelka, conversation, false, None, ahead);
+    let early = cues(1, Some(said));
+    assert!(!early.is_empty());
+    assert_eq!(cues(2, None), "", "覚えていない");
+    heard(Room::Nelka, said, &[]);
+    assert_eq!(cues(1, None), "", "先に渡したものと同じ");
+    assert_eq!(cues(2, None), early);
+}

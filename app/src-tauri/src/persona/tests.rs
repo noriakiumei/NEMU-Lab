@@ -190,3 +190,23 @@ fn talking_goes_on_while_a_backup_is_checked() {
     let texts: Vec<String> = restored.listing(Place::Nemu, 50).unwrap().into_iter().map(|n| n.note.text).collect();
     assert!(texts.iter().any(|t| t == "プリンが好き") && texts.iter().all(|t| t != "紅茶が好き"), "{texts:?}");
 }
+
+/// まだ言い終わったと決まっていないことばでも、思い出すことは同じになる。決まるまでは何も覚えない（決定 069）
+#[test]
+fn words_not_finished_yet_recall_the_same_and_leave_nothing() {
+    let temp = Temp::new("ahead");
+    let mut db = temp.open();
+    say(&mut db, Place::Nemu, "プリンが大好きなんだ！");
+    let count = |db: &Store| db.listing(Place::Nemu, 200).unwrap().len();
+    let before = count(&db);
+    for text in ["おやつにプリン買ってきた", "今日は自分でやる", "ラーメンが大好きなんだ！"] {
+        let ahead = foresee(&mut db, Place::Nemu, text).unwrap();
+        assert_eq!(count(&db), before, "{text}");
+        let early = told(&db, &ahead, None);
+        if text != "ラーメンが大好きなんだ！" {
+            assert!(!early.is_empty(), "{text}");
+            let (turn, _) = say(&mut db, Place::Nemu, text);
+            assert_eq!(told(&db, &turn, None), early, "{text}");
+        }
+    }
+}

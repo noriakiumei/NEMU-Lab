@@ -5,6 +5,7 @@
 //!
 //! 先に頭脳へ渡すのは Claude Code だけ。Codex はフルアクセスモードだと道具を聞かずに使い、Antigravity は途中で止められないので、起動だけしておく
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -25,8 +26,23 @@ pub(super) enum Step {
     Drop,
 }
 
-/// いま先に用意していることばと、その扱い。用意していなければ None
-static NOW: Mutex<Option<(String, Step)>> = Mutex::new(None);
+/// 先に頭脳へ渡したことば
+#[derive(Debug, PartialEq)]
+pub(super) struct Early {
+    pub(super) room: Room,
+    pub(super) text: String,
+    /// 会話の最初のひとことだったか
+    pub(super) fresh: bool,
+}
+
+/// いま先に用意していることば（部屋・ことば）と、その扱い。用意していなければ None
+static NOW: Mutex<Option<(Room, String, Step)>> = Mutex::new(None);
+/// 先に渡したことばの返事が、まだ引き継がれていない・止まりきっていない（どれかの `Agent::early` があるあいだ）
+static CLOSED: AtomicBool = AtomicBool::new(false);
+/// 先の用意を捨てた回数
+static DROPS: AtomicU64 = AtomicU64::new(0);
+/// 何かを変える道具が、引き継がれるのを待つ長さ
+const OPEN_WAIT: Duration = Duration::from_secs(1);
 /// 話し終わりが決まらないまま、これより長く頭脳を待たせない
 const LIMIT: Duration = Duration::from_secs(10);
 /// 止めてから、頭脳が止まるまで待つ長さ。過ぎたら起動し直す
@@ -34,13 +50,26 @@ const SETTLE_LIMIT: Duration = Duration::from_secs(8);
 /// 決まる前でも使ってよい道具（読むだけ）
 const READS: [&str; 2] = ["mcp__nemu_memory__memory_search", "mcp__nemu_memory__memory_get"];
 
-fn now() -> std::sync::MutexGuard<'static, Option<(String, Step)>> {
+fn now() -> std::sync::MutexGuard<'static, Option<(Room, String, Step)>> {
     NOW.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// 話し終わりを待っているところか（このあいだ、記憶の道具は何も変えない。`memory`）
-pub fn waiting() -> bool {
-    matches!(*now(), Some((_, Step::Wait)))
+/// 記憶の道具が、何かを変えてよいか（`memory`）。先の用意のあいだは変えない。話が続いても、頭脳が止まりきるまで開けない。
+/// ちょうどふだんの返事に引き継がれるところなら、少し待つ（tokio のスレッドの外で呼ぶ）
+pub fn may_change() -> bool {
+    let (drops, since) = (DROPS.load(Ordering::SeqCst), Instant::now());
+    while CLOSED.load(Ordering::SeqCst) {
+        if since.elapsed() > OPEN_WAIT {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drops == DROPS.load(Ordering::SeqCst)
+}
+
+/// 先の用意が引き継がれた・終わった
+pub(super) fn open() {
+    CLOSED.store(false, Ordering::SeqCst);
 }
 
 /// 話が続いた・聞くのをやめた：先の用意を捨てる
@@ -48,10 +77,10 @@ pub fn cancel() {
     decide(None);
 }
 
-/// 使う人のことばが決まった。先に用意したことばと同じなら続きを使い、違えば捨てる
-pub(super) fn decide(text: Option<&str>) {
-    if let Some((early, step)) = now().as_mut().filter(|(_, step)| *step == Step::Wait) {
-        *step = if text == Some(early.as_str()) { Step::Go } else { Step::Drop };
+/// 使う人のことばが決まった。先に用意したことばと、部屋もことばも同じなら続きを使い、違えば捨てる
+pub(super) fn decide(said: Option<(Room, &str)>) {
+    if let Some((room, early, step)) = now().as_mut().filter(|(.., step)| *step == Step::Wait) {
+        *step = if said == Some((*room, early.as_str())) { Step::Go } else { Step::Drop };
     }
 }
 
@@ -64,18 +93,18 @@ pub fn start(app: &AppHandle, text: &str, still: impl Fn() -> bool) {
             *now() = None;
         }
     }
+    let owner = memory::active();
+    let room = Room::with(owner);
     {
         let mut now = now();
         if now.is_some() {
             return;
         }
-        *now = Some((text.to_string(), Step::Wait));
+        *now = Some((room, text.to_string(), Step::Wait));
     }
     let _clear = Clear;
     // `chat_send` は BUSY を立ててから `decide` を呼ぶので、ここで見れば行き違わない
-    let owner = memory::active();
-    let room = Room::with(owner);
-    if !still() || BUSY.load(std::sync::atomic::Ordering::SeqCst) || !crate::consent::ai_allowed() || history::waits(room) {
+    if !still() || BUSY.load(Ordering::SeqCst) || !crate::consent::ai_allowed() || history::waits(room) {
         return;
     }
     let (brain, setup) = LAST_CHOICE.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
@@ -83,18 +112,23 @@ pub fn start(app: &AppHandle, text: &str, still: impl Fn() -> bool) {
     let setup = setup.resolved(brain);
     let Ok(mut agents) = AGENTS.try_lock() else { return };
     let slot = &mut agents[owner as usize];
-    if prepare(slot, owner, brain, &exe, &setup, false, crate::confirm::full_access(app)).is_err() || !waiting() {
+    if prepare(slot, owner, brain, &exe, &setup, false, crate::confirm::full_access(app)).is_err() || step() != Step::Wait {
         return;
     }
     let Some(agent) = slot.as_mut().filter(|a| a.brain == Brain::Claude) else { return };
-    let sent = compose(app, agent, room, &voice_prompt(text), Some(text));
-    if agent.ask_early(text, &sent, step).is_err() {
+    let early = Early { room, text: text.to_string(), fresh: agent.fresh };
+    // 前の先の用意が残っていれば、先に片づける
+    let result = agent.drop_early().and_then(|_| {
+        let sent = compose(app, agent, room, &voice_prompt(text), Some(text), true);
+        agent.ask_early(early, &sent, step)
+    });
+    if result.is_err() {
         *slot = None;
     }
 }
 
 fn step() -> Step {
-    now().as_ref().map_or(Step::Drop, |(_, step)| *step)
+    now().as_ref().map_or(Step::Drop, |(.., step)| *step)
 }
 
 /// 頭脳が、決まる前に使ってはいけない道具を使おうとしているか
@@ -113,9 +147,10 @@ fn acts(j: &Value) -> bool {
 impl Agent {
     /// `sent` を頭脳に渡し、話し終わりが決まるまで、届いた行をためておく。
     /// Err なら、頭脳がもう使えない（起動し直す）
-    pub(super) fn ask_early(&mut self, text: &str, sent: &str, step: impl Fn() -> Step) -> Result<(), String> {
+    pub(super) fn ask_early(&mut self, early: Early, sent: &str, step: impl Fn() -> Step) -> Result<(), String> {
+        self.early = Some(early);
+        CLOSED.store(true, Ordering::SeqCst);
         self.claude_say(sent)?;
-        self.early = Some(text.to_string());
         let since = Instant::now();
         loop {
             match step() {
@@ -132,11 +167,48 @@ impl Agent {
         }
     }
 
+    /// 使う人のことばが `request` に決まった。先に渡したのが同じことばなら、次の `turn` はその続きを受け取る。違えば捨てる。
+    /// 同じことばでも、聞いてから分かった手がかり（気分・思い出したこと・話したくない話題など）が先に渡したものと違えば、頼み直す（`cues` は、まだ渡していない手がかり。`cues_for`）
+    pub(super) fn take_early(&mut self, room: Room, request: Option<&str>, cues: impl FnOnce(&Agent, bool) -> String) -> Result<(), String> {
+        let Some(fresh) = self.early.as_ref().filter(|e| e.room == room && Some(e.text.as_str()) == request).map(|e| e.fresh) else {
+            return self.drop_early();
+        };
+        self.cues = cues(self, fresh);
+        if !self.cues.is_empty() {
+            return self.drop_early();
+        }
+        self.early = None;
+        self.asked = true;
+        open();
+        Ok(())
+    }
+
+    /// 頭脳に渡す手がかり：いまの気分・関係・思い出したこと（V2）と、会話の短期記憶（V2.1。気持ちの推測・言い直し・話したくない話題・
+    /// 通知で見せたひとこと。ルーティンは頼みの文に入れてある）。前に渡したのと同じなら空。`ahead` なら `request` はまだ決まっていないことば
+    pub(super) fn cues_for(&self, room: Room, request: Option<&str>, fresh: bool, ahead: bool) -> String {
+        let ahead = request.filter(|_| ahead);
+        let inner = crate::persona::context(self.owner, room, self.conversation, fresh, ahead);
+        if self.light {
+            return inner;
+        }
+        let toast = request.and_then(|_| crate::tasks::toasted(room)).map(|(c, text)| (c.keys, text));
+        let toast = toast.as_ref().map(|(keys, text)| (keys.as_slice(), text.as_str()));
+        inner + &crate::talk::for_chat(self.owner, room, self.conversation, fresh, toast, ahead)
+    }
+
     /// 先に渡したことばの返事をやめさせ、出しかけの行を捨てる。次に話しかけるときに、届いていないことを伝える
     pub(super) fn drop_early(&mut self) -> Result<(), String> {
         if self.early.take().is_none() {
             return Ok(());
         }
+        DROPS.fetch_add(1, Ordering::SeqCst);
+        let settled = self.settle();
+        open();
+        settled
+    }
+
+    /// 返事をやめさせ、止まるのを待つ
+    fn settle(&mut self) -> Result<(), String> {
         self.unheard = true;
         let lines = std::mem::take(&mut self.replay);
         if lines.iter().any(|j| j["type"] == "result") {
@@ -174,22 +246,23 @@ impl Agent {
 mod tests {
     use super::*;
 
-    /// 同じことばのときだけ続きを使う。決まったあとは変わらない
+    /// 部屋もことばも同じときだけ続きを使う。決まったあとは変わらない
     #[test]
     fn only_the_same_words_keep_the_early_answer() {
-        let after = |decisions: &[Option<&str>]| {
-            *now() = Some(("ラーメン".into(), Step::Wait));
-            assert!(waiting());
+        let after = |decisions: &[Option<(Room, &str)>]| {
+            *now() = Some((Room::Nemu, "ラーメン".into(), Step::Wait));
+            assert_eq!(step(), Step::Wait);
             decisions.iter().for_each(|d| decide(*d));
             let last = step();
             *now() = None;
             last
         };
-        assert_eq!(after(&[Some("ラーメン")]), Step::Go);
-        assert_eq!(after(&[Some("ラーメン"), None]), Step::Go);
-        assert_eq!(after(&[Some("ラーメンとカレー")]), Step::Drop);
-        assert_eq!(after(&[None, Some("ラーメン")]), Step::Drop);
-        assert!(!waiting());
+        let ramen = Some((Room::Nemu, "ラーメン"));
+        assert_eq!(after(&[ramen]), Step::Go);
+        assert_eq!(after(&[ramen, None]), Step::Go);
+        assert_eq!(after(&[Some((Room::Nemu, "ラーメンとカレー"))]), Step::Drop);
+        assert_eq!(after(&[Some((Room::Nelka, "ラーメン"))]), Step::Drop);
+        assert_eq!(after(&[None, ramen]), Step::Drop);
         assert_eq!(step(), Step::Drop);
     }
 
