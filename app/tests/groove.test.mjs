@@ -67,6 +67,21 @@ test("曲が流れているあいだは、途中で止まらない（10 分。�
   assert.ok(longest < 0.5, `止まっていた長さ ${longest.toFixed(2)} 秒`);
 });
 
+test("同じ曲の途中で、話し声になって止まり、また音楽に戻ったら、また乗る", () => {
+  const c = new GrooveClock();
+  const at = (from, to, playing) => {
+    let moving = 0;
+    for (let t = from; t < to; t += DT) {
+      c.setMusic({ playing, song: 1, bpm: 120, phase: t * 2, confidence: 0.6, energy: 1 });
+      moving = size(c.update(DT, true));
+    }
+    return moving;
+  };
+  assert.ok(at(0, 12, true) > 0.1);
+  assert.ok(at(12, 16, false) < 0.01, "話し声のあいだは乗らない");
+  assert.ok(at(16, 28, true) > 0.1, "音楽に戻ったら、また乗る");
+});
+
 test("曲が静かになっても、うなずきは続く（止まらない）。待機の動きにはゆずる", () => {
   let least = 1;
   let yielded = false;

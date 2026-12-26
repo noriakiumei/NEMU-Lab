@@ -1151,8 +1151,8 @@ export class HumanoidBody implements CharacterBody {
     const rate = this.springRate(m);
     this.springs.apply(m.dt, rate);
     this.springLegs(m, rate, offsetY);
-    // 手と手・腕と腕が重なっていたら、表面で止める（カンペは、両手の場所を紙に合わせてある）
-    this.contact.apply(m.dt, !m.cue);
+    // 手と腕が、体や反対の手と重なっていたら、表面で止める（カンペは、両手の場所を紙に合わせてある。ポケットには手を入れる）
+    this.contact.apply(m.dt, !m.cue, !m.cue && !m.pocket);
     this.placePhone();
     this.cardTitle = m.pocket?.title ?? "";
     this.placeCard();

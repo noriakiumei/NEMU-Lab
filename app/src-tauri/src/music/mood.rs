@@ -381,6 +381,17 @@ pub(crate) mod made {
     pub fn hear(r: Recipe, key: i32, volume: f64, seconds: f64) -> Ear {
         let mut ear = Ear::new(SAMPLE_RATE, 30.0);
         let mut onsets = Onsets::new(SAMPLE_RATE);
+        play(r, key, volume, seconds, |s| {
+            ear.sample(s);
+            if let Some(a) = onsets.push(s) {
+                ear.attack(a);
+            }
+        });
+        ear
+    }
+
+    /// 曲を `seconds` 秒作って、1 サンプルずつ渡す
+    pub fn play(r: Recipe, key: i32, volume: f64, seconds: f64, mut each: impl FnMut(f64)) {
         let beat = 60.0 / r.bpm;
         let hz = |note: i32| 440.0 * 2f64.powf(f64::from(note - 69) / 12.0);
         let tau = std::f64::consts::TAU;
@@ -412,13 +423,8 @@ pub(crate) mod made {
             s += r.hat * 0.5 * (hiss - before) * (-since(1.0 / r.hats, 0.0) / 0.03).exp();
             before = hiss;
             // 最近の曲のように、大きいところを詰める
-            let s = volume * (1.2 * s).tanh();
-            ear.sample(s);
-            if let Some(a) = onsets.push(s) {
-                ear.attack(a);
-            }
+            each(volume * (1.2 * s).tanh());
         }
-        ear
     }
 
     const NONE: Recipe = Recipe { bpm: 100.0, chords: BRIGHT, pad: 0.0, pluck: 0.0, drive: 0.0, bass: 0.0, lead: 0.0, kick: 0.0, snare: 0.0, hat: 0.0, hats: 2.0 };
