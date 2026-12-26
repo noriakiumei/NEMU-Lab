@@ -335,6 +335,7 @@ nemu.send({ type: "setShadow", on: false }); // 影を消す（true でつける
 | `src/characters/gaze.ts` | 人型の顔の向き。首が回る範囲におさめ、ばねで追いかける |
 | `src/actor/watch.ts` | 近くのマウスカーソルを見る（いつ・どれだけ見るか） |
 | `src/idle.ts` | 待機の動きの時間割。何も指示がないあいだ、どの動きをいつするかを決める |
+| `src/characters/contact.ts` | 手と手・前腕と前腕が重なったら、動きの最後に表面まで離す（決定 065）。重なりを全部の動きで測る：`node scripts/contact/measure.mjs` |
 | `src/characters/gesture/` | 毎回少しずれるしぐさ（頭かき・あくび・せき・きょろきょろ）。`scripts.ts` が台本（どこへ・いつ・何回を、幅で書く）、`script.ts` が 1 回分の値を選ぶところ、`play.ts` が時刻ごとの進み、`surface.ts` が頭と口の場所。手は `humanoid.ts` の `reachScript`（IK）が届かせる。見比べ：`scripts/gesture/compare.html`、検査：`node scripts/gesture/check.mjs` |
 | `src/characters/idle-pose.ts` | 人型の待機の動き（体重の乗せかえ、きょろきょろ、あくび、のび、スマホ、居眠りなど）の骨の角度と顔 |
 | `src/characters/pat-pose.ts` | 人型の、頭を撫でられる動きの骨の角度と顔 |
