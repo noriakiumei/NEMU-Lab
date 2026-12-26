@@ -1602,7 +1602,7 @@ export class HumanoidBody implements CharacterBody {
     addRotation(pose, "spine", 0, 0.09 * s * n, 0);
     addRotation(pose, "chest", 0, 0.05 * s * n, 0);
     // 速いほど前へ傾く。速くなるときはさらに前へ、止まるときは体を起こす
-    const lean = (0.04 * pace + 0.03 * clamp(accel / 2, -1, 1)) * n;
+    const lean = (0.075 * pace + 0.03 * clamp(accel / 2, -1, 1)) * n;
     addRotation(pose, "spine", lean, 0, 0);
     addRotation(pose, "head", -lean * 0.6, 0, 0);
   }
