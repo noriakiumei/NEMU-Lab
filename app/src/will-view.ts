@@ -1,0 +1,93 @@
+// 設定の「ネムの意思」：意思が出る多さと、いまの気持ち・最近したかったこと・まだできないこと。中身は src-tauri/src/will/。
+// デバッグの「意思を試す」は、選んだ意思の種類を localStorage に書き、NEMU. のウィンドウ（will.ts）が受け取る。
+// ブラウザで開いたとき（npm run dev）は、見本を見せる。
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { element, facts } from "./persona-view";
+import { readWillLevel, WILL_KEY, WILL_TRY_KEY } from "./will";
+
+type Past = { at: string; words: string; why: string; outcome: "doing" | "done" | "stopped" | "dropped" | "notYet" };
+type View = { needs: [string, number][]; recent: Past[]; notYet: [string, number][]; kinds: [string, string][] };
+
+const OUTCOMES: Record<Past["outcome"], string> = {
+  doing: "しているところ",
+  done: "した",
+  stopped: "途中で止まった",
+  dropped: "やめた",
+  notYet: "思っただけ",
+};
+/** 画面を見ているあいだに、読み直す間隔（ミリ秒） */
+const REFRESH = 5000;
+
+const MOCK: View = {
+  needs: [["体を動かしたい", 0.7], ["刺激がほしい", 0.55], ["眠い", 0.4], ["おなかがすいた", 0.35]],
+  recent: [
+    { at: "2026-12-26T21:21:00", words: "踊ろうかな。だれも見てないし", why: "刺激がほしかったから", outcome: "done" },
+    { at: "2026-12-26T21:12:00", words: "おなかすいた。Uber 頼みたい", why: "おなかがすいたから", outcome: "notYet" },
+    { at: "2026-12-26T21:03:00", words: "あっち、見てこようかな", why: "まわりが気になったから", outcome: "stopped" },
+  ],
+  notYet: [["なにか食べる", 4], ["コードを書く", 3], ["ゲームをする", 1]],
+  kinds: [["stretch", "のびをする"], ["walk", "歩いて見てまわる"], ["sit", "座る"], ["dance", "踊る"], ["nap", "うとうとする"], ["eat", "なにか食べる"]],
+};
+
+/** 足りなさ（0〜1）を、言葉にする */
+export function needWord(lack: number): string {
+  if (lack >= 0.68) return "とても";
+  if (lack >= 0.5) return "けっこう";
+  return lack >= 0.25 ? "少し" : "いまはない";
+}
+
+function time(at: string) {
+  const d = new Date(at);
+  return `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+export function setupWillView() {
+  const level = document.querySelector<HTMLSelectElement>("#will-level")!;
+  const recent = document.querySelector<HTMLElement>("#will-recent")!;
+  const state = document.querySelector<HTMLElement>("#will-state")!;
+  const tries = document.querySelector<HTMLElement>("#will-tries")!;
+
+  const showLevel = () => (level.value = readWillLevel(localStorage.getItem(WILL_KEY)));
+  showLevel();
+  window.addEventListener("storage", (event) => {
+    if (event.key === WILL_KEY || event.key === null) showLevel();
+  });
+  level.addEventListener("change", () => localStorage.setItem(WILL_KEY, level.value));
+
+  let shown = "";
+  async function render() {
+    if (document.hidden) return;
+    const view = isTauri() ? await invoke<View | null>("will_view").catch(() => null) : MOCK;
+    const text = JSON.stringify(view);
+    if (!view || text === shown) return;
+    shown = text;
+    if (view.recent.length === 0) recent.replaceChildren(element("p", "memory-empty", "まだありません。ネムがデスクトップにいるあいだに、少しずつ増えます。"));
+    else {
+      const rows = element("ul", "memory-notes");
+      for (const w of view.recent) {
+        const row = element("li");
+        row.append(element("span", "memory-text", w.words), element("small", "", `${time(w.at)}・${OUTCOMES[w.outcome]}・${w.why}`));
+        rows.append(row);
+      }
+      recent.replaceChildren(rows);
+    }
+    state.replaceChildren(
+      facts("いまの気持ち", view.needs.map(([name, lack]) => [name, needWord(lack)])),
+      facts("したいのに、まだできないこと", view.notYet.length ? view.notYet.map(([name, n]) => [name, `${n} 回`]) : [["いまはありません", ""]]),
+    );
+    if (tries.childElementCount !== view.kinds.length) {
+      tries.replaceChildren(
+        ...view.kinds.map(([id, name]) => {
+          const made = element("button", "button is-tonal", name);
+          made.type = "button";
+          // 同じ種類を続けて押しても storage のイベントが届くように、時刻を付ける
+          made.addEventListener("click", () => localStorage.setItem(WILL_TRY_KEY, `${id}@${Date.now()}`));
+          return made;
+        }),
+      );
+    }
+  }
+  void render();
+  window.setInterval(() => void render(), REFRESH);
+  document.addEventListener("visibilitychange", () => void render());
+}

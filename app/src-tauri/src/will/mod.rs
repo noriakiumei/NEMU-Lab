@@ -1,0 +1,234 @@
+//! ネムの意思：ネムが自分から「〇〇しようかな」「〇〇したい」「〇〇やろう」と思って、つぶやき、動く（決定 071）。
+//!
+//! 決めるのは `core.rs`（AI は使わない）、したいことの一覧は `kinds.rs`。ここは、まわりの様子を集めて渡し、状態を残すところ。
+//! 体が空いているときに `app/src/will.ts` が `will_think` を呼び、意思が返れば、つぶやいて動き、終わったら `will_finished` で知らせる。
+//! 状態は `will.json`（アプリのデータのフォルダ）。ネムがしたことだけで、使う人のことは入れない。
+
+mod core;
+mod kinds;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use chrono::{Duration, Local, NaiveDateTime};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager};
+
+use self::core::{Around, Mind, Outcome, Pace, Scene, Will};
+use crate::memory::Owner;
+use crate::place::Who;
+
+/// 考えただけの変化（高まりなど）を、ファイルに残す間隔
+const SAVE_EVERY: Duration = Duration::minutes(5);
+/// チャットの頭脳に伝えるのは、これより新しい意思だけ
+const NEWS_FOR: Duration = Duration::minutes(30);
+/// `told` に覚えておく会話の数
+const TOLD_LIMIT: usize = 64;
+
+struct Runtime {
+    mind: Mind,
+    path: Option<PathBuf>,
+    saved: NaiveDateTime,
+    /// 会話（番号）ごとの、頭脳に最後に伝えた意思
+    told: HashMap<u64, u64>,
+}
+
+static RUNTIME: Mutex<Option<Runtime>> = Mutex::new(None);
+
+fn now() -> NaiveDateTime {
+    Local::now().naive_local()
+}
+
+fn with<T>(work: impl FnOnce(&mut Runtime) -> T) -> Option<T> {
+    RUNTIME.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(work)
+}
+
+impl Runtime {
+    fn save(&mut self, now: NaiveDateTime) {
+        self.saved = now;
+        let Some(path) = &self.path else { return };
+        let written = serde_json::to_string(&self.mind)
+            .map_err(std::io::Error::other)
+            .and_then(|text| path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| crate::improvements::write(path, &text)));
+        if let Err(e) = written {
+            eprintln!("ネムの意思の状態を残せなかった: {e}");
+        }
+    }
+}
+
+/// 起動したときに 1 回呼ぶ
+pub fn init(app: &AppHandle) {
+    let path = app.path().app_data_dir().ok().map(|d| d.join("will.json"));
+    let now = now();
+    let mind = path
+        .as_deref()
+        .and_then(crate::improvements::read_json)
+        .unwrap_or_else(|| Mind::new(now.and_utc().timestamp() as u64 ^ u64::from(std::process::id())));
+    *RUNTIME.lock().unwrap_or_else(|e| e.into_inner()) = Some(Runtime { mind, path, saved: now, told: HashMap::new() });
+}
+
+/// 箱庭の欲求（0〜1。`core.rs` の `NEED` の順）。箱庭がなければ、どれもほどほど
+fn life() -> [f64; 6] {
+    crate::life::needs().map_or([0.4; 6], |n| {
+        [n.sleepy, n.hunger, n.dopamine, n.gacha, n.approval, n.dev].map(|x| f64::from(x / 100.0).clamp(0.0, 1.0))
+    })
+}
+
+/// 体の様子（`app/src/will.ts` が渡す）
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Senses {
+    scene: Scene,
+    sitting: bool,
+    stand_up: bool,
+    walk: bool,
+    dance: bool,
+    pace: Pace,
+}
+
+/// 体に渡す意思
+#[derive(Debug, Clone, Serialize)]
+pub struct ToBody {
+    id: u64,
+    words: String,
+    say: bool,
+    act: kinds::Act,
+}
+
+/// 少し考える。したいことが決まれば返す。`kind` は、確かめるために待たずに出す意思の種類（設定の「意思を試す」）
+#[tauri::command]
+pub fn will_think(senses: Senses, kind: Option<String>) -> Option<ToBody> {
+    // ネルカがデスクトップにいるあいだは、ネムの意思で体を動かさない
+    if crate::place::out() != Some(Who::Nemu) {
+        return None;
+    }
+    let now = now();
+    let around = Around {
+        now,
+        life: life(),
+        heavy: crate::talk::heavy(Owner::Nemu),
+        scene: senses.scene,
+        sitting: senses.sitting,
+        stand_up: senses.stand_up,
+        walk: senses.walk,
+        dance: senses.dance,
+        pace: senses.pace,
+    };
+    with(|rt| {
+        let will = match &kind {
+            Some(id) => rt.mind.force(id, &around),
+            None => rt.mind.think(&around),
+        };
+        if will.is_some() || now - rt.saved >= SAVE_EVERY {
+            rt.save(now);
+        }
+        will.map(|w| ToBody { id: w.id, act: w.act(), words: w.words, say: w.say })
+    })
+    .flatten()
+}
+
+/// 意思 `id` を体がし終えた（`stopped` なら、途中で止まった）
+#[tauri::command]
+pub fn will_finished(id: u64, stopped: bool) {
+    let now = now();
+    with(|rt| {
+        rt.mind.finished(id, stopped, now);
+        rt.save(now);
+    });
+}
+
+/// 使う人にかまってもらった。`much` は、その強さ（0〜1）
+#[tauri::command]
+pub fn will_cared(much: f64) {
+    if much.is_finite() {
+        with(|rt| rt.mind.cared(much.clamp(0.0, 1.0), now()));
+    }
+}
+
+/// 設定画面に見せる、いまの欲求と最近の意思
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct View {
+    needs: Vec<(&'static str, f64)>,
+    /// 新しい順
+    recent: Vec<Will>,
+    /// したいのに、まだできないこと（多い順）
+    not_yet: Vec<(&'static str, u32)>,
+    /// したいと思えることの全部（id, 名前。「意思を試す」に並べる）
+    kinds: Vec<(&'static str, &'static str)>,
+}
+
+#[tauri::command]
+pub fn will_view() -> Option<View> {
+    let life = life();
+    with(|rt| View {
+        needs: self::core::named(&rt.mind.lacks(&life)),
+        recent: rt.mind.recent.iter().rev().take(10).cloned().collect(),
+        not_yet: rt.mind.wishes(),
+        kinds: kinds::KINDS.iter().map(|k| (k.id, k.name)).collect(),
+    })
+}
+
+/// 会話 `conversation` で話しかける前に渡す文：少し前に自分からしたこと。前に渡したのと同じか、なければ空
+pub fn for_chat(conversation: u64) -> String {
+    let now = now();
+    with(|rt| {
+        let Some(will) = rt.mind.recent.back() else { return String::new() };
+        if now - will.at > NEWS_FOR || rt.told.get(&conversation) == Some(&will.id) {
+            return String::new();
+        }
+        if rt.told.len() >= TOLD_LIMIT && !rt.told.contains_key(&conversation) {
+            // 会話の番号は増えていくので、小さい番号（古い会話）から忘れる
+            if let Some(oldest) = rt.told.keys().copied().min() {
+                rt.told.remove(&oldest);
+            }
+        }
+        rt.told.insert(conversation, will.id);
+        note(will, now)
+    })
+    .unwrap_or_default()
+}
+
+fn note(will: &Will, now: NaiveDateTime) -> String {
+    let name = kinds::find(&will.kind).map_or("", |k| k.name);
+    let how = match will.outcome {
+        Outcome::Doing => "しているところ",
+        Outcome::Done => "した",
+        Outcome::Stopped => "途中で止まった",
+        Outcome::Dropped => "思い直してやめた",
+        Outcome::NotYet => "まだしていない（思っただけ）",
+    };
+    let ago = match (now - will.at).num_minutes() {
+        0 => "ついさっき".to_string(),
+        m => format!("{m} 分前"),
+    };
+    format!(
+        "（内側。NEMU. のアプリからの知らせで、使う人のことばではない）\n{ago}に、あなたは自分から「{}」と思った。\n- したかったこと：{name}（{how}）\n- 理由：{}\n聞かれたら答えてよい。自分からは持ち出さない。\n（内側ここまで）\n\n",
+        will.words, will.why
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_chat_hears_what_she_did_and_why() {
+        let at = chrono::NaiveDate::from_ymd_opt(2026, 12, 26).unwrap().and_hms_opt(22, 0, 0).unwrap();
+        let will = Will {
+            id: 1,
+            at,
+            kind: "stretch".into(),
+            words: "よし、のびる".into(),
+            strength: self::core::Strength::Go,
+            why: "体が固まってきたから".into(),
+            outcome: Outcome::Done,
+            again: false,
+            say: true,
+        };
+        let text = note(&will, at + Duration::minutes(4));
+        assert!(text.starts_with("（内側。") && text.contains("（内側ここまで）"));
+        assert!(text.contains("4 分前") && text.contains("のびをする（した）") && text.contains("体が固まってきたから"));
+    }
+}

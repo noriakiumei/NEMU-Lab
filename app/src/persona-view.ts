@@ -87,7 +87,7 @@ function when(at: number) {
 const percent = (x: number) => `${Math.round(x * 100)}%`;
 const size = (bytes: number) => (bytes < 1_000_000 ? `${Math.ceil(bytes / 1000)} KB` : `${(bytes / 1_000_000).toFixed(1)} MB`);
 
-function element<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text = "") {
+export function element<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text = "") {
   const made = document.createElement(tag);
   if (className) made.className = className;
   if (text) made.textContent = text;
@@ -104,7 +104,7 @@ function button(text: string, label: string, kind: string, run: () => void, asks
 }
 
 /** 名前と値の組を並べる */
-function facts(title: string, rows: [string, string][]) {
+export function facts(title: string, rows: [string, string][]) {
   const section = element("div", "persona-facts");
   section.append(element("h4", "memory-group", title));
   const list = element("dl");

@@ -156,8 +156,8 @@ html,
 .persona-facts dl { margin: 0; }
 /* せまいときは、文の下に日付とボタンを並べる */
 @media (max-width: 759px) {
-  :is(#persona-list, #persona-events) .memory-notes li { flex-wrap: wrap; }
-  :is(#persona-list, #persona-events) .memory-text { flex-basis: 100%; }
+  :is(#persona-list, #persona-events, #will-recent) .memory-notes li { flex-wrap: wrap; }
+  :is(#persona-list, #persona-events, #will-recent) .memory-text { flex-basis: 100%; }
 }
 .persona-facts dl > div { display: flex; justify-content: space-between; gap: var(--space-md); padding: 2px 0; }
 .persona-facts dd { margin: 0; color: var(--color-on-surface); text-align: right; }

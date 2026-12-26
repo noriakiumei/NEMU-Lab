@@ -113,6 +113,16 @@ AI に任せた作業は `tasks.json` に残る（`src-tauri/src/tasks.rs`）。
 - 兄のネルカは、その日の予定（平日は学校、休日はたまに外出、夕方にごはん、夜に寝る）で動き、外であったことを持ち帰って、ネムの部屋に来たときに話す。数日かけて進む続きもの、曜日・祝日・学校の長期休み・季節・行事・天気、頭脳が 1 日 1 回書く出来事でも、日ごとに変わる（`life/nelka.rs`・`life/calendar.rs`。決めた理由は [`docs/decisions/022-life-variety.md`](../docs/decisions/022-life-variety.md)）
 - 言葉は `life/catalog.rs`、欲求と行動の点数は `life/sim.rs`。変えたら `cargo test print_three_days -- --ignored --nocapture` で 3 日分の暮らしを読む
 
+## ネムの意思
+
+ネムは、欲求（眠い・体がかたい・刺激がほしいなど）がたまると、自分から「ちょっと歩こうかな」「踊りたい」と思って、つぶやいて動く（`src-tauri/src/will/` と `src/will.ts`。決めた理由と作る段階は [`docs/decisions/071-nemu-will.md`](../docs/decisions/071-nemu-will.md)）。AI への呼び出しは増えない。
+
+- 何をしたいかは `will/core.rs` が決める。したいことの一覧と言葉は `will/kinds.rs`。できることを増やすときは、ここに 1 つ足す
+- 体で見せるのは `src/will.ts`。体が空いているときだけ 5 秒ごとに聞き、指示・会話・つかむ・家に戻るなどが来たら、すぐやめる
+- まだ動きのないこと（`Act::NotYet`）も思う。設定の「見た目」の「ネムの意思」で、最近したかったことと、まだできないことを見られる。設定のデバッグの「意思を試す」で、待たずに出せる
+- 少し前に自分からしたことは、次に話しかけたとき、「（内側）」の短い文で頭脳に渡す
+- 言い方や間を変えたら `cargo test print_an_evening -- --ignored --nocapture` で 1 晩分を読む
+
 ## 記憶・人格（V2）
 
 使う人が自分で言った好みと「覚えて」、ほめられた・一緒に調べたなどの経験を、この PC の中の SQLite に残し、気分・関係性・行動意図を計算して、返事の言い方に反映する（`src-tauri/src/persona/` と `src-tauri/experience/`。決めた理由は [`docs/decisions/040-persona-v2.md`](../docs/decisions/040-persona-v2.md)）。Windows だけ。AI への呼び出しは増えない。
@@ -402,6 +412,7 @@ nemu.send({ type: "setShadow", on: false }); // 影を消す（true でつける
 | `src-tauri/src/cli.rs` | AI の CLI（Claude Code・Codex・Antigravity）の名前と探し方。チャットと「AI に任せる」で同じものを使う |
 | `src-tauri/src/mcp.rs` | `hand.rs` と `memory/` の MCP サーバーを立てる共通の部分（rmcp＋axum、`127.0.0.1` と毎回ちがう URL） |
 | `src-tauri/src/memory/` | NEMU. の記憶（OpenClaw と同じ形）。MCP サーバー（`memory_search`・`memory_get`・`memory_write`・`memory_edit`・`forget`・`use_pc`）、ファイル（`files.rs`）、検索（`search.rs`）、思い出した記録（`recall.rs`）、Dreaming（`dreaming.rs`） |
+| `src-tauri/src/will/` | ネムの意思。欲求から意思を 1 つ決めるところ（`core.rs`）、したいことの一覧（`kinds.rs`）、体・チャット・設定とつなぐところ（`mod.rs`） |
 | `src-tauri/src/persona/` | 記憶・人格（V2）。チャット・記憶・箱庭と中核をつなぐところ（`mod.rs`）と、使う人のことばから経験を読むところ（`signals.rs`） |
 | `src-tauri/src/talk/` | 会話の短期記憶（`mod.rs`）、雑談を言うかの判断（`judge.rs`）、日本語の読み取り（`words.rs`） |
 | `src-tauri/experience/` | 記憶・人格の中核（経験・感情・関係性・行動意図・バックアップ）。アプリとは別の crate |

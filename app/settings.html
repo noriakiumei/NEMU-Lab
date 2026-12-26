@@ -167,6 +167,26 @@
               </label>
             </section>
 
+            <section class="card" data-ui="will" aria-labelledby="will-title">
+              <h3 id="will-title" class="card-title">ネムの意思</h3>
+              <label class="field">
+                <span class="field-label">自分からしたいことを思いついて、つぶやいて動く</span>
+                <select id="will-level" class="select">
+                  <option value="off">しない</option>
+                  <option value="low">ときどき</option>
+                  <option value="mid">ふつう</option>
+                  <option value="high">よく</option>
+                </select>
+              </label>
+              <p class="row-note">眠い・退屈・体がかたいなどの気持ちがたまると、「ちょっと歩こうかな」「踊りたい」のように思って、そのとおりに動きます。声は出しません。あなたが打っているあいだと、話しているあいだは始めません。AI は使わず、この PC の中だけで決めます。</p>
+              <h4 class="memory-group">最近、したかったこと</h4>
+              <div id="will-recent" class="memory-list"></div>
+              <details class="more stack">
+                <summary>いまの気持ちと、まだできないこと</summary>
+                <div id="will-state" class="persona-state"></div>
+              </details>
+            </section>
+
             <section class="card" data-ui="stroll" aria-labelledby="stroll-title">
               <h3 id="stroll-title" class="card-title">散歩</h3>
               <label class="field">
@@ -178,7 +198,7 @@
                   <option value="high">よく</option>
                 </select>
               </label>
-              <p class="row-note">しばらく何も頼まないでいると、NEMU. が画面に見えているアイコンやボタンのほうへ歩いて、少し手前で眺めます。眺めるだけで、押したり開いたりはしません。作業しているウィンドウやカーソルの近くへは行きません。</p>
+              <p class="row-note">しばらく何も頼まないでいると、NEMU. が画面に見えているアイコンやボタンのほうへ歩いて、少し手前で眺めます。眺めるだけで、押したり開いたりはしません。作業しているウィンドウやカーソルの近くへは行きません。「ネムの意思」を使っているあいだは、いつ歩くかはネムの気持ちで決まります。「しない」にすると、歩きたがりません。</p>
             </section>
 
             <section class="card" data-ui="usual-screen" aria-labelledby="usual-screen-title">
@@ -772,6 +792,12 @@
               <div class="button-row">
                 <button id="idle-frequency-reset" class="button is-tonal" type="button">ふだんに戻す</button>
               </div>
+            </section>
+
+            <section class="card" data-ui="will-try" aria-labelledby="will-try-title">
+              <h3 id="will-try-title" class="card-title">意思を試す</h3>
+              <p class="card-note">気持ちがたまるのを待たずに、選んだことをネムにしたがらせます。まだ動きのないものは、つぶやくだけです。</p>
+              <div id="will-tries" class="actions"></div>
             </section>
 
             <section class="card" data-ui="idle-actions" aria-labelledby="idle-actions-title">

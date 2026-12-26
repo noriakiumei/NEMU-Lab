@@ -210,6 +210,12 @@ export class StrollDirector {
     void this.begin(true);
   }
 
+  /** ネムの意思（will.ts）：待たずに散歩する。作業している場所へは行かない */
+  startSelf() {
+    this.cancel("やり直す");
+    void this.begin(false);
+  }
+
   private async begin(force: boolean) {
     const token = ++this.token;
     this.forced = force;

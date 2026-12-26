@@ -1,0 +1,251 @@
+use super::*;
+
+fn at(hour: u32) -> NaiveDateTime {
+    chrono::NaiveDate::from_ymd_opt(2026, 12, 26).unwrap().and_hms_opt(hour, 0, 0).unwrap()
+}
+
+/// 夜 9 時、ひとりで立っている。箱庭の欲求は `life`
+fn around(life: [f64; 6]) -> Around {
+    Around { now: at(21), life, heavy: false, scene: Scene::Alone, sitting: false, stand_up: false, walk: true, dance: true, pace: Pace::Mid }
+}
+
+const CALM: [f64; 6] = [0.2; 6];
+
+/// `minutes` 分、5 秒ごとに考える。出た意思はすぐにし終える
+fn live(mind: &mut Mind, around: &mut Around, minutes: i64) -> Vec<Will> {
+    let mut out = Vec::new();
+    for _ in 0..minutes * 12 {
+        around.now += Duration::seconds(5);
+        if let Some(will) = mind.think(around) {
+            mind.finished(will.id, false, around.now + Duration::seconds(4));
+            out.push(will);
+        }
+    }
+    out
+}
+
+fn count(wills: &[Will], id: &str) -> usize {
+    wills.iter().filter(|w| w.kind == id).count()
+}
+
+#[test]
+fn without_any_lack_she_does_nothing() {
+    let mut mind = Mind::new(1);
+    let mut a = around([0.0; 6]);
+    a.now = at(21);
+    // 体・つながり・見たい気持ちも、満ちている
+    for need in ["body", "company", "curiosity"] {
+        mind.eased.insert(need.into(), 1.0);
+    }
+    assert!(live(&mut mind, &mut a, 3).is_empty());
+}
+
+#[test]
+fn the_strongest_lack_decides_what_she_wants() {
+    for (i, wanted) in [(0, vec!["nap"]), (1, vec!["eat"]), (2, vec!["shorts", "dance", "game"]), (3, vec!["gacha"]), (4, vec!["argue"]), (5, vec!["code"])] {
+        for seed in 0..20 {
+            let mut life = CALM;
+            life[i] = 1.0;
+            let first = live(&mut Mind::new(seed), &mut around(life), 10).remove(0);
+            assert!(wanted.contains(&first.kind.as_str()), "{i}: {first:?}");
+        }
+    }
+}
+
+#[test]
+fn a_strong_lack_becomes_a_decision_and_a_weak_one_a_maybe() {
+    let mut life = CALM;
+    life[0] = 1.0;
+    let strong = live(&mut Mind::new(3), &mut around(life), 10).remove(0);
+    assert_eq!(strong.strength, Strength::Go);
+    assert_eq!(strong.why, "眠かったから");
+    let all: Vec<Will> = (0..20).flat_map(|seed| live(&mut Mind::new(seed), &mut around(CALM), 30)).collect();
+    assert!(all.iter().any(|w| w.strength == Strength::Maybe));
+}
+
+#[test]
+fn doing_it_eases_the_lack_and_it_comes_back() {
+    let mut mind = Mind::new(5);
+    let mut a = around(CALM);
+    let body = Need::Body as usize;
+    let before = mind.lacks(&a.life)[body];
+    let will = mind.force("stretch", &a).unwrap();
+    mind.finished(will.id, false, a.now);
+    let after = mind.lacks(&a.life)[body];
+    assert!(after < before - 0.3);
+    a.now += Duration::minutes(120);
+    mind.pass(a.now);
+    assert!(mind.lacks(&a.life)[body] > before - 0.05);
+}
+
+#[test]
+fn a_day_has_variety_and_keeps_its_gaps() {
+    for seed in 0..10 {
+        let mut a = around([0.5, 0.5, 0.6, 0.4, 0.4, 0.5]);
+        let wills = live(&mut Mind::new(seed), &mut a, 240);
+        let kinds: std::collections::BTreeSet<_> = wills.iter().map(|w| w.kind.as_str()).collect();
+        assert!((20..=120).contains(&wills.len()), "seed {seed}: {} 回", wills.len());
+        assert!(kinds.len() >= 7, "seed {seed}: {kinds:?}");
+        assert!(wills.windows(2).all(|w| w[1].at - w[0].at >= Duration::seconds(120)));
+        // 同じことばかりしない
+        assert!(kinds.iter().all(|k| count(&wills, k) * 3 <= wills.len()), "seed {seed}");
+        let said: Vec<_> = wills.iter().filter(|w| w.say).collect();
+        assert!(said.windows(2).all(|w| w[1].at - w[0].at >= Duration::minutes(6)));
+    }
+}
+
+#[test]
+fn beside_a_working_user_she_moves_and_speaks_less() {
+    let life = [0.4, 0.3, 0.6, 0.3, 0.3, 0.4];
+    let total = |scene| {
+        let mut all = Vec::new();
+        for seed in 0..10 {
+            let mut a = around(life);
+            a.scene = scene;
+            all.extend(live(&mut Mind::new(seed), &mut a, 120));
+        }
+        (all.iter().filter(|w| super::super::kinds::find(&w.kind).unwrap().big).count(), all.iter().filter(|w| w.say).count())
+    };
+    let (big_beside, said_beside) = total(Scene::Beside);
+    let (big_alone, said_alone) = total(Scene::Alone);
+    assert!(big_beside < big_alone, "{big_beside} {big_alone}");
+    assert!(said_beside < said_alone, "{said_beside} {said_alone}");
+}
+
+#[test]
+fn nothing_starts_while_the_user_is_with_her() {
+    let mut a = around([1.0; 6]);
+    a.scene = Scene::Together;
+    assert!(live(&mut Mind::new(1), &mut a, 60).is_empty());
+}
+
+#[test]
+fn when_the_user_feels_heavy_she_stays_gentle() {
+    for seed in 0..10 {
+        let mut a = around([0.6, 0.4, 1.0, 0.8, 0.8, 0.5]);
+        a.heavy = true;
+        a.scene = Scene::Beside;
+        for will in live(&mut Mind::new(seed), &mut a, 120) {
+            let kind = super::super::kinds::find(&will.kind).unwrap();
+            assert!(!kind.lively && !kind.big && kind.act != Act::Call, "{will:?}");
+        }
+    }
+}
+
+#[test]
+fn calling_the_user_is_rare_and_stops_when_unanswered() {
+    let mut a = around([0.0; 6]);
+    a.scene = Scene::Beside;
+    a.pace = Pace::High;
+    a.walk = false;
+    let mut mind = Mind::new(2);
+    let wills = live(&mut mind, &mut a, 150);
+    let calls: Vec<_> = wills.iter().filter(|w| w.kind == "call").collect();
+    assert!((1..=2).contains(&calls.len()), "{}", calls.len());
+    // 返事がなかったあとは、間が 2 倍になる
+    assert!(calls.windows(2).all(|w| w[1].at - w[0].at >= Duration::minutes(120)));
+    mind.calls.ignored = CALL_GIVE_UP;
+    assert!(!mind.may_call(&a));
+    mind.cared(0.5, a.now);
+    mind.calls.count = CALLS_A_DAY;
+    a.now += Duration::minutes(600);
+    assert!(!mind.may_call(&a));
+}
+
+#[test]
+fn what_was_stopped_is_picked_up_again() {
+    let mut resumed = 0;
+    for seed in 0..20 {
+        let mut mind = Mind::new(seed);
+        let mut a = around(CALM);
+        let will = mind.force("dance", &a).unwrap();
+        mind.finished(will.id, true, a.now);
+        let next = live(&mut mind, &mut a, 30);
+        if let Some(w) = next.iter().find(|w| w.again) {
+            assert_eq!(w.kind, "dance");
+            assert!(w.words.starts_with("さっきの続き。") && w.why.contains("途中"));
+            resumed += 1;
+        }
+    }
+    assert!(resumed >= 10, "{resumed}");
+}
+
+#[test]
+fn too_much_attention_makes_her_want_quiet() {
+    let mut mind = Mind::new(4);
+    let mut a = around(CALM);
+    for _ in 0..8 {
+        mind.cared(0.3, a.now);
+    }
+    let first = live(&mut mind, &mut a, 10).remove(0);
+    assert!(["alone", "breathe", "sit", "look-up", "nap"].contains(&first.kind.as_str()), "{first:?}");
+}
+
+#[test]
+fn what_she_cannot_do_yet_is_counted() {
+    let mut mind = Mind::new(1);
+    let a = around(CALM);
+    mind.force("eat", &a);
+    mind.force("eat", &a);
+    let will = mind.force("game", &a).unwrap();
+    assert_eq!((will.outcome, will.act()), (Outcome::NotYet, Act::NotYet));
+    assert_eq!(mind.wishes(), vec![("なにか食べる", 2), ("ゲームをする", 1)]);
+}
+
+#[test]
+fn the_same_seed_lives_the_same_day_and_a_saved_mind_goes_on() {
+    let run = |mind: &mut Mind| live(mind, &mut around([0.5; 6]), 60);
+    let (mut a, mut b) = (Mind::new(9), Mind::new(9));
+    assert_eq!(run(&mut a), run(&mut b));
+    let mut read: Mind = serde_json::from_str(&serde_json::to_string(&a).unwrap()).unwrap();
+    let again = |mind: &mut Mind| {
+        let mut around = around([0.5; 6]);
+        around.now = at(23);
+        live(mind, &mut around, 60)
+    };
+    assert_eq!(again(&mut read), again(&mut a));
+    // 前の版・先の版のファイルでも読める
+    assert!(serde_json::from_str::<Mind>(r#"{"seed":3,"なにか":1}"#).is_ok());
+}
+
+#[test]
+fn a_clock_that_went_back_does_no_harm() {
+    let mut mind = Mind::new(1);
+    let mut a = around(CALM);
+    live(&mut mind, &mut a, 30);
+    a.now -= Duration::hours(5);
+    live(&mut mind, &mut a, 30);
+    assert!(mind.lacks(&a.life).iter().all(|x| (0.0..=1.0).contains(x)));
+}
+
+#[test]
+fn every_kind_is_complete_and_kind_to_the_user() {
+    // 引き止め・責める言葉・命令は、どの意思にも書かない（決定 071 の「外側の決まり」）
+    const NEVER: [&str; 9] = ["！", "さみしい", "寂しい", "行かないで", "閉じないで", "無視", "なんで来ない", "しろ", "ですか"];
+    for (i, kind) in KINDS.iter().enumerate() {
+        assert!(KINDS.iter().skip(i + 1).all(|k| k.id != kind.id && k.name != kind.name), "{}", kind.id);
+        assert!(!kind.eases.is_empty() && kind.eases.iter().all(|(_, x)| *x > 0.0 && *x <= 1.0), "{}", kind.id);
+        for lines in [kind.maybe, kind.want, kind.go] {
+            assert!(!lines.is_empty(), "{}", kind.id);
+            for line in lines {
+                assert!(line.chars().count() <= 24 && NEVER.iter().all(|w| !line.contains(w)), "{line}");
+            }
+        }
+    }
+    for (i, info) in NEED.iter().enumerate() {
+        assert_eq!(info.need as usize, i);
+    }
+}
+
+/// 1 晩の意思を読む：`cargo test print_an_evening -- --ignored --nocapture`
+#[test]
+#[ignore = "読むため"]
+fn print_an_evening() {
+    for seed in 1..=2 {
+        println!("---- {seed}");
+        let mut a = around([0.45, 0.5, 0.6, 0.45, 0.35, 0.5]);
+        for w in live(&mut Mind::new(seed), &mut a, 180) {
+            println!("{} {}{}（{:?}・{}）", w.at.format("%H:%M"), if w.say { "" } else { "（思っただけ）" }, w.words, w.outcome, w.why);
+        }
+    }
+}
