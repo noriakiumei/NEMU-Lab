@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { legsOf, type Leg } from "./leap-feet";
-import { between, follow, rotation } from "./joint-spring";
+import { between, follow, ramp, rotation } from "./joint-spring";
 import type { Rig } from "./motion";
 
 // 脚を、重さのあるばねのようにつなぐ。
@@ -15,8 +15,6 @@ const KNEE_ROOM = 0.004;
 const TOLERANCE = 1e-4;
 /** 1 コマでこれより大きく動いたら（場所を置きかえた）、追いかけずに合わせる */
 const JUMP = 0.25;
-/** 追いかけるのをやめたときに、残ったずれを消す速さ（1/秒） */
-const RELEASE = 20;
 /** これより長くコマがあいたら（秒）、追いかけずに合わせる */
 const GAP = 0.2;
 
@@ -26,9 +24,6 @@ interface Foot {
   speed: THREE.Vector3;
   turn: THREE.Quaternion;
   spin: THREE.Vector3;
-  /** 決めた場所からのずれ（場所と、向き） */
-  off: THREE.Vector3;
-  offTurn: THREE.Vector3;
 }
 
 const off = new THREE.Vector3();
@@ -40,7 +35,7 @@ export class LegSprings {
   private readonly hips: THREE.Object3D | undefined;
   private readonly feet: Foot[];
   private readonly hip = new THREE.Vector3();
-  private readonly hipOff = new THREE.Vector3();
+  private rate = Infinity;
   private readonly hipSpeed = new THREE.Vector3();
   private ground = 0;
   private root = 0;
@@ -51,11 +46,11 @@ export class LegSprings {
     this.hips = rig.bones.hips;
     // もともとひざを伸ばして立つ体では、そこまでは伸ばしてよい（止まっているときの形を変えない）
     this.rooms = this.legs.map((leg) => Math.min(KNEE_ROOM, (1 - leg.upper.getWorldPosition(new THREE.Vector3()).distanceTo(leg.foot.getWorldPosition(new THREE.Vector3())) / (leg.thigh + leg.shin)) - TOLERANCE));
-    this.feet = this.legs.map(() => ({ at: new THREE.Vector3(), speed: new THREE.Vector3(), turn: new THREE.Quaternion(), spin: new THREE.Vector3(), off: new THREE.Vector3(), offTurn: new THREE.Vector3() }));
+    this.feet = this.legs.map(() => ({ at: new THREE.Vector3(), speed: new THREE.Vector3(), turn: new THREE.Quaternion(), spin: new THREE.Vector3() }));
   }
 
   /**
-   * 体の場所と骨の角度を決めきったあとに呼ぶ。rate はばねの速さ（1/秒）。null なら、決めた形をそのまま見せる。
+   * 体の場所と骨の角度を決めきったあとに呼ぶ。rate はばねの速さ（1/秒）。null なら、だんだん速くして、決めた形をそのまま見せる（Infinity なら、すぐに）。
    * ground は、体が乗っている高さ（跳んでいるあいだは、そのぶん上がる）。跳ぶ・落ちるときに足や腰が置いていかれないよう、ここから測った高さを追いかける。
    * root は、体を入れる入れ物の高さ。steps は足のばねの速さ（null なら、足は決めた場所のまま、腰だけを追いかける）。walking は歩いている度合い（0〜1）
    */
@@ -77,49 +72,39 @@ export class LegSprings {
     if (this.fresh || dt > GAP || hip.distanceTo(this.hip) > JUMP) {
       this.fresh = false;
       this.hip.copy(hip);
-      this.hipOff.set(0, 0, 0);
       this.hipSpeed.set(0, 0, 0);
       this.feet.forEach((foot, i) => this.match(foot, goals[i], null));
       return;
     }
-    if (rate === null) {
-      // 追いかけるのをやめる：残っているずれは、短い時間で消す。また追いかけはじめるときに速さがつながるよう、いまの速さは測っておく
-      const fade = Math.exp(-RELEASE * dt);
-      hip.add(this.hipOff.multiplyScalar(fade));
+    // 追いかけるのをやめるときも、いきなり合わせず、ばねをだんだん速くして決めた形に近づける
+    const letting = rate === null;
+    this.rate = ramp(this.rate, rate, dt);
+    if (this.rate === Infinity) {
+      // また追いかけはじめるときに速さがつながるよう、いまの速さは測っておく
       this.hipSpeed.copy(hip).sub(this.hip).divideScalar(dt);
       this.hip.copy(hip);
-      let left = this.hipOff.length();
-      this.feet.forEach((foot, i) => {
-        const goal = goals[i];
-        const turn = goal.turn.clone().premultiply(rotation(foot.offTurn.multiplyScalar(fade)));
-        this.match(foot, { at: goal.at.clone().add(foot.off.multiplyScalar(fade)), turn }, dt);
-        left = Math.max(left, foot.off.length(), foot.offTurn.length());
-      });
-      if (left > 1e-5) this.place(hip);
+      this.feet.forEach((foot, i) => this.match(foot, goals[i], dt));
       return;
     }
-    const up = this.hipOff.copy(this.hip).sub(hip);
-    follow(up, this.hipSpeed, rate, dt);
+    const up = this.hip.clone().sub(hip);
+    follow(up, this.hipSpeed, this.rate, dt);
     this.hip.copy(hip).add(up);
     this.feet.forEach((foot, i) => {
       const goal = goals[i];
-      if (steps === null) {
-        foot.off.set(0, 0, 0);
-        foot.offTurn.set(0, 0, 0);
+      const quick = letting ? this.rate : steps;
+      if (quick === null) {
         this.match(foot, goal, dt);
         return;
       }
       off.copy(foot.at).sub(goal.at);
-      follow(off, foot.speed, steps, dt);
-      foot.off.copy(off);
+      follow(off, foot.speed, quick, dt);
       foot.at.copy(goal.at).add(off);
       between(goal.turn, foot.turn, off);
-      follow(off, foot.spin, steps, dt);
-      foot.offTurn.copy(off);
+      follow(off, foot.spin, quick, dt);
       foot.turn.copy(goal.turn).premultiply(rotation(off)).normalize();
     });
-    // 足が届かないときは、腰を下げる
-    this.legs.forEach((leg, i) => {
+    // 足が届かないときは、腰を下げる（追いかけるのをやめるときは、足が床にないことがある）
+    if (!letting) this.legs.forEach((leg, i) => {
       const from = leg.upper.getWorldPosition(new THREE.Vector3());
       from.add(up);
       up.y -= leg.dropToReach(from, this.feet[i].at, THREE.MathUtils.lerp(this.rooms[i], KNEE_ROOM, walking));
@@ -138,8 +123,6 @@ export class LegSprings {
   /** 追いかけずに、決めた場所に合わせる。dt があれば、動いた速さも測る */
   private match(foot: Foot, goal: { at: THREE.Vector3; turn: THREE.Quaternion }, dt: number | null) {
     if (dt === null) {
-      foot.off.set(0, 0, 0);
-      foot.offTurn.set(0, 0, 0);
       foot.speed.set(0, 0, 0);
       foot.spin.set(0, 0, 0);
     } else {

@@ -3,7 +3,7 @@ import type { CharacterBody, IdleAct, IdleMotion, Low, Motion, Sit } from "./cha
 import { CueBoard, cueFacing, type CuePose } from "./cue-board";
 import type { AgentState, Emotion, PressStyle, Reaction } from "./messages";
 import { isLateNight } from "./characters/face";
-import { FEELING_EMOTION, readFeelings, type Feeling } from "./characters/feelings";
+import { FEELING_EMOTION, readFeelings, type Feeling, type FeelingLine } from "./characters/feelings";
 import { clamp, PX_PER_METER, SIZE } from "./stage";
 import {
   CROUCH_DOWN,
@@ -57,7 +57,7 @@ import { FollowActor } from "./actor/follow";
 import type { WalkPace } from "./actor/base";
 import { CursorWatch } from "./actor/watch";
 import type { GroovePart } from "./actor/groove-parts";
-import { GrooveClock, type GrooveKind } from "./actor/groove";
+import { GrooveClock, type GrooveKind, type GrooveMix } from "./actor/groove";
 import { Links } from "./actor/links";
 import { linkNumber, SETTINGS } from "./behavior-record";
 import type { DeskWindow } from "./desk";
@@ -146,6 +146,8 @@ const SKIP_ALONE = 20;
 const EMOTION_LINGER = 4;
 /** チャットの返事のあと、その気分が顔に残る長さ（秒） */
 const MOOD_LINGER = 40;
+/** 返事で大げさな顔（大はしゃぎ・ハートの目など）をしたら、次にするまで空ける長さ（秒）。続くと落ち着かない */
+const BURST_GAP = 120;
 /** 曲の途中で話しかけられて、返事を待って聞いている長さの上限（秒）。返事が来なくても、ここで曲に戻る */
 const LISTEN_LIMIT = 45;
 /** 返事を話し終えてから、曲に戻るまで（秒） */
@@ -1028,7 +1030,7 @@ export class Actor extends FollowActor {
   private sampleSong = -1000;
   private grooveSample: { t: number; song: number; time: number; bpm: number; part?: "hype" | "some" } | null = null;
   /** 乗り方 1 つの見本：曲が流れているふりをして、その乗り方だけをする（「動きを見る」・検証画面） */
-  sampleGroove(kind: GrooveKind | GroovePart | "parts", bpm = 120, time = 14) {
+  sampleGroove(kind: GrooveKind | GroovePart | GrooveMix | "parts" | "mixes", bpm = 120, time = 14) {
     this.startGrooveSample({ time, bpm }, kind);
   }
   /** 覚えた踊りの見本：元のテンポの曲が流れているふりをして、1 回り踊る（設定の「踊ってみる」・検証画面） */
@@ -1092,7 +1094,9 @@ export class Actor extends FollowActor {
 
   private emotionAge = 0;
   /** 返事を話しているときの、文ごとの気持ちと、いまの文の残り（秒） */
-  private lines: { feeling: Feeling; seconds: number }[] = [];
+  private lines: FeelingLine[] = [];
+  /** 次に大げさな顔をしてよくなるまで（秒） */
+  private burstWait = 0;
   /** 話のあとに残る気分と、残りの長さ（秒） */
   private mood: Feeling | null = null;
   private moodLeft = 0;
@@ -1101,6 +1105,8 @@ export class Actor extends FollowActor {
   sayReply(text: string, mood: Feeling | null, seconds: number) {
     this.sceneClock.care();
     this.lines = readFeelings(text, mood ?? "neutral", seconds);
+    if (this.burstWait > 0) for (const line of this.lines) delete line.burst;
+    else if (this.lines.some((line) => line.burst)) this.burstWait = BURST_GAP;
     const last = this.lines.filter((line) => line.feeling !== "neutral").pop()?.feeling;
     this.mood = mood ?? last ?? null;
     this.moodLeft = MOOD_LINGER;
@@ -1115,6 +1121,7 @@ export class Actor extends FollowActor {
 
   /** 話している文を進める。最後の文の顔は、話し終わる（setEmotion が呼ばれる）まで続ける */
   private updateLines(dt: number) {
+    this.burstWait -= dt;
     if (this.lines.length > 0) {
       this.lines[0].seconds -= dt;
       if (this.lines.length > 1 && this.lines[0].seconds <= 0) {
@@ -1957,6 +1964,7 @@ export class Actor extends FollowActor {
                 : null,
       emotion: this.emotion,
       feeling: this.lines[0]?.feeling ?? null,
+      burst: this.lines[0]?.burst ?? null,
       mood: this.lines.length > 0 ? null : this.mood,
       lateNight: isLateNight(new Date().getHours()),
       idle,

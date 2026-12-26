@@ -16,9 +16,9 @@ import { soleOf, type Rig } from "./motion";
 // 長さはメートル、角度はラジアン。場所は、足もと（体を入れる入れ物。root）から見た x（画面の右）と z（手前）。
 
 const G = 9.81;
-/** 床についているあいだの足の場所（1 歩の長さとの比）：立つ場所の LAND 前に着き、LIFT 後ろで離れる（合わせて 1.2 = 両足がついている時間が 2 割） */
-const LAND = 0.5;
-const LIFT = 0.7;
+/** 床についているあいだの足の場所（1 歩の長さとの比）：立つ場所の LAND 前に着き、LIFT 後ろで離れる（合わせて 1.2 = 両足がついている時間が 2 割）。LIFT のほうを大きくして、後ろの足で蹴って体を前へ送り、前の足に乗る */
+const LAND = 0.42;
+const LIFT = 0.78;
 /** 1 歩の長さ = STEP_K × 脚のつけ根の高さ × (速さ² / (重力 × つけ根の高さ))^0.3。人の歩幅と速さの関係に合わせた */
 const STEP_K = 1.085;
 /** 1 歩の長さの上限（脚の長さとの比） */
@@ -35,6 +35,8 @@ const LIFT_BASE = 0.035;
 const LIFT_PER_STEP = 0.07;
 /** 離れる前に、つま先を床に残して上げるかかとの角度（いちばん大きいとき）と、遅れがこの範囲で上がりきる（メートル） */
 const HEEL_OFF = 0.62;
+/** 歩いているあいだは、床を蹴って体を前へ送るぶん、かかとをさらにこれだけ高く上げる */
+const PUSH_OFF = 0.13;
 const HEEL_OFF_LAG = [0.07, 0.3] as const;
 /** かかとから着くときの、つま先を上げている角度（1 歩が STRIKE_STEP メートルのとき）と、足の裏全体がつくまでの時間（秒） */
 const HEEL_STRIKE = 0.3;
@@ -301,7 +303,9 @@ export class Gait {
 
     if (!f.enabled) {
       // ほかの脚の動きが始まった：足の場所をもとのポーズへ戻して、任せる
-      this.weight = Math.max(0, this.weight - dt / FADE);
+      // 足がもうそろっていて、残りが腰の沈みのわずかな分だけなら、すぐ任せる（混ぜているあいだ、支えている足が床をすべる）
+      const done = this.settled(f.yaw) && this.dropSoft.value < 0.002;
+      this.weight = done ? 0 : Math.max(0, this.weight - dt / FADE);
       if (this.weight === 0) this.reset();
     } else if (!this.engaged) {
       this.plantHome(f.yaw);
@@ -622,7 +626,7 @@ export class Gait {
   private heelOff(index: number, yaw: number, x: number, z: number, footYaw: number): number {
     const at = this.home(index, yaw, tmp_);
     const lag = (at.x - x) * Math.sin(footYaw) + (at.z - z) * Math.cos(footYaw);
-    return HEEL_OFF * smooth((lag - HEEL_OFF_LAG[0]) / (HEEL_OFF_LAG[1] - HEEL_OFF_LAG[0]));
+    return (HEEL_OFF + PUSH_OFF * smooth(this.speed / 0.8)) * smooth((lag - HEEL_OFF_LAG[0]) / (HEEL_OFF_LAG[1] - HEEL_OFF_LAG[0]));
   }
 
   /** いまの足の場所（床に置いたときの足首の場所。振り出している足は、その途中） */

@@ -18,6 +18,7 @@ export const PER_BEAT = 8;
  * - 〜Thigh・〜Shin の X・Y・Z（LEG_CHANNELS。ない踊りもある）：腰から見た、もも・すねの向き。あれば、足の場所の代わりにこれで脚を作る
  * - handsX・Y・Z（MORE_CHANNELS。ない踊りもある）：胸から見た、右の手首から左の手首までの向きと長さ（腕の長さ = 1）。手拍子・手を合わせる所で、両手をひと組として動かすのに使う
  * - 〜Heel：かかとを上げている角度（つま先は下がる）
+ * - 〜Toe（TOE_CHANNELS。ない踊りもある）：つま先の向き（プラスで体の左へ）。なければ、つま先は腰と同じ向き
  */
 export const CHANNELS = [
   "x", "z", "down", "yaw", "pitch", "roll", "twist", "headPitch", "headRoll",
@@ -36,10 +37,13 @@ export type LegChannel = (typeof LEG_CHANNELS)[number];
 /** 両手の間と、かかと。手拍子（手と手が当たる）と、つま先立ち・踏み切りの足首の動きを覚える */
 export const MORE_CHANNELS = ["handsX", "handsY", "handsZ", "leftHeel", "rightHeel"] as const;
 export type MoreChannel = (typeof MORE_CHANNELS)[number];
-export type DancePose = Record<Channel, number> & Partial<Record<LegChannel | MoreChannel, number>>;
-const NAMES: readonly (Channel | LegChannel | MoreChannel)[] = [...CHANNELS, ...LEG_CHANNELS, ...MORE_CHANNELS];
-/** 1 区切りの値の数：体・足・腕だけ、脚の向きも、両手の間とかかとも */
-const WIDTHS: readonly number[] = [CHANNELS.length, CHANNELS.length + LEG_CHANNELS.length, NAMES.length];
+/** つま先の向き。腰の向きとは別に覚える（人の足先は、腰を回しても床についたまま動かない。左右で開き方も違う）。動画から覚えた踊りだけ */
+export const TOE_CHANNELS = ["leftToe", "rightToe"] as const;
+export type ToeChannel = (typeof TOE_CHANNELS)[number];
+export type DancePose = Record<Channel, number> & Partial<Record<LegChannel | MoreChannel | ToeChannel, number>>;
+const NAMES: readonly (Channel | LegChannel | MoreChannel | ToeChannel)[] = [...CHANNELS, ...LEG_CHANNELS, ...MORE_CHANNELS, ...TOE_CHANNELS];
+/** 1 区切りの値の数：体・足・腕だけ、脚の向きも、両手の間とかかとも、つま先の向きも */
+const WIDTHS: readonly number[] = [CHANNELS.length, CHANNELS.length + LEG_CHANNELS.length, NAMES.length - TOE_CHANNELS.length, NAMES.length];
 /** かかとの値がない踊りで、拍に合わせてかかとを上げる角度（ラジアン）。拍でいちばん下がり、拍と拍のあいだでいちばん上がる */
 const HEEL_BOB = 0.2;
 export const heelBob = (beat: number) => HEEL_BOB * (0.5 - 0.5 * Math.cos(2 * Math.PI * beat));

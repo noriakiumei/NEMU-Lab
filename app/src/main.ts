@@ -1487,6 +1487,9 @@ function playSample(motion: SampleMotion) {
     case "grooveRock":
       nemu.sampleGroove("rock", 116);
       break;
+    case "grooveMixes":
+      nemu.sampleGroove("mixes", 112, 58);
+      break;
     case "grooveParts":
       nemu.sampleGroove("parts", 144, ((PARTS.length + 1) * 8 * 60) / 144);
       break;

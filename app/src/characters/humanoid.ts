@@ -1119,12 +1119,14 @@ export class HumanoidBody implements CharacterBody {
     const off = rate === null || m.held > 0 || m.floating > 0 || m.low?.kind === "edge";
     // 向きを変えながら踏みかえる動きは、足の運びをそのまま見せる（着く時刻と、体の向きがずれないように）
     const steps = m.tap || m.leap ? LEG_RATE_TOUCH : m.scroll || this.facingScreen > 0.0001 ? null : LEG_RATE;
-    this.legSprings.apply(m.dt, off ? null : LEG_RATE, root - offsetY + m.lift + m.hop, root, off ? null : steps, this.walkWeight);
+    this.legSprings.apply(m.dt, m.cue ? Infinity : off ? null : LEG_RATE, root - offsetY + m.lift + m.hop, root, off ? null : steps, this.walkWeight);
   }
 
-  /** 胴・頭・腕の関節を追いかけるばねの速さ（joint-spring.ts）。曲に乗っているあいだは null（そのまま見せる） */
+  /** 胴・頭・腕の関節を追いかけるばねの速さ（joint-spring.ts）。曲に乗っているあいだは null（だんだん速くして、そのまま見せる）、カンペは Infinity（すぐに、そのまま見せる） */
   private springRate(m: Motion): number | null {
-    if (grooveAmount(m.groove) > 0 || m.cue) return null;
+    // カンペは、両手の場所が紙とずれないように、すぐ合わせる
+    if (m.cue) return Infinity;
+    if (grooveAmount(m.groove) > 0) return null;
     if (m.headBump) return m.headBump.flinch > 0.5 ? SPRING.hit : SPRING.touch;
     if (m.tap || m.low || m.leap || m.poke || m.scroll || m.typing || m.pocket || m.headphones) return SPRING.touch;
     return THREE.MathUtils.lerp(SPRING.free, SPRING.walk, this.walkWeight);
@@ -1600,7 +1602,7 @@ export class HumanoidBody implements CharacterBody {
     addRotation(pose, "spine", 0, 0.09 * s * n, 0);
     addRotation(pose, "chest", 0, 0.05 * s * n, 0);
     // 速いほど前へ傾く。速くなるときはさらに前へ、止まるときは体を起こす
-    const lean = (0.04 * pace + 0.03 * clamp(accel / 2, -1, 1)) * n;
+    const lean = (0.075 * pace + 0.03 * clamp(accel / 2, -1, 1)) * n;
     addRotation(pose, "spine", lean, 0, 0);
     addRotation(pose, "head", -lean * 0.6, 0, 0);
   }
@@ -2746,7 +2748,9 @@ export class HumanoidBody implements CharacterBody {
    */
   private reachPoke(m: Motion) {
     const p = m.poke;
-    if (!p || p.ready <= 0 || m.tap?.point || m.low || m.typing) return;
+    // 打ち始めたら、打つ構えに入るぶんだけ抜く（いきなり離すと、腕が 1 コマで飛ぶ）
+    const ready = p ? p.ready * (1 - (m.typing?.k ?? 0)) : 0;
+    if (!p || ready <= 0 || m.tap?.point || m.low) return;
     const arm = p.side === 1 ? "left" : "right";
     this.tappingHand = arm;
     const { up, at } = this.boneFinder(m);
@@ -2765,7 +2769,7 @@ export class HumanoidBody implements CharacterBody {
     tip.addScaledVector(direction, POKE_READY.reach * L * p.push);
     // ひじは下へ、少し外と後ろへ張る
     const pole = new THREE.Vector3(0, -1, 0).addScaledVector(out, 0.35).addScaledVector(front, -0.3);
-    this.aimIndex(arm, tip, direction, out, pole, POKE_ROLL, p.ready, up);
+    this.aimIndex(arm, tip, direction, out, pole, POKE_ROLL, ready, up);
   }
 
   /** 正規化ボーンの最後の節から、人差し指の先端を求める。 */

@@ -1,4 +1,4 @@
-import { CHANNELS, type Channel, type DancePose, HANDS_TOUCH, heelBob, LEG_CHANNELS, MAX_BEATS, MIN_BEATS, MORE_CHANNELS, PER_BEAT } from "./dance";
+import { CHANNELS, type Channel, type DanceFace, type DancePose, HANDS_TOUCH, heelBob, LEG_CHANNELS, MAX_BEATS, MIN_BEATS, MORE_CHANNELS, PER_BEAT, TOE_CHANNELS } from "./dance";
 
 // 人の踊りの記録（関節の場所の並び）から、踊りを覚える。
 // 1. 体の部分ごとの動きの値（dance.ts の CHANNELS）に直す。体の大きさ・立っている場所・向いている方角は、ここで消える
@@ -26,6 +26,8 @@ export interface Skeleton {
   hands?: readonly (readonly [number, number])[];
   /** 腰の沈み（脚の長さ = 1）。コマごと。動画だけ（正面からでは、ひざの曲がりが骨の向きに出ないので、画面の中の腰の高さから読む） */
   sink?: readonly number[];
+  /** 左右の足の、つま先の向き（ラジアン。プラスで体の左へ。見ている人のほうが 0）。コマごと。動画だけ */
+  toes?: readonly (readonly [number, number])[];
 }
 
 export interface Learned {
@@ -34,12 +36,14 @@ export interface Learned {
   /** 踊った人の、体の真ん中から肩までの長さ（肩から手首まで = 1） */
   shoulder?: number;
   frames: number[][];
+  /** 表情（動きの大きさから決めたもの） */
+  faces?: DanceFace[];
   /** 踊りのはじめの拍が、元の記録の何秒目か（動画の音と照らし合わせるのに使う。踊りのファイルには入れない） */
   from: number;
 }
 
 /** 覚える値の並び：体・足・腕と、脚の向き、両手の間とかかと */
-const NAMES = [...CHANNELS, ...LEG_CHANNELS, ...MORE_CHANNELS] as const;
+const NAMES = [...CHANNELS, ...LEG_CHANNELS, ...MORE_CHANNELS, ...TOE_CHANNELS] as const;
 /** 動画の奥行きは、両手が近いときにはあてにならない。これ（腕の長さとの比）より小さい前後の差は、ないものとみなす */
 const DEPTH_SLACK = 0.35;
 /** 動画で、両手の間に足す前後のずれ（画面の中の間との比）。手拍子は、正面から見える左右・上下の動きに、前後の動きが重なっている。右手が手前 */
@@ -183,7 +187,7 @@ function findBeat(e: number[], fps: number, bpm?: number): Beat {
 }
 
 /** 関節の場所を、体の部分ごとの動きの値に直す。beat は 1 拍の長さ（秒） */
-export function toChannels({ fps, frames, faced, heels, hands: shown, sink }: Skeleton, beat: number): DancePose[] {
+export function toChannels({ fps, frames, faced, heels, hands: shown, sink, toes }: Skeleton, beat: number): DancePose[] {
   const arm = median(frames.map((f) => (size(sub(f.leftElbow, f.leftShoulder)) + size(sub(f.leftWrist, f.leftElbow)) + size(sub(f.rightElbow, f.rightShoulder)) + size(sub(f.rightWrist, f.rightElbow))) / 2)) || 1;
   const leg = median(frames.map((f) => (size(sub(f.leftHip, f.leftKnee)) + size(sub(f.leftKnee, f.leftAnkle)) + size(sub(f.rightHip, f.rightKnee)) + size(sub(f.rightKnee, f.rightAnkle))) / 2));
   if (!(leg > 0)) throw new Error("脚の動きが読めませんでした");
@@ -263,6 +267,8 @@ export function toChannels({ fps, frames, faced, heels, hands: shown, sink }: Sk
       hipTilt: Math.atan2(f.leftHip[1] - f.rightHip[1], Math.hypot(f.leftHip[0] - f.rightHip[0], f.leftHip[2] - f.rightHip[2])),
       handsX: hands[0] / arm, handsY: hands[1] / arm, handsZ: hands[2] / arm,
       leftHeel: heels?.[i]?.[0] ?? 0, rightHeel: heels?.[i]?.[1] ?? 0,
+      // つま先の向きが読めなかった踊りは、腰と同じ向き（あとで、この 2 つは捨てる）
+      leftToe: toes?.[i] ? wrap(toes[i]![0] - a) : hipYaw - a, rightToe: toes?.[i] ? wrap(toes[i]![1] - a) : hipYaw - a,
     };
   });
   // ふだんの形（まん中の値）からのずれにする。体つきや、カメラの傾きのくせも消える
@@ -276,6 +282,36 @@ export function toChannels({ fps, frames, faced, heels, hands: shown, sink }: Sk
   return raw;
 }
 
+/** 表情を替える区切り（拍）と、区切りの中で、目を細めて笑い始める拍。終わりの大きな笑顔の長さ（拍） */
+const PHRASE = 8;
+const SMILE_FROM = 2;
+const LAUGH = 3;
+
+/**
+ * 踊りの表情を、動きの大きさから決める：ふだんは口を開けた笑顔。腕がよく動く区切り（8 拍）は、少し踊ってから目を細めて笑う。終わりは、大きく笑う。
+ * 動画の顔は小さくて読めないので、踊る人がよくする替え方にする。替えるのは、8 拍に 1〜2 回まで（次々に替わると、落ち着かない）
+ */
+export function facesOf(frames: readonly (readonly number[])[]): DanceFace[] {
+  const beats = frames.length / PER_BEAT;
+  const arms = [CHANNELS.indexOf("leftArmX"), CHANNELS.indexOf("rightForeZ")] as const;
+  const moved = Array.from({ length: Math.floor(beats / PHRASE) }, (_, p) => {
+    let sum = 0;
+    for (let k = p * PHRASE * PER_BEAT + 1; k < (p + 1) * PHRASE * PER_BEAT; k++) for (let c = arms[0]; c <= arms[1]; c++) sum += Math.abs(frames[k]![c]! - frames[k - 1]![c]!);
+    return sum;
+  });
+  const usual = median(moved);
+  const open: DanceFace = { at: 0, expression: "", mouth: { vowel: "i", level: 2 } };
+  const faces: DanceFace[] = [open];
+  moved.forEach((m, p) => {
+    // はじめの区切りは、ふだんの顔から始める。動きが同じくらいの踊りは、1 つおきに笑う
+    const smile = moved.length > 1 && p > 0 && (m > usual || (m === usual && p % 2 === 1));
+    if (p > 0 && faces.at(-1)!.expression !== "") faces.push({ ...open, at: p * PHRASE });
+    if (smile) faces.push({ at: p * PHRASE + SMILE_FROM, expression: "happy", mouth: { vowel: "e", level: 2 } });
+  });
+  if (beats >= PHRASE * 2) faces.push({ at: beats - LAUGH, expression: "laugh" });
+  return faces;
+}
+
 /** 手拍子の見分け方と形（長さは腕の長さ = 1、時間は拍） */
 const CLAP = {
   /** 両手の間がこれより近く、その前にこれだけ開いていたら、手を打った */
@@ -284,8 +320,8 @@ const CLAP = {
   /** 続けて打つ間隔のいちばん短いもの */
   apart: 0.4,
   /** 打つ前に開く大きさの下限と上限。読み取りでは小さく出るので、見て分かる大きさにする */
-  least: 0.4,
-  most: 0.7,
+  least: 0.55,
+  most: 0.8,
 } as const;
 
 /** 両手の間の長さの並び（1 拍を PER_BEAT に区切ったもの）から、手を打った区切りを探す：開いてから、閉じきったところ */
@@ -305,6 +341,65 @@ export function findClaps(gap: readonly number[]): number[] {
   return found;
 }
 
+/** 続けて打つ手拍子の見分け方（長さは腕の長さ = 1、時間は拍） */
+const TRAIN = {
+  /** 両手の間が、前後半拍のまん中の値でこれより近いままの所を、手拍子を続けている所の候補にする */
+  near: 0.55,
+  /** 候補の長さの下限と、その中で、打つ場所に合っている手拍子が、いくつ見つかっていればよいか */
+  beats: 3,
+  found: 2,
+  /** 打つ所と、そのまん中との、間の差の下限 */
+  contrast: 0.05,
+  /** 打つ間隔の候補（拍） */
+  every: [1, 2],
+  /** 短い間隔の合い方が、長い間隔のこの割合より上なら、短いほうにする */
+  rather: 0.4,
+} as const;
+
+/**
+ * 手拍子を続けている所では、打つたびに拍に合わせて並べ直す。found は、1 つずつ見つけた手拍子（findClaps）。
+ * 動画の読み取りでは、速い手拍子の半分ほどを見落とし、時刻も前後にずれる。人は同じ間隔で打つので、
+ * 両手が近いままの所で、同じ間隔の並びがいちばんよく合う場所を探して、そこに並べる
+ */
+export function clapTrains(gap: readonly number[], found: readonly number[]): number[] {
+  const half = PER_BEAT / 2;
+  const near = gap.map((_, k) => median(gap.slice(Math.max(0, k - half), k + half + 1)) < TRAIN.near);
+  const out = [...found];
+  for (let from = 0; from < gap.length; from++) {
+    if (!near[from]) continue;
+    let to = from;
+    while (near[to + 1]) to++;
+    const span = [from, to] as const;
+    from = to;
+    if (span[1] - span[0] < TRAIN.beats * PER_BEAT) continue;
+    const closest = (k: number) => Math.min(gap[k - 1] ?? Infinity, gap[k]!, gap[k + 1] ?? Infinity);
+    type Fit = { score: number; teeth: number[] };
+    let best = null as Fit | null;
+    for (const beats of TRAIN.every) {
+      const every = beats * PER_BEAT;
+      let now = null as Fit | null;
+      // はじめに打つ前には、開く間が要る
+      for (let first = span[0] + every / 2; first < span[0] + every * 1.5; first++) {
+        const teeth: number[] = [];
+        for (let k = first; k <= span[1]; k += every) teeth.push(k);
+        if (teeth.length < TRAIN.beats) continue;
+        const between = teeth.slice(0, -1).map((k) => gap[k + every / 2]!);
+        const score = between.reduce((a, b) => a + b, 0) / between.length - teeth.reduce((a, k) => a + (closest(k) + gap[k]!) / 2, 0) / teeth.length;
+        if (!now || score > now.score) now = { score, teeth };
+      }
+      // 短い間隔でも同じくらい合うなら、短いほう（1 拍おきの手拍子は、2 拍おきの並びにもよく合う）
+      if (now && (!best || now.score > best.score / TRAIN.rather)) best = now;
+    }
+    if (!best || best.score < TRAIN.contrast) continue;
+    const { teeth } = best;
+    if (found.filter((k) => teeth.some((t) => Math.abs(t - k) <= 1)).length < TRAIN.found) continue;
+    const kept = out.filter((k) => k < span[0] || k > span[1]);
+    out.length = 0;
+    out.push(...kept, ...teeth);
+  }
+  return out.sort((a, b) => a - b);
+}
+
 /** 開いて打つまでの、間の大きさ（0〜1）。u は、開き始め（0）から打つ（1）まで。3 分の 2 かけてゆっくり開き、残りで速く打つ */
 const swing = (u: number) => (u < 0.65 ? Math.sin((u / 0.65) * (Math.PI / 2)) ** 1.2 : Math.cos(((u - 0.65) / 0.35) * (Math.PI / 2)) ** 0.8);
 
@@ -316,7 +411,7 @@ export function shapeClaps(rows: number[][], at: number): number[] {
   const read = (k: number): Vec => [rows[k]![at]!, rows[k]![at + 1]!, rows[k]![at + 2]!];
   const write = (k: number, v: Vec) => v.forEach((x, a) => (rows[k]![at + a] = Math.round(x * 1000) / 1000));
   const gap = rows.map((_, k) => size(read(k)));
-  const strikes = findClaps(gap);
+  const strikes = clapTrains(gap, findClaps(gap));
   strikes.forEach((k, i) => {
     const from = Math.max(strikes[i - 1] ?? 0, k - PER_BEAT, 0);
     // 開く大きさと向き：打つ前に、いちばん開いたところ
@@ -394,9 +489,11 @@ export function learnDance(skeleton: Skeleton, beat: Beat = beatOfMotion(skeleto
   shapeClaps(out, NAMES.indexOf("handsX"));
   // かかとが読めなかった踊りは、拍に合わせて上下させる
   if (!skeleton.heels) for (const side of ["leftHeel", "rightHeel"] as const) out.forEach((row, k) => (row[NAMES.indexOf(side)] = Math.round(heelBob(k / PER_BEAT) * 1000) / 1000));
+  // つま先の向きが読めなかった踊りには、入れない（腰と同じ向きになる）
+  if (!skeleton.toes) for (const row of out) row.length = NAMES.length - TOE_CHANNELS.length;
   // 肩幅と腕の長さの比。両手を合わせる所を、体つきの違うモデルでも合わせるのに使う
   const across = median(frames.map((f) => size(sub(f.leftShoulder, f.rightShoulder)) / 2));
   const arm = median(frames.map((f) => (size(sub(f.leftElbow, f.leftShoulder)) + size(sub(f.leftWrist, f.leftElbow)) + size(sub(f.rightElbow, f.rightShoulder)) + size(sub(f.rightWrist, f.rightElbow))) / 2));
   const shoulder = arm > 0 ? Math.round(Math.min(0.7, Math.max(0.15, across / arm)) * 1000) / 1000 : undefined;
-  return { bpm: Math.round(beat.bpm * 10) / 10, beats: length, ...(shoulder ? { shoulder } : {}), frames: out, from: beat.first + start * period };
+  return { bpm: Math.round(beat.bpm * 10) / 10, beats: length, ...(shoulder ? { shoulder } : {}), frames: out, faces: facesOf(out), from: beat.first + start * period };
 }

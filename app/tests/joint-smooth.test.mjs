@@ -15,6 +15,7 @@ const vite = await createServer({
 after(() => vite.close());
 
 const { clips, previewActor } = await vite.ssrLoadModule("/src/inspector/clips.ts");
+const { MIXES } = await vite.ssrLoadModule("/src/actor/groove.ts");
 const { createPlaceholderBody } = await vite.ssrLoadModule("/src/characters/placeholder.ts");
 
 const DT = 1 / 60;
@@ -29,7 +30,7 @@ function turned(from, to) {
 }
 
 /** 動きを始めから seconds 秒動かして、骨の回り方が 1 コマで変わった量のいちばん大きいところ（度/コマ²） */
-function worst(start, seconds, settle = 0) {
+function worst(start, seconds, settle = 0, change = null) {
   const random = Math.random;
   Math.random = half;
   try {
@@ -40,6 +41,7 @@ function worst(start, seconds, settle = 0) {
     const history = BONES.map(() => []);
     let most = { value: 0 };
     for (let i = 0; i < seconds * 60; i++) {
+      if (change && i === change.at) change.to(actor);
       actor.update(DT);
       BONES.forEach((bone, index) => {
         const poses = history[index];
@@ -97,3 +99,40 @@ for (const [kind, bpm, limit] of [
     assert.ok(value < limit, `${bone} changed its turn by ${value.toFixed(1)} deg/frame² at frame ${frame}`);
   });
 }
+
+test("groove mixes: no joint snaps on the beat", () => {
+  for (const mix of MIXES) {
+    const { value, bone, frame } = worst((actor) => actor.sampleGroove(mix, 120, 40), 16, 1);
+    assert.ok(value < 13, `${mix.name}: ${bone} changed its turn by ${value.toFixed(1)} deg/frame² at frame ${frame}`);
+  }
+});
+
+// 押している途中で別の動きに切りかえても、遅れていた分や足の置き直しで、関節が飛ばない
+const hop = (actor) => actor.hop();
+const jump = (actor) => actor.jump();
+const walk = (actor) => actor.walkTo(actor.x - 300, undefined, "instructed");
+for (const [how, at, name, to] of [
+  ["drop", 7, "hop", hop], // 台へ跳んでいるところ
+  ["drop", 115, "hop", hop], // 高いところではねて、画面の上に頭をぶつける
+  ["drop", 115, "jump", jump],
+  ["prone", 79, "hop", hop], // 脚を後ろへ投げ出したところ
+  ["prone", 79, "walk", walk],
+]) {
+  test(`${how} press interrupted by ${name} at frame ${at}: no joint snaps`, () => {
+    const start = clips.find((clip) => clip.id === `motion-${how}-press`).start;
+    const { value, bone, frame } = worst(start, 3.5, 0, { at, to });
+    if (process.env.SHOW) console.log(how, at, name, value.toFixed(1), bone, frame);
+    assert.ok(value < 16, `${bone} changed its turn by ${value.toFixed(1)} deg/frame² at frame ${frame}`);
+  });
+}
+
+// 裏操作のパネルをつついている途中で打ち始めても、つつく腕がいきなり離れない
+test("panel to typing: the poking arm eases into the keyboard pose", () => {
+  const { value, bone, frame } = worst((actor) => {
+    actor.panel(true);
+    for (let i = 0; i < 78; i++) actor.update(DT);
+    actor.typeText("NEMU.");
+  }, 2);
+  if (process.env.SHOW) console.log("panel>type", value.toFixed(1), bone, frame);
+  assert.ok(value < 6, `${bone} changed its turn by ${value.toFixed(1)} deg/frame² at frame ${frame}`);
+});

@@ -2,7 +2,7 @@ import type { Motion } from "../character";
 import { faceAt } from "../dance/dance";
 import type { LipShape } from "../lip-sync";
 import type { Emotion } from "../messages";
-import type { Feeling } from "./feelings";
+import type { Burst, Feeling } from "./feelings";
 import { grooveFace } from "./groove-pose";
 import { idleFace } from "./idle-pose";
 import { patFace } from "./pat-pose";
@@ -41,6 +41,13 @@ export const FEELING_FACES: Record<Feeling, Face> = {
   pout: face("pout", "angry"),
   relief: face("relaxed", "relaxed"),
   cheer: face("happy", "happy"),
+};
+
+/** 気持ちがとくに強い文だけの、大げさな顔（feelings.ts の BURSTS）。曲に乗っているあいだは出さない */
+const BURST_FACES: Record<Burst, Face> = {
+  hyper: face("hyper", "happy"),
+  heart: face("heart", "happy"),
+  blank: face("blank", "surprised"),
 };
 
 /** 話のあとに残る気分の顔。長く出すので、目を閉じる顔は使わず、控えめにする。null は、ふだんの顔 */
@@ -115,6 +122,10 @@ function motionFace(m: Motion, heldFor: number): (Face & { linger?: boolean }) |
   return null;
 }
 
+/** 半目の絵を使う表情（NEMU. のモデルでは、どれも同じ目の絵）と、目を閉じているとみなす度合い（vrm.ts と同じ。これより小さいと半目になる） */
+const HALF_EYES = ["relaxed", "sleepy", "drowsy"];
+const SHUT = 0.6;
+
 /** 毎フレーム、出す顔を選ぶ。つかまれてからの時間や、目が回った具合を覚えておく。1 つの体に 1 つ */
 export class FaceClock {
   private heldFor = 0;
@@ -127,6 +138,15 @@ export class FaceClock {
 
   /** 出す顔。null なら、ふだんの顔（目を閉じる度合いは closed で別に渡す） */
   update(m: Motion): { face: Face | null; closed: number } {
+    const now = this.choose(m);
+    // 曲に乗っているあいだは、半目（ジト目に見える）にしない。覚えた踊りの表情・話している気持ちの顔・撫でられている顔はそのまま
+    const dance = m.groove?.dance;
+    if (!m.groove || (dance && !dance.stay && dance.k > 0.5) || m.feeling || m.emotion !== "neutral" || m.pat) return now;
+    const half = now.face !== null && HALF_EYES.includes(now.face.expression);
+    return { face: half ? face("cat") : now.face, closed: now.closed < SHUT ? 0 : now.closed };
+  }
+
+  private choose(m: Motion): { face: Face | null; closed: number } {
     this.updateDizzy(m);
     this.heldFor = m.held > 0.5 ? this.heldFor + m.dt : 0;
     const doing = motionFace(m, this.heldFor);
@@ -139,6 +159,7 @@ export class FaceClock {
     const pat = patFace(m);
     if (pat) return { face: { expression: pat.expression, fallback: pat.fallback as Emotion, blush: pat.blush }, closed: 0 };
     if (this.dizzy > 0) return { face: face("dizzy", "sad"), closed: 0 };
+    if (m.feeling && m.burst && !m.groove) return { face: BURST_FACES[m.burst], closed: 0 };
     if (m.feeling) return { face: FEELING_FACES[m.feeling], closed: 0 };
     if (m.emotion !== "neutral") return { face: face(m.emotion, m.emotion), closed: 0 };
     if (doing || this.kept) return { face: doing ?? this.kept, closed: 0 };

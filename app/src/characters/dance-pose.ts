@@ -472,6 +472,8 @@ const TIPTOE = 0.1;
 const HEEL = 0.8;
 /** 足のいちばん下が、床からこの高さ（脚の長さとの比）までなら床についている。ここからは離れている */
 const ON_FLOOR = [0.012, 0.045] as const;
+/** つま先を、腰の向きから回せる角度の上限（ラジアン）。足首は、これより大きくはひねれない */
+const TOE_TURN = 0.7;
 /** ひざを曲げ足すとき、ひざを出す向き（体の外へ・前へ） */
 const KNEE_WAY = { out: 0.25, front: 1 };
 
@@ -488,6 +490,8 @@ interface Foot {
   up: number;
   /** 床についている度合い（0〜1） */
   on: number;
+  /** つま先の向き（腰から見て。ラジアン。プラスで体の左へ） */
+  turn: number;
   /** つま先の先の場所（腰の真ん中から。キャラクターの左・前。メートル） */
   x: number;
   z: number;
@@ -551,7 +555,10 @@ function legsOf(d: DancePose, rig: Rig, body: DanceBody, at: number, fix?: reado
     t.normalize().applyAxisAngle(UP, yaw);
     s.normalize().applyAxisAngle(UP, yaw);
     const heel = Math.min(HEEL, Math.max(0, d[`${side}Heel`] ?? heelBob(at)) + TIPTOE);
-    return { side, sign, thigh: t, shin: s, deep: 0, heel, up: sole.toe * Math.sin(heel) - sole.ankle * (1 - Math.cos(heel)), on: 0, x: 0, z: 0 };
+    // つま先の向き：覚えていれば、見ている人から見た向きのまま（腰が回っても、足先はついて回らない）
+    const toe = d[`${side}Toe`];
+    const turn = toe === undefined ? 0 : THREE.MathUtils.clamp(toe - applied, -TOE_TURN, TOE_TURN);
+    return { side, sign, thigh: t, shin: s, deep: 0, heel, up: sole.toe * Math.sin(heel) - sole.ankle * (1 - Math.cos(heel)), on: 0, turn, x: 0, z: 0 };
   });
   const measure = () => {
     for (const f of feet) f.deep = -(rig.thigh * f.thigh.y + rig.shin * f.shin.y) - f.sign * body.half * Math.sin(tilt);
@@ -582,8 +589,9 @@ function legsOf(d: DancePose, rig: Rig, body: DanceBody, at: number, fix?: reado
   }
   for (const f of feet) {
     // 腰の向きから見た、つま先の先の場所
-    const hx = f.sign * body.half * Math.cos(tilt) + rig.thigh * f.thigh.x + rig.shin * f.shin.x;
-    const hz = rig.thigh * f.thigh.z + rig.shin * f.shin.z + sole.toe * Math.cos(f.heel) - sole.ankle * Math.sin(f.heel);
+    const long = sole.toe * Math.cos(f.heel) - sole.ankle * Math.sin(f.heel);
+    const hx = f.sign * body.half * Math.cos(tilt) + rig.thigh * f.thigh.x + rig.shin * f.shin.x + long * Math.sin(f.turn);
+    const hz = rig.thigh * f.thigh.z + rig.shin * f.shin.z + long * Math.cos(f.turn);
     f.x = hx * c + hz * sn;
     f.z = -hx * sn + hz * c;
   }
@@ -742,7 +750,7 @@ function legBones(rig: Rig, body: DanceBody, dance: Dance, at: number): number[]
     twist.setFromUnitVectors(rest, local);
     out.push(...swing.toArray(), ...twist.toArray());
     // 足の裏：床と平行に（腰を傾けたぶんも戻す）してから、かかとを上げる。上げた足は、半分だけすねについて行く
-    whole.copy(swing).multiply(twist).invert().multiply(level.setFromAxisAngle(FRONT, -tilt));
+    whole.copy(swing).multiply(twist).invert().multiply(level.setFromAxisAngle(FRONT, -tilt)).multiply(level.setFromAxisAngle(UP, f.turn));
     const lifted = THREE.MathUtils.smoothstep((legs.low - f.deep - f.up) / leg, 0.03, 0.2);
     whole.slerp(twist.identity(), lifted * 0.5).multiply(level.setFromAxisAngle(SIDE, f.heel));
     out.push(...whole.toArray());
