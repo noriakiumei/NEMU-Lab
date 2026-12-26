@@ -226,6 +226,11 @@ pub fn synced(app: &AppHandle, paths: &[String]) {
     let _ = app.emit_to("settings", "chat-history", names);
 }
 
+/// ほかの PC で話した続きが、まだ頭脳に渡っていないか
+pub fn waits(room: Room) -> bool {
+    FROM_ELSEWHERE.lock().unwrap_or_else(|e| e.into_inner()).contains(&room)
+}
+
 /// ほかの PC で話した続きがあれば、頭脳に渡す前置き（最近のやりとり）。一度渡したら消す
 pub fn context_from_elsewhere(room: Room) -> Option<String> {
     {

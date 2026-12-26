@@ -46,6 +46,7 @@ pub use board::outline;
 pub use antigravity::{last_result as agy_last_result, result_ok as agy_result_ok, user_line as agy_user_line};
 mod claude;
 mod codex;
+pub mod early;
 pub mod history;
 #[cfg(test)]
 pub(crate) mod eval;
@@ -392,6 +393,8 @@ pub async fn chat_send(
     if BUSY.swap(true, Ordering::SeqCst) {
         return Err("いま考えているところだよ。ちょっと待ってね".into());
     }
+    // 声で話しかけられて、同じことばで先に用意していれば続きを使う。ほかは捨てる（`early.rs`）
+    early::decide(VOICE_TURN.load(Ordering::SeqCst).then_some(text.as_str()));
     STOP.store(false, Ordering::SeqCst);
     *LAST_CHOICE.lock().unwrap_or_else(|e| e.into_inner()) = Some((brain, Setup { model: model.clone(), effort: effort.clone() }));
     if announces_answer(room) {
@@ -557,6 +560,11 @@ impl<'a> Ask<'a> {
     }
 }
 
+/// 声で話しかけられたことばを、頭脳に渡す形にする
+fn voice_prompt(text: &str) -> String {
+    format!("{text}\n\n{VOICE_HINT}")
+}
+
 /// `owner` に部屋 `room` で 1 回話しかけて、返事を記録に足す（ルーティンのひとことのときは足さない）。
 /// `may_pass` なら、言うことがない（PASS）ときは足さずに None。`light` ならルーティン用の軽い頭脳に話しかける
 #[allow(clippy::too_many_arguments)]
@@ -585,7 +593,7 @@ fn answer(
     let agent = slot.as_mut().expect("直前に起動した");
     let (prompt, said, request) = match ask {
         Ask::Direct { text, request } => {
-            let prompt = if request.is_some() && VOICE_TURN.swap(false, Ordering::SeqCst) { format!("{text}\n\n{VOICE_HINT}") } else { text.to_string() };
+            let prompt = if request.is_some() && VOICE_TURN.swap(false, Ordering::SeqCst) { voice_prompt(text) } else { text.to_string() };
             (prompt, text.to_string(), request)
         }
         Ask::Group { turn, request } => {
@@ -1190,6 +1198,7 @@ fn settle_forgotten(app: &AppHandle) {
 
 /// 起動しっぱなしの頭脳（チャット用・ルーティン用）を、ネムもネルカも止める（NEMU. を終了するとき・忘れたとき・記録を消したとき）
 pub fn shutdown() {
+    early::cancel();
     for table in [&AGENTS, &ROUTINE_AGENTS] {
         if let Ok(mut agents) = table.lock() {
             *agents = [None, None];
@@ -1212,13 +1221,12 @@ fn pick(brain: Option<Brain>) -> Result<(Brain, PathBuf), String> {
     })
 }
 
-/// 起動している頭脳に、部屋 `room` で 1 回話しかける。`said` は日記に残す「聞いたこと」（使う人のことば、グループならだれが何を言ったか）。
-/// `request` は使う人のことば（作業を任せる道具 `start_task` が引き継ぐ。ルーティンや結果の知らせなら None）
-fn speak(app: &AppHandle, slot: &mut Option<Agent>, room: Room, prompt: &str, said: &str, request: Option<&str>) -> Result<Reply, String> {
-    let agent = slot.as_mut().ok_or("依頼元の会話が終了した")?;
+/// 先に渡したことばへの返事を捨てたあと、次に話しかけるときに添える（`early.rs`）
+const UNHEARD: &str = "（NEMU. のアプリから：すぐ前のことばは、使う人が言い終わる前に届いたもの。それへのあなたの返事は、使う人に届いていない。次が、言い終えたことば）\n\n";
+
+/// 頭脳に渡す文：使う人のことば `prompt` の前に、日記・知らせ・いまの気分などを付ける。渡した分は、次から付けない
+fn compose(app: &AppHandle, agent: &mut Agent, room: Room, prompt: &str, request: Option<&str>) -> String {
     let owner = agent.owner;
-    let origin = Origin { conversation: agent.conversation, room };
-    memory::set_chat(app, agent.brain, agent.setup.clone(), origin, request);
     // 会話の最初のひとことの前に、今日と昨日の日記を入れる（OpenClaw の startup context）
     // 前に話してから箱庭であったことも入れる（新しい会話のはじめは、日記ごと入るので入れない）
     let news = crate::life::news_for_chat(owner, agent.fresh).unwrap_or_default();
@@ -1242,12 +1250,35 @@ fn speak(app: &AppHandle, slot: &mut Option<Agent>, room: Room, prompt: &str, sa
     };
     // 性格のつまみ（設定）：ネムだけ。ふだんのまま・前に渡したのと同じなら空
     let inner = if owner == Owner::Nemu { inner + &crate::dials::for_chat(app, agent.conversation) } else { inner };
+    let unheard = if std::mem::take(&mut agent.unheard) { UNHEARD } else { "" };
     let sent = match (agent.fresh, memory::startup_context(owner)) {
-        (true, Some(context)) => format!("{context}{told}{note}{inner}{prompt}"),
-        _ => format!("{news}{told}{note}{inner}{prompt}"),
+        (true, Some(context)) => format!("{context}{told}{note}{inner}{unheard}{prompt}"),
+        _ => format!("{news}{told}{note}{inner}{unheard}{prompt}"),
     };
     agent.fresh = false;
     agent.room = Some(room);
+    sent
+}
+
+/// 起動している頭脳に、部屋 `room` で 1 回話しかける。`said` は日記に残す「聞いたこと」（使う人のことば、グループならだれが何を言ったか）。
+/// `request` は使う人のことば（作業を任せる道具 `start_task` が引き継ぐ。ルーティンや結果の知らせなら None）
+fn speak(app: &AppHandle, slot: &mut Option<Agent>, room: Room, prompt: &str, said: &str, request: Option<&str>) -> Result<Reply, String> {
+    let agent = slot.as_mut().ok_or("依頼元の会話が終了した")?;
+    let origin = Origin { conversation: agent.conversation, room };
+    memory::set_chat(app, agent.brain, agent.setup.clone(), origin, request);
+    // 同じことばを先に渡してあれば、その続きを受け取る（`early.rs`）
+    let sent = if agent.early.is_some() && agent.early.as_deref() == request {
+        agent.early = None;
+        agent.asked = true;
+        String::new()
+    } else {
+        if let Err(e) = agent.drop_early() {
+            memory::end_turn();
+            *slot = None;
+            return Err(e);
+        }
+        compose(app, agent, room, prompt, request)
+    };
     // 返事の頭のリアクション（［👍］）は、本文から外して別に持つ
     let result = agent.turn(Some(app), &sent).map(|r| match room::split_reaction(&r.text) {
         (Some(emoji), rest) => Reply { text: rest.to_string(), reaction: Some(emoji), ..r },
@@ -1353,6 +1384,14 @@ struct Agent {
     full: bool,
     /// Antigravity：最後に返事の文が来た手順の番号（道具のあとの文と区切るため）
     agy_step: Option<u64>,
+    /// 先に渡して、返事を用意させていることば（`early.rs`）
+    early: Option<String>,
+    /// 次の `turn` のことばは、もう渡してある
+    asked: bool,
+    /// 先に渡したことばへの返事を捨てた（使う人に届いていない）。次に話しかけるときに伝える
+    unheard: bool,
+    /// 先の用意のあいだに届いて、まだ読んでいない行
+    replay: std::collections::VecDeque<Value>,
 }
 
 impl Drop for Agent {

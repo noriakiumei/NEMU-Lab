@@ -134,6 +134,10 @@ impl Agent {
             trace: None,
             full: false,
             agy_step: None,
+            early: None,
+            asked: false,
+            unheard: false,
+            replay: Default::default(),
         })
     }
 
@@ -177,8 +181,16 @@ impl Agent {
             .map_err(|_| format!("{} が止まっちゃった", self.brain.label()))
     }
 
-    /// 1行待つ。CLI が終わっていたらエラー、時間切れなら None
-    pub(super) fn next(&self, wait: Duration) -> Result<Option<Value>, String> {
+    /// 1行待つ。先の用意（`early.rs`）でためた行があれば、それから返す
+    pub(super) fn next(&mut self, wait: Duration) -> Result<Option<Value>, String> {
+        match self.replay.pop_front() {
+            Some(line) => Ok(Some(line)),
+            None => self.receive(wait),
+        }
+    }
+
+    /// CLI から1行待つ。CLI が終わっていたらエラー、時間切れなら None
+    pub(super) fn receive(&self, wait: Duration) -> Result<Option<Value>, String> {
         match self.lines.recv_timeout(wait) {
             Ok(v) => {
                 self.record("in", &v);

@@ -32,7 +32,8 @@ impl Agent {
         }
     }
 
-    pub(super) fn claude_turn(&mut self, app: Option<&AppHandle>, text: &str) -> Result<Reply, String> {
+    /// 使う人のことばを送る（返事は待たない）
+    pub(super) fn claude_say(&mut self, text: &str) -> Result<(), String> {
         // 写真の印（［写真：名前］）があれば、その画像もことばと一緒に渡す（#505）
         let photos = crate::photo::attached(text);
         let content = if photos.is_empty() {
@@ -54,7 +55,19 @@ impl Agent {
             }
             json!(blocks)
         };
-        self.write(&json!({ "type": "user", "message": { "role": "user", "content": content } }))?;
+        self.write(&json!({ "type": "user", "message": { "role": "user", "content": content } }))
+    }
+
+    /// 作っている返事を止める
+    pub(super) fn claude_interrupt(&mut self, id: &str) -> Result<(), String> {
+        self.write(&json!({ "type": "control_request", "request_id": id, "request": { "subtype": "interrupt" } }))
+    }
+
+    pub(super) fn claude_turn(&mut self, app: Option<&AppHandle>, text: &str) -> Result<Reply, String> {
+        // 先に用意していたら（`early.rs`）、もう送ってある
+        if !std::mem::take(&mut self.asked) {
+            self.claude_say(text)?;
+        }
         // CLI が最後に何か出したとき（使う人に確認しているあいだも数えない）
         let mut heard = Instant::now();
         let mut sent_interrupt = false;
@@ -67,8 +80,7 @@ impl Agent {
         loop {
             if !sent_interrupt && (STOP.load(Ordering::SeqCst) || heard.elapsed() > QUIET_LIMIT) {
                 sent_interrupt = true;
-                let id = format!("i{}", heard.elapsed().as_millis());
-                self.write(&json!({ "type": "control_request", "request_id": id, "request": { "subtype": "interrupt" } }))?;
+                self.claude_interrupt(&format!("i{}", heard.elapsed().as_millis()))?;
             }
             if heard.elapsed() > QUIET_LIMIT + Duration::from_secs(10) {
                 return Err(format!("{} から返事が来なくなったので、やめたよ", self.brain.label()));
