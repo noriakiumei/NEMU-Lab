@@ -278,7 +278,7 @@ pub fn run() {
             // クラウドにつないでいれば同期を始める。箱庭を進める PC かどうかを、箱庭より前に決める
             sync::init(app.handle());
             life::start(app.handle().clone());
-            // ネムの意思（決定 073）。箱庭の欲求を使うので、箱庭のあと
+            // ネムの意思（決定 071）。箱庭の欲求を使うので、箱庭のあと
             will::init(app.handle());
             // アプリの本体：家とチャットのウィンドウを開く
             if place::current() == place::Place::Room {
