@@ -89,6 +89,9 @@ pub struct MusicPayload {
     pub energy: f64,
     /// 左右で違う成分の大きさ（対数。`section.rs`）。曲の区切りを見分けるのに使う。左右に分かれていない音・波形を読めないときは None
     pub wide: Option<f64>,
+    /// 低音の大きさと、明るさ（どちらも対数。`section.rs`）。使い方は `wide` と同じ
+    pub low: Option<f64>,
+    pub bright: Option<f64>,
     /// 曲の中の手拍子（2 拍に 1 回）から何拍たったか（0〜2）。はっきりしなければ None
     pub claps: Option<f64>,
     /// この曲で踊ると決めてある踊り（`dances.rs`）。曲名の代わりに、踊りの id だけを送る
@@ -300,6 +303,8 @@ impl Listener {
             confidence,
             energy: if self.playing { self.tracker.energy() } else { 0.0 },
             wide: None,
+            low: None,
+            bright: None,
             claps: None,
             dance: None,
             part: None,
@@ -835,6 +840,8 @@ pub fn watch(window: tauri::WebviewWindow) {
                 payload.playing &= music || danced;
                 if payload.playing {
                     payload.wide = section.wide();
+                    payload.low = section.low();
+                    payload.bright = section.bright();
                     payload.claps = section.claps(&beat);
                 }
                 // ファイルに書いて体に知らせるあいだ、測るのを止めないように、別のスレッドで

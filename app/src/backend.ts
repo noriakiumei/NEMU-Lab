@@ -37,6 +37,9 @@ export interface Music {
   energy: number;
   /** 左右で違う成分の大きさ（対数）。サビで大きくなる。左右に分かれていない音・分からないときは null */
   wide?: number | null;
+  /** 低音の大きさと、明るさ（高い音の割合）。どちらも対数。分からないときは null */
+  low?: number | null;
+  bright?: number | null;
   /** 曲の中の手拍子・スネア（2 拍に 1 回）から何拍たったか（0〜2）。はっきりしなければ null */
   claps?: number | null;
   /** この曲で踊ると決めてある踊りの id（設定の「ネムの踊り」）。決めていなければ null。曲名は届かない */

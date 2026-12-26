@@ -210,10 +210,13 @@ const SUITS: Record<SongFeel, (s: Style) => boolean> = {
 };
 /** 雰囲気に合う乗り方の、いちばん小さい選ばれやすさ */
 const SUIT_LEAST = 1;
-/** 盛り上がりごとの、乗る大きさ（何倍か） */
-const LEVEL_SIZE = [0.7, 0.92, 1.1] as const;
-/** 盛り上がりごとの、左右の揺れだけに掛ける大きさ（何倍か）。サビの前から左右に大きく揺れると、激しすぎて見える（本人の講評、2026-12-26） */
-const SWAY_SIZE = [0.6, 0.75, 1] as const;
+/** 見本で見せるときの、段階ごとの高さ */
+const LEVEL_HEIGHT = [0.3, 0.55, 0.96] as const;
+/** 高さ（0〜1）から、動きの大きさ・左右の揺れの大きさ・手を使う乗り方の大きさ（0〜1）を決める。[いちばん低い高さ, いちばん高い高さ] のあいだを、まっすぐつなぐ */
+const HEIGHTS = [0.3, 0.96] as const;
+const SIZES = [0.7, 1.1] as const;
+/** 左右の揺れだけに掛ける大きさ（何倍か）。サビの前から左右に大きく揺れると、激しすぎて見える（本人の講評、2026-12-26） */
+const SWAY_SIZES = [0.55, 1] as const;
 /** 曲の中の手拍子が聞こえるときに、手拍子の選ばれやすさを何倍にするか */
 const CLAP_ALONG = 2;
 /** 反対の拍で打っていると分かってから、これだけ続いたら合わせ直す（拍）。合わせ直すときに、1 拍でずらす量（拍） */
@@ -296,8 +299,8 @@ export class GrooveClock {
   /** 曲の盛り上がり */
   private readonly songLevel = new SongLevel();
   private level: Level = 0;
-  private levelSize: number = LEVEL_SIZE[0];
-  private swaySize: number = SWAY_SIZE[0];
+  private levelSize: number = SIZES[0];
+  private swaySize: number = SWAY_SIZES[0];
   private big = 0;
   /** 顔と、それを決めた場面・替えた拍 */
   private face: string | null = null;
@@ -613,12 +616,15 @@ export class GrooveClock {
     // 拍に合わせられないときは、うなずきとひざを控えめに
     const sure = locked ? 1 : 0.4;
     this.feelSize += ((this.feel ? FEEL_SIZE[this.feel] : 1) - this.feelSize) * Math.min(1, dt);
-    const level = this.only ? (this.style.levels.includes(1) ? 1 : this.style.levels[0]!) : this.level;
-    this.levelSize += (LEVEL_SIZE[level] - this.levelSize) * Math.min(1, dt * 1.5);
-    this.swaySize += (SWAY_SIZE[level] - this.swaySize) * Math.min(1, dt * 1.5);
-    this.big += (level / 2 - this.big) * Math.min(1, dt * 1.5);
+    const height = this.only ? LEVEL_HEIGHT[this.style.levels.includes(1) ? 1 : this.style.levels[0]!] : this.songLevel.height;
+    const high = clamp((height - HEIGHTS[0]) / (HEIGHTS[1] - HEIGHTS[0]), 0, 1);
+    // 急に変わるか、だんだん変わるかは、高さのほうで決めてある（song-level.ts）。ここでは、角を丸めるだけ
+    const follow = Math.min(1, dt * 4);
+    this.levelSize += (SIZES[0] + (SIZES[1] - SIZES[0]) * high - this.levelSize) * follow;
+    this.swaySize += (SWAY_SIZES[0] + (SWAY_SIZES[1] - SWAY_SIZES[0]) * high - this.swaySize) * follow;
+    this.big += (high - this.big) * follow;
     if (this.phase === "groove" && Math.floor(beatBefore / BAR) !== Math.floor(this.beat / BAR)) this.vary();
-    const loud = clamp(this.levelSize * this.feelSize * this.grow, 0.5, 1.1);
+    const loud = clamp(this.levelSize * this.feelSize * this.grow, 0.5, SIZES[1]);
     // 鳴り始めは、頭から入り、ひざ・左右の揺れがあとから加わる
     const layer = this.phase === "intro" ? this.into : Infinity;
     // 拍に合わせられないときは、拍で揺れる代わりに、横にゆったり揺れる
@@ -744,13 +750,13 @@ export class GrooveClock {
     this.clapOn += beats * CLAP_SHIFT;
   }
 
-  /** 曲の盛り上がりを見て、いまの乗り方が合わなくなったら、次の区切りで選び直す（盛り上がったときは、早めに） */
+  /** 曲の盛り上がりを見て、いまの乗り方が合わなくなったら、次の区切りで選び直す（曲が急に変わったときは、早めに） */
   private updateLevel(dt: number, energy: number) {
     const before = this.level;
-    this.level = this.songLevel.update(dt, energy, this.feel, this.music?.wide ?? null);
+    this.level = this.songLevel.update(dt, energy, this.feel, this.music ?? {});
     if (this.level === before || this.only || this.style.dance || this.waitBeat) return;
     if ((this.phase === "groove" && !this.style.levels.includes(this.level)) || (this.phase === "intro" && this.into >= BAR)) {
-      const grid = this.level > before ? HALF_BAR : BAR;
+      const grid = this.songLevel.sudden || this.level > before ? HALF_BAR : BAR;
       this.left = Math.min(this.left, grid - (((this.beat % grid) + grid) % grid));
     }
   }
