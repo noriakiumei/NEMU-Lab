@@ -96,7 +96,8 @@ export interface SitResult {
  */
 export function poseSit(pose: Pose, rig: Rig, m: Motion, seatHeight: number, before: number, mocap = false): SitResult | null {
   const s = m.sit;
-  if (!s || s.k <= 0 && s.tuck <= 0) return null;
+  // 立ちきる前の小さな伸び上がり（settle）は、脚が立った形に戻ったあとも続く
+  if (!s || s.k <= 0 && s.tuck <= 0 && s.settle === 0 && s.lean <= 0 && s.hands <= 0) return null;
   // 腰かけた脚・しゃがんだ脚の形を、別に作ってから混ぜる
   const seat: Pose = {};
   for (const side of ["left", "right"] as const) {

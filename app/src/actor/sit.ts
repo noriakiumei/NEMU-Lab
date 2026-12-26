@@ -235,7 +235,7 @@ export class SitClock {
           k: downK(u),
           tuck: Math.sin(Math.PI * clamp((u - 0.04) / 0.72, 0, 1)) * 0.85,
           hands: ramp(0.02, 0.38, u),
-          lean: Math.sin(Math.PI * clamp(u / 0.7, 0, 1)) * 0.55,
+          lean: Math.sin(Math.PI * smooth(clamp(u / 0.7, 0, 1))) * 0.55,
           alert: 0,
           settle: u > 0.7 ? Math.sin(Math.PI * 2 * (u - 0.7) / 0.3) * (1 - (u - 0.7) / 0.3) * 0.7 : 0,
         };

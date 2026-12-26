@@ -13,7 +13,7 @@ const vite = await createServer({
 });
 after(() => vite.close());
 
-const { Blinker, breathAt, glanceAt, tapping } = await vite.ssrLoadModule("/src/characters/living.ts");
+const { Blinker, breathAt, glanceAt, nodOffAt, swayAt, tapping } = await vite.ssrLoadModule("/src/characters/living.ts");
 const { IdleClock } = await vite.ssrLoadModule("/src/idle.ts");
 const DT = 1 / 60;
 
@@ -124,4 +124,40 @@ test("台本のない待機の動きは、毎回かかる時間が違う。は�
   assert.ok(Math.max(...times) - Math.min(...times) > 0.2, times.join(" "));
   for (const t of times) assert.ok(t > 3.8 * 0.8 && t < 3.8 * 1.3, `${t} 秒`);
   assert.equal(length("startle", 1), length("startle", 2));
+});
+
+test("くり返すゆれは -1〜1 におさまり、間隔が 1 回ごとに違う", () => {
+  for (const rate of [1.5, 5.2, 26]) {
+    const gaps = [];
+    let crossed = 0;
+    const step = 0.02 / rate;
+    let last = swayAt(0, rate);
+    for (let t = step; t < 300 / rate; t += step) {
+      const v = swayAt(t, rate);
+      assert.ok(Math.abs(v) <= 1);
+      assert.ok(Math.abs(v - last) < 0.03, `${rate}：${t} 秒で飛んだ`);
+      if (last < 0 && v >= 0) {
+        if (crossed) gaps.push((t - crossed) * rate);
+        crossed = t;
+      }
+      last = v;
+    }
+    assert.ok(Math.min(...gaps) > 4.5 && Math.max(...gaps) < 9, `${Math.min(...gaps)}〜${Math.max(...gaps)}`);
+    assert.ok(Math.max(...gaps) - Math.min(...gaps) > 1);
+  }
+});
+
+test("こっくりは 0〜1 で飛ばず、落ちるより戻るほうが速い", () => {
+  let down = 0;
+  let up = 0;
+  let last = nodOffAt(0);
+  for (let t = DT; t < 300; t += DT) {
+    const v = nodOffAt(t);
+    assert.ok(v >= 0 && v <= 1);
+    assert.ok(Math.abs(v - last) < 0.06, `${t} 秒で ${v - last} 飛んだ`);
+    if (v > last) down++;
+    else if (v < last) up++;
+    last = v;
+  }
+  assert.ok(down > up * 1.8, `落ちる ${down}・戻る ${up}`);
 });

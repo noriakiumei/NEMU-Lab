@@ -1,5 +1,6 @@
 import type { Motion, PatMood } from "../character";
 import { PHONE_ARM, poseArm, poseArmTo } from "./idle-pose";
+import { nodOffAt, swayAt } from "./living";
 import { addRotation, bendLegs, type Pose, type Rig, shiftWeight, tiptoe } from "./motion";
 
 // 人型が頭を撫でられたとき（Motion.pat）の骨の角度と顔。いつ・どのくらいかはアプリ（actor/pat.ts）が決める。
@@ -25,6 +26,11 @@ const NOD = 0.11;
 const KNEES = 0.07;
 /** 上半身が傾いても、手が腰のポーチに入らないよう、両腕を外へ開く角度（ラジアン） */
 const ARM_OPEN = 0.07;
+
+/** ゆれの速さ（ラジアン/秒）：わしゃわしゃ・とろけたとき・もじもじ。速さと大きさは living.ts の swayAt がばらつかせる */
+const WIGGLE = 26;
+const DRIFT = 1.5;
+const SHY = 5.2;
 
 export interface PatResult {
   /** 腰が下がった量・体が浮いた量（メートル） */
@@ -54,10 +60,12 @@ export function posePat(pose: Pose, rig: Rig, m: Motion): PatResult {
   // 手のあるほうへ寄る。とろけているときは、手にもたれるように大きく
   const lean = p.sway * k * (1 + 0.5 * p.melt);
   // わしゃわしゃ：小きざみにゆれる
-  const wiggle = Math.sin(m.time * 26) * ruffle;
+  const wiggle = swayAt(m.time, WIGGLE) * ruffle;
+  const wiggleHead = swayAt(m.time - 0.04, WIGGLE) * ruffle;
   // とろけて、ゆっくりゆれる。眠くなると、こっくりする
-  const drift = Math.sin(m.time * 1.5) * melt;
-  const doze = p.mood === "sleepy" ? (0.5 - 0.5 * Math.cos(m.time * 2.1)) * k : 0;
+  const drift = swayAt(m.time, DRIFT) * melt;
+  const driftHead = swayAt(m.time - 0.3, DRIFT) * melt;
+  const doze = nodOffAt(m.time) * smooth((p.melt - 0.85) / 0.15) * k;
 
   // 頭：手の重みでうつむき（手が真上にあるときがいちばん深い）、手のあるほうへ傾いて、撫でる向きへ少し引かれる
   const press = NOD * (1 - 0.35 * Math.min(1, p.sway * p.sway)) * k;
@@ -66,7 +74,7 @@ export function posePat(pose: Pose, rig: Rig, m: Motion): PatResult {
     "head",
     press + 0.1 * melt + 0.1 * doze - 0.12 * jolt + 0.05 * ruffle,
     0.09 * p.stroke * k,
-    -LEAN.head * lean + 0.05 * wiggle + 0.04 * drift,
+    -LEAN.head * lean + 0.05 * wiggleHead + 0.04 * driftHead,
   );
   addRotation(pose, "spine", 0.03 * k + 0.05 * melt - 0.05 * jolt, 0, -LEAN.spine * lean + 0.015 * wiggle + 0.03 * drift);
   addRotation(pose, "chest", 0.03 * melt - 0.04 * jolt, 0, -LEAN.chest * lean + 0.015 * wiggle);
@@ -97,8 +105,8 @@ export function posePat(pose: Pose, rig: Rig, m: Motion): PatResult {
     // 手を上げ下げする途中は、ひじを外へ張る（手が腰のポーチを通り抜けないように）
     addRotation(pose, `${side}UpperArm`, 0, 0, -sign * 0.12 * Math.sin(Math.PI * front ** 0.6));
     poseArmTo(pose, side, PHONE_ARM, front);
-    // ぱたぱた：左右の前腕を、たがいちがいに小さく振る
-    poseArm(pose, side, 0, 0, 0.16 * Math.sin(m.time * 24 + (sign > 0 ? 0 : 2)) * flap);
+    // ぱたぱた：左右の前腕を、別々の速さで小さく振る
+    poseArm(pose, side, 0, 0, 0.16 * swayAt(m.time, side === "right" ? 24 : 22, sign) * flap);
   }
 
   if (more > 0) {
@@ -109,12 +117,13 @@ export function posePat(pose: Pose, rig: Rig, m: Motion): PatResult {
   }
   if (shy > 0) {
     // 照れる：うつむきかげんで、体を左右に小さくひねる（もじもじ）
-    const twist = Math.sin(m.time * 5.2) * shy;
-    addRotation(pose, "hips", 0, 0.08 * twist, 0);
-    addRotation(pose, "spine", 0.04 * shy, 0.1 * twist, 0);
-    addRotation(pose, "chest", 0, 0.08 * twist, 0);
-    addRotation(pose, "head", 0.1 * shy, -0.1 * twist, 0.07 * shy);
-    out.rise += 0.012 * Math.abs(Math.sin(m.time * 5.2)) * shy;
+    // 腰から始まり、背骨・胸・頭の順に遅れてついてくる
+    const twist = (late: number) => swayAt(m.time - late, SHY) * shy;
+    addRotation(pose, "hips", 0, 0.08 * twist(0), 0);
+    addRotation(pose, "spine", 0.04 * shy, 0.1 * twist(0.05), 0);
+    addRotation(pose, "chest", 0, 0.08 * twist(0.1), 0);
+    addRotation(pose, "head", 0.1 * shy, -0.1 * twist(0.2), 0.07 * shy);
+    out.rise += 0.012 * swayAt(m.time, SHY) ** 2 * shy;
   }
   return out;
 }
