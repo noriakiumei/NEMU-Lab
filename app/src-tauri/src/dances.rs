@@ -57,6 +57,12 @@ fn styles<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<String>, D::E
 }
 
 impl Song {
+    /// NEMU. が、テンポが近いというだけで付けた曲（「踊りを覚える」。`practice.rs` の `learn_song`）。
+    /// その曲の振り付けを見て覚えた・音で同じ曲だと分かったら、そちらの踊りへ移してよい
+    pub fn guessed(&self) -> bool {
+        self.own && self.part.is_none()
+    }
+
     fn same(&self, other: &Song) -> bool {
         self.title == other.title && self.artist == other.artist
     }
@@ -194,18 +200,27 @@ pub fn sounds_to_guess(app: &AppHandle, title: &str, artist: &str) -> Vec<(Strin
 
 /// 音で聞き分けた曲（踊り `id` の曲だと分かった、曲名に踊りのない曲）を、その踊りに「サビだけ」として足す。足したら、その踊りの番号を返す。
 /// サビごとの踊り方（`each`）は、その踊りの、はじめの「サビだけ」の曲と同じにする
-fn add_heard(dances: &mut [Dance], id: &str, title: &str, artist: &str) -> Option<usize> {
-    if title.chars().count() < MIN_HEARD_NAME || pick(dances, title, artist).is_some() {
+fn add_heard(dances: &mut [Dance], id: &str, title: &str, artist: &str) -> Option<Vec<usize>> {
+    // もう踊りのある曲には、足さない。ただし、NEMU. がテンポだけで付けた曲は、音で分かった踊りへ移す
+    let held = pick(dances, title, artist);
+    if title.chars().count() < MIN_HEARD_NAME || held.as_ref().is_some_and(|(_, song)| !song.guessed()) {
         return None;
     }
     let index = dances.iter().position(|d| d.id == id)?;
-    let dance = &mut dances[index];
-    if dance.songs.len() >= MAX_HEARD_SONGS {
+    if dances[index].songs.len() >= MAX_HEARD_SONGS {
         return None;
     }
+    let mut changed = vec![index];
+    if let Some(from) = held.and_then(|(other, _)| dances.iter().position(|d| d.id == other)) {
+        dances[from].songs.retain(|s| !(s.title == title && s.artist == artist));
+        if from != index {
+            changed.push(from);
+        }
+    }
+    let dance = &mut dances[index];
     let each = dance.songs.iter().find(|s| s.part.as_deref() == Some("hype")).map(|s| s.each.clone()).unwrap_or_default();
     dance.songs.push(Song { title: title.into(), artist: artist.into(), own: true, part: Some("hype".into()), at: vec![], each });
-    Some(index)
+    Some(changed)
 }
 
 /// 曲名に踊りのない曲が、音で、踊り `id` の曲だと分かった。次からは曲名で分かるように、その踊りに足して残す。
@@ -216,9 +231,10 @@ pub fn heard_song(app: &AppHandle, id: &str, title: &str, artist: &str) {
         return;
     }
     let added = with(|dances| {
-        let index = add_heard(dances, id, &title, &artist)?;
-        if let Err(e) = write(&folder(), &dances[index]) {
-            eprintln!("聞き分けた曲を残せなかった: {e}");
+        for index in add_heard(dances, id, &title, &artist)? {
+            if let Err(e) = write(&folder(), &dances[index]) {
+                eprintln!("聞き分けた曲を残せなかった: {e}");
+            }
         }
         tell(app, dances);
         Some(())
@@ -427,7 +443,7 @@ mod tests {
         let mut dances = vec![dance("watch-a", &[("動画の題名", "")]), dance("dance-b", &[("ほかの曲", "歌う人")])];
         dances[0].songs[0].part = Some("hype".into());
         dances[0].songs[0].each = vec!["upper".into(), "full".into()];
-        assert_eq!(add_heard(&mut dances, "watch-a", "配信の曲", "歌う人"), Some(0));
+        assert_eq!(add_heard(&mut dances, "watch-a", "配信の曲", "歌う人"), Some(vec![0]));
         let added = dances[0].songs.last().unwrap();
         assert_eq!(*added, Song { title: "配信の曲".into(), artist: "歌う人".into(), own: true, part: Some("hype".into()), at: vec![], each: vec!["upper".into(), "full".into()] });
         assert_eq!(pick(&dances, "配信の曲", "歌う人").map(|(id, _)| id).as_deref(), Some("watch-a"));
@@ -437,6 +453,11 @@ mod tests {
         assert_eq!(add_heard(&mut dances, "watch-a", "", ""), None);
         assert_eq!(add_heard(&mut dances, "watch-a", "曲", ""), None, "短い名前には、足さない");
         assert_eq!(add_heard(&mut dances, "watch-x", "新しい曲", ""), None);
+        // NEMU. がテンポだけで付けた曲（フルで踊る・自分で選んだ）は、音で分かった踊りへ移す
+        dances[1].songs.push(Song { title: "よく聞く曲".into(), artist: String::new(), own: true, part: None, at: vec![], each: vec![] });
+        assert_eq!(add_heard(&mut dances, "watch-a", "よく聞く曲", ""), Some(vec![0, 1]));
+        assert_eq!(pick(&dances, "よく聞く曲", "").map(|(id, song)| (id, song.part)), Some(("watch-a".to_string(), Some("hype".to_string()))));
+        assert_eq!(dances[1].songs.len(), 1);
         // 足す数には上限がある
         for i in 0..MAX_HEARD_SONGS {
             add_heard(&mut dances, "watch-a", &format!("曲 {i}"), "");
