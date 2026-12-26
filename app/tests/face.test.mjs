@@ -148,6 +148,18 @@ test("話のあとは気分が顔に残り、夜ふけは、ときどきまぶ�
   assert.deepEqual([22, 23, 0, 6, 7].map(isLateNight), [false, true, true, true, false]);
 });
 
+test("曲に乗っているあいだは、夜ふけでも、片耳を押さえても、待機の動きが重なっても、半目（ジト目）にしない", () => {
+  const groove = { notice: 0, face: null };
+  const half = ["relaxed", "sleepy", "drowsy"];
+  const yawning = (t) => ({ act: "yawn", t: t % 6, time: 6, w: 1, side: 1 });
+  for (const more of [() => ({ lateNight: true }), () => ({ mood: "drowsy" }), () => ({ headphones: { press: 1 } }), (t) => ({ idle: yawning(t) })]) {
+    const { seen } = run(new FaceClock(), 60, (t) => ({ time: t, groove, ...more(t) }));
+    assert.ok(!seen.some((name) => half.includes(name)), String(seen));
+  }
+  assert.equal(run(new FaceClock(), 0.1, { headphones: { press: 1 } }).name, "relaxed");
+  assert.equal(run(new FaceClock(), 0.1, { groove, feeling: "drowsy" }).name, "sleepy");
+});
+
 test("踊りに表情が付いていれば、その拍の表情と口にする。話しているあいだは話す顔を先にし、抜けるときは、ふだんの顔へ戻す", () => {
   const faces = [{ at: 0, expression: "", mouth: { vowel: "i", level: 2 } }, { at: 4, expression: "laugh" }];
   const groove = (at, k = 1, more = {}) => ({ groove: { notice: 0, face: null, dance: { dance: { beats: 8, faces }, at, k, ...more } } });

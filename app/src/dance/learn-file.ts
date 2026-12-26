@@ -84,6 +84,6 @@ export async function learnWithSound(skeleton: Skeleton, sound: { rate: number; 
 export function asDance(fileName: string, { learned, unsure, sound }: Found, from = ""): Dance {
   const name = fileName.replace(/\.[^.]*$/, "").slice(0, 60) || "踊り";
   const source = [fileName.slice(0, 120), from.trim().slice(0, 160)].filter(Boolean).join("・");
-  const { bpm, beats, shoulder, frames } = learned;
-  return { version: 1, id: `dance-${Date.now().toString(36)}`, name, ...(unsure ? { unsure } : {}), ...(shoulder ? { shoulder } : {}), songs: [], bpm, beats, source, frames, ...(sound ? { sound } : {}) };
+  const { bpm, beats, shoulder, frames, faces } = learned;
+  return { version: 1, id: `dance-${Date.now().toString(36)}`, name, ...(unsure ? { unsure } : {}), ...(shoulder ? { shoulder } : {}), songs: [], bpm, beats, source, frames, ...(sound ? { sound } : {}), ...(faces?.length ? { faces } : {}) };
 }
