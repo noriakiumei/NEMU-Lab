@@ -514,9 +514,9 @@ export class CoatCloth {
           }
         }
         // 頭とも当てる（上腕と、前腕のひじ寄りの半分だけ。手首のあたりは、ほおに手を当てる動きなどで近づくのが正しい）
-        if (k.PUSH_HEAD) for (let l = 8 + 3 * s; l <= 9 + 3 * s; l++) {
+        if (k.PUSH_HEAD) for (let l = 7 + 3 * s; l <= 8 + 3 * s; l++) {
           const A = this.limbs[l]!, B = this.head, need = (A.r + B.r + k.PUSH_GAP) * S; C.copy(B.a).applyMatrix4(B.bone.matrixWorld);
-          for (let u = l === 8 + 3 * s ? 0.25 : 0; u <= (l === 8 + 3 * s ? 1 : 0.5); u += 0.25) { P.copy(A.a).lerp(A.b, u).applyMatrix4(A.bone.matrixWorld); const d = P.distanceTo(C), pen = need - d; if (pen > best) { best = pen; bestP.copy(P); bestN.copy(P).sub(C).divideScalar(d || 1e-6); } }
+          for (let u = l === 7 + 3 * s ? 0.25 : 0; u <= (l === 7 + 3 * s ? 1 : 0.5); u += 0.25) { P.copy(A.a).lerp(A.b, u).applyMatrix4(A.bone.matrixWorld); const d = P.distanceTo(C), pen = need - d; if (pen > best) { best = pen; bestP.copy(P); bestN.copy(P).sub(C).divideScalar(d || 1e-6); } }
         }
         if (best <= 1e-5 * S) break;
         this.pushed[s] = Math.max(this.pushed[s]!, best / S);
