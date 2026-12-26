@@ -10,6 +10,7 @@ import { Gait } from "./gait";
 import { LeapFeet } from "./leap-feet";
 import { dozeHands, HUMANOID_IDLE_ACTS, idleWeight, gestureState, palmAmount, poseIdle, restState } from "./idle-pose";
 import { glanceAt, poseBreath } from "./living";
+import { TalkBody } from "./talk-pose";
 import { gestureAt } from "./gesture/play";
 import { HeadSurface } from "./gesture/surface";
 import { posePat } from "./pat-pose";
@@ -432,6 +433,7 @@ export class HumanoidBody implements CharacterBody {
   /** 目を向ける向き（-1〜1。x は画面の右、y は上がプラス）。見るものがなければ 0 */
   private eyeX = 0;
   private eyeY = 0;
+  private readonly talkBody = new TalkBody();
   /** 待機の動きが頭に足した角度（いまのコマと、前のコマ） */
   private idleHead = { yaw: 0, pitch: 0 };
   private idleHeadLast = { yaw: 0, pitch: 0 };
@@ -769,6 +771,7 @@ export class HumanoidBody implements CharacterBody {
       addRotation(pose, "head", CROUCH.head * k, 0, 0);
     }
     this.poseJump(m);
+    this.poseHop(m);
     const back = this.poseLeap(m);
     const low = this.poseLow(m);
     this.slide += crouchSlide;
@@ -827,6 +830,8 @@ export class HumanoidBody implements CharacterBody {
     }
     // 考え中（ほかの動きをしていないときだけ来る。上半身だけ）
     const think = poseThink(pose, m);
+    // 話しているあいだの、うなずき・首のかしげ・手ぶり
+    this.talkBody.pose(pose, this.rig, m);
     this.handsFront += (front - this.handsFront) * Math.min(1, dt * 8);
     // 後ろを向くのは、くるりと回るので、手を出すより少しゆっくり
     // スクロールの終わりに手を下ろすあいだも、後ろを向いたまま（向きは戻さない）
@@ -1557,6 +1562,28 @@ export class HumanoidBody implements CharacterBody {
     const sway = clamp(-speed * 0.08, -0.4, 0.4) * k;
     const facing = this.yaw + m.spin;
     addRotation(this.pose_, "hips", -sway * Math.sin(facing), 0, sway * Math.cos(facing));
+  }
+
+  /** はねる：かがみと着地はひざで受けとめ、宙ではひざの力が抜けて、つま先が下がる。腕は体に遅れて、ふわっと外へ浮く */
+  private poseHop(m: Motion) {
+    const h = m.hopShape;
+    if (!h) return;
+    // 腰かけているときは、脚はふちから下ろしたまま、腕だけ浮く
+    if (!m.sit) this.drop += bendLegs(this.pose_, this.rig, h.bend, true);
+    if (h.air > 0 && !m.sit) {
+      // 片ひざを少し多めに曲げる（両脚がそろったままだと、棒のように見える）
+      for (const [side, more] of [["right", 1], ["left", 0.6]] as const) {
+        addRotation(this.pose_, `${side}UpperLeg`, -0.22 * more * h.air, 0, 0);
+        addRotation(this.pose_, `${side}LowerLeg`, 0.5 * more * h.air, 0, 0);
+        addRotation(this.pose_, `${side}Foot`, 0.3 * h.air, 0, 0);
+      }
+    }
+    addRotation(this.pose_, "spine", -0.05 * h.air, 0, 0);
+    for (const [side, more] of [["right", 1], ["left", 0.85]] as const) {
+      const sign = side === "right" ? 1 : -1;
+      addRotation(this.pose_, `${side}UpperArm`, 0, 0, -sign * 0.42 * more * h.arms);
+      addRotation(this.pose_, `${side}LowerArm`, 0, sign * 0.35 * more * h.arms, 0);
+    }
   }
 
   /** ジャンプ：かがんで腕を後ろに引く → 跳んで腕を上げ、少しひざをたたむ → 着地してひざで受けとめる */
