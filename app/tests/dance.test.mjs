@@ -13,14 +13,14 @@ const vite = await createServer({
 });
 after(() => vite.close());
 const { applyTake, landing, takeAmount } = await vite.ssrLoadModule("/src/characters/dance-take.ts");
-const { allDances, CHANNELS, danceAt, danceRate, faceAt, HANDS_TOUCH, heelBob, LEG_CHANNELS, MORE_CHANNELS, parseDance, parseSound, PER_BEAT, readStarts, TAKE_UNIT, writeStarts } = await vite.ssrLoadModule("/src/dance/dance.ts");
-const { beatOfMotion, beatOfSound, findClaps, learnDance, shapeClaps, toChannels } = await vite.ssrLoadModule("/src/dance/learn.ts");
+const { allDances, CHANNELS, danceAt, danceRate, faceAt, HANDS_TOUCH, heelBob, LEG_CHANNELS, MORE_CHANNELS, parseDance, parseSound, PER_BEAT, readStarts, TAKE_UNIT, TOE_CHANNELS, writeStarts } = await vite.ssrLoadModule("/src/dance/dance.ts");
+const { beatOfMotion, beatOfSound, clapTrains, facesOf, findClaps, learnDance, shapeClaps, toChannels } = await vite.ssrLoadModule("/src/dance/learn.ts");
 const { cutSound, learnWithSound } = await vite.ssrLoadModule("/src/dance/learn-file.ts");
 const { BEAT_SURE, spread } = await vite.ssrLoadModule("/src/dance/watch.ts");
 const { readBvh } = await vite.ssrLoadModule("/src/dance/bvh.ts");
 const { readVmd } = await vite.ssrLoadModule("/src/dance/vmd.ts");
 const stock = (await vite.ssrLoadModule("/src/dance/stock-dances.json")).default;
-const { dropSpikes, feetOnScreen, fillGaps, fromLandmarks, handsOnScreen, heelsUp, leaps, longestSeen, matchScreen, mixDown, onGrid, seenSkeleton, sinkOnScreen, standOnFloor } = await vite.ssrLoadModule("/src/dance/video.ts");
+const { dropSpikes, feetOnScreen, fillGaps, fromLandmarks, handsOnScreen, heelsUp, leaps, longestSeen, matchScreen, mixDown, onGrid, seenSkeleton, sinkOnScreen, standOnFloor, toesOut } = await vite.ssrLoadModule("/src/dance/video.ts");
 const { fitArm, fitArmToBody } = await vite.ssrLoadModule("/src/characters/dance-pose.ts");
 const { pushOut } = await vite.ssrLoadModule("/src/characters/body-shape.ts");
 const { GrooveClock } = await vite.ssrLoadModule("/src/actor/groove.ts");
@@ -970,6 +970,78 @@ test("手拍子：開いてから閉じきったところを、手を打った�
   assert.ok(size(17) < 0.2 && size(17) > HANDS_TOUCH, "打ったあとは、ゆっくり開く");
 });
 
+test("手拍子：続けて打っている所は、見落とした手拍子も、同じ間隔で並べ直す。手を合わせたままの所・1 回だけの手拍子は、そのまま", () => {
+  // 1 拍おきに打つ人。読み取りでは、半分ほどが閉じきらず、時刻も 1 区切りずれる
+  const read = (k) => {
+    const beat = Math.floor((k + 4) / PER_BEAT);
+    const u = (((k + 4) % PER_BEAT) - 4) / 4;
+    const closed = beat % 2 === 0 ? 0.03 : 0.3;
+    return closed + (0.4 - closed) * Math.abs(u) + (beat % 3 === 0 && k % PER_BEAT === 1 ? -0.05 : 0);
+  };
+  const gap = Array.from({ length: 10 * PER_BEAT + 1 }, (_, k) => (k < PER_BEAT || k > 9 * PER_BEAT ? 0.9 : read(k)));
+  const alone = findClaps(gap);
+  assert.ok(alone.length < 6, `1 つずつ見つけると、見落とす（${alone}）`);
+  const train = clapTrains(gap, alone);
+  assert.ok(train.length >= 7, `並べ直すと、ほぼ全部（${train}）`);
+  train.slice(1).forEach((k, i) => assert.equal(k - train[i], PER_BEAT, "1 拍おき"));
+  assert.ok(train.every((k) => k % PER_BEAT === 0), `打つ所は、拍の上（${train}）`);
+  // 2 拍おきに打つ人は、2 拍おきのまま（あいだの拍で、手は開いている）
+  const slow = Array.from({ length: 81 }, (_, k) => 0.05 + 0.45 * (0.5 - 0.5 * Math.cos((2 * Math.PI * k) / 16)));
+  assert.deepEqual(clapTrains(slow, findClaps(slow)), [16, 32, 48, 64, 80]);
+  // 手を合わせたまま（打っていない）・離れたまま
+  const held = Array.from({ length: 64 }, (_, k) => 0.1 + 0.02 * Math.sin(k));
+  assert.deepEqual(clapTrains(held, findClaps(held)), []);
+  // 1 回だけの手拍子は、増やさない
+  const once = Array.from({ length: 64 }, (_, k) => (Math.abs(k - 30) < 6 ? 0.03 + 0.07 * Math.abs(k - 30) : 0.45 + 0.02 * Math.sin(k)));
+  assert.deepEqual(clapTrains(once, findClaps(once)), findClaps(once));
+});
+
+test("つま先の向き：画面の中で、つま先がかかとから横へ離れているほど、外へ開く。上げている足は、前後の床についていたときの向きでつなぐ", () => {
+  const leg = 400;
+  // 左足は 30 度開いたまま。右足は、はじめまっすぐ、いちど上げて、20 度内へ向けて下ろす
+  const seen = Array.from({ length: 48 }, (_, i) => {
+    const up = i >= 20 && i < 28;
+    const right = i < 20 ? 0 : -20;
+    const noise = (i % 3) - 1;
+    return { foot: 900, leg, lift: [0, up ? 60 : 0], turn: [Math.sin((30 * Math.PI) / 180) * 0.27 * leg + noise, up ? 90 : Math.sin((right * Math.PI) / 180) * 0.27 * leg + noise] };
+  });
+  const toes = toesOut(seen, 24);
+  assert.equal(toes.length, 48);
+  const deg = (v) => (v * 180) / Math.PI;
+  for (const [l] of toes) assert.ok(Math.abs(deg(l) - 30) < 1.5, `左 ${deg(l)}`);
+  assert.ok(Math.abs(deg(toes[5][1])) < 1.5 && Math.abs(deg(toes[40][1]) + 20) < 1.5);
+  // 上げているあいだは、読んだ値（90）を使わず、0 から −20 へなめらかに移る
+  for (let i = 20; i < 28; i++) assert.ok(deg(toes[i][1]) <= 1.5 && deg(toes[i][1]) >= -21.5 && deg(toes[i][1]) <= deg(toes[i - 1][1]) + 0.01, `${i}: ${deg(toes[i][1])}`);
+  assert.deepEqual(toesOut(seen.map(({ foot, leg }) => ({ foot, leg })), 24), [], "足先が読めない動画");
+});
+
+test("つま先の向き：覚えた踊りに入り（47 個）、腰が回っても、足先は覚えた向きのまま。読めなかった踊りは、これまでの 45 個", () => {
+  const base = clapper();
+  const turned = { ...base, toes: base.frames.map(() => [0.5, -0.2]) };
+  const learned = learnDance(turned, { bpm: 120, first: 0, sure: 1 });
+  const at = CHANNELS.length + LEG_CHANNELS.length + MORE_CHANNELS.length;
+  assert.equal(learned.frames[0].length, at + TOE_CHANNELS.length);
+  for (const f of learned.frames) assert.ok(Math.abs(f[at] - 0.5) < 0.01 && Math.abs(f[at + 1] + 0.2) < 0.01);
+  assert.equal(learnDance(base, { bpm: 120, first: 0, sure: 1 }).frames[0].length, at);
+  const dance = parseDance({ version: 1, id: "toes", name: "t", songs: [], bpm: learned.bpm, beats: learned.beats, source: "", frames: learned.frames });
+  assert.ok(dance, "47 個の踊りも読める");
+  assert.ok(Math.abs(danceAt(dance, 1.3).leftToe - 0.5) < 0.01);
+});
+
+test("表情：動画から覚えた踊りに、動きの大きさで決めた表情が付く。替えるのは 8 拍に 2 回まで", () => {
+  const row = (v) => Array.from({ length: CHANNELS.length }, (_, c) => (c >= CHANNELS.indexOf("leftArmX") ? v : 0));
+  // 8 拍ごとに、静か・よく動く・静か・よく動く
+  const frames = Array.from({ length: 32 * PER_BEAT }, (_, k) => row(Math.floor(k / (8 * PER_BEAT)) % 2 === 1 ? Math.sin(k) : 0.01 * Math.sin(k)));
+  const faces = facesOf(frames);
+  assert.deepEqual(faces.map((f) => [f.at, f.expression]), [[0, ""], [10, "happy"], [16, ""], [26, "happy"], [29, "laugh"]]);
+  assert.ok(faces.every((f, i) => i === 0 || f.at > faces[i - 1].at));
+  for (let p = 0; p < 4; p++) assert.ok(faces.filter((f) => f.at >= p * 8 && f.at < p * 8 + 8).length <= 2);
+  // 短い踊りは、ふだんの顔だけ
+  assert.deepEqual(facesOf(frames.slice(0, 8 * PER_BEAT)).map((f) => f.expression), [""]);
+  const learned = learnDance(clapper(), { bpm: 120, first: 0, sure: 1 });
+  assert.ok(learned.faces.length >= 1 && parseDance({ version: 1, id: "f", name: "f", songs: [], bpm: 120, beats: learned.beats, source: "", frames: learned.frames, faces: learned.faces }).faces.length === learned.faces.length);
+});
+
 test("手拍子：覚えた踊りに、両手の間（45 個のうちの 3 個）が入り、手を打つ区切りで手のひらが当たる長さになる", () => {
   const learned = learnDance(clapper(), { bpm: 120, first: 0, sure: 1 });
   const at = CHANNELS.length + LEG_CHANNELS.length;
@@ -1177,7 +1249,7 @@ test("骨ごとの動きと表情：形の合うものだけを残し、合わ�
   assert.deepEqual(faces, [{ at: 0, expression: "", mouth: { vowel: "a", level: 2 } }, { at: 4, expression: "laugh" }, { at: 6, expression: "cat" }]);
   const dance = { ...read, faces };
   assert.deepEqual([-1, 0, 3.9, 4, 100 * read.beats + 4.5].map((at) => faceAt(dance, at).expression), ["", "", "", "laugh", "laugh"]);
-  assert.equal(faceAt(read, 1), null);
+  assert.equal(faceAt({ ...read, faces: undefined }, 1), null);
 });
 
 test("骨ごとの動き：体つきの同じモデルでは、その形のとおりに踊り、終わりの形から自然に抜けて、腰が元の場所へ戻る", () => {

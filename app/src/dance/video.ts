@@ -37,8 +37,10 @@ interface Found {
   /** 左右の足の、かかとがつま先より上にある高さ（画面の中で）と、足首が低いほうの足首より上にある高さ */
   heel?: [number, number];
   lift?: [number, number];
+  /** 左右の足の、つま先がかかとより右にある長さ（画面の中で） */
+  turn?: [number, number];
 }
-type Feet = Pick<Found, "foot" | "leg" | "toe" | "heel" | "lift">;
+type Feet = Pick<Found, "foot" | "leg" | "toe" | "heel" | "lift" | "turn">;
 
 /** MediaPipe の座標（y は下、z は奥）を、y が上・z が手前の向きに直す */
 export function fromLandmarks(points: readonly Landmark[]): Frame {
@@ -115,7 +117,7 @@ export function feetOnScreen(points: readonly Landmark[], width: number, height:
   const y = (i: number) => points[i]!.y * height;
   const feet: Feet = { foot: Math.max(y(27), y(28)), leg: Math.max(long(23, 25) + long(25, 27), long(24, 26) + long(26, 28)) };
   // かかと（29・30）とつま先（31・32）が読めていれば、それも
-  if (points.length > 32) Object.assign(feet, { toe: Math.max(y(31), y(32)), heel: [y(31) - y(29), y(32) - y(30)], lift: [feet.foot - y(27), feet.foot - y(28)] });
+  if (points.length > 32) Object.assign(feet, { toe: Math.max(y(31), y(32)), heel: [y(31) - y(29), y(32) - y(30)], lift: [feet.foot - y(27), feet.foot - y(28)], turn: [(points[31]!.x - points[29]!.x) * width, (points[32]!.x - points[30]!.x) * width] });
   return feet;
 }
 
@@ -234,6 +236,41 @@ export function heelsUp(seen: readonly (Feet | null)[], fps: number): [number, n
   return left.map((v, i) => [v, right[i]!]);
 }
 
+/** かかとからつま先の先までの長さ（脚の長さに対する割合）。つま先が横へ出ている長さを、向きに直すのに使う */
+const FOOT_LONG = 0.27;
+/** つま先の向きの上限（ラジアン） */
+const TOE_MAX = 1;
+/** つま先の向きをならす幅（秒）。床についているあいだ、足先は回らない */
+const TOE_HOLD = 0.25;
+
+/**
+ * 左右の足の、つま先の向き（ラジアン。プラスで、踊る人の左へ）。こちらを向いて踊る人は、つま先が横へ開くほど、画面の中でかかとから横へ離れて映る。
+ * 上げている足は読めないので、前後の、床についていたときの向きでつなぐ。読めない動画は、空の並び
+ */
+export function toesOut(seen: readonly (Feet | null)[], fps: number): [number, number][] {
+  if (!seen.some((n) => n?.turn)) return [];
+  const span = Math.round(TOE_HOLD * fps);
+  const side = (k: 0 | 1) => {
+    const down = seen.map((n) => (n?.turn && (n.lift?.[k] ?? 0) / n.leg < LIFTED[0] ? Math.asin(Math.min(1, Math.max(-1, n.turn[k] / n.leg / FOOT_LONG))) : null));
+    const at = down.flatMap((v, i) => (v === null ? [] : [i]));
+    if (at.length === 0) return seen.map(() => 0);
+    // 床についているコマは、前後のまん中の値。ついていないコマは、前後のついていたコマのあいだ
+    const held = down.map((v, i) => (v === null ? null : rank(down.slice(Math.max(0, i - span), i + span + 1).filter((x) => x !== null) as number[], 0.5)));
+    let next = 0;
+    return held.map((v, i) => {
+      if (v !== null) return Math.min(TOE_MAX, Math.max(-TOE_MAX, v));
+      while (next < at.length && at[next]! < i) next++;
+      const [a, b] = [at[next - 1], at[next]];
+      if (a === undefined) return held[b!]!;
+      if (b === undefined) return held[a]!;
+      const u = (i - a) / (b - a);
+      return held[a]! + (held[b]! - held[a]!) * u * u * (3 - 2 * u);
+    });
+  };
+  const [left, right] = [side(0), side(1)];
+  return left.map((v, i) => [v, right[i]!]);
+}
+
 /** 画面の中で、足首がこれより速く動いていたら（脚の長さに対する割合。1 秒あたり）、その足は床の上で止まっていない */
 const STILL = 0.36;
 
@@ -307,7 +344,8 @@ function skeletonOf(found: readonly (Found | null)[]): Skeleton {
   const heels = heelsUp(found, FPS);
   const hands = handsOnScreen(read("seen"), FPS);
   const sink = sinkOnScreen(read("seen"), FPS);
-  return { fps: FPS, frames: standOnFloor(matchScreen(read("frame"), read("seen"), FPS), leaps(found, FPS), read("seen")), faced: true, ...(heels.length > 0 ? { heels } : {}), ...(hands.length > 0 ? { hands } : {}), ...(sink.length > 0 ? { sink } : {}) };
+  const toes = toesOut(found, FPS);
+  return { fps: FPS, frames: standOnFloor(matchScreen(read("frame"), read("seen"), FPS), leaps(found, FPS), read("seen")), faced: true, ...(heels.length > 0 ? { heels } : {}), ...(hands.length > 0 ? { hands } : {}), ...(sink.length > 0 ? { sink } : {}), ...(toes.length > 0 ? { toes } : {}) };
 }
 
 /** 見て覚える（決定 062）：撮った画像は間隔がそろっていないので、時刻つきで扱う */
@@ -354,6 +392,7 @@ function between(a: Found, b: Found, u: number): Found {
     ...(a.toe !== undefined && b.toe !== undefined ? { toe: mix(a.toe, b.toe, u) } : {}),
     ...(a.heel && b.heel ? { heel: mixPair(a.heel, b.heel, u) } : {}),
     ...(a.lift && b.lift ? { lift: mixPair(a.lift, b.lift, u) } : {}),
+    ...(a.turn && b.turn ? { turn: mixPair(a.turn, b.turn, u) } : {}),
   };
 }
 
