@@ -25,6 +25,9 @@ function spinOf(now: THREE.Quaternion, before: THREE.Quaternion | undefined, dt:
   return axis.multiplyScalar(Math.min(SETTINGS.switch.spin, (2 * Math.atan2(sin, d.w)) / dt) / sin);
 }
 
+/** 腹ばいで押す途中で、腰がこれより下がっていたら（メートル）、足は床から離れている */
+const LYING = -0.1;
+
 // Actor の土台：いまの状態（どこにいて何をしているか）と、動きを始める・割りこむときの共通の手順。
 export class ActorBase {
   /** 足もとの位置（ウィンドウの左からの CSS ピクセル） */
@@ -337,7 +340,8 @@ export class ActorBase {
       // 高いところで止めたときは、ポーズを切り替えながら元の高さへゆっくり下りる。
       // しゃがんだところから立つ（いまより上へ戻る）ときも、一瞬で伸び上がらないよう、高さに合わせてゆっくり
       heightTime: Math.max(TRANSITION_TIME, Math.sqrt((2 * Math.max(0, offsetY)) / GRAVITY), Math.max(0, -offsetY) / TRANSITION_RISE),
-      feet: this.body.feet?.() ?? null,
+      // 腹ばいのときは、足が床にない。踏みかえようとすると、低い腰の下に足を押しこんで、ひざが裏返る
+      feet: this.press?.low?.kind === "edge" && offsetY < LYING ? null : this.body.feet?.() ?? null,
       bump: this.bumpNow ? { ...this.bumpNow } : null,
       pose: (this.body.poseObjects ?? [this.body.object]).map((object) => ({
         object,
