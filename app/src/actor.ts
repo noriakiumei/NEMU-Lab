@@ -1052,6 +1052,17 @@ export class Actor extends FollowActor {
   get sampling(): boolean {
     return this.grooveSample !== null;
   }
+  /** 本物の曲が流れているか（見本を踊っているあいだに鳴り始めたものも） */
+  get hearsMusic(): boolean {
+    return this.liveMusic?.playing ?? false;
+  }
+  /** 見本を途中でやめて、本物の曲（流れていなければ、静か）に戻る */
+  leaveSample() {
+    if (!this.grooveSample) return;
+    const { song } = this.grooveSample;
+    this.endGrooveSample();
+    this.grooveClock.setMusic(this.liveMusic ?? { playing: false, song, bpm: 0, phase: 0, confidence: 0, energy: 0 });
+  }
   /** 見本をやめる（曲が流れているふりを、ほかから届けるとき） */
   endGrooveSample() {
     this.grooveSample = null;

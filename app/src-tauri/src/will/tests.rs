@@ -290,7 +290,7 @@ fn what_she_was_told_to_forget_leaves_no_wish_behind() {
 
 #[test]
 fn every_kind_is_complete_and_kind_to_the_user() {
-    // 引き止め・責める言葉・命令は、どの意思にも書かない（決定 071 の「外側の決まり」）
+    // 引き止め・責める言葉・命令は、どの意思にも書かない（決定 073 の「外側の決まり」）
     const NEVER: [&str; 9] = ["！", "さみしい", "寂しい", "行かないで", "閉じないで", "無視", "なんで来ない", "しろ", "ですか"];
     for (i, kind) in KINDS.iter().enumerate() {
         assert!(KINDS.iter().skip(i + 1).all(|k| k.id != kind.id && k.name != kind.name), "{}", kind.id);

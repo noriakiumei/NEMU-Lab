@@ -1,4 +1,4 @@
-// ネムの意思（決定 071）。何をしたいかは Rust（src-tauri/src/will/）が決め、ここは、体が空いているときに聞いて、
+// ネムの意思（決定 073）。何をしたいかは Rust（src-tauri/src/will/）が決め、ここは、体が空いているときに聞いて、
 // つぶやいて、今ある動きで見せて、し終えたか・途中で止まったかを知らせる。
 // 指示・会話・作業・つかむ・家に戻るなどが来たら、すぐやめる（stop）。やめたことは、あとで続きをしたくなることがある。
 
@@ -41,6 +41,8 @@ export interface WillStage {
   readonly ready: boolean;
   /** していることを、いますぐやめるとき（つかまれた・家に戻った・踊っている途中で使う人が打ち始めたなど） */
   readonly blocked: boolean;
+  /** 本物の曲が流れているか。曲があるときは、意思の踊り（曲なし）をやめて、曲に合わせるのに譲る */
+  readonly music: boolean;
   readonly senses: Omit<Senses, "pace">;
   say(words: string): void;
   idle(act: IdleAct): void;
@@ -122,7 +124,7 @@ export class WillRunner {
   tick(dt: number) {
     this.sinceCare += dt;
     if (this.doing) {
-      if (this.stage.blocked) this.stop();
+      if (this.stage.blocked || (this.doing.will.act.do === "dance" && this.stage.music)) this.stop();
       else this.step(this.doing, dt);
       return;
     }
