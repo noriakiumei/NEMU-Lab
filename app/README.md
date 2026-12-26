@@ -343,7 +343,7 @@ nemu.send({ type: "setShadow", on: false }); // 影を消す（true でつける
 | `src/characters/face.ts` | NEMU.・ネルカが、どの場面でどの表情をするか（先に使う順番、話している気持ち、動き、目が回る、話のあとに残る気分、夜ふけ） |
 | `src/characters/feelings.ts` | 返事のことばから、文ごとの気持ちを読む。ことばの決まりは声（`src-tauri/voice/delivery.py`）と同じで、違えばテスト（`tests/face.test.mjs`）が落ちる |
 | `src/characters/vrm.ts` | VRM のキャラ。読み込み、背の高さをそろえる、表情・まばたき、髪や服のゆれ |
-| `src/joint-choice.ts`・`src/characters/shoulder-rhythm.ts`・`src/characters/joint-limits.ts` | 関節の動きの試作（設定の「関節の動き」で「人に近づける」を選び、3D モデルが「新しいモデル」のときだけ）。腕の向きに合わせて鎖骨と肩甲骨を動かし（肩甲骨は胸の丸みの上を滑る。組み立ては na-bey/gait-motion-lab（MIT）の肩を写した）、ひざ・ひじ・股関節を人の曲がる範囲で止める。体の骨が決まったあと、服の計算の前に直す。モデルのファイルは変えない |
+| `src/joint-choice.ts`・`src/characters/shoulder-rhythm.ts`・`src/characters/joint-limits.ts` | 関節の動きの試作（設定の「関節の動き」で「人に近づける」を選び、3D モデルが「新しいモデル」のときだけ）。腕の向きに合わせて鎖骨と肩甲骨を動かし（肩甲骨は胸の丸みの上を滑る。組み立ては na-bey/gait-motion-lab（MIT）の肩を写した）、ひざ・ひじ・股関節を人の曲がる範囲で止め、背骨の回りを人の配分に配り直す（ねじりは胸で、曲げは腰で多く受ける）。体の骨が決まったあと、服の計算の前に直す。モデルのファイルは変えない |
 | `src/characters/coat.ts` | NEMU. のコートの形を、腕の上げ方に合わせて変える |
 | `src/characters/body-shape.ts` | 胴・服・頭の太さを、モデルの頂点から測る。踊りの腕を体の外へ出すのに使う（決定 057） |
 | `src/characters/placeholder.ts` | 仮の体（VRM と同じ骨を持つ）。VRM を読めないときも、これが出る |

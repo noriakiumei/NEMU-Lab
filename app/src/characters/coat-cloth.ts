@@ -18,7 +18,7 @@ export const COAT_POINTS = N;
 const K = {
   SUB: 3, DAMP: 60, THICK: 0.006, ARM: 0.024, UPPER: 0.03, HAND: 0.022,
   HZ_TOP: 9, HZ_HEM: 5, SHZ_TOP: 9, SHZ_END: 7, STRETCH: 1.05, SQUASH: 0.35, SHEAR: 1.12, BOUNCE: 0.1,
-  THIGH_FRONT: 0, THIGH_BACK: 0, SPEED: 9, ARMPUSH: 1, GRAV: 9.8, BEND: 0.6, PASS: 2, DRAPE: 0.92, ROW1: 0.02, SREACH: 0.012, SIDE: 0.03, MIX: 0.5, OWN: 1, SR0: 0.012, SR1: 0.25, SRP: 1, W0: 0.14, W1: 0.25, TUBE: 1, MITER: 1, EASE: 0.05, MORE: 0, LIM: 1.12, CHAIN: 1.1, SIDES: 5, SHELL: 1, FALL: 0.5, PBEND: 0.6, PSQUASH: 0.7, OVER: 0, SSHELL: 1, SB: 1, RING: 2, EDGE_ALL: 0, FADE: 0.7, TRI: 0, CULL: 0.05, EDGE: 3, FINAL: 0, PUSH_ARM: 0, PUSH: 1, PUSH_IT: 4, PUSH_MAX: 0.3, PUSH_GAP: 0.012, FREE: 1, AIR: 3, FRIC: 0.6, SBQ: 3, FLEX: 1, SLIDE: 0.6,
+  THIGH_FRONT: 0, THIGH_BACK: 0, SPEED: 9, ARMPUSH: 1, GRAV: 9.8, BEND: 0.6, PASS: 2, DRAPE: 0.92, ROW1: 0.02, SREACH: 0.012, SIDE: 0.03, MIX: 0.5, OWN: 1, SR0: 0.012, SR1: 0.25, SRP: 1, W0: 0.14, W1: 0.25, TUBE: 1, MITER: 1, EASE: 0.05, MORE: 0, LIM: 1.12, CHAIN: 1.1, SIDES: 5, SHELL: 1, FALL: 0.5, PBEND: 0.6, PSQUASH: 0.7, OVER: 0, SSHELL: 1, SB: 1, RING: 2, EDGE_ALL: 0, FADE: 0.7, TRI: 0, CULL: 0.05, EDGE: 3, FINAL: 0, PUSH_ARM: 0, PUSH: 1, PUSH_IT: 4, PUSH_MAX: 0.3, PUSH_GAP: 0.012, FREE: 1, AIR: 3, FRIC: 0.6, SBQ: 3, FLEX: 1, SLIDE: 0.6, PUSH_EASE: 0.1,
 };
 type Knobs = typeof K;
 const smooth = THREE.MathUtils.smoothstep, lerp = THREE.MathUtils.lerp;
@@ -496,7 +496,7 @@ export class CoatCloth {
     const [P, C, bestP, bestN, O, ax] = this.pv as [THREE.Vector3, THREE.Vector3, THREE.Vector3, THREE.Vector3, THREE.Vector3, THREE.Vector3], [turn, world, parent] = this.pq as [THREE.Quaternion, THREE.Quaternion, THREE.Quaternion], k = this.k, line = this.pline;
     for (let s = 0; s < 2; s++) {
       const upper = this.bones[6 + 2 * s]!; this.pushed[s] = 0;
-      let moved = false;
+      let moved = false; const was = this.pushWas.copy(upper.quaternion), ease = this.pushEase[s]!;
       for (let it = 0; it < k.PUSH_IT; it++) {
         if (moved) upper.updateWorldMatrix(false, true); let best = 0;
         // 相手：体と脚。前腕は、反対の前腕とも（手どうしは、手拍子や手を組む動きがあるので当てない）。腕どうしは、先に動かす腕が半分だけ引き受ける
@@ -518,9 +518,12 @@ export class CoatCloth {
         turn.setFromAxisAngle(ax.divideScalar(len), Math.min(k.PUSH_MAX, best / len));
         upper.getWorldQuaternion(world); upper.parent!.getWorldQuaternion(parent); upper.quaternion.copy(parent.invert().multiply(turn.multiply(world))); moved = true;
       }
+      // 押し出しは、少しずつ効かせる：深く重なると押す向きがコマごとに入れかわり、腕が毎コマ飛ぶため（しゃがんで押す動きで、手が 30 cm 飛んだ）
+      if (k.PUSH_EASE < 1) { if (moved) ease.slerp(world.copy(upper.quaternion).multiply(parent.copy(was).invert()), k.PUSH_EASE); else ease.slerp(turn.identity(), k.PUSH_EASE); if (moved || Math.abs(ease.w) < 0.9999995) { upper.quaternion.copy(ease).multiply(was); moved = true; } }
       if (moved) upper.updateWorldMatrix(false, true);
     }
   }
+  private readonly pushWas = new THREE.Quaternion(); private readonly pushEase = [new THREE.Quaternion(), new THREE.Quaternion()];
   private readonly pline = new THREE.Line3();
 
   /** 袖の目標：まん中の線は腕に沿わせ、輪の向きは上腕と前腕の間でなめらかに回す。ひじを曲げても、輪がつぶれない */
