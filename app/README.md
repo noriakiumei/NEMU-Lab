@@ -376,6 +376,7 @@ nemu.send({ type: "setShadow", on: false }); // 影を消す（true でつける
 | `src-tauri/src/dances/practice.rs` | 自分から踊りを覚える：使っていないあいだに、よく聞く曲へ踊りを付け、練習のフォルダのファイルを読ませる（決定 055） |
 | `src-tauri/src/dances/watch.rs`・`src/dance/watch.ts` | 見て覚える：使う人が再生している踊りの動画のウィンドウと、PC から出ている音から、踊りを覚える。動画サイトには何も頼まない（決定 062） |
 | `src/dance/merge.ts` | 同じ曲・同じ振り付けの動画を何本か見たとき、前に覚えた踊りに混ぜる（音でそろえる・反転を直す・別の振り付けは混ぜない。決定 062 の追記） |
+| `src-tauri/src/music/print.rs` の `Guess` | 曲名に踊りのない曲を、音だけで聞き分ける。合ったら `dances.rs` の `heard_song` が、その曲名を踊りに足す（取り違えたら、設定で曲を外す。決定 062 の追記） |
 | `src-tauri/src/dances/find.rs`・`src/dance-find.ts` | 曲ごとに、踊りの配布情報を探す：押したときだけニコニコ動画に曲名を送り、配布先と利用条件を並べる（決定 056） |
 | `src-tauri/src/music/about.rs`・`search.rs` | 曲ごとの雰囲気（使う人が貼ったコメントから読む）と、ネットで調べたテンポ（使う人が入れたときだけ、MusicBrainz と AcousticBrainz に聞く。決定 053） |
 | `src-tauri/src/dances.rs` | 覚えた踊りの置き場所（`ドキュメント\NEMU\dances\`）と、いまの曲に決めた踊り（決定 052） |

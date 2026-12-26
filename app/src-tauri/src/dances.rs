@@ -173,6 +173,72 @@ pub fn heard_chorus(app: &AppHandle, found: &crate::music::print::Found) {
     });
 }
 
+/// 1 つの踊りに、音で聞き分けて足す曲の数の上限
+const MAX_HEARD_SONGS: usize = 20;
+/// 音で聞き分ける相手にする踊りの数の上限（測るスレッドを重くしない）
+const MAX_GUESSED: usize = 60;
+/// 曲名がこれより短い曲には、足さない（「見て覚える」の `MIN_NAME` と同じ。ありふれた短い名前に、踊りを付けない）
+const MIN_HEARD_NAME: usize = 3;
+
+/// 音の特徴を置いてある踊りの、id と音の特徴。曲名に踊りのない曲を、音だけで聞き分けるのに使う（`music/print.rs` の `Guess`）。
+/// 使う人が踊りを外した曲では、聞き分けない（空を返す）
+pub fn sounds_to_guess(app: &AppHandle, title: &str, artist: &str) -> Vec<(String, crate::music::print::Sound)> {
+    let (title, artist) = (crate::music::plain(title), crate::music::plain(artist));
+    if title.chars().count() < MIN_HEARD_NAME || !practice::hearing(app) || practice::is_declined(app, &title, &artist) {
+        return Vec::new();
+    }
+    let sound = |d: &Dance| serde_json::from_value::<crate::music::print::Sound>(d.rest.get("sound")?.clone()).ok().filter(crate::music::print::Sound::valid);
+    with(|dances| dances.iter().filter_map(|d| Some((d.id.clone(), sound(d)?))).take(MAX_GUESSED).collect())
+}
+
+/// 音で聞き分けた曲（踊り `id` の曲だと分かった、曲名に踊りのない曲）を、その踊りに「サビだけ」として足す。足したら、その踊りの番号を返す。
+/// サビごとの踊り方（`each`）は、その踊りの、はじめの「サビだけ」の曲と同じにする
+fn add_heard(dances: &mut [Dance], id: &str, title: &str, artist: &str) -> Option<usize> {
+    if title.chars().count() < MIN_HEARD_NAME || pick(dances, title, artist).is_some() {
+        return None;
+    }
+    let index = dances.iter().position(|d| d.id == id)?;
+    let dance = &mut dances[index];
+    if dance.songs.len() >= MAX_HEARD_SONGS {
+        return None;
+    }
+    let each = dance.songs.iter().find(|s| s.part.as_deref() == Some("hype")).map(|s| s.each.clone()).unwrap_or_default();
+    dance.songs.push(Song { title: title.into(), artist: artist.into(), own: true, part: Some("hype".into()), at: vec![], each });
+    Some(index)
+}
+
+/// 曲名に踊りのない曲が、音で、踊り `id` の曲だと分かった。次からは曲名で分かるように、その踊りに足して残す。
+/// 取り違えていたら、使う人が設定でその曲を踊りから外す。外した曲は、もう聞き分けない（`sounds_to_guess`）
+pub fn heard_song(app: &AppHandle, id: &str, title: &str, artist: &str) {
+    let (title, artist) = (crate::music::plain(title), crate::music::plain(artist));
+    if !practice::hearing(app) || practice::is_declined(app, &title, &artist) || watch::busy() {
+        return;
+    }
+    let added = with(|dances| {
+        let index = add_heard(dances, id, &title, &artist)?;
+        if let Err(e) = write(&folder(), &dances[index]) {
+            eprintln!("聞き分けた曲を残せなかった: {e}");
+        }
+        tell(app, dances);
+        Some(())
+    });
+    if added.is_some() {
+        // 曲名は残さない
+        practice::note(app, "流れている曲を音で聞き分けて、覚えた踊りの曲に足した");
+    }
+}
+
+/// 流れている曲を、音で聞き分けて、覚えた踊りの曲に足すか（設定）
+#[tauri::command(async)]
+pub fn dance_hearing(app: AppHandle) -> bool {
+    practice::hearing(&app)
+}
+
+#[tauri::command(async)]
+pub fn dance_hearing_set(app: AppHandle, on: bool) {
+    practice::set_hearing(&app, on);
+}
+
 /// `dance` を入れる（同じ id なら置きかえる）。1 つの曲で踊るのは 1 つだけなので、ほかの踊りからは同じ曲を外す。変わった踊りの id を返す
 fn put(dances: &mut Vec<Dance>, dance: Dance) -> Vec<String> {
     let mut changed = vec![dance.id.clone()];
@@ -352,6 +418,28 @@ mod tests {
         let mut rest = Map::new();
         rest.insert("name".into(), Value::from("踊り"));
         Dance { id: id.into(), songs, rest }
+    }
+
+    #[test]
+    fn a_song_told_by_its_sound_is_added_to_that_dance() {
+        let mut dances = vec![dance("watch-a", &[("動画の題名", "")]), dance("dance-b", &[("ほかの曲", "歌う人")])];
+        dances[0].songs[0].part = Some("hype".into());
+        dances[0].songs[0].each = vec!["upper".into(), "full".into()];
+        assert_eq!(add_heard(&mut dances, "watch-a", "配信の曲", "歌う人"), Some(0));
+        let added = dances[0].songs.last().unwrap();
+        assert_eq!(*added, Song { title: "配信の曲".into(), artist: "歌う人".into(), own: true, part: Some("hype".into()), at: vec![], each: vec!["upper".into(), "full".into()] });
+        assert_eq!(pick(&dances, "配信の曲", "歌う人").map(|(id, _)| id).as_deref(), Some("watch-a"));
+        // もう踊りのある曲・名前のない曲・知らない踊りには、足さない
+        assert_eq!(add_heard(&mut dances, "watch-a", "配信の曲", "歌う人"), None);
+        assert_eq!(add_heard(&mut dances, "watch-a", "ほかの曲", "歌う人"), None, "ほかの踊りの曲を、取らない");
+        assert_eq!(add_heard(&mut dances, "watch-a", "", ""), None);
+        assert_eq!(add_heard(&mut dances, "watch-a", "曲", ""), None, "短い名前には、足さない");
+        assert_eq!(add_heard(&mut dances, "watch-x", "新しい曲", ""), None);
+        // 足す数には上限がある
+        for i in 0..MAX_HEARD_SONGS {
+            add_heard(&mut dances, "watch-a", &format!("曲 {i}"), "");
+        }
+        assert_eq!(dances[0].songs.len(), MAX_HEARD_SONGS);
     }
 
     #[test]
