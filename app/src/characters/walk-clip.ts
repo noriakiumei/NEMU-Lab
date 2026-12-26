@@ -64,7 +64,7 @@ export interface ClipMove {
 
 /** walkPose と同じく、phase は π で1歩。upper は脚のほか（骨盤・上半身・腕）の度合い（省くと weight と同じ）。骨盤が動く量を返す */
 export function clipPose(clip: Clip, pose: Pose, rig: Rig, phase: number, weight: number, upper = weight): ClipMove {
-  if (weight <= 0) return { drop: 0, shift: 0, slide: 0 };
+  if (weight <= 0 && upper <= 0) return { drop: 0, shift: 0, slide: 0 };
   const n = clip.samples;
   let u = ((phase / (2 * Math.PI)) % 1) * n;
   if (u < 0) u += n;

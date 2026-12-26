@@ -165,8 +165,8 @@ function watchLimbs({ actor, body }) {
       const hand = ahead("leftHand", "leftUpperArm") - ahead("rightHand", "rightUpperArm");
       // 手や足が入れ替わるところ（そろっている）と、立ち止まっているときの待機の腕のずれは数えない
       if (Math.abs(foot) > 0.06) open++;
-      // 撮った歩き（walk-clip）は、人の歩きと同じく、腕が脚より少し早く振り返す。振り返しはじめの小さなずれは数えない
-      const loose = body.clipWalk ? 0.15 : body.gait.speed >= 0.08 ? 0.03 : 0.07;
+      // 計算した歩き（walk-clip。gait で足を運ぶあいだも、腕はこの形）は、人の歩きと同じく、腕が脚より少し早く振り返す。振り返しはじめの小さなずれは数えない
+      const loose = body.clipWalk || body.gait.speed > 1 ? 0.15 : body.gait.speed >= 0.08 ? 0.03 : 0.07;
       if (Math.abs(foot) > 0.06 && Math.abs(hand) > loose && foot * hand > 0) same++;
     },
     get same() { return same; },
@@ -197,13 +197,13 @@ for (const first of [-1, 1]) {
 }
 
 for (const facing of [false, true]) {
-  test(`walk: the body is carried past the middle of the feet when the front foot lands (${facing ? "the computed walk" : "turning steps"})`, () => {
+  test(`walk: the body is carried past the middle of the feet when the front foot lands (${facing ? "already facing the way" : "turning from the front"})`, () => {
     // 後ろの足で蹴って体を前へ送り、着いた前の足に乗る。体が足より後ろに残ったまま歩かない（決定 060）
     const s = stand();
     const { actor, body } = s;
     try {
       actor.x = 200;
-      // 進む向きを向いてから歩き出すと計算した歩き（clip）、正面から歩き出すと 1 歩ずつの踏みかえ（gait）で歩く
+      // 歩き出しは 1 歩ずつの踏みかえ（gait）で、足が大きく開いたら、計算した歩き（clip）へ移る。正面から歩き出しても同じ
       if (facing) walk(s, actor.x + 300, 1);
       actor.walkTo(actor.x + 1000);
       const at = (name) => body.rig.bones[name].getWorldPosition(new Vector3()).x;
@@ -216,9 +216,9 @@ for (const facing of [false, true]) {
       // 両足の間がいちばん開いたところ（前の足が着くところ）。歩き出しの小さい 1 歩は見ない
       const lands = gaps.filter((g, i) => i > 0 && i < 219 && g.wide > 0.35 && g.wide >= gaps[i - 1].wide && g.wide > gaps[i + 1].wide);
       assert.ok(lands.length >= 4, `${lands.length} steps`);
-      assert.ok(lands.every((g) => g.clip === facing));
+      assert.ok(lands.every((g) => g.clip));
       const mean = lands.reduce((sum, g) => sum + g.off, 0) / lands.length;
-      assert.ok(mean > (facing ? 0.04 : 0.075), `hips ${(mean * 100).toFixed(1)} cm from the middle of the feet`);
+      assert.ok(mean > 0.04, `hips ${(mean * 100).toFixed(1)} cm from the middle of the feet`);
     } finally {
       body.dispose();
     }
@@ -256,6 +256,62 @@ test("walk: the supporting knee stays nearly straight, and the hips stay high wh
     body.dispose();
   }
 });
+
+test("walk: one walk whatever the distance: the computed walk takes over at the same step", () => {
+  // 歩く距離しだいで、足の運びの違う 2 つの歩きが 0.8〜3 秒の間で入れ替わる（または入れ替わらない）と、途中から別の歩きに見える
+  const at = [600, 700, 800, 900, 1000, 1100].map((distance) => {
+    const s = stand();
+    try {
+      s.actor.x = 200;
+      s.actor.walkTo(200 + distance);
+      for (let i = 0; i < 300; i++) {
+        s.actor.update(DT);
+        if (s.body.clipWalk) return i * DT;
+      }
+      return Infinity;
+    } finally {
+      s.body.dispose();
+    }
+  });
+  assert.ok(Math.max(...at) < 1.4, at.map((t) => t.toFixed(2)).join(" "));
+  assert.ok(Math.max(...at) - Math.min(...at) < 0.1, at.map((t) => t.toFixed(2)).join(" "));
+});
+
+for (const to of [-1, 1]) {
+  test(`walk: starting from the front, the weight shifts and a foot steps before the body travels (toward ${to})`, () => {
+    const s = stand();
+    const { actor, body, feet, rest } = s;
+    try {
+      actor.x = 800;
+      const hips = () => body.rig.bones.hips.getWorldPosition(new Vector3()).x;
+      actor.walkTo(800 + to * 600);
+      actor.update(DT);
+      const start = hips();
+      let back = 0;
+      let stepped = null;
+      let twist = 0;
+      for (let i = 0; i < 80; i++) {
+        actor.update(DT);
+        const travel = (hips() - start) * to;
+        back = Math.min(back, travel);
+        feet.forEach((foot, index) => {
+          const point = foot.getWorldPosition(new Vector3());
+          if (point.y - rest[index] > 0.03) stepped ??= travel;
+          if (Math.abs(point.y - rest[index]) > 0.004) return;
+          // 床についている足のつま先の向きと、骨盤の向きの差
+          const facing = (bone) => { const v = bone.getWorldDirection(new Vector3()); return Math.atan2(v.x, v.z); };
+          const off = facing(foot) - facing(body.rig.bones.hips);
+          twist = Math.max(twist, Math.abs(Math.atan2(Math.sin(off), Math.cos(off))));
+        });
+      }
+      assert.ok(back < -0.01, `weight shifted ${(-back * 100).toFixed(1)} cm onto the standing foot`);
+      assert.ok(stepped !== null && stepped < 0.01, `the body had travelled ${(stepped * 100).toFixed(1)} cm when the foot rose`);
+      assert.ok(twist < 1.1, `the standing foot was twisted ${((twist * 180) / Math.PI).toFixed(0)} degrees from the hips`);
+    } finally {
+      body.dispose();
+    }
+  });
+}
 
 test("walk: each body uses the walk computed for it, and the debug choice wins", async () => {
   const { walkClip } = await vite.ssrLoadModule("/src/characters/walk-clip.ts");

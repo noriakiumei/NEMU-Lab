@@ -73,14 +73,29 @@ const SIDESTEP_ALONG = 0.6;
 const WALK_IN = 0.4;
 const WALK_OUT = 0.3;
 const WALK_ARRIVE = 0.15;
-/** 歩き出すときに変える向きがこれより大きければ、足を踏みかえながら回る。残りがこれより小さくなり、速さ（メートル/秒）がこれを超えたら、ani_歩く の周期へ移る（ラジアン） */
-const TURN_START = 0.5;
+/** 歩き出すとき、床に残っている足と体の向きのねじれの上限と、その手前で回る速さをゆるめはじめる残り（ラジアン） */
+const TWIST_MAX = 0.8;
+const TWIST_EASE = 0.35;
+/** 回る速さの度合いが戻る速さ（1/秒） */
+const TWIST_RATE = 7;
+/** 腕の振りがいっぱいになる速さ（メートル/秒）と、歩き出す 1 歩めの腕の振りの度合い */
+const STEP_ARMS = 1.2;
+const FIRST_ARMS = 0.35;
+/** 歩き出すときに変える向きがこれより大きければ、向き終わるころまで腕を振らない（ラジアン） */
+const ABOUT_ARMS = 2;
+/** 足の進みが 1 コマでこれより飛んだら（ラジアン）、上半身はなめらかに追いつかせる。そのばねの時間と、上半身をのせる度合いのばねの時間（秒） */
+const PHASE_JUMP = 0.25;
+const PHASE_TIME = 0.12;
+const UPPER_TIME = 0.08;
+/** 歩き出したあと、向きの残りがこれより小さくなり（ラジアン）、速さ（メートル/秒）がこれを超えたら、脚も ani_歩く の周期へ移る */
 const TURN_FACED = 0.25;
 const TURN_SPEED = 1.2;
+/** 周期へ移ってよい、両足の前後の開き（周期の 1 歩の長さとの比）。歩き出しの小さい 1 歩で移ると、足が周期の場所へ引きずられる */
+const STEP_OPEN = 0.7;
 /** 着いたところで足がそろうよう、ani_歩く の歩幅を伸び縮みさせる割合の上限 */
-const STEP_FIT = 0.05;
+const STEP_FIT = 0.12;
 /** gait から ani_歩く へ移ってよい、その伸び縮みの割合（これより大きくずれるなら、次の 1 歩まで待つ） */
-const STEP_CLOSE = 0.02;
+const STEP_CLOSE = 0.11;
 /**
  * 立っているときの体の向き。360° のどの向きにもなる（使う人に見せるためには決めない。後ろ向きにもなる）：
  * - 歩いて止まったら、歩いてきた向きのまま立つ
@@ -395,6 +410,8 @@ export class HumanoidBody implements CharacterBody {
   private tapPitch = 0;
   /** ani_クリックで体を乗り出した分（腰の横・前へのずれ。メートル） */
   private readonly tapLean = { shift: 0, slide: 0 };
+  /** gait で歩くあいだに、体を足のほうへ寄せる量（体の左・前がプラス） */
+  private readonly walkLean = { shift: 0, slide: 0 };
   private readonly pose_: Pose = {};
   private readonly shoulder: number;
   private readonly armLength: number;
@@ -407,11 +424,20 @@ export class HumanoidBody implements CharacterBody {
   private clipWalk = false;
   /** 向きを変えながら歩き出したところで、まだ gait が足を運んでいるか */
   private turnStart = false;
+  /** 歩き出すときに、後ろのほうへ向き直っている */
+  private aboutFace = false;
   /** 歩いている途中で、ほかの動き（折り返すなど）に切りかわった */
   private walkCut = false;
   /** gait から ani_歩く の周期へ移した度合い（0〜1）と、移したときの腕の振り */
   private clipIn = 1;
-  private armFrom = { stride: 0, pace: 0, accel: 0 };
+  /** gait で歩くあいだに、計算した歩きの上半身をのせている度合いと、周期へ引き継いだところでの度合い・進みのずれ */
+  private stepUpper = 0;
+  /** 歩き出すときに体を回す速さの度合い（足とのねじれで下がる） */
+  private twistOpen = 1;
+  private readonly upperIn = new Spring();
+  private upperFrom = { k: 0, phase: 0 };
+  /** 上半身の進み（gait の進みに合わせる。足を替えて進みが飛んだ分 off は、少しずつなくす） */
+  private readonly upperAt = { cycle: 0, off: new Spring(), phase: 0 };
   /** その歩きで、骨盤が支える足のほうへ動く量 */
   private clipMove: ClipMove = { drop: 0, shift: 0, slide: 0 };
   /** その歩きで、床についている足を床の同じ場所に残す */
@@ -761,6 +787,7 @@ export class HumanoidBody implements CharacterBody {
   }
 
   resetMotion() {
+    this.stepUpper = 0;
     this.gait.reset();
     this.clipFeet.reset();
     this.walkCut = this.walkWeight > 0;
@@ -918,7 +945,7 @@ export class HumanoidBody implements CharacterBody {
     const tapYaw = tap ? closest(tap.side * Math.PI / 2, this.turnFrom) : 0;
     this.yaw = tap
       ? this.turnFrom + (tapYaw - this.turnFrom) * tap.turn
-      : m.leap ? this.turnFrom + (backYaw - this.turnFrom) * back : this.yaw + THREE.MathUtils.clamp((turn - this.yaw) * Math.min(1, dt * rate), -YAW_SPEED * dt, YAW_SPEED * dt);
+      : m.leap ? this.turnFrom + (backYaw - this.turnFrom) * back : this.yaw + this.twistRoom(THREE.MathUtils.clamp((turn - this.yaw) * Math.min(1, dt * rate), -YAW_SPEED * dt, YAW_SPEED * dt), dt);
     if (!tap && !m.leap) this.turnFrom = this.yaw;
     // 足踏みは、後ろを向く・向き直るときと、しゃがむ前に向きを変える・立ってから向き直るとき。
     // 手を前に出すときの小さな向き替えは、いままでどおり体をひねるだけ。しゃがんでいるあいだは足を上げない
@@ -980,6 +1007,14 @@ export class HumanoidBody implements CharacterBody {
             : Math.abs(heading - this.yaw) > 0.05 ? feetYaw + (heading - this.yaw) : null,
         enabled: onFloor && !this.clipWalk,
       });
+      // 歩き出すとき、体重をかける足のほうへ体を寄せる
+      const { x, z } = this.gait.bear;
+      const cos = Math.cos(this.yaw);
+      const sin = Math.sin(this.yaw);
+      this.walkLean.shift += x * cos - z * sin;
+      this.walkLean.slide += x * sin + z * cos;
+      this.shift += this.walkLean.shift;
+      this.slide += this.walkLean.slide;
     }
     if (idle.plant > 0) {
       this.drop += plantFeet(pose, this.rig, this.hipHalf, this.hipFront, planted, ((pose.hips?.y ?? 0) - grooveYaw) * idle.plant);
@@ -1070,11 +1105,12 @@ export class HumanoidBody implements CharacterBody {
         this.drop += this.clipFeet.apply(this.object.parent, this.yaw, dt, move, onFloor && !this.clipYield ? planted : [false, false], !this.walkOn);
       }
       if (this.gait.active) {
-        // ani_クリックで体を乗り出す分（poseTap）は、足に伝えない（足を床に残したまま、腰だけが出る）
-        const { shift, slide } = this.tapLean;
+        // ani_クリックで体を乗り出す分（poseTap）と、歩くときに体を寄せる分は、足に伝えない（足を床に残したまま、腰だけが出る）
+        const shift = this.tapLean.shift + this.walkLean.shift;
+        const slide = this.tapLean.slide + this.walkLean.slide;
         const c = Math.cos(this.yaw);
         const sn = Math.sin(this.yaw);
-        this.drop += this.gait.solve(this.object.parent, feetYaw, dt, 0, 0,
+        this.drop += this.gait.solve(this.object.parent, feetYaw, dt, this.stepUpper, 0,
           { x: shift * c + slide * sn, z: slide * c - shift * sn });
       }
       const up = m.lift + this.rise - this.drop;
@@ -1485,6 +1521,7 @@ export class HumanoidBody implements CharacterBody {
    */
   private updateWalk(dt: number, m: Motion) {
     const pose = this.pose_;
+    this.walkLean.shift = this.walkLean.slide = 0;
     const moved = m.stride;
     const speed = dt > 0 ? Math.abs(moved) / dt / PX_PER_METER : 0; // メートル/秒
     const hint = m.walk ?? null;
@@ -1530,24 +1567,27 @@ export class HumanoidBody implements CharacterBody {
       this.clipIn = 1;
       if (this.gait.stepping < 0.002) this.turnStart = false;
     }
-    // 向きを大きく変えながら歩き出すときは、体が向くまで、足を 1 歩ずつ踏みかえる gait で歩く（周期のまま回ると、足が床をすべる）。
-    // 向いたあと、足が着いたところで周期へ引き継ぐ。その前に着くなら、最後まで gait で歩く
+    // 歩き出しは、足を 1 歩ずつ置く gait で歩く（周期のまま始めると、体が先に進み、足があとから大きくなる。向きを変えると、足が床をすべる）。
+    // 腕と上半身は、はじめの 1 歩から計算した歩き（clip）の形にする。
+    // 進む向きを向いたあと、足が着いたところで、脚も周期へ引き継ぐ。その前に着くなら、最後まで gait で歩く
+    const own = clip;
     if (clip && this.gait.available && clipPhase(clip, 0) !== null) {
       const turnLeft = Math.abs(this.stopYaw - this.yaw);
       if (starting && this.walkWeight > 0) {
         // 歩いている途中で折り返すときの踏みかえは、Actor（つなぎの動き）が決める
-        this.turnStart = turnLeft > TURN_START && !this.walkCut;
+        this.turnStart = !this.walkCut;
+        this.aboutFace = turnLeft > ABOUT_ARMS;
         this.walkCut = false;
       }
       const landed = this.gait.landed;
       // 着いた足に、周期の進みを合わせる
       const phase = clipPhase(clip, landed / 2)!;
-      if (this.turnStart && landed >= 0 && turnLeft < TURN_FACED && speed > TURN_SPEED &&
+      if (this.turnStart && landed >= 0 && turnLeft < TURN_FACED && speed > TURN_SPEED && this.gait.spread > STEP_OPEN * clipStep(clip, this.rig) &&
         this.stepsFit(phase / Math.PI, hint ? Math.abs(hint.left) / PX_PER_METER / clipStep(clip, this.rig) : null)) {
         this.turnStart = false;
         this.clipIn = 0;
         this.stepPhase = phase;
-        this.armFrom = { stride: this.gait.stride, pace: Math.min(1, this.gait.speed / 1.4), accel: this.gait.accel };
+        this.upperFrom = { k: this.stepUpper, phase: wrap(this.upperAt.phase - phase) };
         this.clipFeet.take(this.gait.put, this.gait.sunk);
         this.gait.reset();
       }
@@ -1573,15 +1613,47 @@ export class HumanoidBody implements CharacterBody {
       }
       if (clip && this.clipIn < 1) {
         this.clipIn = Math.min(1, this.clipIn + dt / TAKE_TIME);
-        const { stride, pace, accel } = this.armFrom;
-        this.poseStepArms(stride, pace, accel, this.walkWeight * (1 - THREE.MathUtils.smoothstep(this.clipIn, 0, 1)));
       }
-      if (clip) this.clipMove = clipPose(clip, pose, this.rig, this.stepPhase, this.walkWeight, this.walkWeight * THREE.MathUtils.smoothstep(this.clipIn, 0, 1));
+      if (clip) {
+        // gait から引き継いだところでは、上半身をのせる度合いと進みを、周期のものへなめらかに移す
+        const k = THREE.MathUtils.smoothstep(this.clipIn, 0, 1);
+        const { planted } = clipPose(clip, pose, this.rig, this.stepPhase, this.walkWeight, 0);
+        const body = clipPose(clip, pose, this.rig, this.stepPhase + this.upperFrom.phase * (1 - k), 0, this.walkWeight * (this.upperFrom.k + (1 - this.upperFrom.k) * k));
+        this.upperIn.reset();
+        this.stepUpper = 0;
+        this.clipMove = { ...body, drop: body.drop * k, planted };
+      }
       this.drop += clip ? this.clipMove.drop : walkPose(pose, this.stepPhase, this.walkWeight);
       return;
     }
     const g = this.gait;
     const w = g.stepping * this.walkFace;
+    const phase = own && clipPhase(own, g.cycle);
+    if (phase != null) {
+      // 腕の振りは、はじめの 1 歩から出て、速さといっしょに大きくなる。止まるときは、速さといっしょに小さくなる
+      const pace = THREE.MathUtils.smoothstep(g.speed / STEP_ARMS, 0, 1);
+      // 後ろへ向き直るときは、足を踏みかえているあいだ、どちらの足が前か決まらないので、向き終わるころから振る
+      const away = Math.abs(this.stopYaw - this.yaw);
+      const faced = this.aboutFace ? 1 - THREE.MathUtils.smoothstep(away, 0.25, 0.6) : 1;
+      const to = w * faced * Math.max(pace, this.walkOn ? FIRST_ARMS : 0);
+      // 腕がまだ振れていなければ、進みが飛んでも見えないので、そのまま合わせる
+      if (this.stepUpper < 0.02) {
+        this.upperAt.cycle = g.cycle;
+        this.upperAt.off.reset();
+      }
+      this.stepUpper = this.upperIn.update(to, UPPER_TIME, 10, dt);
+      if (this.stepUpper < 0.001) return;
+      const at = this.upperAt;
+      const jump = wrap(2 * Math.PI * (g.cycle - at.cycle));
+      if (Math.abs(jump) > PHASE_JUMP) at.off.value = wrap(at.off.value - jump);
+      at.off.update(0, PHASE_TIME, 20, dt);
+      at.cycle = g.cycle;
+      at.phase = phase + at.off.value;
+      const body = clipPose(own!, pose, this.rig, at.phase, 0, this.stepUpper);
+      this.walkLean.shift += body.shift;
+      this.walkLean.slide += body.slide;
+      return;
+    }
     if (w <= 0.001) return;
     this.poseStepArms(g.stride, Math.min(1, g.speed / 1.4), g.accel, w);
   }
@@ -1589,7 +1661,20 @@ export class HumanoidBody implements CharacterBody {
   /** done 歩めまで進んだ周期から、残りの steps 歩で着くとき、残りが少なすぎず、歩幅を少し変えるだけで足がそろうか（行き先を決めていなければ steps は null） */
   private stepsFit(done: number, steps: number | null): boolean {
     if (steps === null) return true;
-    return steps > 3 && Math.abs((Math.round(done + steps) - done) / steps - 1) <= STEP_CLOSE;
+    return steps > 2.5 && Math.abs((Math.round(done + steps) - done) / steps - 1) <= STEP_CLOSE;
+  }
+
+  /** 歩き出すとき、体の向きを、床に残っている足からねじれすぎないところまでにとどめる（足を踏みかえてから、残りを回る） */
+  private twistRoom(by: number, dt: number): number {
+    if (!this.turnStart || !this.walkOn) {
+      this.twistOpen = 1;
+      return by;
+    }
+    let room = Infinity;
+    for (const yaw of this.gait.plantedYaws) room = Math.min(room, TWIST_MAX - Math.sign(by) * (this.yaw - yaw));
+    // 足を上げてねじれが解けたとき、急に回り出さない
+    this.twistOpen = Math.min(THREE.MathUtils.clamp(room / TWIST_EASE, 0, 1), this.twistOpen + dt * TWIST_RATE);
+    return by * this.twistOpen;
   }
 
   /** gait で歩くときの、腕の振り・腰のひねり・前への傾き。s は左足が右足より前にある度合い（腕は脚と逆に振る）、n は形の度合い */
