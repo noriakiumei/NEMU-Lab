@@ -1257,6 +1257,8 @@ fn compose(app: &AppHandle, agent: &mut Agent, room: Room, prompt: &str, request
     let inner = if agent.light { inner } else { inner + &crate::music::for_chat(owner, agent.conversation) };
     // 性格のつまみ（設定）：ネムだけ。ふだんのまま・前に渡したのと同じなら空
     let inner = if owner == Owner::Nemu { inner + &crate::dials::for_chat(app, agent.conversation) } else { inner };
+    // ネムが自分からしたこと（意思）。前に渡したのと同じなら空
+    let inner = if owner == Owner::Nemu && !agent.light { inner + &crate::will::for_chat(agent.conversation) } else { inner };
     let unheard = if std::mem::take(&mut agent.unheard) { UNHEARD } else { "" };
     let sent = match (agent.fresh, memory::startup_context(owner)) {
         (true, Some(context)) => format!("{context}{told}{note}{inner}{unheard}{prompt}"),

@@ -25,6 +25,7 @@ import { icon, type IconName } from "./icons";
 import { improved, watchImprovements } from "./improvements";
 import { renderMarkdown } from "./markdown";
 import { setupTasks } from "./tasks";
+import { CHAT_TYPING_KEY } from "./will";
 
 type Setup = { model: string | null; effort: string | null };
 /** 頭脳にできる AI の CLI（chat/ の Brain と同じ） */
@@ -1418,6 +1419,13 @@ document.addEventListener("drop", (event) => {
   if (overChat(event)) void attachAll([...event.dataTransfer!.files]);
 });
 input.addEventListener("input", fitInput);
+// 打っているあいだは、ネムが自分から動いたりつぶやいたりしない（will.ts）。知らせるのは時刻だけ
+let typingToldAt = 0;
+input.addEventListener("input", () => {
+  if (Date.now() - typingToldAt < 3000) return;
+  typingToldAt = Date.now();
+  localStorage.setItem(CHAT_TYPING_KEY, String(typingToldAt));
+});
 input.addEventListener("input", () => {
   if (improved("drafts")) drafts.set(room, input.value);
 });

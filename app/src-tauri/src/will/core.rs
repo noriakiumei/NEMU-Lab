@@ -1,0 +1,571 @@
+//! 意思の核：欲求（足りなさ）から、「〇〇しようかな」「〇〇したい」「〇〇やろう」を 1 つ出す。
+//!
+//! 画面・時計・ファイルには触らない。まわりの様子（`Around`）を受け取って状態（`Mind`）を進めるだけなので、
+//! 同じ種（乱数）と同じ様子なら、いつも同じ結果になる。元にした研究と、使わなかった説は決定 071。
+//!
+//! 1. 足りなさ：箱庭の欲求（眠気・空腹など）と、デスクトップにいるあいだに増える欲求（体・つながりなど）。すると軽くなり、また戻る
+//! 2. したさ：それをしたら、全体の足りなさがどれだけ減るか。大きい足りなさほど、ほかを抑えて効く（`strain`）
+//! 3. 高まり：したさに押されて、候補が並んで少しずつ高まる。もれるので、弱いしたさでは、いつまでも届かない
+//! 4. 意思：しきい値に届いた 1 つだけが、意思になる。理由を一緒に残す
+
+use std::collections::{BTreeMap, VecDeque};
+
+use chrono::{Duration, NaiveDateTime, Timelike};
+use serde::{Deserialize, Serialize};
+
+use super::kinds::{Act, Kind, Pose, KINDS};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Need {
+    Sleep,
+    Hunger,
+    Thrill,
+    Gacha,
+    Approval,
+    Make,
+    Body,
+    Company,
+    Curiosity,
+    Quiet,
+}
+
+struct NeedInfo {
+    need: Need,
+    id: &'static str,
+    name: &'static str,
+    /// 意思の理由として言う言葉
+    why: &'static str,
+    /// 満たしたあと、足りなさが戻るまでの目安（分）
+    back: f64,
+}
+
+pub const NEEDS: usize = 10;
+const NEED: [NeedInfo; NEEDS] = [
+    NeedInfo { need: Need::Sleep, id: "sleep", name: "眠い", why: "眠かったから", back: 60.0 },
+    NeedInfo { need: Need::Hunger, id: "hunger", name: "おなかがすいた", why: "おなかがすいたから", back: 90.0 },
+    NeedInfo { need: Need::Thrill, id: "thrill", name: "刺激がほしい", why: "刺激がほしかったから", back: 45.0 },
+    NeedInfo { need: Need::Gacha, id: "gacha", name: "ガチャを回したい", why: "ガチャのことを考えていたから", back: 90.0 },
+    NeedInfo { need: Need::Approval, id: "approval", name: "認められたい", why: "だれかに認められたかったから", back: 90.0 },
+    NeedInfo { need: Need::Make, id: "make", name: "なにか作りたい", why: "なにか作りたかったから", back: 90.0 },
+    NeedInfo { need: Need::Body, id: "body", name: "体を動かしたい", why: "体が固まってきたから", back: 25.0 },
+    NeedInfo { need: Need::Company, id: "company", name: "だれかといたい", why: "だれかと話したかったから", back: 120.0 },
+    NeedInfo { need: Need::Curiosity, id: "curiosity", name: "なにか見たい", why: "まわりが気になったから", back: 30.0 },
+    NeedInfo { need: Need::Quiet, id: "quiet", name: "静かにしたい", why: "少し静かにしたかったから", back: 20.0 },
+];
+
+/// 1 秒に候補が高まる勢い。したさ `THRESHOLD / (PUSH * LEAK)` より弱いと、しきい値に届かない
+const PUSH: f64 = 0.4;
+/// 高まりがもれて 1/e になるまで（秒）
+const LEAK: f64 = 90.0;
+const THRESHOLD: f64 = 1.0;
+/// 高まりのゆらぎ。小さくして、理由のない意思を出さない
+const NOISE: f64 = 0.012;
+/// 考えないでいた時間のうち、高まりに入れる上限（秒）。体がふさがっていたあいだに、たまりすぎないように
+const STEP_MAX: f64 = 30.0;
+/// 言い方：もとの欲求の足りなさがこれ以上なら「〇〇やろう」・「〇〇したい」。下なら「〇〇しようかな」
+const STRONG: f64 = 0.68;
+const USUAL: f64 = 0.5;
+/// 途中で止まったことの続きをしたくなる分と、それが続く時間
+const RESUME: f64 = 0.12;
+const RESUME_FOR: i64 = 120;
+/// 止まってすぐは、続きをしようとしない（分）
+const RESUME_AFTER: i64 = 3;
+/// したことに飽きて、またしたくなるまでの目安（分）
+const BORED_FOR: f64 = 45.0;
+/// 動きのないことは、つぶやいただけなので、少ししか軽くならない
+const ONLY_SAID: f64 = 0.35;
+/// 声をかけるのは 1 日にこれだけ。返事がなければ、間を倍にし、2 回続いたらその日はやめる
+const CALLS_A_DAY: u32 = 3;
+const CALL_GAP: i64 = 60;
+const CALL_GIVE_UP: u32 = 2;
+/// 終わりの知らせを待つ長さ（分）
+const LOST_AFTER: i64 = 5;
+/// 残しておく意思の数
+const KEEP: usize = 40;
+
+/// 使う人が何をしているか（`actor/scene.ts` の `Scene`）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Scene {
+    Together,
+    Beside,
+    Alone,
+}
+
+/// 意思が出る多さ（設定）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Pace {
+    Low,
+    Mid,
+    High,
+}
+
+impl Pace {
+    /// 意思と意思のあいだ（秒）・つぶやきのあいだ（分。使う人がとなりで作業しているとき・そうでないとき）
+    fn gaps(self) -> (i64, i64, i64) {
+        match self {
+            Pace::Low => (240, 25, 12),
+            Pace::Mid => (120, 15, 6),
+            Pace::High => (60, 8, 3),
+        }
+    }
+}
+
+/// 考えるときの、まわりの様子
+#[derive(Debug, Clone)]
+pub struct Around {
+    pub now: NaiveDateTime,
+    /// 箱庭の欲求（0〜1）。`NEED` の、はじめの 6 つと同じ順
+    pub life: [f64; 6],
+    /// 使う人の気持ちが重そうか
+    pub heavy: bool,
+    pub scene: Scene,
+    pub sitting: bool,
+    /// いまのところに座れるか（足場のない宙では座らない）
+    pub can_sit: bool,
+    /// 自分から立ってよいか（使う人が座らせたところからは、立たない）
+    pub stand_up: bool,
+    /// 自分から歩いてよいか・踊りがあるか
+    pub walk: bool,
+    pub dance: bool,
+    pub pace: Pace,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Strength {
+    /// 〇〇しようかな
+    Maybe,
+    /// 〇〇したい
+    Want,
+    /// 〇〇やろう
+    Go,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Outcome {
+    /// している途中
+    Doing,
+    Done,
+    /// 途中で止まった
+    Stopped,
+    /// 始められなかった（眺めるものがないなど）
+    Never,
+    /// 思い直して、やめた
+    Dropped,
+    /// したいけれど、まだできない
+    NotYet,
+}
+
+/// 体での終わり方（`app/src/will.ts` の `WillEnd`）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum End {
+    Done,
+    Stopped,
+    Never,
+}
+
+/// 出た意思 1 つ
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Will {
+    pub id: u64,
+    pub at: NaiveDateTime,
+    pub kind: String,
+    pub words: String,
+    pub strength: Strength,
+    pub why: String,
+    pub outcome: Outcome,
+    /// 前に途中で止まったことの続きか
+    pub again: bool,
+    /// 吹き出しに出すか（出さなければ、思っただけ）
+    pub say: bool,
+}
+
+impl Will {
+    /// 体での見せ方。思い直したものは、動かない
+    pub fn act(&self) -> Act {
+        match super::kinds::find(&self.kind) {
+            Some(k) if self.outcome != Outcome::Dropped => k.act,
+            _ => Act::NotYet,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Unfinished {
+    kind: String,
+    at: NaiveDateTime,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Calls {
+    day: Option<chrono::NaiveDate>,
+    count: u32,
+    ignored: u32,
+    last: Option<NaiveDateTime>,
+}
+
+/// ネムの意思の状態（この PC のファイルに残す）
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Mind {
+    seed: u64,
+    last_id: u64,
+    clock: Option<NaiveDateTime>,
+    /// したことで軽くなっている分（欲求の id → 0〜1。時間がたつと 0 に戻る）
+    eased: BTreeMap<String, f64>,
+    /// かまわれた分（多すぎると、静かにしたくなる）
+    touched: f64,
+    /// 候補の高まり（意思の種類 → 0〜。しきい値で意思になる）
+    rising: BTreeMap<String, f64>,
+    /// 飽き（意思の種類 → 0〜1）
+    bored: BTreeMap<String, f64>,
+    unfinished: Option<Unfinished>,
+    calls: Calls,
+    said: Option<NaiveDateTime>,
+    /// したいのに、まだできないこと（意思の種類 → 思った回数）
+    not_yet: BTreeMap<String, u32>,
+    /// 最近の意思（古い順）
+    pub recent: VecDeque<Will>,
+}
+
+fn next(seed: &mut u64) -> f64 {
+    *seed = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *seed;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// 全体の足りなさ。4 乗して足し、平方根をとる（Keramati & Gutkin 2014 の n=4・m=2）。大きい足りなさが、ほかを抑える
+fn strain(lack: &[f64; NEEDS]) -> f64 {
+    lack.iter().map(|x| x.powi(4)).sum::<f64>().sqrt()
+}
+
+fn fade(map: &mut BTreeMap<String, f64>, back: impl Fn(&str) -> f64, minutes: f64) {
+    map.retain(|id, x| {
+        *x *= (-minutes / back(id)).exp();
+        *x > 0.005
+    });
+}
+
+impl Mind {
+    pub fn new(seed: u64) -> Self {
+        Self { seed, ..Self::default() }
+    }
+
+    /// 時間を進める。前に考えてからの秒数を返す
+    fn pass(&mut self, now: NaiveDateTime) -> f64 {
+        let seconds = self.clock.map_or(0.0, |c| (now - c).num_milliseconds() as f64 / 1000.0).max(0.0);
+        self.clock = Some(now);
+        // 時計が戻った（PC の時刻を直した）ときは、先の時刻を今にする。そうしないと、戻った分だけ何も思わなくなる
+        for at in self.recent.iter_mut().map(|w| &mut w.at).chain(&mut self.said).chain(&mut self.calls.last).chain(self.unfinished.as_mut().map(|u| &mut u.at)) {
+            *at = now.min(*at);
+        }
+        let minutes = seconds / 60.0;
+        fade(&mut self.eased, |id| NEED.iter().find(|n| n.id == id).map_or(30.0, |n| n.back), minutes);
+        fade(&mut self.bored, |_| BORED_FOR, minutes);
+        self.touched *= (-minutes / 8.0).exp();
+        if self.calls.day != Some(now.date()) {
+            self.calls = Calls { day: Some(now.date()), last: self.calls.last, ..Calls::default() };
+        }
+        // 終わりの知らせが来ないまま（アプリを閉じたなど）の意思は、止まったことにする
+        for will in &mut self.recent {
+            if will.outcome == Outcome::Doing && now - will.at > Duration::minutes(LOST_AFTER) {
+                will.outcome = Outcome::Stopped;
+            }
+        }
+        if self.unfinished.as_ref().is_some_and(|u| now - u.at > Duration::minutes(RESUME_FOR)) {
+            self.unfinished = None;
+        }
+        seconds
+    }
+
+    /// いまの足りなさ（0〜1）。`NEED` と同じ順
+    pub fn lacks(&self, life: &[f64; 6]) -> [f64; NEEDS] {
+        let mut lacks = [0.0; NEEDS];
+        for (i, (lack, info)) in lacks.iter_mut().zip(&NEED).enumerate() {
+            let base = match info.need {
+                Need::Body => 0.7,
+                Need::Company => 0.6,
+                Need::Curiosity => 0.65,
+                Need::Quiet => (self.touched - 0.8).clamp(0.0, 1.0),
+                _ => life[i],
+            };
+            *lack = (base - self.eased.get(info.id).copied().unwrap_or(0.0)).clamp(0.0, 1.0);
+        }
+        lacks
+    }
+
+    /// `now` での足りなさ（見せるため。状態は変えない）
+    pub fn lacks_at(&self, life: &[f64; 6], now: NaiveDateTime) -> [f64; NEEDS] {
+        let mut then = self.clone();
+        then.pass(now);
+        then.lacks(life)
+    }
+
+    /// `kind` をしてよい場面か。欲求がどれだけ強くても、ここは越えない（決定 071 の「外側の決まり」）
+    fn allowed(&self, kind: &Kind, around: &Around) -> bool {
+        let pose = match kind.pose {
+            Pose::Any => true,
+            Pose::Standing => !around.sitting,
+            Pose::Sitting => around.sitting,
+        };
+        let act = match kind.act {
+            Act::Walk => around.walk,
+            Act::Dance => around.dance,
+            Act::Stand => around.stand_up,
+            Act::Call => self.may_call(around),
+            Act::Sit | Act::Idle("doze" | "kneeHug") => around.sitting || around.can_sit,
+            _ => true,
+        };
+        pose && act && !(around.heavy && (kind.lively || kind.big))
+    }
+
+    fn may_call(&self, around: &Around) -> bool {
+        let gap = CALL_GAP << self.calls.ignored.min(4);
+        !around.heavy
+            && around.scene == Scene::Beside
+            && self.calls.count < CALLS_A_DAY
+            && self.calls.ignored < CALL_GIVE_UP
+            && self.may_say(around)
+            && self.calls.last.is_none_or(|t| around.now - t >= Duration::minutes(gap))
+    }
+
+    fn may_say(&self, around: &Around) -> bool {
+        let (_, beside, alone) = around.pace.gaps();
+        let gap = if around.scene == Scene::Beside { beside } else { alone };
+        self.said.is_none_or(|t| around.now - t >= Duration::minutes(gap))
+    }
+
+    /// いま `kind` をどれだけしたいか
+    fn wanting(&self, kind: &Kind, lacks: &[f64; NEEDS], around: &Around) -> f64 {
+        if !self.allowed(kind, around) {
+            return 0.0;
+        }
+        let mut after = *lacks;
+        for (need, amount) in kind.eases {
+            let x = &mut after[*need as usize];
+            *x = (*x - amount).max(0.0);
+        }
+        let mut relief = strain(lacks) - strain(&after);
+        let hour = around.now.hour();
+        if kind.big && around.scene == Scene::Beside {
+            relief *= 0.35;
+        }
+        if kind.big && (1..8).contains(&hour) {
+            relief *= 0.6;
+        }
+        // まだできないことは、したさが同じなら、できることに譲る
+        if kind.act == Act::NotYet {
+            relief *= 0.7;
+        }
+        relief *= 1.0 - 0.85 * self.bored.get(kind.id).copied().unwrap_or(0.0);
+        if self.resumes(kind, around.now) {
+            relief += RESUME;
+        }
+        // めんどうさ：眠いほど、重く感じる
+        (relief - 0.08 * kind.effort * (1.0 + lacks[Need::Sleep as usize])).max(0.0)
+    }
+
+    fn resumes(&self, kind: &Kind, now: NaiveDateTime) -> bool {
+        self.unfinished.as_ref().is_some_and(|u| u.kind == kind.id && now - u.at >= Duration::minutes(RESUME_AFTER))
+    }
+
+    /// 少し考える。しきい値に届いたことがあれば、意思を 1 つ返す
+    pub fn think(&mut self, around: &Around) -> Option<Will> {
+        let seconds = self.pass(around.now).min(STEP_MAX);
+        let (gap, ..) = around.pace.gaps();
+        if around.scene == Scene::Together || self.recent.back().is_some_and(|w| around.now - w.at < Duration::seconds(gap)) {
+            return None;
+        }
+        let lacks = self.lacks(&around.life);
+        let wanting: Vec<f64> = KINDS.iter().map(|k| self.wanting(k, &lacks, around)).collect();
+        for (kind, want) in KINDS.iter().zip(&wanting) {
+            let noise = NOISE * (next(&mut self.seed) + next(&mut self.seed) - 1.0) * seconds.sqrt();
+            let x = self.rising.entry(kind.id.into()).or_default();
+            *x = ((*x * (-seconds / LEAK).exp()) + PUSH * want * seconds + noise).max(0.0);
+            // してよい場面でなくなったら、すぐに冷める
+            if *want == 0.0 {
+                *x *= 0.5;
+            }
+        }
+        let best = (0..KINDS.len()).filter(|&i| wanting[i] > 0.0).max_by(|&a, &b| self.risen(a).total_cmp(&self.risen(b)))?;
+        if self.risen(best) < THRESHOLD {
+            return None;
+        }
+        Some(self.decide(&KINDS[best], &lacks, around, true))
+    }
+
+    fn risen(&self, i: usize) -> f64 {
+        self.rising.get(KINDS[i].id).copied().unwrap_or(0.0)
+    }
+
+    /// 確かめるため（設定の「意思を試す」）：待たずに `id` の意思を出す
+    pub fn force(&mut self, id: &str, around: &Around) -> Option<Will> {
+        let kind = super::kinds::find(id)?;
+        self.pass(around.now);
+        let lacks = self.lacks(&around.life);
+        let mut will = self.decide(kind, &lacks, around, false);
+        will.say = true;
+        if let Some(kept) = self.recent.back_mut() {
+            *kept = will.clone();
+        }
+        Some(will)
+    }
+
+    fn decide(&mut self, kind: &Kind, lacks: &[f64; NEEDS], around: &Around, may_drop: bool) -> Will {
+        let again = self.resumes(kind, around.now);
+        let need = driving(kind, lacks);
+        // 言い方の強さは、もとの欲求の足りなさで決まる
+        let strength = if lacks[need as usize] >= STRONG {
+            Strength::Go
+        } else if lacks[need as usize] >= USUAL {
+            Strength::Want
+        } else {
+            Strength::Maybe
+        };
+        // 弱い気持ちは、口に出してから思い直すことがある
+        let dropped = may_drop && strength == Strength::Maybe && !matches!(kind.act, Act::NotYet | Act::Call) && !again && next(&mut self.seed) < 0.12;
+        let outcome = if dropped {
+            Outcome::Dropped
+        } else if kind.act == Act::NotYet {
+            Outcome::NotYet
+        } else {
+            Outcome::Doing
+        };
+        let mut words = self.word(kind, strength);
+        if again {
+            words = format!("さっきの続き。{words}");
+        }
+        if dropped {
+            words = format!("{words}……やっぱいいや");
+        }
+        self.last_id += 1;
+        let will = Will {
+            id: self.last_id,
+            at: around.now,
+            kind: kind.id.into(),
+            words,
+            strength,
+            why: if again { "さっき途中で止まったから" } else { NEED[need as usize].why }.into(),
+            outcome,
+            again,
+            say: self.may_say(around),
+        };
+        self.rising.clear();
+        self.bored.insert(kind.id.into(), if dropped { 0.6 } else { 1.0 });
+        if self.unfinished.as_ref().is_some_and(|u| u.kind == kind.id) {
+            self.unfinished = None;
+        }
+        if outcome == Outcome::NotYet {
+            *self.not_yet.entry(kind.id.into()).or_default() += 1;
+            self.ease(kind, ONLY_SAID);
+        }
+        if will.say {
+            self.said = Some(around.now);
+        }
+        if kind.act == Act::Call {
+            self.calls.count += 1;
+            // 応えてもらえたら `answered` が 0 に戻す
+            self.calls.ignored += 1;
+            self.calls.last = Some(around.now);
+        }
+        self.recent.push_back(will.clone());
+        while self.recent.len() > KEEP {
+            self.recent.pop_front();
+        }
+        will
+    }
+
+    /// 言葉を選ぶ。最近使っていないものから
+    fn word(&mut self, kind: &Kind, strength: Strength) -> String {
+        let all = match strength {
+            Strength::Maybe => kind.maybe,
+            Strength::Want => kind.want,
+            Strength::Go => kind.go,
+        };
+        let last = |line: &str| self.recent.iter().rposition(|w| w.words.contains(line)).map_or(-1, |i| i as i64);
+        let oldest = all.iter().map(|l| last(l)).min().unwrap_or(-1);
+        let fresh: Vec<&str> = all.iter().filter(|l| last(l) == oldest).copied().collect();
+        let i = (next(&mut self.seed) * fresh.len() as f64) as usize;
+        fresh.get(i).copied().unwrap_or_default().to_string()
+    }
+
+    fn ease(&mut self, kind: &Kind, part: f64) {
+        for (need, amount) in kind.eases {
+            let x = self.eased.entry(NEED[*need as usize].id.into()).or_default();
+            *x = (*x + amount * part).min(1.0);
+        }
+    }
+
+    /// 意思 `id` が、体で終わった
+    pub fn finished(&mut self, id: u64, how: End, now: NaiveDateTime) {
+        let Some(will) = self.recent.iter_mut().find(|w| w.id == id && w.outcome == Outcome::Doing) else { return };
+        will.outcome = match how {
+            End::Done => Outcome::Done,
+            End::Stopped => Outcome::Stopped,
+            End::Never => Outcome::Never,
+        };
+        let Some(kind) = super::kinds::find(&will.kind) else { return };
+        // 声をかけたことは、応えてもらえたときに軽くなる（`cared`）。続きをせがまない
+        if kind.act == Act::Call {
+            return;
+        }
+        match how {
+            End::Done => self.ease(kind, 1.0),
+            End::Stopped => {
+                self.unfinished = Some(Unfinished { kind: kind.id.into(), at: now });
+                self.bored.insert(kind.id.into(), 0.2);
+                self.ease(kind, 0.2);
+            }
+            End::Never => {}
+        }
+    }
+
+    /// 使う人にかまってもらった（撫でる・クリック・チャット）。`much` は 0〜1
+    pub fn cared(&mut self, much: f64, now: NaiveDateTime) {
+        self.pass(now);
+        self.touched = (self.touched + much).min(2.0);
+        let x = self.eased.entry(NEED[Need::Company as usize].id.into()).or_default();
+        *x = (*x + 0.6 * much).min(1.0);
+        self.calls.ignored = 0;
+    }
+
+    /// したいのに、まだできないこと（多い順。名前, 回数）
+    pub fn wishes(&self) -> Vec<(&'static str, u32)> {
+        let mut all: Vec<_> = self
+            .not_yet
+            .iter()
+            .filter_map(|(id, n)| super::kinds::find(id).filter(|k| k.act == Act::NotYet).map(|k| (k.name, *n)))
+            .collect();
+        all.sort_by_key(|w| std::cmp::Reverse(w.1));
+        all
+    }
+}
+
+/// いまの欲求（名前, 足りなさ）。足りない順
+pub fn named(lacks: &[f64; NEEDS]) -> Vec<(&'static str, f64)> {
+    let mut all: Vec<_> = NEED.iter().zip(lacks).map(|(n, x)| (n.name, *x)).collect();
+    all.sort_by(|a, b| b.1.total_cmp(&a.1));
+    all
+}
+
+/// `kind` をしたくさせた、いちばん効いた欲求（意思の理由）
+fn driving(kind: &Kind, lacks: &[f64; NEEDS]) -> Need {
+    let gain = |&(need, amount): &(Need, f64)| {
+        let x = lacks[need as usize];
+        x.powi(4) - (x - amount).max(0.0).powi(4)
+    };
+    kind.eases.iter().max_by(|a, b| gain(a).total_cmp(&gain(b))).map_or(Need::Quiet, |(need, _)| *need)
+}
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;

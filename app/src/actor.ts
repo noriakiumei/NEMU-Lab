@@ -1048,6 +1048,10 @@ export class Actor extends FollowActor {
     this.grooveClock.only = only;
     this.grooveClock.trial = trial;
   }
+  /** 見本を踊っている（曲が流れているふりをしている）途中か */
+  get sampling(): boolean {
+    return this.grooveSample !== null;
+  }
   /** 見本をやめる（曲が流れているふりを、ほかから届けるとき） */
   endGrooveSample() {
     this.grooveSample = null;
@@ -1155,6 +1159,34 @@ export class Actor extends FollowActor {
   /** 使う人が作業しているところから、よけてよいか：散歩と同じ。自分から座ったところなら、立ってよける（使う人が座らせたところからは、よけない） */
   get canStepAside(): boolean {
     return (!this.sitClock.active || (this.seatOwn && this.sitClock.seated)) && this.canLeave;
+  }
+
+  /** 自分の意思で何かしてよいか（will.ts）。座っていてもよいが、立ち座りの途中・待機の動きの途中・曲に乗っているあいだは待つ */
+  get canChoose(): boolean {
+    return (!this.sitClock.active || this.sitClock.seated) && this.canLeave && !this.idle && !this.gaze && !this.inMusic && this.scene !== "together";
+  }
+
+  /** いまのところに座れるか（足場のない宙では座らない） */
+  get canSitHere(): boolean {
+    return this.ledgeAt(this.x, this.groundY).id !== AIR_LEDGE;
+  }
+
+  /** 自分から立ってよいか（使う人が座らせたところからは、立たない） */
+  get mayStandUp(): boolean {
+    return this.seatOwn && this.sitClock.seated;
+  }
+
+  /** 自分の意思で座る・立つ */
+  seatSelf(on: boolean) {
+    this.sit(on);
+    this.seatOwn = true;
+  }
+
+  /** 自分の意思で待機の動きをする。座ってする動きなら、先に自分から座る */
+  chooseIdle(act: IdleAct) {
+    const seated = this.sitClock.active;
+    this.playIdle(this.body.idleActs.includes(act) && (!seated || SEATED_IDLE.has(act)) ? act : "look");
+    if (!seated && this.sitClock.active) this.seatOwn = true;
   }
 
   private get canLeave(): boolean {

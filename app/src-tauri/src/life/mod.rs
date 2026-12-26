@@ -451,6 +451,11 @@ pub fn life_now() -> Option<View> {
     RUNTIME.lock().ok()?.as_ref().map(|rt| rt.saved.state.view())
 }
 
+/// いまの欲求（0〜100。`will` がネムの意思に使う）。箱庭がまだ始まっていなければ None
+pub fn needs() -> Option<sim::Needs> {
+    RUNTIME.lock().ok()?.as_ref().map(|rt| rt.saved.state.needs.clone())
+}
+
 /// 話している相手 `owner` から見た文。その子の日記に書かない出来事は None
 fn seen_by(h: &Happening, owner: Owner) -> Option<&str> {
     match owner {

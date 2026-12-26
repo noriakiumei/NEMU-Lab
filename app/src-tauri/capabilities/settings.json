@@ -92,6 +92,7 @@
     "allow-set-notify-level",
     "allow-dials-get",
     "allow-dial-set",
+    "allow-will-view",
     "allow-dances-list",
     "allow-dance-save",
     "allow-dance-remove",

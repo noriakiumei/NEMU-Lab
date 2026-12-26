@@ -52,6 +52,7 @@ import { lipSpeakerFits, type LipReport } from "./lip-sync";
 import { placeVoiceLabel, setupVoiceLabel } from "./voice-label";
 import { GoingHome } from "./going-home";
 import { readStrollLevel, STROLL_KEY, StrollDirector } from "./stroll";
+import { CHAT_TYPING_KEY, mockWillMind, readWillLevel, WILL_KEY, WILL_TRY_KEY, WillRunner, type Will } from "./will";
 import { READ_AFTER, UserWork } from "./user-work";
 
 declare global {
@@ -143,7 +144,8 @@ const stroll = new StrollDirector(
   async () => (mayRead() ? backend.findFrames() : []),
   () => stage.width,
   () => SIZE,
-  () => (mayRead() ? strollLevel : "off"),
+  // 意思で動くあいだは、歩くかどうかも意思が決める
+  () => (mayRead() && !willDecides() ? strollLevel : "off"),
   Math.random,
   {
     // 使う人がとなりの画面で作業しているとき（カーソルか、いちばん前のウィンドウがこの画面にない）は、そこへ行かない
@@ -158,6 +160,73 @@ const stroll = new StrollDirector(
     },
   },
 );
+// ---- ネムの意思（will.ts、決定 071）。頻度は設定の画面（localStorage の WILL_KEY） ----
+let willLevel = readWillLevel(localStorage.getItem(WILL_KEY));
+/** 意思で動くのは、ネムだけ（ネルカ・仮の体は、前と同じに散歩する） */
+const isNemu = () => activeCharacter?.id === "nemu";
+const willDecides = () => backend.name === "tauri" && isNemu() && willLevel !== "off";
+/** チャットで打っている・話しかけて返事を待っているあいだは、意思で動かない。これを過ぎるまで（performance.now） */
+let hushedUntil = 0;
+const HUSH_TYPING = 20_000;
+/** 返事を待つのは、長くてここまで（返事が来なかったときに、止まり続けないように） */
+const HUSH_ASKED = 180_000;
+function hush(ms: number) {
+  hushedUntil = performance.now() + ms;
+  will.stop();
+}
+const will = new WillRunner(
+  backend.name === "tauri"
+    ? {
+        think: (senses, kind) => invoke<Will | null>("will_think", { senses, kind }),
+        finished: (id, how) => void invoke("will_finished", { id, how }).catch(console.error),
+        cared: (much) => void invoke("will_cared", { much }).catch(console.error),
+      }
+    : mockWillMind(),
+  {
+    get free() {
+      return this.ready && !inRoom && !entering() && script === null && !bubble.shown && !notice.shown && isNemu() && stroll.phase === "off" && nemu.canChoose;
+    },
+    get ready() {
+      return !quitting && mayRead() && performance.now() >= hushedUntil && !nemu.inMusic;
+    },
+    get blocked() {
+      return quitting || inRoom || nemu.holding || nemu.patted || (work.typing && (nemu.sampling || stroll.phase !== "off"));
+    },
+    get senses() {
+      return { scene: nemu.scene, sitting: nemu.seated, canSit: nemu.canSitHere, standUp: nemu.mayStandUp, walk: strollLevel !== "off" && !nemu.seated, dance: dances.length > 0 };
+    },
+    say: (words) => bubble.show(words),
+    idle: (act) => nemu.chooseIdle(act),
+    get idling() {
+      return nemu.idleMotion?.act ?? null;
+    },
+    walk: () => stroll.startSelf(),
+    get walking() {
+      return stroll.phase !== "off";
+    },
+    get walked() {
+      return stroll.completed;
+    },
+    endWalk: () => stroll.cancel("意思の散歩をやめる"),
+    wake: () => nemu.wake(),
+    seat: (on) => nemu.seatSelf(on),
+    dance: () => nemu.sampleDance(dances[Math.floor(Math.random() * dances.length)]),
+    get dancing() {
+      return nemu.sampling;
+    },
+    endDance: () => nemu.endGrooveSample(),
+  },
+  () => (isNemu() ? willLevel : "off"),
+);
+window.addEventListener("storage", (event) => {
+  if (event.key === WILL_KEY || event.key === null) {
+    willLevel = readWillLevel(localStorage.getItem(WILL_KEY));
+    if (willLevel === "off") will.stop();
+  }
+  if (event.key === CHAT_TYPING_KEY) hush(HUSH_TYPING);
+  // 「意思を試す」：書いた時刻が付いているので、同じ種類を続けて頼んでも届く
+  if (event.key === WILL_TRY_KEY && event.newValue && isNemu() && !inRoom) will.try(event.newValue.split("@")[0]);
+});
 function useDynamicIdle() {
   const enabled = readDynamicIdle();
   if (!enabled) stroll.cancel("動的待機アニメーションをオフにした");
@@ -571,7 +640,7 @@ function speak(lines: string[], emotion: Emotion | undefined, onEnd: (interrupte
   else onEnd(false);
 }
 
-const commandActivities = { stopScript, nemu, stroll };
+const commandActivities = { stopScript, nemu, stroll, will };
 
 function handle(command: BodyCommand) {
   if (quitting) return;
@@ -716,6 +785,7 @@ function handle(command: BodyCommand) {
       else nemu.headphones(command.action);
       break;
     case "spokenTo":
+      hush(HUSH_ASKED);
       // 曲を聞いている途中で話しかけられたら、ヘッドホンを外しながら聞き返す。返事が来たら、その吹き出しに替わる
       if (nemu.askBack()) speak([ASK_BACK_LINE], undefined, () => {});
       break;
@@ -727,6 +797,8 @@ function handle(command: BodyCommand) {
       speak([command.text], command.emotion, done);
       break;
     case "chatReply":
+      hushedUntil = 0; // このあとは、待機の場面（together）が止める
+      if (isNemu()) will.cared(0.4);
       if (nemu.panelAmount > 0.02) panel.step(command.text);
       speak([command.text], undefined, done, false); // 声は、チャットの側が返事の全文を読む
       nemu.sayReply(command.said, asFeeling(command.mood), bubbleMs(command.text) / 1000);
@@ -929,6 +1001,7 @@ nemu.onHeadBump = () => {
 nemu.onPat = (event) => {
   switch (event.type) {
     case "start":
+      if (isNemu()) will.cared(0.4);
       break;
     case "stroke":
       heart(event.x + (Math.random() * 2 - 1) * 10, event.y - 8, event.mood === "tickled" ? "spark" : "heart");
@@ -1076,6 +1149,8 @@ const release = (event: PointerEvent) => {
   if (!nemu.holding) return;
   if (dropOnOtherMonitor()) return;
   if (!nemu.letGo()) {
+    will.stop();
+    if (isNemu()) will.cared(0.3);
     if ((!notice.shown || bubble.shown) && cue.request()) return;
     nemu.hop();
     void backend.send({ type: "clicked" });
@@ -1789,6 +1864,7 @@ function frame(now: number) {
   const cuePose = cue.pose(now);
   if (!quitting && !entering()) keepClear(dt);
   if (!quitting) stroll.tick(dt);
+  will.tick(dt);
   stepGoingHome(dt);
   nemu.update(dt, cuePose);
   if (nemu.typedThisFrame) {
