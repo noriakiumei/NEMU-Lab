@@ -258,8 +258,8 @@ export class GrooveClock {
   /** 覚えた踊り */
   private dances: readonly Dance[] = [];
   /** いま体に出している踊り（part は、踊りから切り出した乗り方か）と、その度合い・始めた拍・1 拍に進める踊りの拍 */
-  /** until は、抜けはじめたときの、1 回りの終わり（拍） */
-  private dancing: { dance: Dance; from: number; rate: number; part: boolean; until: number | null } | null = null;
+  /** until は、抜けはじめたときの、1 回りの終わり（拍）。upper は、上半身だけで踊るか（踊り始めに決め、途中で替えない） */
+  private dancing: { dance: Dance; from: number; rate: number; part: boolean; upper: boolean; until: number | null } | null = null;
   private danceK = 0;
   /** 最後に拍が分かっていた時刻 */
   private lockedAt = -Infinity;
@@ -558,7 +558,7 @@ export class GrooveClock {
       clapEvery: this.clapEvery,
       long: this.long,
       big: this.big,
-      dance: this.dancing && this.danceShown ? { stay: this.dancing.part, dance: this.dancing.dance, k: smooth(this.danceK), at: this.danceAt } : null,
+      dance: this.dancing && this.danceShown ? { stay: this.dancing.part, dance: this.dancing.dance, k: smooth(this.danceK), at: this.danceAt, ...(this.dancing.upper && { upper: true }) } : null,
       notice,
       face: this.face,
       legs: 1,
@@ -617,7 +617,7 @@ export class GrooveClock {
       if (part && this.tempo * rate > want.bpm * PART_HURRY) rate /= 2;
       // サビのどこかを音で聞き分けた曲では、拍に丸めず、聞き分けたとおりに合わせる
       const snap = (v: number) => (this.music?.chorusHeard ? v : Math.round(v));
-      this.dancing = { dance: want, from: at === null ? Math.round(this.beat) : snap(this.beat * Math.max(1, rate) - at / Math.min(1, rate)) / Math.max(1, rate), rate, part, until: null };
+      this.dancing = { dance: want, from: at === null ? Math.round(this.beat) : snap(this.beat * Math.max(1, rate) - at / Math.min(1, rate)) / Math.max(1, rate), rate, part, upper: !part && at !== null && !!this.music?.upper && !!want.upper, until: null };
     }
     const now = this.dancing;
     const apart = at === null || !now ? 0 : (this.beat - now.from) * now.rate - at;
