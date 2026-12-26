@@ -1253,6 +1253,29 @@ test("サビごとの踊り方：上半身だけの動きは、そのサビに�
   actor.dispose?.();
 });
 
+test("骨ごとの動き：コマとコマのあいだで、骨と腰の速さが急に変わらない", () => {
+  const { rig, danceSize } = stand().body;
+  const raw = withTake(danceSize);
+  // 1 コマおきに符号を裏返しても、同じ向きとして混ざる
+  const frames = raw.take.frames.map((f, i) => (i % 2 ? f.map((v, k) => (k < 3 ? v : -v)) : f));
+  const dance = parseDance(withTake(danceSize, { frames }));
+  const { hips, leftUpperArm } = rig.bones;
+  const home = hips.position.clone();
+  const at = (beat) => {
+    applyTake(rig, dance, beat, 1, home);
+    return { x: hips.position.x, arm: 2 * Math.asin(leftUpperArm.quaternion.z * Math.sign(leftUpperArm.quaternion.w)) };
+  };
+  // コマの前と後の速さの差。直線でつなぐと、この差がコマのたびに出る
+  const [e, kinks] = [1e-3, { x: 0, arm: 0 }];
+  for (let i = 10; i < 30; i++) {
+    const beat = raw.take.first + i / raw.take.perBeat;
+    const [a, b, c] = [at(beat - e), at(beat), at(beat + e)];
+    for (const key of ["x", "arm"]) kinks[key] = Math.max(kinks[key], Math.abs(c[key] - 2 * b[key] + a[key]) / e);
+  }
+  assert.ok(kinks.arm < 0.02, `腕 ${kinks.arm.toFixed(3)} rad/拍`);
+  assert.ok(kinks.x < 0.005, `腰 ${kinks.x.toFixed(4)} m/拍`);
+});
+
 test("骨ごとの動き：体つきの違うモデル・踊りから切り出した乗り方・座っているときは使わない", () => {
   const { danceSize } = stand().body;
   const dance = parseDance(withTake(danceSize));
