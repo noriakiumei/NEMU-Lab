@@ -65,6 +65,7 @@ impl Habits {
     }
 
     /// いまの場面で、`kind` のしたさを何割増しにするか
+    #[cfg(test)]
     pub fn pull(&self, kind: &str, before: Option<&str>, now: NaiveDateTime) -> f64 {
         self.strongest(kind, before, now).1
     }
