@@ -12,6 +12,9 @@ G = 9.81
 N = 96  # 1 周期のコマ数。u = 0 で左のかかと、u = 0.5 で右のかかとが着く
 SPEED = 300 / 220  # ふだんの歩く速さ（メートル/秒）
 STEP = 0.52  # 1 歩の長さ（メートル）
+KNEE_ROOM = 0.0055  # 脚をいちばん伸ばすところで残す長さ（メートル）。少ないと、伸びきる前後でひざの角度が急に変わる
+LAND_SPEED = 0.5  # 置く直前の足の速さを、床に対して止まる速さへ、どれだけ近づけておくか（1 で止まっている）
+ROUND = 3.0  # 足の通り道の角を丸める幅（コマ）
 STANCE = 0.62  # 足が床についている割合
 MID = 0.262  # 足首が体の真下を通るところ
 WIDTH = 0.060  # 体の真ん中から足首まで（靴どうしが当たらない幅）
@@ -64,7 +67,7 @@ def smooth(x):
 
 # ---- 足：かかと → 足の裏 → つま先の付け根の順に、床に残す点を移す ----
 BALL_Z, BALL_Y = off('leftFoot', 'leftToes')[2], rest['leftToes'][1]
-STRIKE, TOE_OFF, FLAT, RISE = deg(17), deg(52), 0.11, 0.33
+STRIKE, TOE_OFF, FLAT, RISE = deg(14), deg(52), 0.15, 0.33
 
 
 def stance(p):
@@ -97,7 +100,7 @@ def foot_path():
     s = (u[~on] - a) / (b - a); L = b - a
     h = [2 * s**3 - 3 * s**2 + 1, s**3 - 2 * s**2 + s, -2 * s**3 + 3 * s**2, s**3 - s**2]
     herm = lambda i, v0, v1: h[0] * P0[i] + h[1] * L * v0 + h[2] * P1[i] + h[3] * L * v1
-    z[~on] = herm(0, V0[0], V1[0] * .35)
+    z[~on] = herm(0, V0[0], V1[0] * LAND_SPEED)
     # 傾き：蹴ったあと少し残ってから戻り、置く前につま先が上がる
     k = CubicSpline([0, .22, .50, .78, 1], [P0[2], deg(58), deg(12), deg(-14), P1[2]], bc_type=((1, V0[2] * L), (1, 0)))
     pitch[~on] = k(s)
@@ -107,7 +110,15 @@ def foot_path():
     clear = 0.022 * np.sin(np.pi * s) ** 1.2 + 0.012 * np.exp(-((s - .3) / .16) ** 2) * smooth(s / .15)
     lowest = low(pitch[~on], toe[~on])
     y[~on] = clear - lowest
-    return z, y, pitch, toe
+    # 床をはなれる・着くところの角を丸める。足の裏全体で立っているあいだは変えない
+    near = smooth((u - .42) / .16) * (u < .8) + (u >= .8) + (1 - smooth((u - .04) / .1)) * (u < .3)
+    return tuple(a + (rounded(a) - a) * near for a in (z, y, pitch, toe))
+
+
+def rounded(a):
+    """周期の曲線を、ROUND コマの幅でならす"""
+    d = np.minimum(np.arange(N), N - np.arange(N)); w = np.exp(-.5 * (d / ROUND) ** 2)
+    return np.fft.irfft(np.fft.rfft(a) * np.fft.rfft(w / w.sum()), N)
 
 
 def low(pitch, toe):
@@ -120,7 +131,9 @@ def low(pitch, toe):
     jy = pt(BALL_Z, by)
     tip = jy - BALL_Y * np.cos(d) - (SOLE['toe'] - BALL_Z) * np.sin(d)
     under = jy - BALL_Y * np.cos(d)
-    return np.min([heel, np.where(toe > .02, under, ball), tip, under], 0)
+    # いちばん低い点が入れかわるところで折れないよう、なめらかな最小値にする
+    soft = .004
+    return -soft * np.log(np.sum(np.exp(-np.stack([heel, np.minimum(ball, under), tip, under]) / soft), 0))
 
 
 fz, fy, fpitch, ftoe = foot_path()
@@ -259,7 +272,7 @@ def optimise():
             mid = (lo + hi) / 2
             _, _, _, gap = solve(hip + [0, mid, 0])
             need = max(g.max() for g in gap.values())
-            lo, hi = (mid, hi) if need < -0.0045 else (lo, mid)
+            lo, hi = (mid, hi) if need < -KNEE_ROOM else (lo, mid)
         hip = hip + [0, lo, 0]
         q, P, knees, gap = solve(hip)
         z, fy, com = zmp(P, q)

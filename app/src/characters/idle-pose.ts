@@ -1078,8 +1078,9 @@ export function poseIdle(pose: Pose, rig: Rig, m: Motion, armDown: number, hip: 
       out.yaw += 0;
       if (g.step > 0) {
         // 足場を確かめる：腰は支える足に残し、もう片方の足を前へ出して、つま先で軽く触れる
-        moveFoot(pose, rig, R, 0.14 * g.step, 0.05 * g.step * (1 - g.touch), 0.35 * g.step);
-        out.drop += 0.012 * g.step;
+        moveFoot(pose, rig, R, 0.14 * g.step, (0.05 * (1 - g.touch) + 0.018) * g.step, 0.35 * g.step);
+        // 前へ出した脚が伸びきらないよう、腰を少し落とす（伸びきると、ひざがかくんと動く）
+        out.drop += 0.03 * g.step;
         stand(s > 0 ? 1 : -1, g.step);
         weight.loose *= 1 - g.step;
       }
@@ -1231,7 +1232,7 @@ export function poseIdle(pose: Pose, rig: Rig, m: Motion, armDown: number, hip: 
       weight.loose *= 1 - smooth(a / 0.35);
       const u = Math.min(1, Math.max(0, (k - 0.22) / 0.62));
       const env = keys(u, [[0, 1], [0.72, 1], [0.8, 0.45], [1, 0.45]]);
-      liftHeel(pose, rig, R, HEEL.lift * Math.abs(Math.sin(Math.PI * HEEL.taps * u)) * env * go);
+      liftHeel(pose, rig, R, HEEL.lift * Math.abs(Math.sin(Math.PI * HEEL.taps * u)) ** 3 * env * go);
       const glance = keys(k, [[0.08, 0], [0.2, 1], [0.34, 0]]) * a;
       addRotation(pose, "head", 0.1 * glance, 0, 0);
       break;

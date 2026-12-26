@@ -1223,7 +1223,7 @@ export class Actor extends FollowActor {
     onDone?: (interrupted: boolean) => void,
   ) {
     const start = () => {
-      this.typing = { t: 0, text, shown: 0, next: TYPE_READY, hand: 0, lastKey: -1, onKey, onDone };
+      this.typing = { t: 0, text, shown: 0, next: TYPE_READY, hand: 0, lastKey: -1, otherKey: -1, onKey, onDone };
     };
     this.startMotion(onDone, () => {
       if (x !== undefined && Math.abs(this.clampX(x) - this.x) > 4) {
@@ -2189,7 +2189,7 @@ export class Actor extends FollowActor {
     if (!j) return null;
     const crouch = j.mocap?.crouch ?? JUMP_CROUCH;
     const land = j.mocap?.land ?? JUMP_LAND;
-    const style = { opening: j.opening, mocap: !!j.mocap, side: j.side, seated: !!j.sit };
+    const style = { opening: j.opening, mocap: !!j.mocap, side: j.side, seated: !!j.sit, onward: !!j.finishOnLanding };
     j.t += dt;
     if (j.t < crouch) return { phase: "crouch", ...style, k: j.t / crouch };
     if (j.t < crouch + j.air) {
@@ -2435,6 +2435,7 @@ export class Actor extends FollowActor {
     if (p.shown < chars.length && p.t >= p.next) {
       p.shown++;
       p.hand = 1 - p.hand;
+      p.otherKey = p.lastKey;
       p.lastKey = p.t;
       p.next = p.t + KEY_INTERVAL * (0.7 + this.random() * 0.6);
       p.onKey?.(chars.slice(0, p.shown).join(""));
@@ -2447,7 +2448,7 @@ export class Actor extends FollowActor {
       return null;
     }
     const k = Math.min(1, p.t / TYPE_READY, 1 - Math.max(0, back));
-    return { k, hand: p.hand, sinceKey: p.t - p.lastKey };
+    return { k, hand: p.hand, sinceKey: p.t - p.lastKey, sinceOther: p.t - p.otherKey };
   }
 
   /** ポケットにしまう動きを進める。閉じたものの場所は、足もとからの長さ（メートル）にして体に渡す */
