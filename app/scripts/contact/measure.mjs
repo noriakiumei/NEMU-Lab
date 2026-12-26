@@ -68,6 +68,7 @@ async function open() {
   return run;
 }
 
+const KEYS = ["hands", "body", "coat", "arms"];
 const results = [];
 let bad = [];
 try {
@@ -77,13 +78,13 @@ try {
     for (let play; (play = list.shift()); ) results.push(await run(`measure(${JSON.stringify(model)}, ${JSON.stringify(play.id)}, extra, ${args.includes("--raw")})`));
   }));
   const share = (r, key) => r.bad[key] / r.frames;
-  const worst = (r) => share(r, "hands") + share(r, "body") + share(r, "arms");
-  results.sort((a, b) => worst(b) - worst(a) || b.hands + b.body + b.arms - (a.hands + a.body + a.arms));
+  const worst = (r) => KEYS.reduce((sum, key) => sum + share(r, key), 0);
+  results.sort((a, b) => worst(b) - worst(a) || KEYS.reduce((sum, key) => sum + b[key] - a[key], 0));
   const cell = (r, key) => `${String(Math.round(100 * share(r, key))).padStart(3)}% ${r[key].toFixed(0).padStart(3)}mm@${r[`${key}At`].toFixed(1).padStart(5)}s`;
-  console.log("（重なりが目につくコマの割合、いちばん深い所、その時刻）\n  手と手            手と体            前腕と前腕        急さ  動き");
-  for (const r of results) console.log(`${cell(r, "hands")}  ${cell(r, "body")}  ${cell(r, "arms")}  ${r.jerk.toFixed(0).padStart(4)}  ${r.id}（${r.label}）`);
+  console.log("（重なりが目につくコマの割合、いちばん深い所、その時刻）\n  手と手            手と体            手と服の外側      前腕と前腕        急さ  動き");
+  for (const r of results) console.log(`${KEYS.map((key) => cell(r, key)).join("  ")}  ${r.jerk.toFixed(0).padStart(4)}  ${r.id}（${r.label}）`);
   if (option("--json")) writeFileSync(option("--json"), JSON.stringify(results, null, 1));
-  bad = results.filter((r) => ["hands", "body", "arms"].some((key) => share(r, key) > LIMIT));
+  bad = results.filter((r) => KEYS.some((key) => share(r, key) > LIMIT));
   console.log(`${results.length} 個のうち、目につく重なりが ${LIMIT * 100}% をこえるもの：${bad.length} 個`);
 } finally {
   browser.kill();
