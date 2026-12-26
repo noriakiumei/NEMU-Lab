@@ -372,7 +372,7 @@ nemu.send({ type: "setShadow", on: false }); // 影を消す（true でつける
 | `src-tauri/src/stage.rs` | ウィンドウの置き方、床の高さ |
 | `src-tauri/src/cursor.rs` | マウスの位置をフロントエンドに送る |
 | `src-tauri/src/voice.rs`・`src-tauri/voice/`・`src/voice.ts` | NEMU. の声（#343）。吹き出しのセリフとチャットの返事を、この PC の Irodori-TTS で読み上げる。[`docs/voice.md`](../docs/voice.md) |
-| `src-tauri/src/music/` | 使う人が曲を聞いているか（SMTC と音量メーター）と、テンポ・拍の位置（曲が流れているあいだだけ、出力先の音の波形から測る。決定 050）、聞いた曲の記憶（`heard.rs`）をフロントエンドに送る（#204）。`beat.rs` にテンポと拍の推定、`windows.rs` に Windows の中身。`print.rs` は、踊りに置いてあるサビの音の特徴と、流れている曲を照らし合わせて、サビのどこかを聞き分ける（決定 058） |
+| `src-tauri/src/music/` | 使う人が曲を聞いているか（SMTC と音量メーター）と、テンポ・拍の位置（曲が流れているあいだだけ、出力先の音の波形から測る。決定 050）、聞いた曲の記憶（`heard.rs`）をフロントエンドに送る（#204）。`beat.rs` にテンポと拍の推定、`windows.rs` に Windows の中身。`print.rs` は、踊りに置いてあるサビの音の特徴と、流れている曲を照らし合わせて、サビのどこかを聞き分ける（決定 058）。`sense.rs` は、出ている音が音楽か、話し声・効果音かを聞き分ける（決定 066） |
 | `src-tauri/src/dances/practice.rs` | 自分から踊りを覚える：使っていないあいだに、よく聞く曲へ踊りを付け、練習のフォルダのファイルを読ませる（決定 055） |
 | `src-tauri/src/dances/watch.rs`・`src/dance/watch.ts` | 見て覚える：使う人が再生している踊りの動画のウィンドウと、PC から出ている音から、踊りを覚える。動画サイトには何も頼まない（決定 062） |
 | `src/dance/merge.ts` | 同じ曲・同じ振り付けの動画を何本か見たとき、前に覚えた踊りに混ぜる（音でそろえる・反転を直す・別の振り付けは混ぜない。決定 062 の追記） |

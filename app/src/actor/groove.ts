@@ -454,7 +454,8 @@ export class GrooveClock {
 
   /** Rust から届いた曲の様子 */
   setMusic(music: Music) {
-    if (music.playing && music.song !== this.song) {
+    // 同じ曲でも、語りや広告で止まったあとは、また乗り始める
+    if (music.playing && (music.song !== this.song || !this.music?.playing)) {
       this.song = music.song;
       this.startSong();
     }

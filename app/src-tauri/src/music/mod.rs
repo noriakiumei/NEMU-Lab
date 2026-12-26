@@ -5,6 +5,9 @@
 //! - Windows の再生コントロール（SMTC）：Spotify・ブラウザの YouTube など、音量のパネルに出るアプリが「再生中」か。曲が替わったかも分かる
 //! - スピーカーに出ている音の大きさ（WASAPI の音量メーター）：本当に音が出ているか。テンポと拍は、この大きさの移り変わりから推定する（`beat.rs`）
 //!
+//! 再生中でも、中身が音楽とは限らない（動画の話し声・広告・効果音）。NEMU. が乗るのは、波形から音楽だと聞き分けたあいだだけ（`sense.rs`。決定 066）。
+//! 踊ると決めてある曲は、曲名で分かるので、待たずに踊る。
+//!
 //! SMTC に出ないアプリでも、拍のはっきりした音がしばらく続いたら、曲とみなす。
 //!
 //! 曲を聞いているあいだは、出ている音の波形も読んで、音の鳴り始めを帯ごとに見る（`onset.rs`。決定 050）。音量だけだと、
@@ -24,6 +27,8 @@ mod beat;
 mod heard;
 mod mood;
 mod onset;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod sense;
 pub(crate) mod print;
 pub(crate) mod search;
 #[cfg(windows)]
@@ -674,6 +679,8 @@ pub fn watch(window: tauri::WebviewWindow) {
         let mut chorus = print::Chorus::default();
         // 曲の雰囲気を、音から読む係（決定 063）
         let mut mood = mood::Judge::default();
+        // 音楽か、話し声や効果音かを、音から聞き分ける係（決定 066）
+        let mut gate = sense::Gate::default();
         let mut noted: Option<(String, String)> = None;
         // テンポを調べたか確かめた、曲の鳴り始めの番号と曲名。同じ曲が続いているあいだは、調べ直さない
         let mut asked: Option<(u32, String, String)> = None;
@@ -689,6 +696,7 @@ pub fn watch(window: tauri::WebviewWindow) {
             if !listener.wants_wave() {
                 if wave.take().is_some() {
                     listener.no_wave();
+                    gate.lost();
                 }
             } else if wave.is_none() && t >= wave_retry {
                 // 開けなければ（出力先がない・ほかのアプリが占有している）、音量だけで推定して、しばらくしてからまた試す
@@ -709,6 +717,7 @@ pub fn watch(window: tauri::WebviewWindow) {
                 let alive = loopback.read(|sample| {
                     found.extend(onsets.push(sample));
                     mood.sample(rate, sample);
+                    gate.sample(rate, sample);
                     chorus.sample(rate, sample);
                     if taping {
                         taped.push(sample);
@@ -730,6 +739,7 @@ pub fn watch(window: tauri::WebviewWindow) {
                     wave = None;
                     listener.no_wave();
                     chorus.lost();
+                    gate.lost();
                 }
             }
             let payload = listener.step(t, peak);
@@ -791,6 +801,10 @@ pub fn watch(window: tauri::WebviewWindow) {
                 if !danced {
                     kept.extend(chorus.tune(payload.song, None, "", "", |_| None));
                 }
+                // 音楽だと分かるまで・話し声や効果音のあいだは、体には「鳴っていない」と伝える。踊ると決めてある曲は、待たない
+                let beat = beat::Beat { bpm: payload.bpm, phase: payload.phase, confidence: payload.confidence };
+                let music = gate.music(payload.playing, payload.song, &listener.track, Some(beat), t);
+                payload.playing &= music || danced;
                 // ファイルに書いて体に知らせるあいだ、測るのを止めないように、別のスレッドで
                 if !kept.is_empty() {
                     let app = window.app_handle().clone();
