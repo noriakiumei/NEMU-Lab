@@ -191,7 +191,7 @@ fn talking_goes_on_while_a_backup_is_checked() {
     assert!(texts.iter().any(|t| t == "プリンが好き") && texts.iter().all(|t| t != "紅茶が好き"), "{texts:?}");
 }
 
-/// まだ言い終わったと決まっていないことばでも、思い出すことは同じになる。決まるまでは何も覚えない（決定 069）
+/// まだ言い終わったと決まっていないことばでも、思い出すことは同じになる。決まるまでは何も覚えない（決定 070）
 #[test]
 fn words_not_finished_yet_recall_the_same_and_leave_nothing() {
     let temp = Temp::new("ahead");
