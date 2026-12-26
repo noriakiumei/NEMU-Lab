@@ -1,6 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { type Dance, type DanceSound, parseSound } from "./dance";
-import { beatOfMotion, beatOfSound, learnDance, type Learned, type Skeleton } from "./learn";
+import { type Beat, beatOfMotion, beatOfSound, learnDance, type Learned, type Skeleton } from "./learn";
 
 /** 音から拍が読めたとみなす、はっきりさ */
 const SOUND_SURE = 0.1;
@@ -18,6 +18,8 @@ export interface Found {
   sound?: DanceSound;
   /** 音から読んだ拍の、はっきりさ（音がなければ、ない）。曲に合わせて動いている動画かを見分けるのに使う */
   soundSure?: number;
+  /** 覚えるのに使った拍（踊りのファイルには入れない。点から解き直すときに、同じ拍を使う） */
+  beat?: Beat;
 }
 
 /** 踊りのところの音を切り出す。start は、切り出した音のはじめから、踊りのはじめの拍までの秒数 */
@@ -70,10 +72,10 @@ export async function learnFile(file: File, bpm: number | undefined, progress: (
 export async function learnWithSound(skeleton: Skeleton, sound: { rate: number; samples: Float32Array } | null, bpm?: number): Promise<Found> {
   const beat = sound && beatOfSound(sound.samples, sound.rate, bpm);
   let found: Found;
-  if (beat && beat.sure >= SOUND_SURE) found = { learned: learnDance(skeleton, beat), unsure: false };
+  if (beat && beat.sure >= SOUND_SURE) found = { learned: learnDance(skeleton, beat), unsure: false, beat };
   else {
     const byMotion = beatOfMotion(skeleton, bpm);
-    found = { learned: learnDance(skeleton, byMotion), unsure: bpm === undefined && byMotion.sure < MOTION_SURE };
+    found = { learned: learnDance(skeleton, byMotion), unsure: bpm === undefined && byMotion.sure < MOTION_SURE, beat: byMotion };
   }
   if (beat) found.soundSure = beat.sure;
   const print = sound && (await soundOf(sound.samples, sound.rate, found.learned));

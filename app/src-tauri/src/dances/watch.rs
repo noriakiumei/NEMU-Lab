@@ -96,6 +96,12 @@ pub fn taping() -> bool {
     TAPING.load(Ordering::Relaxed)
 }
 
+/// 動画を見て覚えている最中か（見始めてから、読み終えて踊りを残すまで）。そのあいだは、流れている曲を、音でほかの踊りに結びつけない
+/// （先に結びつくと、いま覚えている踊りが「もう踊りのある曲」として捨てられる）
+pub fn busy() -> bool {
+    session().is_some()
+}
+
 /// 曲を聞く係から、届いた音（左右を混ぜたもの）を受け取る
 pub fn hear(rate: f64, samples: &[f64]) {
     let now = Instant::now();
@@ -328,7 +334,7 @@ pub fn dance_watch_like(sound: Sound) -> Vec<(Dance, f64)> {
 /// 見終えた知らせ。dance があれば、見ていた曲のサビとして覚える。なければ、覚えられなかった。
 /// `again` は、また見てよい（すぐ止まった・撮れなかっただけ）。そうでなければ、アプリを閉じるまで見直さない
 #[tauri::command(async)]
-pub fn dance_watch_done(app: AppHandle, dance: Option<Dance>, again: bool) -> Result<(), String> {
+pub fn dance_watch_done(app: AppHandle, dance: Option<Dance>, again: bool, take: Option<serde_json::Value>, solver: Option<u32>) -> Result<(), String> {
     let Some(done) = close(&mut session()) else { return Err("見ていない".into()) };
     let (title, artist) = (crate::music::plain(&done.song.1), crate::music::plain(&done.song.2));
     let Some(dance) = dance else {
@@ -345,7 +351,12 @@ pub fn dance_watch_done(app: AppHandle, dance: Option<Dance>, again: bool) -> Re
     let kept = super::with(|dances| dances.iter().find(|d| d.id == dance.id && d.id.starts_with(WATCHED)).map(|d| d.songs.clone()));
     let merged = kept.is_some();
     let Some(dance) = bind(dance, title, artist, has_dance, declined, kept) else { return Ok(()) };
+    let id = dance.id.clone();
     super::dance_save(app.clone(), dance)?;
+    // 読み取った関節の点だけを残す（画像も音も入っていない）。使っていない時に、ここから解き直す
+    if let Some((take, solver)) = take.zip(solver) {
+        super::notes::keep(&id, take, solver, merged);
+    }
     // 曲名は残さない
     practice::note(&app, if merged { "同じ曲の別の動画を見て、前に覚えた踊りを直した" } else { "再生していた動画を見て、踊りを 1 つ覚えた" });
     Ok(())

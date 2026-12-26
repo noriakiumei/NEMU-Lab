@@ -148,14 +148,14 @@ const mix = (name: string, usual: number, slow: number, parts: Partial<Style>): 
 /** 増やすときは、ここに 1 行足す。体の動き（sway〜march）と、手の動き（clap〜heart）を 1 つずつ選び、own で手のほうに付いている体の動きを弱める */
 export const MIXES: readonly GrooveMix[] = [
   mix("足踏みしながら手拍子", 1, 0, { nod: 0.4, march: 0.9, clap: 1, own: 0.25, levels: [1, 2] }),
-  mix("足踏みしながら指を鳴らす", 0.8, 0, { nod: 0.5, march: 0.9, snap: 1, own: 0.25, levels: [1, 2] }),
+  mix("足踏みしながら指を鳴らす", 0.8, 0, { nod: 0.5, march: 0.9, snap: 1, own: 0.25, levels: [1] }),
   mix("腰をひねりながら手拍子", 0.8, 0, { nod: 0.4, bounce: 0.4, twist: 0.9, clap: 1, own: 0.15, levels: [1, 2] }),
   mix("ゆったり揺れながら手拍子", 0, 1, { nod: 0.3, bounce: 0.25, drift: 1, clap: 1, own: 0.1, levels: [1, 2] }),
   mix("ゆったり揺れながら指を鳴らす", 0.3, 1, { nod: 0.35, bounce: 0.2, drift: 1, snap: 1, own: 0.15, levels: [1] }),
   mix("腰に手を当てて、腰をひねる", 0.8, 0, { nod: 0.4, bounce: 0.35, twist: 0.8, akimbo: 1, own: 0.15, levels: [1] }),
   mix("腰に手を当てて、左右に揺れる", 0.8, 0.3, { nod: 0.6, bounce: 0.4, sway: 1, akimbo: 1, own: 0.1, levels: [1] }),
   mix("腰に手を当てて、全身で", 1, 0, { nod: 0.9, bounce: 0.9, sway: 0.7, akimbo: 1, own: 0.3, levels: [2] }),
-  mix("片手は腰に、もう片方で指を鳴らす", 1, 0.3, { nod: 0.6, snap: 1, akimbo: 1, split: 1, own: 0.6, levels: [1, 2] }),
+  mix("片手は腰に、もう片方で指を鳴らす", 1, 0.3, { nod: 0.6, snap: 1, akimbo: 1, split: 1, own: 0.6, levels: [1] }),
   mix("片手を胸に当てて、小さく左右に", 0, 1, { nod: 0.3, bounce: 0.1, sway: 0.6, heart: 1, own: 0.2, levels: [0, 1] }),
   mix("片手を胸に当てて、ゆったり", 0, 1, { nod: 0.2, bounce: 0.2, drift: 1, heart: 1, own: 0.3, levels: [1, 2] }),
   mix("手を前で重ねて、ゆったり大きく", 0, 1, { nod: 0.15, bounce: 0.2, drift: 0.9, lull: 1, own: 0.35, levels: [1] }),
@@ -185,7 +185,7 @@ const STYLES: [Style, number, number][] = [
   [style({ nod: 0.3, bounce: 0.2, sway: 0.7, levels: [1] }), 0, 2], // やわらかく左右に揺れる
   [style({ nod: 1, bounce: 0.75, levels: [1] }), 1, 0], // 頭を大きく振る
   [style({ nod: 1, akimbo: 1, levels: [1] }), 1, 0], // 腰に手を当てて、頭と足先で
-  [style({ nod: 0.6, snap: 1, levels: [1, 2] }), 1.5, 0.5], // 指を鳴らす
+  [style({ nod: 0.6, snap: 1, levels: [1] }), 1.5, 0.5], // 指を鳴らす
   [style({ nod: 0.55, bounce: 0.35, sway: 1, levels: [1] }), 3, 2], // 左右に揺れる
   [style({ nod: 0.4, bounce: 0.45, twist: 1, levels: [1] }), 2, 0], // 腰をひねる
   [style({ nod: 0.5, bounce: 0.4, swing: 1, levels: [1] }), 2, 1], // 腰を左右に出して、両腕を振る
@@ -212,9 +212,16 @@ const SUITS: Record<SongFeel, (s: Style) => boolean> = {
 const SUIT_LEAST = 1;
 /** 盛り上がりごとの、乗る大きさ（何倍か） */
 const LEVEL_SIZE = [0.7, 0.92, 1.1] as const;
+/** 盛り上がりごとの、左右の揺れだけに掛ける大きさ（何倍か）。サビの前から左右に大きく揺れると、激しすぎて見える（本人の講評、2026-12-26） */
+const SWAY_SIZE = [0.6, 0.75, 1] as const;
+/** 曲の中の手拍子が聞こえるときに、手拍子の選ばれやすさを何倍にするか */
+const CLAP_ALONG = 2;
+/** 反対の拍で打っていると分かってから、これだけ続いたら合わせ直す（拍）。合わせ直すときに、1 拍でずらす量（拍） */
+const CLAP_WRONG = 6;
+const CLAP_SHIFT = 0.25;
 /** 雰囲気ごとの、乗る大きさ（何倍か）。踊りには使わない */
 const FEEL_SIZE: Record<SongFeel, number> = { bouncy: 1, gentle: 0.8, sad: 0.75, intense: 1.1, cool: 1 };
-const INTRO = style({ nod: 0.9, bounce: 0.75, sway: 0.7 });
+const INTRO = style({ nod: 0.9, bounce: 0.5, sway: 0.5 });
 /** ゆっくりの曲の鳴り始めと、テンポがまだ分からないとき */
 const INTRO_SLOW = style({ nod: 0.4, bounce: 0.15, drift: 1 });
 /** 曲が静かなとき：控えめにうなずく */
@@ -251,8 +258,8 @@ const wrap = (d: number, period: number) => d - period * Math.round(d / period);
 export type GrooveKind = "twist" | "swing" | "march" | "clap" | "jump" | "rock" | "lull" | "snap" | "akimbo" | "heart";
 
 export class GrooveClock {
-  /** 見本（「動きを見る」・検証画面）：鳴り始めを短くして、この乗り方だけをする。parts・mixes は、踊りから切り出した乗り方・組み合わせた乗り方を順に全部 */
-  only: GrooveKind | Dance | GroovePart | GrooveMix | "parts" | "mixes" | null = null;
+  /** 見本（「動きを見る」・検証画面）：鳴り始めを短くして、この乗り方だけをする。mixes は、組み合わせた乗り方を順に全部 */
+  only: GrooveKind | Dance | GroovePart | GrooveMix | "mixes" | null = null;
   /** サビだけ・一部だけで踊る見本のとき、その踊り（曲に決めてある踊りの代わり） */
   trial: Dance | null = null;
   /** 曲が鳴り始めた（待機の動きをやめるのに使う） */
@@ -288,9 +295,10 @@ export class GrooveClock {
   private energy = 1;
   /** 曲の盛り上がり */
   private readonly songLevel = new SongLevel();
-  private level: Level = 1;
-  private levelSize: number = LEVEL_SIZE[1];
-  private big = 0.5;
+  private level: Level = 0;
+  private levelSize: number = LEVEL_SIZE[0];
+  private swaySize: number = SWAY_SIZE[0];
+  private big = 0;
   /** 顔と、それを決めた場面・替えた拍 */
   private face: string | null = null;
   private faceFor = "";
@@ -321,6 +329,10 @@ export class GrooveClock {
   private varied = 0;
   /** 手拍子を何拍に 1 回打つか。打っていないあいだに決める */
   private clapEvery: 1 | 2 = 1;
+  /** 2 拍に 1 回打つとき、偶数・奇数のどちらの拍で打つか。曲の中の手拍子が聞こえていれば、それに合わせる */
+  private clapOn = 1;
+  /** 曲の中の手拍子が、打っているのと反対の拍で聞こえ続けている長さ（拍） */
+  private clapOff = 0;
   /** 静かに揺れる動きの、1 往復の拍。揺れていないあいだに決める */
   private long: 4 | 8 = 4;
   private noticeT = -1;
@@ -454,9 +466,11 @@ export class GrooveClock {
 
   /** Rust から届いた曲の様子 */
   setMusic(music: Music) {
-    if (music.playing && music.song !== this.song) {
+    // 同じ曲でも、語りや広告で止まったあとは、また乗り始める
+    if (music.playing && (music.song !== this.song || !this.music?.playing)) {
+      const again = music.song === this.song;
       this.song = music.song;
-      this.startSong();
+      this.startSong(again);
     }
     if (!music.playing) this.stopSong();
     const feel = music.feel ?? null;
@@ -470,15 +484,16 @@ export class GrooveClock {
     this.heardAt = this.time;
   }
 
-  private startSong() {
+  /** again は、同じ曲が途中で止まって、また鳴り始めたとき */
+  private startSong(again: boolean) {
     this.heardTempo = 0;
     this.steadyFor = 0;
     this.otherFor = 0;
     this.placeTo = { x: 0, up: 0 };
     this.growTo = 1;
-    this.songLevel.start();
+    this.songLevel.start(again);
     this.danceTurn = -Infinity;
-    this.level = 1;
+    this.level = this.songLevel.level;
     this.phase = "notice";
     this.left = between(NOTICE);
     this.noticeT = 0;
@@ -600,6 +615,7 @@ export class GrooveClock {
     this.feelSize += ((this.feel ? FEEL_SIZE[this.feel] : 1) - this.feelSize) * Math.min(1, dt);
     const level = this.only ? (this.style.levels.includes(1) ? 1 : this.style.levels[0]!) : this.level;
     this.levelSize += (LEVEL_SIZE[level] - this.levelSize) * Math.min(1, dt * 1.5);
+    this.swaySize += (SWAY_SIZE[level] - this.swaySize) * Math.min(1, dt * 1.5);
     this.big += (level / 2 - this.big) * Math.min(1, dt * 1.5);
     if (this.phase === "groove" && Math.floor(beatBefore / BAR) !== Math.floor(this.beat / BAR)) this.vary();
     const loud = clamp(this.levelSize * this.feelSize * this.grow, 0.5, 1.1);
@@ -614,7 +630,7 @@ export class GrooveClock {
     const want = {
       nod: s.nod * loud * (locked ? 1 : 0.6),
       bounce: s.bounce * loud * sure * smooth((layer - 1.5) / 2),
-      sway: sway * loud * smooth((layer - 3) / 3),
+      sway: sway * loud * this.swaySize * smooth((layer - 3) / 3),
       drift: drift * loud * smooth((layer - 1) / 3),
       twist: s.twist * whole,
       swing: s.swing * whole,
@@ -642,13 +658,18 @@ export class GrooveClock {
     const settle = Math.min(1, perBeat * 0.7);
     const hands = Math.max(this.clap, this.snap, this.akimbo, this.heart, this.lull);
     if (chosen !== STILL) {
-      this.own += (s.own - this.own) * (hands < 0.02 ? 1 : settle);
+      this.own += (s.own * (s.clap > 0 ? this.swaySize : 1) - this.own) * (hands < 0.02 ? 1 : settle);
       this.split += (s.split - this.split) * (Math.max(this.snap, this.akimbo) < 0.02 ? 1 : settle);
     }
     this.place.x += (this.placeTo.x - this.place.x) * settle;
     this.place.up += (this.placeTo.up - this.place.up) * settle;
     this.grow += (this.growTo - this.grow) * settle;
-    if (want.clap > 0 && this.clap < 0.02) this.clapEvery = this.tempo > CLAP_HALF || s.drift > 0 ? 2 : 1;
+    if (want.clap > 0 && this.clap < 0.02) {
+      const heard = this.heardClap;
+      this.clapEvery = heard !== null || this.tempo > CLAP_HALF || s.drift > 0 ? 2 : 1;
+      this.clapOn = heard ?? 1;
+      this.clapOff = 0;
+    } else this.matchClap(perBeat);
     this.clap = ease(this.clap, want.clap);
     this.jump = ease(this.jump, want.jump);
     this.rock = ease(this.rock, want.rock);
@@ -689,6 +710,7 @@ export class GrooveClock {
       place: { ...this.place },
       grow: this.grow,
       clapEvery: this.clapEvery,
+      clapOn: this.clapOn,
       long: this.long,
       big: this.big,
       dance: this.dancing && this.danceShown ? { stay: this.dancing.part, dance: this.dancing.dance, k: smooth(this.danceK), at: this.danceAt, ...(this.dancing.upper && { upper: true }) } : null,
@@ -698,10 +720,34 @@ export class GrooveClock {
     };
   }
 
+  /** 曲の中の手拍子が、偶数・奇数のどちらの拍で鳴っているか。聞こえない・倍や半分の速さで揺れているときは null */
+  private get heardClap(): 0 | 1 | null {
+    const m = this.music;
+    if (!m || m.claps == null || this.lastScale !== 1) return null;
+    const at = this.beat - m.claps - ((this.time - this.heardAt) * m.bpm) / 60;
+    return Math.round(at) % 2 === 0 ? 0 : 1;
+  }
+
+  /** 打っているあいだに、曲の中の手拍子が反対の拍だと分かったら、数拍かけて少しずつずらして合わせる */
+  private matchClap(beats: number) {
+    const on = Math.round(this.clapOn);
+    if (this.clapOn !== on) {
+      const next = this.clapOn + beats * CLAP_SHIFT;
+      this.clapOn = next >= Math.ceil(this.clapOn) ? Math.ceil(this.clapOn) % 2 : next;
+      return;
+    }
+    const heard = this.clapEvery === 2 ? this.heardClap : null;
+    if (heard === null) return;
+    this.clapOff = heard === on ? 0 : this.clapOff + beats;
+    if (this.clapOff < CLAP_WRONG) return;
+    this.clapOff = 0;
+    this.clapOn += beats * CLAP_SHIFT;
+  }
+
   /** 曲の盛り上がりを見て、いまの乗り方が合わなくなったら、次の区切りで選び直す（盛り上がったときは、早めに） */
   private updateLevel(dt: number, energy: number) {
     const before = this.level;
-    this.level = this.songLevel.update(dt, energy, this.feel);
+    this.level = this.songLevel.update(dt, energy, this.feel, this.music?.wide ?? null);
     if (this.level === before || this.only || this.style.dance || this.waitBeat) return;
     if ((this.phase === "groove" && !this.style.levels.includes(this.level)) || (this.phase === "intro" && this.into >= BAR)) {
       const grid = this.level > before ? HALF_BAR : BAR;
@@ -791,8 +837,8 @@ export class GrooveClock {
     // 区切りまでの残りを足して、次に変わるのも区切りのところにする
     const toBar = BAR - (((this.beat % BAR) + BAR) % BAR);
     const rest = toBar < BAR / 2 ? toBar : toBar - BAR;
-    // 見本：踊りから切り出した乗り方を 8 拍ずつ順に、または 1 つだけ
-    const part = this.only === "parts" ? PARTS[(PARTS.indexOf(this.style.part!) + 1) % PARTS.length]! : this.only && typeof this.only === "object" && "feels" in this.only ? this.only : null;
+    // 見本：踊りから切り出した乗り方を 1 つだけ
+    const part = this.only && typeof this.only === "object" && "feels" in this.only ? this.only : null;
     if (part) {
       this.begin("groove", style({ nod: PART_NOD, part }), BAR + rest, wait);
       return;
@@ -814,7 +860,7 @@ export class GrooveClock {
     let usual = BAR * Math.max(2, Math.round(between(this.level === 2 ? CHORUS_BEATS : GROOVE_BEATS) / BAR));
     if (this.music?.part === "some") usual = Math.min(usual, Math.max(BAR, BAR * Math.round((this.danceTurn - this.beat) / BAR)));
     const kind = only as GrooveKind | null;
-    const next = (kind && STYLES.find((e) => e[0][kind] === 1)?.[0]) || pick(this.slow, this.style, this.feel, this.near, this.level);
+    const next = (kind && STYLES.find((e) => e[0][kind] === 1)?.[0]) || pick(this.slow, this.style, this.feel, this.near, this.level, this.heardClap !== null);
     this.begin("groove", next, (next.jump > 0 ? Math.min(usual, JUMP_BEATS) : usual) + rest, wait);
   }
 
@@ -843,7 +889,7 @@ export class GrooveClock {
 const suited = (feel: SongFeel, near: SongFeel | null) => (s: Style) => !!(SUITS[feel](s) || (near && SUITS[near](s))) && !(feel === "sad" && s.clap + s.snap > 0);
 
 /** 次の乗り方を、いまの盛り上がりに合うものから選ぶ。ゆっくりの曲では、横にゆったり揺れる乗り方が選ばれやすい。雰囲気が分かっていれば、合うものだけから選ぶ。いまの乗り方（not）は、ほかに合うものがあれば選ばない */
-function pick(slow: boolean, not: Style, feel: SongFeel | null, near: SongFeel | null, level: Level): Style {
+function pick(slow: boolean, not: Style, feel: SongFeel | null, near: SongFeel | null, level: Level, claps: boolean): Style {
   const fits = (s: Style) => s !== not && s.levels.includes(level);
   // この盛り上がりに、雰囲気に合う乗り方がなければ、盛り上がりのほうを先にする
   const suit = feel && suited(feel, near);
@@ -851,7 +897,7 @@ function pick(slow: boolean, not: Style, feel: SongFeel | null, near: SongFeel |
   if (suit && !suits && not.levels.includes(level) && suit(not) && STYLES.some((e) => e[0] === not)) return not;
   const weight = (entry: (typeof STYLES)[number]) => {
     if (!fits(entry[0]) || (suits && !suits(entry[0]))) return 0;
-    const usual = slow ? entry[2] : entry[1];
+    const usual = (slow ? entry[2] : entry[1]) * (claps && entry[0].clap > 0 ? CLAP_ALONG : 1);
     return suits ? Math.max(usual, SUIT_LEAST) : usual;
   };
   const total = STYLES.reduce((sum, e) => sum + weight(e), 0);

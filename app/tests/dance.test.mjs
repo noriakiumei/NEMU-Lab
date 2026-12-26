@@ -18,6 +18,7 @@ const { beatOfMotion, beatOfSound, clapTrains, facesOf, findClaps, learnDance, s
 const { cutSound, learnWithSound } = await vite.ssrLoadModule("/src/dance/learn-file.ts");
 const { mergeDance, mirrorRow, TRIPLES } = await vite.ssrLoadModule("/src/dance/merge.ts");
 const { BEAT_SURE, spread } = await vite.ssrLoadModule("/src/dance/watch.ts");
+const { packTake, parseNotes, resolveDance, solveTake, SOLVER } = await vite.ssrLoadModule("/src/dance/notes.ts");
 const { readBvh } = await vite.ssrLoadModule("/src/dance/bvh.ts");
 const { readVmd } = await vite.ssrLoadModule("/src/dance/vmd.ts");
 const stock = (await vite.ssrLoadModule("/src/dance/stock-dances.json")).default;
@@ -1471,6 +1472,47 @@ test("骨ごとの動き：上げた足は、抜けるとき、横を先に寄�
     assert.ok(learned.beats >= 8 && learned.frames.length === learned.beats * PER_BEAT);
     // 短すぎれば覚えない
     assert.equal(seenSkeleton(times, times.map((t) => (t >= 3 && t <= 9 ? person(t) : null))), null);
+  });
+
+  test("読み取った関節の点を残しておけば、あとで同じ踊りを解き直せる", async () => {
+    const times = Array.from({ length: 400 }, (_, i) => i * 0.066 + (i % 3) * 0.004);
+    const found = times.map((t) => (t >= 3 && t <= 23 ? person(t) : null));
+    const made = seenSkeleton(times, found);
+    const rate = 16000;
+    const samples = new Float32Array(rate * 20);
+    for (let beat = 0; beat * 0.5 + 0.2 < 20; beat++) {
+      const start = Math.round((beat * 0.5 + 0.2) * rate);
+      for (let n = 0; n < 800 && start + n < samples.length; n++) samples[start + n] = Math.sin(n * 0.5) * Math.exp(-n / 200) * 0.8;
+    }
+    // 見た直後：下書きの踊りと、残す点（拍も一緒に残す。音は残さない）
+    const { learned, beat } = await learnWithSound(made.skeleton, { rate, samples });
+    assert.ok(beat && Math.abs(beat.bpm - 120) < 1.5);
+    const take = packTake(times, found, beat, learned.from);
+    const kept = { version: 1, id: "watch-a", name: "見て覚えた踊り", songs: [{ title: "曲", artist: "" }], bpm: learned.bpm, beats: learned.beats, source: "", frames: learned.frames, faces: learned.faces, sound: { version: 1, start: 1, frames: [] } };
+    // ファイルに書いて読み直しても、同じ点（数を丸めるので、もとの 1 万分の 1 まで）
+    const notes = parseNotes(JSON.parse(JSON.stringify({ version: 1, solver: SOLVER, takes: [take] })));
+    assert.ok(notes && notes.takes[0].found.length === 400 && notes.takes[0].found[0] === null);
+    const size = JSON.stringify(notes).length;
+    assert.ok(size < 1.5e6, `点の大きさ: ${size} バイト（26 秒・400 枚）`);
+    // 解き直すと、下書きとほぼ同じ動きになる（丸めのぶんだけ違う）。名前・曲・音の特徴は、そのまま
+    const again = resolveDance(kept, notes);
+    assert.ok(again);
+    assert.equal(again.frames.length, kept.frames.length);
+    let worst = 0;
+    again.frames.forEach((row, k) => row.forEach((v, c) => (worst = Math.max(worst, Math.abs(v - kept.frames[k][c])))));
+    assert.ok(worst < 0.02, `下書きとの違い: ${worst}`);
+    assert.deepEqual([again.id, again.name, again.songs, again.sound, again.bpm], [kept.id, kept.name, kept.songs, kept.sound, kept.bpm]);
+    // 2 本めの点（同じ踊りを、0.5 秒あとから撮った）も、見たときと同じように混ぜる
+    const second = times.map((t) => (t >= 3 && t <= 23 ? person(t + 0.5) : null));
+    const two = resolveDance(kept, { ...notes, takes: [take, { ...packTake(times, second, beat, learned.from), shift: 0.5 }] });
+    assert.equal(two.seen, 2);
+    // 違う長さに解けた・点が短すぎる・読めない点では、解き直さない（踊りは、そのまま）
+    assert.equal(resolveDance({ ...kept, beats: kept.beats * 2 }, notes), null);
+    assert.equal(solveTake({ ...take, found: take.found.map((f, i) => (times[i] < 9 ? f : null)) }), null);
+    assert.equal(resolveDance(kept, { ...notes, takes: [{ ...take, from: take.from + 1 }] }), null, "前と違う所から始まるなら、音の特徴と合わない");
+    for (const bad of [null, {}, { version: 2, solver: 1, takes: [take] }, { version: 1, solver: 1, takes: [] }, { version: 1, solver: 1, takes: [{ ...take, at: take.at.slice(1) }] }, { version: 1, solver: 1, takes: [{ ...take, found: [{ frame: {} }, ...take.found.slice(1)] }] }, { version: 1, solver: 1, takes: [{ ...take, beat: { bpm: 0, first: 0, sure: 1 } }] }]) {
+      assert.equal(parseNotes(bad), null, JSON.stringify(bad)?.slice(0, 60));
+    }
   });
 
   test("確かめる画像は、全体から間をそろえて選ぶ", () => {

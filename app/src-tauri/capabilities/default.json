@@ -34,6 +34,8 @@
     "allow-dance-watch-alive",
     "allow-dance-watch-sound",
     "allow-dance-watch-like",
-    "allow-dance-watch-done"
+    "allow-dance-watch-done",
+    "allow-dance-notes-next",
+    "allow-dance-notes-done"
   ]
 }

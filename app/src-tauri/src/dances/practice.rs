@@ -47,6 +47,8 @@ struct State {
     last: String,
     /// 見て覚える（`watch.rs`）。はじめはしない
     watch: bool,
+    /// 流れている曲を、音で聞き分けて、覚えた踊りの曲に足すのをやめる（はじめは、足す）
+    deaf: bool,
 }
 
 /// 画面側で読んでいる最中のファイル
@@ -80,6 +82,8 @@ fn next(stopping: bool, slow: bool, spent: Duration, away: bool, slept: bool) ->
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 static JOB: Mutex<Option<Job>> = Mutex::new(None);
+/// 使う人が、いま PC を使っていないか（`start` の見回りが書く）
+static AWAY_NOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// 残すのに失敗したファイル。アプリを起動し直すまで、もう読まない（同じ失敗をくり返さない）
 static FAILED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -127,6 +131,11 @@ fn print(parts: &[&str]) -> String {
     format!("{h:016x}")
 }
 
+/// 使う人が、PC を使っていないか（最後の入力から 5 分）。見て覚えた踊りを解き直してよいかを決める（`notes.rs`）
+pub(super) fn away() -> bool {
+    AWAY_NOW.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// 「見て覚える」をするか
 pub(super) fn watching(app: &AppHandle) -> bool {
     with(app, |s| s.watch)
@@ -134,6 +143,15 @@ pub(super) fn watching(app: &AppHandle) -> bool {
 
 pub(super) fn set_watching(app: &AppHandle, on: bool) {
     with(app, |s| s.watch = on);
+}
+
+/// 流れている曲を、音で聞き分けて、覚えた踊りの曲に足すか
+pub(super) fn hearing(app: &AppHandle) -> bool {
+    with(app, |s| !s.deaf)
+}
+
+pub(super) fn set_hearing(app: &AppHandle, on: bool) {
+    with(app, |s| s.deaf = !on);
 }
 
 /// この曲は、使う人が踊りを外したか
@@ -293,6 +311,7 @@ pub fn start(app: AppHandle) {
                 quiet = Instant::now();
             }
             let away = quiet.elapsed() >= AWAY;
+            AWAY_NOW.store(away, std::sync::atomic::Ordering::Relaxed);
             {
                 let mut job = job();
                 if let Some(now) = job.as_mut() {

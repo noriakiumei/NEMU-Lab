@@ -1,5 +1,4 @@
 import { SMOOTHNESS, SMOOTHNESS_KEY, smoothness } from "./smoothness";
-import { PARTS } from "./actor/groove-parts";
 import "./fonts";
 import { BODY_SMOKE_SECONDS, Effects, drawBodySmoke } from "./effects";
 import { invoke } from "@tauri-apps/api/core";
@@ -34,7 +33,7 @@ import { shuffleTopics } from "./cue-topics";
 import { allDances } from "./dance/dance";
 import { builtInDances } from "./dance/built-in";
 import { practiceDances } from "./dance/practice";
-import { watchDances } from "./dance/watch";
+import { resolveDances, watchDances } from "./dance/watch";
 import type { BodyCommand, Emotion, SampleMotion } from "./messages";
 import { asFeeling } from "./characters/feelings";
 import { setupMotionDemo } from "./motion-demo";
@@ -1490,9 +1489,6 @@ function playSample(motion: SampleMotion) {
     case "grooveMixes":
       nemu.sampleGroove("mixes", 112, 58);
       break;
-    case "grooveParts":
-      nemu.sampleGroove("parts", 144, ((PARTS.length + 1) * 8 * 60) / 144);
-      break;
     case "dance":
       nemu.sampleDance(dances[0]!);
       break;
@@ -1868,6 +1864,7 @@ await backend.onDances((saved) => {
 });
 await practiceDances();
 void watchDances();
+void resolveDances();
 playOpening();
 requestAnimationFrame(frame);
 await backend.send({ type: "ready" });
