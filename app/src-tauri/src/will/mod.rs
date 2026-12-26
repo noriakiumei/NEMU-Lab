@@ -97,10 +97,19 @@ fn learn(now: NaiveDateTime) {
 pub fn forget(words: &[String]) {
     if !words.is_empty() {
         with(|rt| {
-            rt.mind.past.forget(words);
+            rt.mind.forget(words);
             rt.save(now());
         });
     }
+}
+
+/// 覚えた毎日の出来事と、最近の意思を消す（設定の「チャットの記録を消す」）
+pub fn clear() {
+    let now = now();
+    with(|rt| {
+        rt.mind.clear(now);
+        rt.save(now);
+    });
 }
 
 /// 箱庭の欲求（0〜1。`core.rs` の `NEED` の順）。箱庭がなければ、どれもほどほど
@@ -162,7 +171,10 @@ pub fn will_think(senses: Senses, kind: Option<String>) -> Option<ToBody> {
         if will.is_some() || now - rt.saved >= SAVE_EVERY {
             rt.save(now);
         }
-        will.map(|w| ToBody { id: w.id, act: w.act(), words: w.words, say: w.say })
+        will.map(|w| {
+            let act = if w.kind == kinds::REMEMBER && around.sitting { kinds::REMEMBER_SEATED } else { w.act() };
+            ToBody { id: w.id, act, words: w.words, say: w.say }
+        })
     })
     .flatten()
 }
@@ -214,8 +226,8 @@ pub fn will_view() -> Option<View> {
 }
 
 /// 会話 `conversation` で話しかける前に渡す文：少し前に自分からしたことと、`request`（使う人のことば）に出てきた昔の話。
-/// 前に渡したのと同じか、なければ空
-pub fn for_chat(conversation: u64, request: Option<&str>) -> String {
+/// 前に渡したのと同じか、なければ空。`heard` は、使う人がもう言い終えたか
+pub fn for_chat(conversation: u64, request: Option<&str>, heard: bool) -> String {
     let now = now();
     with(|rt| {
         if rt.told.len() >= TOLD_LIMIT && !rt.told.contains_key(&conversation) {
@@ -238,7 +250,7 @@ pub fn for_chat(conversation: u64, request: Option<&str>) -> String {
             }
         }
         if let Some(request) = request {
-            for (no, story) in rt.mind.asked(request, &told.episodes, now) {
+            for (no, story) in rt.mind.asked(request, &told.episodes, heard, now) {
                 told.episodes.push(no);
                 stories.push(story);
             }

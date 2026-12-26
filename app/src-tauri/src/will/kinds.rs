@@ -58,6 +58,9 @@ pub struct Kind {
 /// 浮かんだ記憶をつぶやくこと。ことばは `past.rs` が選ぶ（下の `maybe`〜`go` は、選べなかったときのもの）
 pub const REMEMBER: &str = "remember";
 
+/// 座っているときの、`REMEMBER` の動き（見上げる動きは、立っているときのもの）
+pub const REMEMBER_SEATED: Act = Act::Idle("look");
+
 pub const KINDS: &[Kind] = &[
     Kind {
         id: "stretch",

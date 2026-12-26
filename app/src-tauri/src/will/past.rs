@@ -111,7 +111,7 @@ const NOISE: f64 = 0.25;
 /// 選ぶときの散らばり。小さいほど、いちばん強い記憶だけになる
 const SPREAD: f64 = 0.6;
 /// 浮かんだばかりの記憶の、浮かびにくさと、それが戻るまでの目安（日）
-/// 同じ記憶は、これだけたつまで浮かばない（時間）
+/// 同じ記憶・同じ話題の出来事は、これだけたつまで浮かばない（時間）
 const AGAIN: i64 = 20;
 /// 浮かんでも、つぶやかずに思うだけのことがある割合
 const KEPT_IN: f64 = 0.4;
@@ -121,16 +121,16 @@ const JUST_HAD_FOR: f64 = 4.0;
 const TOO_NEW: i64 = 2;
 /// 覚えておく出来事・浮かんだ記録・1 つの記憶を思い出した時刻の数
 const DAYS_KEEP: usize = 200;
-const LOG_KEEP: usize = 20;
+const LOG_KEEP: usize = 40;
 const USES_KEEP: usize = 8;
 
-/// 毎日の出来事の話題。箱庭の日記の文から、ことばで見分ける
+/// 毎日の出来事の話題。箱庭の日記（`life/catalog.rs`）の文から、よかった・いやだったと分かる言い回しだけで見分ける。
+/// どちらとも言えない文は覚えない（まちがった気持ちをつぶやかないため）。先に並ぶものから見る
 struct Topic {
     id: &'static str,
     /// 「昨日の〇〇を思い出したから」の〇〇
     name: &'static str,
-    words: &'static [&'static str],
-    /// いやだったと分かることば。なければ、よかったことにする
+    good: &'static [&'static str],
     bad: &'static [&'static str],
     kind: &'static str,
     good_tilt: f64,
@@ -144,19 +144,19 @@ const TOPICS: &[Topic] = &[
     Topic {
         id: "gacha",
         name: "ガチャ",
-        words: &["10 連", "ガチャ", "ピックアップ"],
-        bad: &["爆死", "すり抜け", "溶けた", "出なかった"],
+        good: &["限定が来た", "虹 2 枚", "回ぶりに勝った"],
+        bad: &["で爆死", "天井まで回した", "すり抜け"],
         kind: "gacha",
         good_tilt: 0.15,
         bad_tilt: 0.25,
-        good_lines: &["{いつ}神引き、まだうれしい"],
+        good_lines: &["{いつ}神引き、まだうれしい", "{いつ}引き、よかったな"],
         bad_lines: &["{いつ}爆死、まだ引きずってる", "次は出る。{いつ}分がある"],
     },
     Topic {
         id: "argue",
         name: "レスバ",
-        words: &["レスバ", "殴り合って"],
-        bad: &["間違ってる", "平行線", "負け", "消した"],
+        good: &["論破した", "殴り合って勝った"],
+        bad: &["間違ってることに", "晒された", "平行線", "相手の方が正しい"],
         kind: "argue",
         good_tilt: 0.25,
         bad_tilt: -0.25,
@@ -166,18 +166,18 @@ const TOPICS: &[Topic] = &[
     Topic {
         id: "code",
         name: "開発",
-        words: &["バグ", "新機能", "すやすやタイマー"],
-        bad: &["増えた", "星 1", "報告された", "落ちた"],
+        good: &["新機能を思いついて"],
+        bad: &["サーバーが落ちた", "別のバグが", "のバグを報告された", "コードが消えた"],
         kind: "code",
         good_tilt: 0.25,
         bad_tilt: 0.15,
         good_lines: &["{いつ}コード、よく書けた"],
-        bad_lines: &["{いつ}バグ、まだ気になる"],
+        bad_lines: &["{いつ}開発、まだ気になってる"],
     },
     Topic {
         id: "dish",
         name: "ごはん",
-        words: &["作ってくれた", "おにぎり", "肉じゃが", "おかわり"],
+        good: &["を作ってくれた", "好物に寄せて", "そばを食べた"],
         bad: &[],
         kind: "eat",
         good_tilt: 0.3,
@@ -188,31 +188,42 @@ const TOPICS: &[Topic] = &[
     Topic {
         id: "delivery",
         name: "Uber",
-        words: &["Uber で"],
-        bad: &["冷めて", "高くない", "来なかった"],
+        good: &["今日はじめての食事", "星 5 をつけた", "それはそれでうまかった"],
+        bad: &["サービス料のほうが高く", "分遅れて来た", "冷めてた"],
         kind: "eat",
         good_tilt: 0.2,
         bad_tilt: -0.1,
         good_lines: &["{いつ}Uber、当たりだった"],
-        bad_lines: &["{いつ}Uber、ちょっと高かった"],
+        bad_lines: &["{いつ}Uber、ちょっと惜しかった"],
     },
     Topic {
         id: "shorts",
         name: "ショート",
-        words: &["ショート"],
-        bad: &["溶けて", "覚えてない"],
+        good: &["おすすめが完全に脳を"],
+        bad: &["分溶けてた", "1 つも覚えてない"],
         kind: "shorts",
         good_tilt: 0.15,
         bad_tilt: -0.2,
         good_lines: &["{いつ}ショート、もう 1 回見たい"],
         bad_lines: &["{いつ}ショート、何を見たんだっけ"],
     },
+    Topic {
+        id: "anime",
+        name: "アニメ",
+        good: &["最終回で泣いた"],
+        bad: &[],
+        kind: "anime",
+        good_tilt: 0.25,
+        bad_tilt: 0.0,
+        good_lines: &["{いつ}最終回、まだ残ってる"],
+        bad_lines: &[],
+    },
     // デスクトップで自分がしたこと（`Past::did`）
     Topic {
         id: "dance",
         name: "踊り",
-        words: &["踊った"],
-        bad: &["途中で止まった"],
+        good: &["デスクトップで踊った"],
+        bad: &["踊りが途中で止まった"],
         kind: "dance",
         good_tilt: 0.2,
         bad_tilt: 0.1,
@@ -221,8 +232,20 @@ const TOPICS: &[Topic] = &[
     },
 ];
 
-/// 1 日のまとめ（たくさんの話題が入る）は、出来事として覚えない
-const NOT_AN_EVENT: &str = "今日のまとめ";
+/// 「」の中（お題・人のことば）を除いた文
+fn unquoted(text: &str) -> String {
+    let mut depth = 0;
+    text.chars()
+        .filter(|c| {
+            match c {
+                '「' => depth += 1,
+                '」' => depth -= 1,
+                _ => return depth <= 0,
+            }
+            false
+        })
+        .collect()
+}
 
 /// 毎日の出来事 1 つ
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -235,11 +258,10 @@ struct Event {
 
 impl Event {
     fn new(at: NaiveDateTime, text: &str) -> Option<Self> {
-        if text.contains(NOT_AN_EVENT) {
-            return None;
-        }
-        let topic = TOPICS.iter().find(|t| t.words.iter().any(|w| text.contains(w)))?;
-        Some(Self { at, text: text.to_string(), topic: topic.id.into(), bad: topic.bad.iter().any(|w| text.contains(w)) })
+        let plain = unquoted(text);
+        let hit = |words: &[&str]| words.iter().any(|w| plain.contains(w));
+        let topic = TOPICS.iter().find(|t| hit(t.bad) || hit(t.good))?;
+        Some(Self { at, text: text.to_string(), topic: topic.id.into(), bad: hit(topic.bad) })
     }
 
     fn topic(&self) -> Option<&'static Topic> {
@@ -268,8 +290,8 @@ enum Which {
 struct Surfaced {
     which: Which,
     at: NaiveDateTime,
-    /// つぶやいたか
-    said: bool,
+    /// つぶやいたことば（まだなら空）
+    said: String,
     /// 思うだけにするか
     kept_in: bool,
 }
@@ -354,18 +376,23 @@ impl Past {
             self.read = self.read.max(Some(*at));
             self.keep(*at, text);
         }
-        let mut days = std::mem::take(&mut self.days);
-        days.retain(|e| self.day_base(e, now) > DAY_LOST);
-        let over = days.len().saturating_sub(DAYS_KEEP);
-        days.drain(..over);
-        self.days = days;
+        let mut bases: Vec<f64> = self.days.iter().map(|e| self.day_base(e, now)).collect();
+        let mut keep = bases.iter().map(|b| *b > DAY_LOST).collect::<Vec<_>>().into_iter();
+        self.days.retain(|_| keep.next().unwrap_or(false));
+        bases.retain(|b| *b > DAY_LOST);
+        // あふれたら、薄れたものから忘れる
+        while self.days.len() > DAYS_KEEP {
+            let Some(weakest) = (0..bases.len()).min_by(|&a, &b| bases[a].total_cmp(&bases[b])) else { break };
+            bases.remove(weakest);
+            self.days.remove(weakest);
+        }
         self.day_uses.retain(|(at, _)| self.days.iter().any(|e| e.at == *at));
     }
 
     /// デスクトップで自分がしたこと
     pub fn did(&mut self, kind: &str, stopped: bool, now: NaiveDateTime) {
         if kind == "dance" {
-            self.keep(now, if stopped { "デスクトップで踊った。途中で止まった" } else { "デスクトップで踊った" });
+            self.keep(now, if stopped { "デスクトップの踊りが途中で止まった" } else { "デスクトップで踊った" });
         }
     }
 
@@ -376,9 +403,23 @@ impl Past {
         }
     }
 
-    /// 「忘れて」と言われたことばの入った出来事を消す
-    pub fn forget(&mut self, words: &[String]) {
+    /// 「忘れて」と言われたことばの入った出来事を消す。消したものがあれば true
+    pub fn forget(&mut self, words: &[String]) -> bool {
+        let had = self.days.len();
         self.days.retain(|e| !words.iter().any(|w| e.text.contains(w.as_str())));
+        self.tidy();
+        self.days.len() < had
+    }
+
+    /// 毎日の出来事を全部消す（昔の 50 話は残る）。もう読んだ日記も、読み直さない
+    pub fn clear(&mut self, now: NaiveDateTime) {
+        self.days.clear();
+        self.read = Some(now);
+        self.tidy();
+    }
+
+    /// なくなった出来事の跡を消す
+    fn tidy(&mut self) {
         self.day_uses.retain(|(at, _)| self.days.iter().any(|e| e.at == *at));
         self.log.retain(|s| match s.which {
             Which::Past(_) => true,
@@ -428,7 +469,7 @@ impl Past {
         for e in self.days.iter().filter(|e| now - e.at >= Duration::hours(TOO_NEW)) {
             let cued = e.topic().is_some_and(|t| moment.did.as_deref() == Some(t.kind));
             let which = Which::Day(e.at);
-            if self.fresh(which, now) {
+            if self.fresh(which, now) || self.topic_fresh(e, now) {
                 continue;
             }
             let score = self.day_base(e, now) + if cued { 0.8 } else { 0.0 } - just_had(now, self.uses_of(which)) + NOISE * (2.0 * next(seed) - 1.0);
@@ -455,9 +496,14 @@ impl Past {
         self.uses_of(which).last().is_some_and(|t| now - *t < Duration::hours(AGAIN))
     }
 
+    /// 同じ話題の出来事が、さっき浮かんだばかりか
+    fn topic_fresh(&self, event: &Event, now: NaiveDateTime) -> bool {
+        self.log.iter().filter(|s| now - s.at < Duration::hours(AGAIN)).any(|s| matches!(s.which, Which::Day(at) if self.event(at).is_some_and(|e| e.topic == event.topic)))
+    }
+
     fn surface(&mut self, which: Which, kept_in: bool, now: NaiveDateTime) {
         self.recall(which, now);
-        self.log.push_back(Surfaced { which, at: now, said: false, kept_in });
+        self.log.push_back(Surfaced { which, at: now, said: String::new(), kept_in });
         while self.log.len() > LOG_KEEP {
             self.log.pop_front();
         }
@@ -497,7 +543,7 @@ impl Past {
 
     /// つぶやける記憶が浮かんでいるか
     pub fn has_line(&self, now: NaiveDateTime) -> bool {
-        self.on_mind(now).is_some_and(|(s, _)| !s.said && !s.kept_in && !self.lines(s.which).is_empty())
+        self.on_mind(now).is_some_and(|(s, _)| s.said.is_empty() && !s.kept_in && !self.lines(s.which).is_empty())
     }
 
     fn lines(&self, which: Which) -> &'static [&'static str] {
@@ -510,8 +556,12 @@ impl Past {
     /// 浮かんでいる記憶をつぶやくことば
     pub fn say(&mut self, now: NaiveDateTime, seed: &mut u64) -> Option<String> {
         let which = self.on_mind(now)?.0.which;
-        let line = pick(self.lines(which), seed)?;
-        self.log.back_mut()?.said = true;
+        // 最近使っていないことばから
+        let last = |line: &str| self.log.iter().rposition(|s| s.said == line).map_or(-1, |i| i as i64);
+        let lines = self.lines(which);
+        let oldest = lines.iter().map(|l| last(l)).min()?;
+        let line = pick(&lines.iter().filter(|l| last(l) == oldest).copied().collect::<Vec<_>>(), seed)?;
+        self.log.back_mut()?.said = line.to_string();
         Some(match which {
             Which::Past(_) => line.to_string(),
             Which::Day(at) => line.replace("{いつ}", when(now, at)),
@@ -554,7 +604,7 @@ impl Past {
     /// 頭脳に渡す：いま浮かんでいて、つぶやいた記憶
     pub fn said_story(&self, now: NaiveDateTime) -> Option<(Option<u8>, String)> {
         let (s, _) = self.on_mind(now)?;
-        if !s.said {
+        if s.said.is_empty() {
             return None;
         }
         match s.which {
@@ -563,11 +613,16 @@ impl Past {
         }
     }
 
-    /// 会話で出たことばから、話してよい昔の話を探す。`told` は、もう渡した話。渡した話は、思い出したことになる
-    pub fn asked(&mut self, text: &str, told: &[u8], now: NaiveDateTime, seed: &mut u64) -> Vec<(u8, String)> {
+    /// 会話で出たことばから、話してよい昔の話を探す。`told` は、もう渡した話。
+    /// `heard`（もう言い終えたことば）なら、渡した話は思い出したことになる
+    pub fn asked(&mut self, text: &str, told: &[u8], heard: bool, now: NaiveDateTime, seed: &mut u64) -> Vec<(u8, String)> {
         let text = text.to_lowercase();
         let new = |e: &&Episode| !told.contains(&e.no);
         let hit = |words: &[&str]| words.iter().any(|w| text.contains(&w.to_lowercase()));
+        // 仕事のことばと重なるので、ネム自身や昔のことを聞いているときだけ
+        if !hit(ABOUT_HER) {
+            return Vec::new();
+        }
         let mut found: Vec<&Episode> = EPISODES.iter().filter(new).filter(|e| hit(e.words)).collect();
         found.sort_by(|a, b| self.past_base(b, now).total_cmp(&self.past_base(a, now)));
         if found.is_empty() && hit(OLD_DAYS) {
@@ -580,7 +635,7 @@ impl Past {
         }
         found.truncate(ASKED);
         for e in &found {
-            if !matches!(e.kept, Kept::Record | Kept::Lost) {
+            if heard && !matches!(e.kept, Kept::Record | Kept::Lost) {
                 self.recall(Which::Past(e.no), now);
             }
         }
@@ -590,16 +645,18 @@ impl Past {
 
 /// 一度に頭脳に渡す昔の話の数
 const ASKED: usize = 2;
-/// 昔のことを聞いていると分かることば
-const OLD_DAYS: &[&str] = &["ネムの昔", "昔のネム", "昔の話", "昔は何", "昔なに", "昔どう", "思い出", "生い立ち", "小さいころ", "子どものころ", "子供の頃", "ネムの過去", "過去の話", "いままで何し", "今まで何し"];
+/// ネム自身のこと・昔のことを聞いていると分かることば。`OLD_DAYS` も、このどれかをふくむ
+const ABOUT_HER: &[&str] = &["ネム", "nemu", "昔", "むかし", "覚えて", "思い出話", "思い出を", "思い出ある", "生い立ち", "過去", "ころ", "頃", "いままで", "今まで", "ことある", "ことあった", "乗れる", "好き？", "嫌い？", "苦手？"];
+/// 昔の話をたのんでいると分かることば
+const OLD_DAYS: &[&str] = &["ネムの昔", "昔のネム", "昔の話", "昔は何", "昔なに", "昔どう", "思い出話", "思い出を", "思い出ある", "生い立ち", "小さいころ", "子どものころ", "子供の頃", "ネムの過去", "過去の話", "いままで何し", "今まで何し"];
 
 fn story(e: &Episode) -> String {
     match e.kept {
-        Kept::Clear => format!("覚えている：{}", e.tell),
+        // 思い違いだとは、頭脳にも伝えない（伝えると、まちがいかもしれないと話してしまう）
+        Kept::Clear | Kept::Mistaken => format!("覚えている：{}", e.tell),
         Kept::Patchy => format!("ところどころ覚えている：{}。ここにない細かいことは「忘れた」", e.tell),
-        Kept::Mistaken => format!("覚えている（あなたは本当だと思っている）：{}", e.tell),
         Kept::Record => format!("実感はなく、記録にだけある：{}", e.tell),
-        Kept::Lost => format!("覚えていない：{}。聞かれたら「知らない」。中身を作らない", e.tell),
+        Kept::Lost => "いま出た昔のことのうち、覚えていないものがある。聞かれたら「知らない」。中身を作らない".to_string(),
     }
 }
 

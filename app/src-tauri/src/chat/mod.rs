@@ -1123,6 +1123,7 @@ pub fn chat_forget(app: AppHandle) -> Result<(), String> {
         *forgot = None;
     }
     crate::talk::clear();
+    crate::will::clear();
     crate::music::clear();
     crate::dances::clear(&app);
     crate::tasks::drop_chat(&app);
@@ -1159,8 +1160,10 @@ pub fn forgot(app: &AppHandle, words: Vec<String>) {
     let words: Vec<String> = words.into_iter().map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).collect();
     // 任せた作業の記録と「！」からは、返事を待たずに消す
     crate::tasks::forget(app, &words);
-    crate::life::forget(&words);
-    crate::will::forget(&words);
+    // 日記の行のまま渡ってくることがある。箱庭と意思には「（箱庭）」のない文が入っている
+    let own: Vec<String> = words.iter().map(|w| w.trim_start_matches("（箱庭）").trim().to_string()).filter(|w| !w.is_empty()).collect();
+    crate::life::forget(&own);
+    crate::will::forget(&own);
     crate::talk::forget(&words);
     crate::music::forget(&words);
     crate::dances::forget(app, &words);
@@ -1259,7 +1262,7 @@ fn compose(app: &AppHandle, agent: &mut Agent, room: Room, prompt: &str, request
     // 性格のつまみ（設定）：ネムだけ。ふだんのまま・前に渡したのと同じなら空
     let inner = if owner == Owner::Nemu { inner + &crate::dials::for_chat(app, agent.conversation) } else { inner };
     // ネムが自分からしたこと（意思）と、話に出てきた昔のこと。前に渡したのと同じなら空
-    let inner = if owner == Owner::Nemu && !agent.light { inner + &crate::will::for_chat(agent.conversation, request) } else { inner };
+    let inner = if owner == Owner::Nemu && !agent.light { inner + &crate::will::for_chat(agent.conversation, request, !matches!(when, When::Ahead(_))) } else { inner };
     let unheard = if std::mem::take(&mut agent.unheard) { UNHEARD } else { "" };
     let sent = match (agent.fresh, memory::startup_context(owner)) {
         (true, Some(context)) => format!("{context}{told}{note}{inner}{unheard}{prompt}"),

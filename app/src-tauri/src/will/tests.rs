@@ -277,6 +277,31 @@ fn a_memory_is_said_once_and_never_to_a_heavy_heart() {
 }
 
 #[test]
+fn what_she_was_told_to_forget_leaves_no_wish_behind() {
+    let mut mind = Mind::new(1);
+    let mut a = around(CALM);
+    a.now += Duration::days(1);
+    mind.past.learn(&[(at(12), "ドリームリンクの 10 連で爆死".into())], a.now);
+    let wills = live(&mut mind, &mut a, 60);
+    assert!(wills.iter().any(|w| w.why == "昨日のガチャを思い出したから"), "{wills:?}");
+    mind.forget(&["10 連で爆死".into()]);
+    assert!(mind.recent.iter().all(|w| !w.why.contains("ガチャを思い出した") && !w.words.contains("爆死")));
+}
+
+#[test]
+fn what_can_be_done_sitting_has_a_seated_motion() {
+    let actor = include_str!("../../../src/actor.ts");
+    let seated = actor.split("const SEATED_IDLE").nth(1).unwrap().split("]);").next().unwrap();
+    let mut acts: Vec<Act> = KINDS.iter().filter(|k| k.pose != Pose::Standing && k.id != REMEMBER).map(|k| k.act).collect();
+    acts.push(super::super::kinds::REMEMBER_SEATED);
+    for act in acts {
+        if let Act::Idle(name) = act {
+            assert!(seated.contains(&format!("\"{name}\"")), "{name}");
+        }
+    }
+}
+
+#[test]
 fn every_kind_is_complete_and_kind_to_the_user() {
     // 引き止め・責める言葉・命令は、どの意思にも書かない（決定 071 の「外側の決まり」）
     const NEVER: [&str; 9] = ["！", "さみしい", "寂しい", "行かないで", "閉じないで", "無視", "なんで来ない", "しろ", "ですか"];

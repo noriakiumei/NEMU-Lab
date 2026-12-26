@@ -72,6 +72,10 @@ const STRONG: f64 = 0.68;
 const USUAL: f64 = 0.5;
 /// 浮かんだ記憶をつぶやきたくなる分
 const COMES_UP: f64 = 0.05;
+/// 記憶を理由にした意思の、理由のおわり
+const REMINDED: &str = "を思い出したから";
+/// 記憶が傾ける分の上限
+const TILT_MAX: f64 = 0.35;
 /// これだけ傾いていたら、記憶を意思の理由にする
 const BECAUSE: f64 = 0.1;
 /// 記憶のきっかけになるのは、これより新しい意思（分）
@@ -401,7 +405,7 @@ impl Mind {
         if kind.act == Act::NotYet {
             relief *= 0.7;
         }
-        relief *= (1.0 + self.past.tilt(kind.id, around.now) + hunch(kind.id, moment)).max(0.0);
+        relief *= 1.0 + (self.past.tilt(kind.id, around.now) + hunch(kind.id, moment)).clamp(-TILT_MAX, TILT_MAX);
         if kind.id == REMEMBER {
             relief += COMES_UP;
         }
@@ -493,7 +497,7 @@ impl Mind {
         let because = kind.id == REMEMBER || self.past.tilt(kind.id, around.now) >= BECAUSE;
         let why = match self.past.about(around.now).filter(|_| because) {
             _ if again => "さっき途中で止まったから".to_string(),
-            Some(about) => format!("{about}を思い出したから"),
+            Some(about) => format!("{about}{REMINDED}"),
             None => NEED[need as usize].why.to_string(),
         };
         if again {
@@ -598,9 +602,23 @@ impl Mind {
         self.calls.ignored = 0;
     }
 
+    /// 「忘れて」と言われたことばの入った出来事と、それをもとにした意思を消す
+    pub fn forget(&mut self, words: &[String]) {
+        if self.past.forget(words) {
+            self.recent.retain(|w| !w.why.ends_with(REMINDED));
+        }
+        self.recent.retain(|w| !words.iter().any(|word| w.words.contains(word.as_str())));
+    }
+
+    /// 毎日の出来事と、最近の意思を全部消す
+    pub fn clear(&mut self, now: NaiveDateTime) {
+        self.past.clear(now);
+        self.recent.clear();
+    }
+
     /// 使う人のことばに出てきた、昔の話（番号, 頭脳に渡す文）
-    pub fn asked(&mut self, text: &str, told: &[u8], now: NaiveDateTime) -> Vec<(u8, String)> {
-        self.past.asked(text, told, now, &mut self.seed)
+    pub fn asked(&mut self, text: &str, told: &[u8], heard: bool, now: NaiveDateTime) -> Vec<(u8, String)> {
+        self.past.asked(text, told, heard, now, &mut self.seed)
     }
 
     /// したいのに、まだできないこと（多い順。名前, 回数）
