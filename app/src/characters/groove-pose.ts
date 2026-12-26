@@ -473,14 +473,16 @@ export function poseGroove(pose: Pose, rig: Rig, m: Motion, hip: HipSize): Groov
     // 片手ずつ別のことをするとき：右手で指を鳴らし、左手は腰
     const snapping = snap * (mine === 1 ? 1 - g.split : 1);
     const resting = akimbo * (mine === 1 ? 1 : 1 - g.split);
+    // 手拍子と組み合わせるときは、跳ぶ・前後に乗るほうの手は使わない
+    const free = 1 - smooth(clap);
     reachHand(pose, rig, arm, placed(clapHand(clapNow, mine, pace * g.grow * (0.92 + 0.16 * g.big), CLAP.carry * clapBody * turnLate(0.16))), smooth(clap));
-    reachHand(pose, rig, arm, jumpHand(b, mine), smooth(jump));
-    reachHand(pose, rig, arm, rockHand(b, mine, pace), smooth(rock));
+    reachHand(pose, rig, arm, jumpHand(b, mine), smooth(jump) * free);
+    reachHand(pose, rig, arm, rockHand(b, mine, pace), smooth(rock) * free);
     reachHand(pose, rig, arm, foldedHand(b, mine, slow(0.05)), smooth(lull));
     reachHand(pose, rig, arm, placed(snapHand(b, mine, g.grow)), smooth(snapping));
     reachHand(pose, rig, arm, hipHand(b, mine, leaning(0.2)), smooth(resting));
     if (mine === -1) reachHand(pose, rig, arm, heartHand(b, held(0.1)), smooth(heart));
-    const fist = Math.max(0.55 * jump, 0.8 * rock, (0.35 + 0.35 * pulse((b - 1) / 2, 0.02, 0.15)) * snapping, 0.4 * resting);
+    const fist = Math.max(0.55 * jump * free, 0.8 * rock * free, (0.35 + 0.35 * pulse((b - 1) / 2, 0.02, 0.15)) * snapping, 0.4 * resting);
     // 手拍子の手は、力を抜いて指を少し曲げる
     const loose = clap * (0.06 + 0.1 * strike(clapNow - 0.05 / g.clapEvery, CLAP.hold, CLAP.top)) + 0.12 * lull;
     curlFingers(pose, arm, Math.max(fist, loose));

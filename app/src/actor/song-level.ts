@@ -122,6 +122,8 @@ export class SongLevel {
   level: Level = 0;
   /** いまの高さ（0〜1）。動きの大きさに使う */
   height: number = START_HEIGHT;
+  /** 向かっている高さ（0〜1）。乗り方を選ぶのに使う。サビに入る・出るところでは行き先の高さ、ほかはいまの高さ */
+  aim: number = START_HEIGHT;
   /** いま、急に変わったところか */
   sudden = false;
   /** 何番めのサビまで来たか */
@@ -163,10 +165,11 @@ export class SongLevel {
     this.since = this.lower = 0;
     if (again && this.time > OPENING) {
       this.level = 1;
+      this.aim = this.height = Math.min(this.height, OTHER[1]);
       return;
     }
     this.level = 0;
-    this.height = START_HEIGHT;
+    this.height = this.aim = START_HEIGHT;
     this.average = 0;
     this.scales = { wide: new Scale(), loud: new Scale(), low: new Scale(), bright: new Scale() };
     this.song = [];
@@ -269,6 +272,7 @@ export class SongLevel {
     // サビに入る・出るところは、少しずつではなく、はっきり変える
     const fast = this.sudden || this.since < 1;
     this.height += (goal - this.height) * Math.min(1, STEP * (fast ? FAST_RATE : SLOW_RATE));
+    this.aim = fast ? goal : this.height;
     this.level = this.high && (fade === 0 || this.height > FADED) ? 2 : this.height < QUIET + (this.level === 0 ? QUIET_GAP : 0) ? 0 : 1;
   }
 }

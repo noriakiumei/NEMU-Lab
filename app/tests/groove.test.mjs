@@ -11,7 +11,7 @@ const vite = await createServer({
   appType: "custom",
 });
 after(() => vite.close());
-const { GrooveClock, MIXES } = await vite.ssrLoadModule("/src/actor/groove.ts");
+const { GrooveClock, MIXES, MIXES_BPM, MIXES_SECONDS, choices } = await vite.ssrLoadModule("/src/actor/groove.ts");
 const { PARTS, part: cut } = await vite.ssrLoadModule("/src/actor/groove-parts.ts");
 /** 踊りから切り出した乗り方の見本（いまの PARTS は空なので、しくみはこれで確かめる） */
 const PART = cut("watched-palms", "見本", 0, 2, 1, 1, ["bouncy"]);
@@ -45,18 +45,40 @@ const SONG = [[0, 0.5], [15, 0.36], [40, 0.5], [60, 0.68], [90, 0.5], [100, 0.36
 const songLoud = (t) => SONG.findLast(([from]) => t >= from)[1] * (1 + 0.04 * Math.sin(t * 5.1));
 
 /** 曲を流し続けて、コマごとの揺れを渡す。energy は時刻（秒）から決める */
-function listen(seconds, { bpm = 120, confidence = 0.6, energy = () => 1, feel = null, near = null, wide = () => null, claps = () => null, left = () => null } = {}, each) {
+function listen(seconds, { bpm = 120, confidence = 0.6, energy = () => 1, feel = null, near = null, wide = () => null, claps = () => null, left = () => null, song = () => 1 } = {}, each) {
   const c = new GrooveClock();
   let sent = 0;
   for (let t = 0; t < seconds; t += DT) {
     if (t - sent >= 0.1 || t === 0) {
       sent = t;
-      c.setMusic({ playing: true, song: 1, bpm, phase: (t * bpm) / 60, confidence, energy: energy(t), feel, near, wide: wide(t), claps: claps(t), left: left(t) });
+      c.setMusic({ playing: true, song: song(t), bpm, phase: (t * bpm) / 60, confidence, energy: energy(t), feel, near, wide: wide(t), claps: claps(t), left: left(t) });
     }
     each(t, c.update(DT, true), c);
   }
 }
 const size = (g) => (g ? Math.max(g.nod, g.bounce, g.sway, g.drift, ...KINDS.map((k) => g[k]), g.dance?.k ?? 0) : 0);
+
+test("テンションのどの高さにも、合う乗り方がある（どの雰囲気でも 2 つ以上、雰囲気が分からなければ 3 つ以上）", () => {
+  const thin = [];
+  // サビのほかは 20〜66、サビは 80・88・96
+  const heights = [20, 25, 30, 35, 40, 45, 50, 55, 60, 66, 80, 88, 96];
+  for (const feel of [null, "bouncy", "gentle", "sad", "intense", "cool"]) {
+    for (const slow of feel ? [feel === "gentle" || feel === "sad"] : [false, true]) {
+      const counts = heights.map((h) => choices({ height: h / 100, slow, feel, near: null, claps: false }).length);
+      if (process.env.TABLE) console.log(feel ?? (slow ? "ゆっくり" : "ふつう"), counts.join(" "));
+      heights.forEach((h, i) => counts[i] < (feel ? 2 : 3) && thin.push(`${feel}${slow ? "（ゆっくり）" : ""} ${h}：${counts[i]}`));
+    }
+  }
+  assert.deepEqual(thin, []);
+});
+
+test("ラスサビでしか出さない乗り方と、静かなところでしか出さない乗り方がある", () => {
+  const at = (height, slow) => new Set(choices({ height, slow, feel: null, near: null, claps: false }).map(([s]) => s));
+  const [first, last, calm, verse] = [at(0.8, false), at(0.96, false), at(0.25, false), at(0.6, false)];
+  assert.ok([...last].filter((s) => !first.has(s)).length >= 3, "ラスサビだけ");
+  assert.ok([...calm].filter((s) => !verse.has(s)).length >= 3, "静かなところだけ");
+  assert.equal([...calm].filter((s) => first.has(s)).length, 0);
+});
 
 test("曲が流れているあいだは、途中で止まらない（10 分。乗り方が変わるところでも揺れ続ける）", () => {
   let still = 0;
@@ -96,23 +118,65 @@ test("曲が静かになっても、うなずきは続く（止まらない）�
   assert.ok(yielded);
 });
 
-test("どの乗り方も出る。1 度に出るのは、1 つか、決めた組み合わせ", () => {
+test("どの乗り方も、どこかの高さで選ばれる", () => {
   const seen = new Set();
-  for (const bpm of [120, 76]) listen(7200, { bpm, energy: heardAs((t) => songLoud(t % 220)) }, (_t, g, c) => {
+  for (let height = 0.2; height <= 1; height += 0.02) for (const slow of [false, true]) choices({ height, slow, feel: null, near: null, claps: false }).forEach(([s]) => seen.add(s));
+  assert.deepEqual(MIXES.filter((m) => !seen.has(m.style)).map(nameOf), []);
+  const single = [...seen].filter((s) => !MIXES.some((m) => m.style === s));
+  assert.deepEqual(KINDS.filter((kind) => !single.some((s) => s[kind] === 1)), []);
+  assert.equal(PARTS.filter((part) => !single.some((s) => s.part === part)).length, 0);
+});
+
+test("見本「組み合わせを順に」は、時間のうちに全部出る", () => {
+  const seen = new Set();
+  listen(MIXES_SECONDS, { bpm: MIXES_BPM }, (t, g, c) => {
+    c.only = "mixes";
+    if (g) seen.add(c.style);
+  });
+  assert.deepEqual(MIXES.filter((m) => !seen.has(m.style)).map(nameOf), []);
+});
+
+test("高さが一瞬だけ外れて戻ったときは、いまの乗り方を続ける。外れたままなら、早く替える", () => {
+  const run = (back) => {
+    let from = null, at = null, end = null, aim = 0;
+    listen(120, { bpm: 120 }, (t, g, c) => {
+      if (from === null) {
+        // 区切りのすぐあと、まだ 14 拍より長く続くところで外す
+        if (t > 20 && c.phase === "groove" && c.left > 14 && c.beat % 4 < 0.3) {
+          [from, at] = [c.style, t];
+          aim = (from.tension[0] + from.tension[1]) / 200;
+          const far = from.tension[1] < 90 ? 1 : 0.2;
+          Object.defineProperty(c.songLevel, "aim", { get: () => aim, set() {} });
+          Object.defineProperty(c.songLevel, "sudden", { get: () => true, set() {} });
+          run.back = aim;
+          aim = far;
+        }
+      } else {
+        if (back && t - at > 0.5) aim = run.back;
+        if (end === null && c.style !== from) end = t - at;
+      }
+    });
+    assert.ok(from, "試せるところがなかった");
+    return end;
+  };
+  assert.ok(run(true) > 6, "戻ったのに、早く替わった");
+  assert.ok(run(false) < 2.5, "外れたのに、替わらない");
+});
+
+test("1 度に出るのは、1 つか、決めた組み合わせ。決めていない曲では、踊らない", () => {
+  let style = null;
+  let since = 0;
+  for (const bpm of [120, 76]) listen(3600, { bpm, song: (t) => 1 + Math.floor(t / 440), energy: heardAs((t) => songLoud(t % 220)) }, (t, g, c) => {
     if (!g) return;
     const on = KINDS.filter((k) => g[k] > 0.7);
-    const mix = MIXES.find((m) => m.style === c.style);
-    if (mix) seen.add(mix.name);
+    if (c.style !== style) [style, since] = [c.style, t];
     // 2 つ出てよいのは、組み合わせた乗り方と、そこから移る途中だけ
-    if (on.length > 1) assert.ok(MIXES.some((m) => on.every((k) => m.style[k] > 0.7)), on.join("・"));
-    else if (!mix) for (const k of on) seen.add(k);
+    if (on.length > 1 && t - since > 2) assert.ok(MIXES.some((m) => on.every((k) => m.style[k] > 0.7)), on.join("・"));
     if (g.dance?.k > 0.6) {
       assert.equal(on.length, 0);
       assert.ok(g.dance.stay, "決めていない曲では、踊らない");
-      seen.add(g.dance.dance.name);
     }
   });
-  assert.deepEqual([...seen].sort(), [...KINDS, ...MIXES.map(nameOf), ...PARTS.map(nameOf)].sort());
 });
 
 test("拍が分からないときは、拍に合わせる乗り方をせず、横にゆったり揺れる", () => {
@@ -254,7 +318,8 @@ for (const kind of ["sway", "drift", ...KINDS, ...MIXES, PART]) {
     assert.ok(home, "足が床につくときがある");
     assert.ok(slip < 0.005, `つま先が ${(slip * 1000).toFixed(1)} mm 滑った`);
     assert.ok(low > -0.002, `足が ${(low * 1000).toFixed(1)} mm 沈んだ`);
-    assert.ok(kind === "jump" ? high > 0.04 : high < 0.002, `足の高さ ${(high * 1000).toFixed(1)} mm`);
+    const hops = kind === "jump" ? 1 : kind.style?.jump ?? 0;
+    assert.ok(hops > 0 ? high > 0.04 * hops : high < 0.002, `足の高さ ${(high * 1000).toFixed(1)} mm`);
     assert.ok(uneven < 0.002, "両足がいっしょに床を離れて、いっしょに着く");
     assert.ok(jump < 0.12, `1 コマで ${jump.toFixed(3)} m 飛んだ`);
     actor.dispose?.();
@@ -436,17 +501,21 @@ test("手拍子：毎回、開く大きさが少しずつ違う。開くほう�
 
 test("動きの大きさは、曲の盛り上がりで 3 段階に変わる。長いサビでも、終わりまでいちばん大きい", () => {
   const at = { small: [25, 39], middle: [130, 143], chorus: [67, 89], long: [152, 204] };
+  let style = null;
+  let since = 0;
   const got = Object.fromEntries(Object.keys(at).map((k) => [k, { n: 0, big: 0, small: 0 }]));
   for (let n = 0; n < 20; n++) {
     listen(210, { energy: heardAs(songLoud) }, (t, g, c) => {
       for (const [k, [from, to]] of Object.entries(at)) {
         if (t < from || t > to || !g) continue;
+        if (c.style !== style) [style, since] = [c.style, t];
         got[k].n++;
         got[k].big += c.level === 2 ? 1 : 0;
         got[k].small += c.level === 0 ? 1 : 0;
-        // いちばん大きい乗り方だけが出る
-        if (k === "small") assert.ok(KINDS.every((kind) => g[kind] < 0.6), "静かなところで、大きな乗り方をしない");
-        if (k === "chorus" || k === "long") assert.ok(Math.max(g.clap, g.snap, g.akimbo) > 0.4 || (g.twist < 0.6 && g.swing < 0.6 && g.march < 0.6 && g.drift < 0.6), "サビでは、いちばん大きい乗り方だけ");
+        // いちばん大きい乗り方だけが出る。静かなところ（高さ 36 くらい）では、幅の下の端が 40 までの乗り方は続けてよい（TENSION_SLACK）
+        if (k === "small") assert.ok(["clap", "jump", "rock", "snap", "swing", "march"].every((kind) => g[kind] < 0.7) || c.style.tension[0] <= 40, "静かなところで、大きな乗り方をしない");
+        // 替わってすぐは、前の乗り方が残っている
+        if ((k === "chorus" || k === "long") && t - since > 2) assert.ok(Math.max(g.clap, g.snap, g.akimbo) > 0.4 || (c.style.tension?.[1] >= 84 && MIXES.some((m) => m.style === c.style)) || (g.twist < 0.6 && g.swing < 0.6 && g.march < 0.6 && g.drift < 0.6), "サビでは、いちばん大きい乗り方だけ");
       }
     });
   }

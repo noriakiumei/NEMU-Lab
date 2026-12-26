@@ -39,6 +39,7 @@ import { asFeeling } from "./characters/feelings";
 import { setupMotionDemo } from "./motion-demo";
 import { Panel } from "./panel";
 import { PocketView } from "./pocket-view";
+import { MIXES_BPM, MIXES_SECONDS } from "./actor/groove";
 import type { Ledge } from "./actor/sit";
 import { newcomer } from "./actor/links";
 import { type BodySpan, type Box, clearWay, StepAside, WorkPlace } from "./keep-clear";
@@ -1487,7 +1488,7 @@ function playSample(motion: SampleMotion) {
       nemu.sampleGroove("rock", 116);
       break;
     case "grooveMixes":
-      nemu.sampleGroove("mixes", 112, 58);
+      nemu.sampleGroove("mixes", MIXES_BPM, MIXES_SECONDS);
       break;
     case "dance":
       nemu.sampleDance(dances[0]!);
