@@ -9,12 +9,13 @@
 <!-- 自動：ここから（dev.mjs record が書き直す。手で直さない） -->
 - ブランチ：`fix/trial-findings`
 - 基準：`7cbe653`（origin/main との分かれ目）
-- 変わった場所：app/src（4）、app（1）（コミットしていないもの 5 件）
+- 変わった場所：app/src（4）、app（1）、docs/decisions（1）、docs/records（1）
 - 領域の仕様：DESIGN.md、docs/ui.md
 - 試験（`dev.mjs test` が残したもの。動かしていないものは通ったことにしない）：
-  - 選ばれたが動かしていない：軽いチェック、フロントエンド
-- 状態：作業中（最終保存 2026-12-26 11:36 JST）
-<!-- nemu-tests: [] -->
+  - 軽いチェック：落ちた（`2b36cd2`、2026-12-26 11:37 JST）
+  - フロントエンド：動かすあいだに中身が変わった（通ったことにしない）（`2b36cd2`、2026-12-26 11:37 JST）
+- 状態：作業中（最終保存 2026-12-26 11:37 JST）
+<!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"2b36cd24efd4c365c86b580ef2f6f84f23a0baf1","result":"failed","dirty":false},{"job":"frontend","name":"フロントエンド","sha":"2b36cd24efd4c365c86b580ef2f6f84f23a0baf1","result":"unknown","dirty":false}] -->
 <!-- 自動：ここまで -->
 
 ## 目的
