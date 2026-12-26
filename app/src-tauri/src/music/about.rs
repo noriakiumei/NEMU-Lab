@@ -99,6 +99,9 @@ pub struct Song {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Sound {
     pub feel: Feel,
+    /// はっきり分けられないときの、もう 1 つの雰囲気
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub near: Option<Feel>,
     #[serde(default)]
     pub traits: Vec<f64>,
 }
@@ -150,7 +153,7 @@ impl About {
 
     /// 音から読んだ雰囲気を残す。前と同じ雰囲気なら、何もせず false
     pub fn heard(&mut self, title: &str, artist: &str, sound: Sound) -> bool {
-        if self.get(title, artist).and_then(|s| s.sound.as_ref()).is_some_and(|s| s.feel == sound.feel) {
+        if self.get(title, artist).and_then(|s| s.sound.as_ref()).is_some_and(|s| (s.feel, s.near) == (sound.feel, sound.near)) {
             return false;
         }
         self.entry(title, artist).sound = Some(sound);
@@ -352,7 +355,7 @@ mod tests {
     #[test]
     fn the_feel_read_from_the_sound_is_kept_until_it_changes() {
         let mut about = About::default();
-        let sound = |feel| Sound { feel, traits: vec![1.0, 2.0] };
+        let sound = |feel| Sound { feel, near: None, traits: vec![1.0, 2.0] };
         assert!(about.heard("曲", "人", sound(Feel::Sad)));
         assert!(!about.heard("曲", "人", sound(Feel::Sad)), "同じなら書かない");
         assert!(about.heard("曲", "人", sound(Feel::Cool)));

@@ -45,6 +45,8 @@ export interface Music {
   chorusHeard?: boolean;
   /** いまの場面の雰囲気（はねる・ゆったり・しっとり・激しい・かっこいい。流れている音か、設定の「曲の雰囲気」に貼ったコメントから読む）。分からなければ null */
   feel?: SongFeel | null;
+  /** 音から読んだ雰囲気がはっきり分けられないときの、もう 1 つの雰囲気 */
+  near?: SongFeel | null;
 }
 
 /**

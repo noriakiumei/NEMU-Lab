@@ -36,9 +36,7 @@ const samples: Record<string, Clip> = {
   "groove-clap": clip(16, a => a.sampleGroove("clap", 120)),
   "groove-jump": clip(16, a => a.sampleGroove("jump", 128)),
   "groove-rock": clip(16, a => a.sampleGroove("rock", 116)),
-  "groove-roll": clip(16, a => a.sampleGroove("roll", 100)),
   "groove-lull": clip(20, a => a.sampleGroove("lull", 76, 18)),
-  "groove-wave": clip(20, a => a.sampleGroove("wave", 84, 18)),
   "groove-parts": clip(30, a => a.sampleGroove("parts", 144, 28)),
   "motion-sit": clip(4, a => a.sit(true)),
 };

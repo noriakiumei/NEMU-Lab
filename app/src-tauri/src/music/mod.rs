@@ -90,6 +90,8 @@ pub struct MusicPayload {
     pub chorus_heard: bool,
     /// いまの場面の雰囲気。使う人が貼ったコメント（`about.rs`）か、音（`mood.rs`）から読んだもの
     pub feel: Option<Feel>,
+    /// 音から読んだ雰囲気がはっきり分けられないときの、もう 1 つの雰囲気
+    pub near: Option<Feel>,
 }
 
 /// SMTC から読んだこと
@@ -289,6 +291,7 @@ impl Listener {
             chorus: None,
             chorus_heard: false,
             feel: None,
+            near: None,
         })
     }
 
@@ -489,8 +492,8 @@ pub struct SongView {
     artist: String,
     bpm: Option<f64>,
     notes: Vec<about::Note>,
-    /// 音から読んだ雰囲気
-    sound: Option<Feel>,
+    /// 音から読んだ雰囲気（はっきり分けられなければ 2 つ）
+    sound: Vec<Feel>,
 }
 
 #[derive(serde::Serialize)]
@@ -510,7 +513,7 @@ pub fn song_feels() -> FeelView {
             .into_iter()
             .map(|(title, artist)| {
                 let known = about.get(&title, &artist);
-                SongView { bpm: known.and_then(|s| s.bpm), notes: known.map(|s| s.notes.clone()).unwrap_or_default(), sound: known.and_then(|s| s.sound.as_ref().map(|s| s.feel)), title, artist }
+                SongView { bpm: known.and_then(|s| s.bpm), notes: known.map(|s| s.notes.clone()).unwrap_or_default(), sound: known.and_then(|s| s.sound.as_ref()).map(|s| std::iter::once(s.feel).chain(s.near).collect()).unwrap_or_default(), title, artist }
             })
             .collect(),
     })
@@ -753,8 +756,12 @@ pub fn watch(window: tauri::WebviewWindow) {
                     }
                     // 貼ったコメント → 音から読んだもの → 前に聞いたときに読んだもの、の順
                     let (title, artist) = (plain(title), plain(artist));
-                    let (written, before) = with_about(|about| about.get(&title, &artist).map_or((None, None), |s| (s.feel(listener.media.position), s.sound.as_ref().map(|s| s.feel))));
-                    payload.feel = written.or(mood.feel(payload.song, t)).or(before);
+                    let (written, before) = with_about(|about| about.get(&title, &artist).map_or((None, None), |s| (s.feel(listener.media.position), s.sound.as_ref().map(|s| (s.feel, s.near)))));
+                    let heard = mood.feel(payload.song, t).map(|feel| (feel, mood.near()));
+                    (payload.feel, payload.near) = match written.map(|feel| (feel, None)).or(heard).or(before) {
+                        Some((feel, near)) => (Some(feel), near),
+                        None => (None, None),
+                    };
                     // 長く聞いてから、読んだ雰囲気を残す（次からは、鳴り始めから合わせられる）
                     if listener.now_playing().is_some() {
                         if let Some(sound) = mood.take_sure() {
@@ -764,6 +771,7 @@ pub fn watch(window: tauri::WebviewWindow) {
                 } else if payload.playing {
                     // 曲名の分からないアプリ
                     payload.feel = mood.feel(payload.song, t);
+                    payload.near = mood.near();
                 }
                 if !danced {
                     kept.extend(chorus.tune(payload.song, None, "", "", |_| None));
