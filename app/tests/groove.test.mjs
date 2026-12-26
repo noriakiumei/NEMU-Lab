@@ -139,18 +139,18 @@ test("場面の雰囲気が変わったら、8 拍の区切りまでに乗り方
   let changed = 0;
   for (let n = 0; n < 40; n++) {
     const c = new GrooveClock();
-    let drifting = false;
+    let gentle = false;
     for (let t = 0, sent = -1; t < 60; t += DT) {
       if (t - sent >= 0.1) {
         sent = t;
         c.setMusic({ playing: true, song: 1, bpm: 120, phase: t * 2, confidence: 0.6, energy: 1, feel: t < 40 ? "intense" : "gentle" });
       }
       const g = c.update(DT, true);
-      if (t > 40 && t < 48) drifting ||= g.drift > 0.4 || (g.dance?.k > 0.4 && PARTS.some((p) => p.dance === g.dance.dance && p.feels.includes("gentle")));
+      if (t > 40 && t < 48) gentle ||= SUITING.gentle(g, g.dance?.k > 0.4 ? PARTS.find((p) => p.dance === g.dance.dance) : null);
     }
-    changed += drifting ? 1 : 0;
+    changed += gentle ? 1 : 0;
   }
-  assert.ok(changed > 20, `40 回のうち ${changed} 回`);
+  assert.ok(changed > 36, `40 回のうち ${changed} 回`);
 });
 
 test("話しているあいだは、手を大きく使う乗り方をやめて、軽くうなずく", () => {
