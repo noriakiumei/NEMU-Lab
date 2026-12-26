@@ -66,7 +66,7 @@ export interface DanceSong {
   part?: Exclude<DancePart, "full">;
   /** サビの始まり（曲の何秒目か）。書いていなければ、音の大きさでサビを見分ける */
   at?: number[];
-  /** サビごとの踊り方。1 番めのサビから順に、upper は上半身だけ、full は全身。足りない分は、終わりのものを続ける。書いていなければ、どのサビも全身 */
+  /** サビごとの踊り方。1 番めのサビから順に、upper は上半身だけ、full は全身。足りない分は、終わりのものを続ける。書いていなければ、どのサビも全身。サビの場所（at か、踊りの sound）が分かる曲だけで効く */
   each?: ChorusStyle[];
 }
 export type ChorusStyle = "upper" | "full";
@@ -234,7 +234,7 @@ export function parseDance(raw: unknown): Dance | null {
   const upper = parseTake(d.upper, beats);
   const faces = parseFaces(d.faces, beats);
   const songs = (Array.isArray(d.songs) ? d.songs : []).map((s) => ({ title: text(s?.title, 200), artist: text(s?.artist, 200), ...(s?.own === true ? { own: true as const } : {}), ...(s?.part === "hype" || s?.part === "some" ? { part: s.part } : {}), ...(starts(s?.at).length > 0 ? { at: starts(s?.at) } : {}), ...(eachOf(s?.each)) })).filter((s) => s.title);
-  return { version: 1, id: d.id, name: text(d.name, 60) || d.id, ...(d.unsure === true ? { unsure: true as const } : {}), ...(d.hands === "point" || d.hands === "grip" ? { hands: d.hands } : {}), ...(typeof d.shoulder === "number" && d.shoulder >= 0.15 && d.shoulder <= 0.7 ? { shoulder: d.shoulder } : {}), songs, bpm, beats, source: text(d.source, 300), frames, ...(sound ? { sound } : {}), ...(take ? { take } : {}), ...(take && upper ? { upper } : {}), ...(faces.length > 0 ? { faces } : {}) };
+  return { version: 1, id: d.id, name: text(d.name, 60) || d.id, ...(d.unsure === true ? { unsure: true as const } : {}), ...(d.hands === "point" || d.hands === "grip" ? { hands: d.hands } : {}), ...(typeof d.shoulder === "number" && d.shoulder >= 0.15 && d.shoulder <= 0.7 ? { shoulder: d.shoulder } : {}), songs, bpm, beats, source: text(d.source, 300), frames, ...(sound ? { sound } : {}), ...(take ? { take } : {}), ...(take && upper && String(upper.size) === String(take.size) ? { upper } : {}), ...(faces.length > 0 ? { faces } : {}) };
 }
 
 /** 踊りの at 拍めの形。最後まで行ったら、はじめに戻って続ける */

@@ -1227,6 +1227,7 @@ test("サビごとの踊り方：上半身だけの動きは、そのサビに�
   assert.deepEqual(dance.songs[0].each, ["upper", "full"]);
   assert.equal(parseDance({ ...raw, songs: [{ ...songs[0], each: ["upper", "x"] }] }).songs[0].each, undefined);
   assert.equal(parseDance({ ...raw, upper: { ...upper, perBeat: 0 } }).upper, undefined);
+  assert.equal(parseDance({ ...raw, upper: { ...upper, size: upper.size.map((v) => v * 2) } }).upper, undefined, "体つきが take と違う");
   assert.equal(parseDance({ ...raw, take: undefined, upper }).upper, undefined, "全身の動きがなければ、上半身だけの動きも使わない");
   const home = rig.bones.hips.position.clone();
   const moved = (d, isUpper) => {

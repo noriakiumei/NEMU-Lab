@@ -23,6 +23,8 @@ const MAX_CLOTH: u64 = 16 * 1024 * 1024;
 const CHORUS_LEAD: f64 = 1.0;
 /// 音で見つけたサビの始まりが、もう書いてある始まりからこの秒数より近ければ、同じサビとみなして書き足さない
 const CHORUS_SAME: f64 = 5.0;
+/// サビの始まりどうしがこの秒数より近ければ、同じ番のサビの中のくり返しとみなす（何番めのサビかを数えるとき）
+const CHORUS_REPEAT: f64 = 30.0;
 /// 1 つの曲に書くサビの始まりの数の上限
 const MAX_CHORUSES: usize = 8;
 /// 動画の音の長さの上限（サンプル数。16 kHz で 62 秒）
@@ -43,8 +45,13 @@ pub struct Song {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub at: Vec<f64>,
     /// サビごとの踊り方（1 番めのサビから順に `upper` 上半身だけ・`full` 全身）。足りない分は、終わりのものを続ける
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "styles")]
     pub each: Vec<String>,
+}
+
+/// サビごとの踊り方を読む。手で書いた形が違っても、踊りのファイルごと読めなくしない（どのサビも全身にする）
+fn styles<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<String>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(from)?).unwrap_or_default())
 }
 
 impl Song {
@@ -60,10 +67,15 @@ impl Song {
     }
 
     /// 始まりから `since` 秒たった（始まる前は負）サビを、上半身だけで踊るか。何番めのサビかは、曲の中でその前にあるサビの数で決める。
-    /// まだ書いていないサビでも、音で聞き分けた時刻から数えられる。いまの場所が分からなければ、全身で踊る
+    /// 続けてくり返すサビ（`CHORUS_REPEAT`）は、まとめて 1 つと数える。まだ書いていないサビでも、音で聞き分けた時刻から数えられる。
+    /// いまの場所が分からなければ、全身で踊る
     pub fn upper(&self, position: Option<f64>, since: Option<f64>) -> bool {
         let (Some(now), Some(since)) = (position, since) else { return false };
-        let before = self.at.iter().filter(|at| **at < now - since - CHORUS_SAME).count();
+        let start = now - since;
+        let mut starts: Vec<f64> = self.at.iter().copied().filter(|at| *at < start - CHORUS_SAME).collect();
+        starts.sort_by(f64::total_cmp);
+        starts.push(start);
+        let before = starts.windows(2).filter(|pair| pair[1] - pair[0] >= CHORUS_REPEAT).count();
         self.each.get(before).or(self.each.last()).is_some_and(|style| style == "upper")
     }
 }
@@ -461,8 +473,27 @@ mod tests {
         song.at.push(79.0);
         assert!(!song.upper(Some(171.0), Some(3.0)));
         assert!(!song.upper(None, Some(3.0)));
+        // 1 番のサビの中のくり返しが書き足されても、1 番のまま。2 番もずれない
+        song.at = vec![167.7, 92.0, 78.7];
+        assert!(now(&song, 95.0));
+        assert!(!now(&song, 170.0));
         song.each.clear();
         assert!(!song.upper(Some(80.0), Some(1.0)));
+    }
+
+    #[test]
+    fn the_ways_to_dance_survive_writing_a_chorus() {
+        let text = |each: &str| format!(r#"{{"version":1,"id":"a","songs":[{{"title":"a","artist":"","part":"hype"{each}}}],"upper":{{"size":[1]}}}}"#);
+        let mut dance: Dance = serde_json::from_str(&text(r#","each":["upper","full"]"#)).unwrap();
+        assert!(add_chorus(&mut dance, "a", "", 78.7));
+        let saved = serde_json::to_value(&dance).unwrap();
+        assert_eq!(saved["songs"][0]["each"], serde_json::json!(["upper", "full"]));
+        assert_eq!(saved["upper"], serde_json::json!({ "size": [1] }));
+        // 書いていない・形の違うものは、空として読み、書き戻さない
+        for each in ["", r#","each":"upper""#, r#","each":null"#, r#","each":[1]"#] {
+            let dance: Dance = serde_json::from_str(&text(each)).unwrap();
+            assert!(serde_json::to_value(&dance).unwrap()["songs"][0].get("each").is_none(), "{each}");
+        }
     }
 
     #[test]
