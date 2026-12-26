@@ -17,6 +17,7 @@ NEMU. の動きの名前（ani_）が、コードのどこに当たり、どう�
 3. `app/src/motions.json` に1行足す（`id`、メニューのどこに出すかの `group`、表示の `label`、設定画面の印の `symbol`、動きの名前の `ani`）。これで設定画面とタスクトレイの両方に出る。`group` は `motion`（動き）・`state`（状態ごとの動き）・`idle`（待機の動き）・`pointer`（マウスとあそぶ）。
 4. その `id` を選んだときにすることを、`app/src-tauri/src/tray.rs` の `play_motion` に足す。待機の動き（`idle-` で始まる id）は、`IdleAct` にあれば足さなくてよい。
 5. その動きをしているあいだ、足もとの札に名前が出るように、`app/src/actor.ts` の `motionNames` に足す。
+6. `app/src/inspector/clips.ts` に見本を足し、`app/` で `node scripts/contact/measure.mjs --only <id> --check` を動かして、手・腕・体の重なりを調べる。手と手・腕と腕は、最後に自動で表面まで離す（決定 [065](decisions/065-hand-contact.md)）。
 
 ## いつも続いている動き
 

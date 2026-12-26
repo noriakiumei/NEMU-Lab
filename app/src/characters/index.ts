@@ -4,6 +4,7 @@ import { createSlimeBody } from "./slime";
 import type { ArmFit } from "./arm-fit";
 import { loadVrmBody } from "./vrm";
 import { clothChoice } from "../cloth-choice";
+import { jointChoice } from "../joint-choice";
 import LIST from "./list.json";
 import { MOCAP_JUMP } from "./mocap-jump";
 
@@ -34,7 +35,7 @@ export const NELKA_ARM_FIT: ArmFit = {
 const loadNemu = () => {
   const now = () => loadVrmBody(`${import.meta.env.BASE_URL}models/nemu.vrm`);
   if (clothChoice() === "now") return now();
-  return loadVrmBody(`${import.meta.env.BASE_URL}models/nemu-next.vrm`, undefined, true).catch((error) => {
+  return loadVrmBody(`${import.meta.env.BASE_URL}models/nemu-next.vrm`, undefined, true, jointChoice() === "joints").catch((error) => {
     console.error("新しいモデルを読めなかった", error);
     return now();
   });

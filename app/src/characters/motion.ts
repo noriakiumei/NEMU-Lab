@@ -68,6 +68,8 @@ export interface Rig {
   headphones?: import("./headphones").HeadphoneRig;
   /** 体つきに合わせた腕の形（決めたキャラだけ。arm-fit.ts） */
   armFit?: import("./arm-fit").ArmFit;
+  /** 手と指の太さ（測れるモデルだけ。contact.ts）。手と手が重ならないようにするのに使う */
+  hands?: import("./contact").HandShape;
   /** 口のまわりの頂点（gesture/surface.ts）。口をおさえる手の行き先に使う */
   mouth?: readonly import("./gesture/surface").MouthPart[];
 }
