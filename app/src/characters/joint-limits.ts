@@ -10,7 +10,7 @@ import type { VRM } from "@pixiv/three-vrm";
  * 目安の角度は anatomy-rig（MIT）の表（ひじ 145 度）と、一般的な可動域を参考にした。
  */
 /** SPINE：背骨の配り直し。BEND・TWIST は、腰（spine）まで・胸の下（chest）までに受ける割合（残りが胸の上） */
-export const LIMIT_K = { ON: 1, KNEE: 150, HIP: 120, HIP_SHARE: 0.6, HIP_MAX: 30, ELBOW: 150, LIFT: 1, HANDS: 1, FLOOR: 1, SPINE: 1, BEND0: 0.5, BEND1: 0.8, TWIST0: 0.22, TWIST1: 0.63, KNEE_ROT: 20, KNEE_ROT_FROM: 30, KNEE_ROT_TO: 120 };
+export const LIMIT_K = { ON: 1, KNEE: 150, HIP: 120, HIP_SHARE: 0.6, HIP_MAX: 30, ELBOW: 150, LIFT: 1, HANDS: 1, FLOOR: 1, SPINE: 1, BEND0: 0.5, BEND1: 0.8, TWIST0: 0.22, TWIST1: 0.63, KNEE_ROT: 20, KNEE_ROT_FROM: 30, KNEE_ROT_TO: 120, KNEE_HAND: 1, KNEE_HAND_NEAR: 0.5, KNEE_HAND_FAR: 1.2 };
 const RAD = Math.PI / 180, clamp = (v: number, a: number, b: number) => (v < a ? a : v > b ? b : v);
 const a = new THREE.Quaternion(), c = new THREE.Quaternion(), r = new THREE.Quaternion(), u = new THREE.Vector3(), w = new THREE.Vector3(), d = new THREE.Vector3(), e = new THREE.Vector3(), h = new THREE.Vector3(), X = new THREE.Vector3(1, 0, 0);
 
@@ -47,7 +47,7 @@ export class JointLimits {
     for (const side of ["left", "right"]) { this.legs.push([raw(`${side}UpperLeg`), raw(`${side}LowerLeg`), raw(`${side}Foot`)]); this.arms.push([raw(`${side}UpperArm`), raw(`${side}LowerArm`), raw(`${side}Hand`)]); }
   }
 
-  private readonly out = new THREE.Vector3();
+  private readonly out = new THREE.Vector3(); private readonly ka = new THREE.Vector3(); private readonly kb = new THREE.Vector3(); private readonly seg = new THREE.Line3();
   private readonly back: THREE.Object3D[] = []; private readonly backRest: THREE.Quaternion[] = [];
   private readonly D = new THREE.Quaternion(); private readonly tw = new THREE.Quaternion(); private readonly sw = new THREE.Quaternion(); private readonly q1 = new THREE.Quaternion(); private readonly hw = new THREE.Quaternion(); private readonly top = new THREE.Quaternion(); private readonly S = new THREE.Quaternion(); private readonly T = new THREE.Quaternion(); private readonly part = new THREE.Quaternion();
   /** 測るため：腰・胸の下・胸の上のねじり（度）の、配り直す前と後。measure を立てたときだけ入る */
@@ -98,7 +98,11 @@ export class JointLimits {
         u.copy(h).sub(d); if (u.lengthSq() < 1e-10) continue; u.normalize(); w.copy(e).sub(d); p.copy(u).cross(w); const far = p.length(); if (far < 1e-6) continue;
         // ひざが外（体の横）へ動く向きを選ぶ。もう横を向いているひざは、それ以上開かない
         const side = p.dot(this.out.copy(X).applyQuaternion(f)) / far * (i ? -1 : 1);
-        turn(up!, r.setFromAxisAngle(u, k.KNEE_ROT * t * side * RAD)); face(end!, fq[i]!);
+        // ひざのそばに手があるとき（ひざを抱える、ひざの横の床を押す）は、開かない：手の場所は動きが決めているので、ひざのほうを手に入れない
+        let free = 1; const { ka, kb, seg } = this;
+        if (k.KNEE_HAND) for (const [, , hand] of arms) { hand!.getWorldPosition(ka); for (const [x, y] of [[d, e], [e, h]] as const) { seg.set(x, y).closestPointToPoint(ka, true, kb); free = Math.min(free, Math.min(1, Math.max(0, (ka.distanceTo(kb) / len - k.KNEE_HAND_NEAR) / (k.KNEE_HAND_FAR - k.KNEE_HAND_NEAR)))); } }
+        if (free <= 0) continue;
+        turn(up!, r.setFromAxisAngle(u, k.KNEE_ROT * t * free * side * RAD)); face(end!, fq[i]!);
       }
     }
     // ---- 股関節：曲げすぎの分を、骨盤の傾きと腰の丸まりへ回す
