@@ -636,3 +636,61 @@ fn forgetting_a_word_also_finds_its_topic_after_the_event_is_gone() {
     assert_eq!(mind.forget(&["10 連で爆死した".into()]), ["ガチャ"]);
     assert!(mind.forget(&["きのうの天気".into()]).is_empty());
 }
+
+#[test]
+fn sometimes_the_reason_she_gives_is_not_the_real_one() {
+    let mut total = 0;
+    let mut slips = BTreeMap::<String, usize>::new();
+    for seed in 0..20 {
+        let mut a = around([0.45, 0.5, 0.6, 0.45, 0.5, 0.5]);
+        a.scene = if seed % 2 == 0 { Scene::Beside } else { Scene::Alone };
+        let mut mind = Mind::new(seed);
+        if seed % 5 == 0 {
+            mind.learn(&[(a.now, "ドリームリンクの 10 連で爆死".into())], a.now);
+        }
+        for w in live(&mut mind, &mut a, 240) {
+            total += 1;
+            if !w.cause.is_empty() {
+                assert_ne!(w.cause, w.why);
+                *slips.entry(w.cause).or_default() += 1;
+            }
+        }
+    }
+    let share = slips.values().sum::<usize>() as f64 / f64::from(total);
+    // 「たまに」。ふだんは、言ったとおりの理由
+    assert!((0.05..0.35).contains(&share), "{share} {slips:?}");
+    assert!(slips.len() >= 4, "{slips:?}");
+}
+
+#[test]
+fn habits_grow_over_weeks_but_do_not_take_over() {
+    let mut mind = Mind::new(4);
+    let mut dice = 3;
+    let mut weeks = Vec::new();
+    for day in 0..70 {
+        if day % 35 == 0 {
+            weeks.push(BTreeMap::<String, usize>::new());
+        }
+        let mut a = around([0.0; 6].map(|_: f64| 0.2 + 0.6 * next(&mut dice)));
+        a.now = at(20) + Duration::days(day);
+        for w in live(&mut mind, &mut a, 180) {
+            *weeks.last_mut().unwrap().entry(w.kind).or_default() += 1;
+        }
+    }
+    assert!(!mind.habits.named().is_empty());
+    for week in &weeks {
+        let all: usize = week.values().sum();
+        assert!(week.len() >= 14 && week.values().all(|n| n * 4 <= all), "{week:?}");
+    }
+    // 習慣だけでは動かない
+    let mut a = around([0.0; 6]);
+    a.now = at(20) + Duration::days(71);
+    for need in ["body", "company", "curiosity"] {
+        mind.pass(a.now);
+        mind.eased.insert(need.into(), 1.0);
+    }
+    mind.mood = Mood::default();
+    mind.touched = 0.0;
+    let idle = live(&mut mind, &mut a, 3);
+    assert!(idle.iter().all(|w| w.kind == REMEMBER), "{idle:?}");
+}

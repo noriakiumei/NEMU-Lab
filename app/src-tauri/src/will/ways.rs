@@ -26,13 +26,17 @@ pub enum When {
     Won,
     Lost,
     Mood(Tone),
+    /// となりで作業していて、だれかといたい
+    Near,
+    /// 負けた・だめだったことが、まだつらい
+    Sore,
 }
 
 pub struct Way {
     pub when: When,
     /// 設定に見せる「こういうときは」「こうする」
     pub name: (&'static str, &'static str),
-    /// 意思の理由に足すことば。なければ、理由には出さない
+    /// 意思の理由に足すことば。空なら、ネムは自分で気づいていない（`hidden.rs`）
     pub because: &'static str,
     pub tilt: &'static [(&'static str, f64)],
 }
@@ -52,6 +56,8 @@ pub const WAYS: &[Way] = &[
     Way { when: When::Mood(Low), name: ("沈んでいるときは", "口数が減って、静かなことをする"), because: "", tilt: &[("alone", 0.25), ("anime", 0.15), ("breathe", 0.15), ("call", -0.4), ("dance", -0.3), ("argue", -0.2)] },
     Way { when: When::Mood(Prickly), name: ("気が立っているときは", "だれかに言い返したくなる"), because: "", tilt: &[("argue", 0.3), ("game", 0.2), ("walk", 0.15), ("call", -0.3), ("nap", -0.2)] },
     Way { when: When::Mood(Dull), name: ("だるいときは", "楽なほうを選ぶ"), because: "だるいし", tilt: &[("sit", 0.2), ("shorts", 0.2), ("energy-drink", 0.2), ("walk", -0.25), ("dance", -0.3)] },
+    Way { when: When::Near, name: ("使う人がとなりにいると", "用がなくても、そばにいたくなる"), because: "", tilt: &[("sit", 0.2), ("look-up", 0.2), ("breathe", 0.1), ("walk", -0.15)] },
+    Way { when: When::Sore, name: ("負けたあとは", "そのことから目をそらす"), because: "", tilt: &[("shorts", 0.2), ("anime", 0.15), ("neck", 0.15), ("code", -0.15)] },
 ];
 
 /// 決まりがいくつ重なっても、傾けるのはここまで
@@ -72,6 +78,26 @@ pub fn tilt(kind: &str, whens: &[When]) -> f64 {
     now(whens).map(|w| of(w, kind)).sum::<f64>().clamp(-MAX, MAX)
 }
 
+/// そのうち、ネムが自分で気づいている決まりの分
+pub fn aware(kind: &str, whens: &[When]) -> f64 {
+    now(whens).filter(|w| !w.because.is_empty()).map(|w| of(w, kind)).sum::<f64>().clamp(-MAX, MAX)
+}
+
+/// 自分で気づいていない決まりのうち、いちばん `kind` をしたくさせているもの（名前, 何割増しか）
+pub fn unaware(kind: &str, whens: &[When]) -> Option<(String, f64)> {
+    now(whens).filter(|w| w.because.is_empty() && of(w, kind) > 0.0).max_by(|a, b| of(a, kind).total_cmp(&of(b, kind))).map(|w| (cause(w), of(w, kind)))
+}
+
+/// 記録に残す、本当の原因の言い方
+fn cause(way: &Way) -> String {
+    format!("{}、{}", way.name.0, way.name.1)
+}
+
+/// 勝ち負けのあとの、気づいていない決まり（「忘れて」で、記録から消すため）
+pub fn of_news(cause_text: &str) -> bool {
+    WAYS.iter().filter(|w| matches!(w.when, When::Sore | When::Won | When::Lost)).any(|w| cause(w) == cause_text)
+}
+
 /// `kind` をしたくさせた決まりの、理由に足すことば
 pub fn because(kind: &str, whens: &[When]) -> Option<&'static str> {
     now(whens).filter(|w| !w.because.is_empty() && of(w, kind) >= BECAUSE).max_by(|a, b| of(a, kind).total_cmp(&of(b, kind))).map(|w| w.because)
@@ -82,9 +108,9 @@ pub fn note(when: When) -> Option<&'static str> {
     now(&[when]).map(|w| w.because).find(|b| !b.is_empty())
 }
 
-/// いま効いている決まり（設定に見せる）
-pub fn names(whens: &[When]) -> Vec<(&'static str, &'static str)> {
-    now(whens).map(|w| w.name).collect()
+/// いま効いている決まり（設定に見せる）。`aware` は、ネムが自分で気づいているもの
+pub fn names(whens: &[When], aware: bool) -> Vec<(&'static str, &'static str)> {
+    now(whens).filter(|w| w.because.is_empty() != aware).map(|w| w.name).collect()
 }
 
 /// 気分のときの言い方（意思の種類, 気分, 強さ, ことば）。ここになければ、`kinds.rs` のふだんの言い方

@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, VecDeque};
 use chrono::{Duration, NaiveDateTime, Timelike};
 use serde::{Deserialize, Serialize};
 
+use super::hidden::{self, Habits};
 use super::kinds::{Act, Kind, Pose, KINDS, REMEMBER};
 use super::mood::{Feeling, Happening, Mood, Tone};
 use super::past::{hunch, Moment, Past};
@@ -111,6 +112,8 @@ const NEWS_FOR: i64 = 180;
 const LONG_TIME: i64 = 40;
 /// かまわれた分がこれ以上なら、かまわれすぎ
 const CROWDED: f64 = 0.8;
+/// だれかといたい気持ちがこれ以上なら、となりにいる人のそばにいたくなる
+const NEAR: f64 = 0.4;
 /// チャットだけで、かまわれた分がたまる上限
 const TALKED: f64 = 0.6;
 /// 気分のときの言い方を使う割合
@@ -231,6 +234,9 @@ pub struct Will {
     /// もとになった欲求（名前）と、その足りなさ
     #[serde(default)]
     pub need: (String, f64),
+    /// 本当の原因。言った理由とちがうときだけ。ネムは気づいていないので、言葉にも、チャットの頭脳にも出さない
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cause: String,
     /// そのときの気分
     #[serde(default)]
     pub mood: String,
@@ -302,6 +308,8 @@ pub struct Mind {
     /// 最後にかまわれたとき・久しぶりに会ったとき
     seen: Option<NaiveDateTime>,
     back: Option<NaiveDateTime>,
+    /// くり返しでついた習慣
+    pub habits: Habits,
     /// 最近の勝ち負け（いつ, 勝ったか）
     news: Option<(NaiveDateTime, bool)>,
 }
@@ -310,6 +318,8 @@ pub struct Mind {
 struct Inner {
     feeling: Feeling,
     whens: Vec<When>,
+    /// すぐ前にしたこと
+    before: Option<String>,
 }
 
 pub(super) fn next(seed: &mut u64) -> f64 {
@@ -349,6 +359,7 @@ impl Mind {
         self.mood.clamp(now);
         let minutes = seconds / 60.0;
         self.mood.pass(minutes);
+        self.habits.fade(minutes);
         fade(&mut self.eased, |id| NEED.iter().find(|n| n.id == id).map_or(30.0, |n| n.back), minutes);
         fade(&mut self.bored, |_| BORED_FOR, minutes);
         fade(&mut self.pondered, |_| PONDERED_FOR, minutes);
@@ -421,6 +432,7 @@ impl Mind {
             (When::Back, lately(self.back, BACK_FOR)),
             (When::Won, news == Some(true)),
             (When::Lost, news == Some(false)),
+            (When::Sore, news == Some(false)),
             (When::Mood(tone), tone != Tone::Usual),
         ]
         .into_iter()
@@ -430,7 +442,11 @@ impl Mind {
 
     fn inner(&self, lacks: &[f64; NEEDS], around: &Around) -> Inner {
         let feeling = self.feeling(lacks, around.talk, around.now);
-        Inner { feeling, whens: self.whens(feeling.tone(), Some(around.scene), around.now) }
+        let mut whens = self.whens(feeling.tone(), Some(around.scene), around.now);
+        if around.scene == Scene::Beside && !around.heavy && lacks[Need::Company as usize] >= NEAR {
+            whens.push(When::Near);
+        }
+        Inner { feeling, whens, before: self.before(around.now) }
     }
 
     /// 箱庭の日記の新しい行を覚える。いいこと・いやなことなら、気分も動く
@@ -533,8 +549,7 @@ impl Mind {
         if kind.act == Act::NotYet {
             relief *= 0.7;
         }
-        relief *= 1.0 + (self.past.tilt(kind.id, around.now) + hunch(kind.id, moment)).clamp(-TILT_MAX, TILT_MAX);
-        relief *= 1.0 + ways::tilt(kind.id, &inner.whens);
+        relief *= self.leaning(kind, moment, inner, true);
         if kind.id == REMEMBER {
             relief += COMES_UP;
         }
@@ -544,6 +559,24 @@ impl Mind {
         }
         // めんどうさ：眠いほど重く、元気なほど軽く感じる
         (relief - 0.08 * kind.effort * (1.0 + lacks[Need::Sleep as usize]) * (1.0 - 0.4 * inner.feeling.stir)).max(0.0)
+    }
+
+    /// 記憶・人柄・習慣が、したさを何倍にするか。`hidden` でなければ、ネムが自分で気づいている分だけ
+    fn leaning(&self, kind: &Kind, moment: &Moment, inner: &Inner, hidden: bool) -> f64 {
+        let past = self.past.tilt(kind.id, moment.now);
+        if !hidden {
+            return (1.0 + past.clamp(-TILT_MAX, TILT_MAX)) * (1.0 + ways::aware(kind.id, &inner.whens));
+        }
+        (1.0 + (past + hunch(kind.id, moment)).clamp(-TILT_MAX, TILT_MAX)) * (1.0 + ways::tilt(kind.id, &inner.whens)) * (1.0 + self.habit(kind, inner, moment.now))
+    }
+
+    fn habit(&self, kind: &Kind, inner: &Inner, now: NaiveDateTime) -> f64 {
+        self.habits.pull(kind.id, inner.before.as_deref(), now)
+    }
+
+    /// 少し前に、し終えたこと
+    fn before(&self, now: NaiveDateTime) -> Option<String> {
+        self.recent.iter().rev().find(|w| w.outcome == Outcome::Done && w.kind != REMEMBER).filter(|w| now - w.at <= Duration::minutes(JUST_DID)).map(|w| w.kind.clone())
     }
 
     fn resumes(&self, kind: &Kind, now: NaiveDateTime) -> bool {
@@ -608,6 +641,7 @@ impl Mind {
         }
         let kind = best?.0;
         let need = driving(kind, &lacks);
+        let (why, cause) = self.explain(kind, need, &lacks, &moment, &inner);
         let tone = inner.feeling.tone();
         let strength = strength(lacks[need as usize] + 0.1 * inner.feeling.stir);
         self.last_id += 1;
@@ -617,7 +651,8 @@ impl Mind {
             kind: kind.id.into(),
             words: self.word(kind, strength, tone),
             strength,
-            why: self.why(kind, need, &inner, around.now),
+            why,
+            cause,
             outcome: Outcome::Thought,
             again: false,
             say: false,
@@ -633,7 +668,32 @@ impl Mind {
         self.thoughts.back()
     }
 
-    /// `kind` をしたくなった理由
+    /// ネムが言う理由と、本当の原因（言った理由どおりなら空）
+    fn explain(&mut self, kind: &Kind, need: Need, lacks: &[f64; NEEDS], moment: &Moment, inner: &Inner) -> (String, String) {
+        let why = self.why(kind, need, inner, moment.now);
+        let honest = NEED[need as usize].why;
+        // 思い出・場面のことばが付くときは、それが見えている理由なので、そのとおりに言う
+        if why != honest {
+            return (why, String::new());
+        }
+        // 気づいていないものがなければ、ここまでしたくならなかったか
+        let hidden = 1.0 - self.leaning(kind, moment, inner, false) / self.leaning(kind, moment, inner, true);
+        if hidden >= hidden::DECIDES {
+            let hunch = hunch(kind.id, moment);
+            let habit = self.habit(kind, inner, moment.now);
+            let causes = [ways::unaware(kind.id, &inner.whens), Some((hidden::LOST_PAST.to_string(), hunch)), Some((hidden::HABIT.to_string(), habit))];
+            if let Some((cause, _)) = causes.into_iter().flatten().filter(|c| c.1 > 0.0).max_by(|a, b| a.1.total_cmp(&b.1)) {
+                let why = if lacks[need as usize] < hidden::NO_IDEA { hidden::SOMEHOW.to_string() } else { why };
+                return (why, cause);
+            }
+        }
+        match hidden::cover(need) {
+            Some(cover) if next(&mut self.seed) < hidden::COVERS => (cover.to_string(), honest.to_string()),
+            _ => (why, String::new()),
+        }
+    }
+
+    /// 見えているものだけから言える、`kind` をしたくなった理由
     fn why(&self, kind: &Kind, need: Need, inner: &Inner, now: NaiveDateTime) -> String {
         // 記憶に傾けられてしたくなったなら、それが理由
         let because = kind.id == REMEMBER || self.past.tilt(kind.id, now) >= BECAUSE;
@@ -684,7 +744,12 @@ impl Mind {
         };
         let thought = if kind.id == REMEMBER { self.past.say(around.now, &mut self.seed) } else { None };
         let mut words = thought.unwrap_or_else(|| self.word(kind, strength, tone));
-        let why = if again { "さっき途中で止まったから".to_string() } else { self.why(kind, need, &inner, around.now) };
+        let (why, cause) = if again {
+            ("さっき途中で止まったから".to_string(), String::new())
+        } else {
+            let moment = self.moment(around, lacks);
+            self.explain(kind, need, lacks, &moment, &inner)
+        };
         if again {
             words = format!("さっきの続き。{words}");
         }
@@ -699,6 +764,7 @@ impl Mind {
             words,
             strength,
             why,
+            cause,
             outcome,
             again,
             say: self.may_say(around),
@@ -757,6 +823,7 @@ impl Mind {
 
     /// 意思 `id` が、体で終わった
     pub fn finished(&mut self, id: u64, how: End, now: NaiveDateTime) {
+        let before = self.before(now);
         let Some(will) = self.recent.iter_mut().find(|w| w.id == id && w.outcome == Outcome::Doing) else { return };
         will.outcome = match how {
             End::Done => Outcome::Done,
@@ -770,6 +837,9 @@ impl Mind {
         // 声をかけたことは、応えてもらえたときに軽くなる（`cared`）。続きをせがまない
         if kind.act == Act::Call {
             return;
+        }
+        if how == End::Done && kind.id != REMEMBER {
+            self.habits.did(kind.id, before.as_deref(), now);
         }
         self.felt_doing(kind, how, now);
         match how {
@@ -846,7 +916,7 @@ impl Mind {
             self.mood.forget_reasons();
             self.news = None;
         }
-        let keep = |w: &Will| !about_day(&w.why, &gone) && !words.iter().any(|x| w.words.contains(x.as_str()) || w.why.contains(x.as_str()));
+        let keep = |w: &Will| !about_day(w, &gone) && !words.iter().any(|x| w.words.contains(x.as_str()) || w.why.contains(x.as_str()));
         self.recent.retain(keep);
         self.thoughts.retain(keep);
         gone
@@ -878,10 +948,10 @@ impl Mind {
     }
 }
 
-/// 理由 `why` が、`topics` の出来事をもとにしているか（思い出した・勝ち負けのあと）
-pub fn about_day(why: &str, topics: &[&str]) -> bool {
-    let of_news = || [When::Won, When::Lost].iter().filter_map(|w| ways::note(*w)).any(|n| why.ends_with(n));
-    !topics.is_empty() && (of_news() || topics.iter().any(|t| why.ends_with(&format!("の{t}{REMINDED}"))))
+/// 意思 `w` が、`topics` の出来事をもとにしているか（思い出した・勝ち負けのあと）
+pub fn about_day(w: &Will, topics: &[&str]) -> bool {
+    let of_news = || ways::of_news(&w.cause) || [When::Won, When::Lost].iter().filter_map(|x| ways::note(*x)).any(|n| w.why.ends_with(n));
+    !topics.is_empty() && (of_news() || topics.iter().any(|t| w.why.ends_with(&format!("の{t}{REMINDED}"))))
 }
 
 fn strength(much: f64) -> Strength {

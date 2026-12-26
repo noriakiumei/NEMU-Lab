@@ -5,9 +5,9 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { element, facts } from "./persona-view";
 import { readWillLevel, WILL_KEY, WILL_TRY_KEY } from "./will";
 
-type Past = { at: string; words: string; why: string; outcome: "doing" | "done" | "stopped" | "never" | "dropped" | "notYet" | "thought" };
+type Past = { at: string; words: string; why: string; cause?: string; outcome: "doing" | "done" | "stopped" | "never" | "dropped" | "notYet" | "thought" };
 type Memory = { at: string; text: string; when: string };
-type View = { mood: [string, string | null]; ways: [string, string][]; needs: [string, number][]; recent: Past[]; thoughts: Past[]; memories: Memory[]; notYet: [string, number][]; kinds: [string, string][] };
+type View = { mood: [string, string | null]; ways: [string, string][]; unaware: [string, string][]; needs: [string, number][]; recent: Past[]; thoughts: Past[]; memories: Memory[]; notYet: [string, number][]; kinds: [string, string][] };
 
 const OUTCOMES: Record<Past["outcome"], string> = {
   doing: "しているところ",
@@ -20,10 +20,13 @@ const OUTCOMES: Record<Past["outcome"], string> = {
 };
 /** 画面を見ているあいだに、読み直す間隔（ミリ秒） */
 const REFRESH = 5000;
+/** 「ネムも気づいていないこと」に並べる、理由のずれの数 */
+const SLIPS = 5;
 
 const MOCK: View = {
   mood: ["機嫌がいい", "今日のガチャがよかったから"],
   ways: [["夜がふけるほど", "作りたくなる"], ["機嫌がいいと", "体が先に動く"]],
+  unaware: [["負けたあとは", "そのことから目をそらす"], ["夜は", "ショートを見る"], ["「のびをする」のあとは", "歩いて見てまわる"]],
   needs: [["体を動かしたい", 0.7], ["刺激がほしい", 0.55], ["眠い", 0.4], ["おなかがすいた", 0.35]],
   recent: [
     { at: "2026-12-26T21:21:00", words: "踊ろうかな。だれも見てないし", why: "刺激がほしかったから", outcome: "done" },
@@ -33,7 +36,7 @@ const MOCK: View = {
   thoughts: [
     { at: "2026-12-26T21:24:00", words: "あのバグ、直そうかな", why: "なにか作りたかったから。夜だし", outcome: "thought" },
     { at: "2026-12-26T21:23:00", words: "なんか見に行きたい。いま調子いい", why: "まわりが気になったから。気分いいし", outcome: "thought" },
-    { at: "2026-12-26T21:22:00", words: "ショート見たい", why: "刺激がほしかったから", outcome: "thought" },
+    { at: "2026-12-26T21:22:00", words: "ショート見たい", why: "なんとなく", cause: "負けたあとは、そのことから目をそらす", outcome: "thought" },
   ],
   memories: [
     { at: "2026-12-26T21:18:00", text: "だれも取りに来なかったかぎ", when: "昔のこと" },
@@ -76,6 +79,8 @@ export function setupWillView() {
   const memories = document.querySelector<HTMLElement>("#will-memories")!;
   const mood = document.querySelector<HTMLElement>("#will-mood")!;
   const state = document.querySelector<HTMLElement>("#will-state")!;
+  const slipList = document.querySelector<HTMLElement>("#will-slips")!;
+  const hidden = document.querySelector<HTMLElement>("#will-hidden")!;
   const tries = document.querySelector<HTMLElement>("#will-tries")!;
 
   const showLevel = () => (level.value = readWillLevel(localStorage.getItem(WILL_KEY)));
@@ -105,6 +110,11 @@ export function setupWillView() {
       facts("いまの気持ち", view.needs.map(([name, lack]) => [name, needWord(lack)])),
       facts("こういうときは、こうする", view.ways.length ? view.ways : [["いまはありません", ""]]),
       facts("したいのに、まだできないこと", view.notYet.length ? view.notYet.map(([name, n]) => [name, `${n} 回`]) : [["いまはありません", ""]]),
+    );
+    const slips = [...view.recent, ...view.thoughts].filter((w) => w.cause).sort((a, b) => b.at.localeCompare(a.at)).slice(0, SLIPS);
+    hidden.replaceChildren(facts("こういうときは、ついこうする", view.unaware.length ? view.unaware : [["いまはありません", ""]]));
+    slipList.replaceChildren(
+      list(slips.map((w) => [w.words, `${time(w.at)}・ネムが言う理由：${w.why}・本当は：${w.cause}`]), "最近は、言ったとおりの理由で動いています。"),
     );
     if (tries.childElementCount !== view.kinds.length) {
       tries.replaceChildren(
