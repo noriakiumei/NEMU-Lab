@@ -127,16 +127,17 @@ export async function resolveDances() {
     try {
       const next = await invoke<[unknown, unknown] | null>("dance_notes_next", { solver: SOLVER });
       if (!next) continue;
+      const id = (next[0] as { id?: unknown } | null)?.id;
+      if (typeof id !== "string") continue;
       const [kept, notes] = [parseDance(next[0]), parseNotes(next[1])];
-      if (!kept) continue;
       let dance: Dance | null = null;
       try {
-        dance = notes && resolveDance(kept, notes);
+        dance = kept && notes && resolveDance(kept, notes);
       } catch (error) {
         console.error("踊りを解き直せなかった", error);
       }
-      // 解き直せなくても、知らせる（同じ踊りを、何度も試さない）
-      await invoke("dance_notes_done", { id: kept.id, solver: SOLVER, dance });
+      // 踊りや点が読めなくても・解き直せなくても、知らせる（同じ踊りを、何度も試さない）
+      await invoke("dance_notes_done", { id, solver: SOLVER, dance });
     } catch (error) {
       console.error(error);
     }

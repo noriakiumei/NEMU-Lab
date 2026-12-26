@@ -23,6 +23,18 @@ struct Notes {
     takes: Vec<Value>,
 }
 
+/// 点の頭だけ（版と、動画の数）。解き直すものを探すときは、中身を組み立てない
+#[derive(Deserialize)]
+struct Head {
+    version: u32,
+    solver: u32,
+    takes: Vec<serde::de::IgnoredAny>,
+}
+
+/// この版より古い点が 1 つもないと分かっている版（0 は、まだ調べていない）。点を書いたら 0 に戻す。
+/// 使っていないあいだ、毎分すべての点のファイルを読み直さないため
+static CLEAN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 fn dir() -> PathBuf {
     super::folder().join("notes")
 }
@@ -38,6 +50,21 @@ fn read(dir: &Path, id: &str) -> Option<Notes> {
     }
     let notes: Notes = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
     (notes.version == 1 && !notes.takes.is_empty() && notes.takes.len() <= MAX_TAKES).then_some(notes)
+}
+
+/// 点の版と、動画の数だけを読む
+fn head(dir: &Path, id: &str) -> Option<(u32, usize)> {
+    let path = path(dir, id);
+    if !valid(id) || !std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() as usize <= MAX_TAKE * MAX_TAKES) {
+        return None;
+    }
+    let head: Head = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    (head.version == 1 && !head.takes.is_empty() && head.takes.len() <= MAX_TAKES).then_some((head.solver, head.takes.len()))
+}
+
+/// 踊りに書いてある「何本見たか」（なければ 1）
+fn seen(dance: &Dance) -> usize {
+    dance.rest.get("seen").and_then(Value::as_u64).map_or(1, |n| n as usize)
 }
 
 fn write(dir: &Path, id: &str, notes: &Notes) -> Result<(), String> {
@@ -71,15 +98,23 @@ fn keep_in(dir: &Path, id: &str, take: Value, solver: u32, merged: bool) -> Resu
     write(dir, id, &notes)
 }
 
+/// 踊りの一覧を持ったまま書く（そのあいだに踊りを消されて、点だけが残らないように）。踊りがもうなければ、書かない
 pub(super) fn keep(id: &str, take: Value, solver: u32, merged: bool) {
-    if let Err(e) = keep_in(&dir(), id, take, solver, merged) {
-        eprintln!("見て覚えた踊りの点を残せなかった: {e}");
-    }
+    super::with(|dances| {
+        if !dances.iter().any(|d| d.id == id) {
+            return;
+        }
+        if let Err(e) = keep_in(&dir(), id, take, solver, merged) {
+            eprintln!("見て覚えた踊りの点を残せなかった: {e}");
+        }
+        CLEAN.store(0, std::sync::atomic::Ordering::Relaxed);
+    });
 }
 
-/// 解き直す踊り：点があり、いまより前の版の解き方で作ったもの。`ids` は、いまある踊りの id
-fn next_in(dir: &Path, ids: &[String], solver: u32) -> Option<(String, Notes)> {
-    ids.iter().find_map(|id| read(dir, id).filter(|n| n.solver < solver).map(|n| (id.clone(), n)))
+/// 解き直す踊り：点があり、いまより前の版の解き方で作ったもの。`dances` は、いまある踊りの id と「何本見たか」。
+/// 点の動画の数が「何本見たか」と違う踊りは、解き直さない（点が足りないまま解くと、混ぜた動画のぶんが消える）
+fn next_in(dir: &Path, dances: &[(String, usize)], solver: u32) -> Option<String> {
+    dances.iter().find(|(id, seen)| head(dir, id).is_some_and(|(solved, takes)| solved < solver && takes == *seen)).map(|(id, _)| id.clone())
 }
 
 /// 解き直した踊りの、動きにかかわる所だけを、いまの踊りに写す。曲・名前・音の特徴は、いまのまま
@@ -100,11 +135,17 @@ pub fn dance_notes_next(solver: u32) -> Option<(Dance, Value)> {
     if !practice::away() || super::watch::busy() {
         return None;
     }
-    let dances = super::with(|dances| dances.clone());
-    let ids: Vec<String> = dances.iter().filter(|d| d.id.starts_with("watch-")).map(|d| d.id.clone()).collect();
-    let (id, notes) = next_in(&dir(), &ids, solver)?;
-    let dance = dances.into_iter().find(|d| d.id == id)?;
-    Some((dance, serde_json::to_value(notes).ok()?))
+    use std::sync::atomic::Ordering::Relaxed;
+    if CLEAN.load(Relaxed) == solver {
+        return None;
+    }
+    let watched: Vec<(String, usize)> = super::with(|dances| dances.iter().filter(|d| d.id.starts_with("watch-")).map(|d| (d.id.clone(), seen(d))).collect());
+    let Some(id) = next_in(&dir(), &watched, solver) else {
+        CLEAN.store(solver, Relaxed);
+        return None;
+    };
+    let dance = super::with(|dances| dances.iter().find(|d| d.id == id).cloned())?;
+    Some((dance, serde_json::to_value(read(&dir(), &id)?).ok()?))
 }
 
 /// 解き直しが終わった。dance があれば、いまの踊りの動きを置きかえる。なければ、解き直せなかった（踊りは、そのまま）。
@@ -114,16 +155,30 @@ pub fn dance_notes_done(app: AppHandle, id: String, solver: u32, dance: Option<D
     if !valid(&id) {
         return Err("踊りの id が正しくない".into());
     }
-    let Some(mut notes) = read(&dir(), &id) else { return Ok(()) };
-    notes.solver = solver;
-    write(&dir(), &id, &notes)?;
-    let Some(solved) = dance.filter(|d| d.id == id) else { return Ok(()) };
+    // 解き直しているあいだに、動画を見始めた（踊りと点が、これから変わる）。今回は何もしない（次にまた試す）
+    if super::watch::busy() {
+        return Ok(());
+    }
     let replaced = super::with(|dances| {
-        let Some(kept) = dances.iter_mut().find(|d| d.id == id) else { return Ok(false) };
-        replace(kept, solved);
-        super::write(&super::folder(), kept)?;
-        super::tell(&app, dances);
-        Ok::<_, String>(true)
+        let Some(mut notes) = read(&dir(), &id) else { return Ok(false) };
+        let Some(at) = dances.iter().position(|d| d.id == id) else { return Ok(false) };
+        // 渡したあとに、動画が混ざった（点が増えた）なら、古い点で解いたものは使わない
+        let fits = notes.takes.len() == seen(&dances[at]);
+        let mut replaced = false;
+        if let Some(solved) = dance.filter(|d| d.id == id && fits) {
+            // 写しを書けてから、置きかえる（書けなかったのに、動きだけ変わったままにしない）
+            let mut next = dances[at].clone();
+            replace(&mut next, solved);
+            super::write(&super::folder(), &next)?;
+            dances[at] = next;
+            super::tell(&app, dances);
+            replaced = true;
+        }
+        if fits {
+            notes.solver = solver;
+            write(&dir(), &id, &notes)?;
+        }
+        Ok::<_, String>(replaced)
     })?;
     if replaced {
         practice::note(&app, "使っていないあいだに、見て覚えた踊りを解き直した");
@@ -172,11 +227,14 @@ mod tests {
         let dir = temp("next");
         keep_in(&dir, "watch-new", json!({}), 3, false).unwrap();
         keep_in(&dir, "watch-old", json!({}), 2, false).unwrap();
-        let ids = ["watch-gone".to_string(), "watch-new".to_string(), "watch-old".to_string()];
-        assert_eq!(next_in(&dir, &ids, 3).map(|(id, _)| id).as_deref(), Some("watch-old"));
+        let ids = [("watch-gone".to_string(), 1), ("watch-new".to_string(), 1), ("watch-old".to_string(), 1)];
+        assert_eq!(next_in(&dir, &ids, 3).as_deref(), Some("watch-old"));
         assert_eq!(next_in(&dir, &ids, 2), None);
         // もうない踊りの点は、渡さない
-        assert_eq!(next_in(&dir, &["watch-new".to_string()], 3), None);
+        assert_eq!(next_in(&dir, &[("watch-new".to_string(), 1)], 3), None);
+        // 点の動画の数が、踊りの「何本見たか」と違えば、解き直さない
+        assert_eq!(next_in(&dir, &[("watch-old".to_string(), 2)], 3), None);
+        assert_eq!(head(&dir, "watch-old"), Some((2, 1)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
