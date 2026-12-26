@@ -18,7 +18,7 @@ export const COAT_POINTS = N;
 const K = {
   SUB: 3, DAMP: 60, THICK: 0.006, ARM: 0.024, UPPER: 0.03, HAND: 0.022,
   HZ_TOP: 9, HZ_HEM: 5, SHZ_TOP: 9, SHZ_END: 7, STRETCH: 1.05, SQUASH: 0.35, SHEAR: 1.12, BOUNCE: 0.1,
-  THIGH_FRONT: 0, THIGH_BACK: 0, SPEED: 9, ARMPUSH: 1, GRAV: 9.8, BEND: 0.6, PASS: 2, DRAPE: 0.92, ROW1: 0.02, SREACH: 0.012, SIDE: 0.03, MIX: 0.5, OWN: 1, SR0: 0.012, SR1: 0.25, SRP: 1, W0: 0.14, W1: 0.25, TUBE: 1, MITER: 1, EASE: 0.05, MORE: 0, LIM: 1.12, CHAIN: 1.1, SIDES: 5, SHELL: 1, FALL: 0.5, PBEND: 0.6, PSQUASH: 0.7, OVER: 0, SSHELL: 1, SB: 1, RING: 2, EDGE_ALL: 0, FADE: 0.7, TRI: 0, CULL: 0.05, EDGE: 3, FINAL: 0, PUSH_ARM: 0, PUSH: 1, PUSH_IT: 4, PUSH_MAX: 0.3, PUSH_GAP: 0.012, FREE: 1, AIR: 3, FRIC: 0.6, SBQ: 3, FLEX: 1, SLIDE: 0.6, PUSH_EASE: 0.1,
+  THIGH_FRONT: 0, THIGH_BACK: 0, SPEED: 9, ARMPUSH: 1, GRAV: 9.8, BEND: 0.6, PASS: 2, DRAPE: 0.92, ROW1: 0.02, SREACH: 0.012, SIDE: 0.03, MIX: 0.5, OWN: 1, SR0: 0.012, SR1: 0.25, SRP: 1, W0: 0.14, W1: 0.25, TUBE: 1, MITER: 1, EASE: 0.05, MORE: 0, LIM: 1.12, CHAIN: 1.1, SIDES: 5, SHELL: 1, FALL: 0.5, PBEND: 0.6, PSQUASH: 0.7, OVER: 0, SSHELL: 1, SB: 1, RING: 2, EDGE_ALL: 0, FADE: 0.7, TRI: 0, CULL: 0.05, EDGE: 3, FINAL: 0, PUSH_ARM: 0, PUSH: 1, PUSH_IT: 4, PUSH_MAX: 0.3, PUSH_GAP: 0.012, FREE: 1, AIR: 3, FRIC: 0.6, SBQ: 3, FLEX: 1, SLIDE: 0.6, PUSH_EASE: 0.1, PUSH_HEAD: 1, HEAD_R: 0.085, HEAD_Y: 0.07, HEAD_Z: 0.01,
 };
 type Knobs = typeof K;
 const smooth = THREE.MathUtils.smoothstep, lerp = THREE.MathUtils.lerp;
@@ -55,7 +55,7 @@ export class CoatCloth {
   private readonly kind: Uint8Array;
   /** 当てる点：頂点か、4 つの頂点のまん中 */
   private readonly si: Int16Array;
-  private readonly limbs: Limb[] = [];
+  private readonly limbs: Limb[] = []; private head!: Limb;
   private readonly cap: Float32Array; private capWas = new Float32Array(0); private rub = [0, 0, 0, 0];
   /** 部分ごとの、当てる相手：[点の始まり, 終わり, 外から押すもの, 自由なもの, 内から押すもの] */
   private readonly parts: { from: number; to: number; outer: number[]; free: number[]; inner: number[] }[] = [];
@@ -164,6 +164,8 @@ export class CoatCloth {
     const legs = ["left", "right"].flatMap((s) => [limb(`${s}UpperLeg`, `${s}LowerLeg`), limb(`${s}LowerLeg`, `${s}Foot`)]);
     const arms = ["left", "right"].map((s) => [limb(`${s}UpperArm`, `${s}LowerArm`, k.UPPER), limb(`${s}LowerArm`, `${s}Hand`, k.ARM), limb(`${s}Hand`, `${s}MiddleDistal`, k.HAND)]);
     this.limbs.push(...body, ...legs, ...arms.flat());
+    // 頭：腕を押し出す相手にだけ使う丸（布には当てない）。頭の骨から少し上の、顔と髪のまん中
+    { const c = local(raw("head")).add(new THREE.Vector3(0, k.HEAD_Y, k.HEAD_Z)); this.head = { bone: raw("head"), a: c, b: c.clone(), r: k.HEAD_R }; }
     const B = [0, 1, 2], L = [3, 4, 5, 6], A = [[7, 8, 9], [10, 11, 12]];
     const samples: number[] = [];
     const add = (from: number, to: number, q: number[], outer: number[], free: number[], inner: number[]) => {
@@ -205,7 +207,7 @@ export class CoatCloth {
       l0.r = Math.max(l0.r * 0.6, Math.min(l0.r, min - k.THICK));
     }
     this.thicken();
-    for (const l of this.limbs) { const back = l.bone.matrixWorld.clone().invert().multiply(scene.matrixWorld); l.a.applyMatrix4(back); l.b.applyMatrix4(back); }
+    for (const l of [...this.limbs, this.head]) { const back = l.bone.matrixWorld.clone().invert().multiply(scene.matrixWorld); l.a.applyMatrix4(back); l.b.applyMatrix4(back); }
     this.cap = new Float32Array(this.limbs.length * 8); this.capWas = new Float32Array(this.limbs.length * 6);
 
     // ---- 見せる面
@@ -510,6 +512,11 @@ export class CoatCloth {
             P.copy(A.a).lerp(A.b, u).applyMatrix4(A.bone.matrixWorld); line.closestPointToPoint(P, true, C); const d = P.distanceTo(C), pen = (need - d) * share;
             if (pen > best) { best = pen; bestP.copy(P); bestN.copy(P).sub(C).divideScalar(d || 1e-6); }
           }
+        }
+        // 頭とも当てる（上腕と、前腕のひじ寄りの半分だけ。手首のあたりは、ほおに手を当てる動きなどで近づくのが正しい）
+        if (k.PUSH_HEAD) for (let l = 7 + 3 * s; l <= 8 + 3 * s; l++) {
+          const A = this.limbs[l]!, B = this.head, need = (A.r + B.r + k.PUSH_GAP) * S; C.copy(B.a).applyMatrix4(B.bone.matrixWorld);
+          for (let u = l === 7 + 3 * s ? 0.25 : 0; u <= (l === 7 + 3 * s ? 1 : 0.5); u += 0.25) { P.copy(A.a).lerp(A.b, u).applyMatrix4(A.bone.matrixWorld); const d = P.distanceTo(C), pen = need - d; if (pen > best) { best = pen; bestP.copy(P); bestN.copy(P).sub(C).divideScalar(d || 1e-6); } }
         }
         if (best <= 1e-5 * S) break;
         this.pushed[s] = Math.max(this.pushed[s]!, best / S);
