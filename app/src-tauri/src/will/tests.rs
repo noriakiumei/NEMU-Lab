@@ -6,7 +6,7 @@ fn at(hour: u32) -> NaiveDateTime {
 
 /// 夜 9 時、ひとりで立っている。箱庭の欲求は `life`
 fn around(life: [f64; 6]) -> Around {
-    Around { now: at(21), life, heavy: false, scene: Scene::Alone, weather: Weather::Sunny, sitting: false, can_sit: true, stand_up: false, walk: true, dance: true, pace: Pace::Mid }
+    Around { now: at(21), life, heavy: false, scene: Scene::Alone, weather: Weather::Sunny, talk: Feeling::default(), sitting: false, can_sit: true, stand_up: false, walk: true, dance: true, pace: Pace::Mid }
 }
 
 const CALM: [f64; 6] = [0.2; 6];
@@ -146,7 +146,7 @@ fn calling_the_user_is_rare_and_stops_when_unanswered() {
     assert!(calls.windows(2).all(|w| w[1].at - w[0].at >= Duration::minutes(120)));
     mind.calls.ignored = CALL_GIVE_UP;
     assert!(!mind.may_call(&a));
-    mind.cared(0.5, a.now);
+    mind.cared(0.5, false, a.now);
     mind.calls.count = CALLS_A_DAY;
     a.now += Duration::minutes(600);
     assert!(!mind.may_call(&a));
@@ -175,7 +175,7 @@ fn too_much_attention_makes_her_want_quiet() {
     let mut mind = Mind::new(4);
     let mut a = around(CALM);
     for _ in 0..8 {
-        mind.cared(0.3, a.now);
+        mind.cared(0.3, false, a.now);
     }
     let first = live(&mut mind, &mut a, 10).remove(0);
     assert!(["alone", "breathe", "sit", "look-up", "nap"].contains(&first.kind.as_str()), "{first:?}");
@@ -307,6 +307,179 @@ fn every_kind_is_complete_and_kind_to_the_user() {
     }
 }
 
+#[test]
+fn the_same_situation_brings_out_the_same_nemu() {
+    // 夜・朝と、勝ったあと・負けたあとで、したいことの多さが、どの種でも同じ向きにちがう
+    let ate = |hour: u32, diary: Option<&str>, seeds: std::ops::Range<u64>| {
+        let mut all = Vec::new();
+        for seed in seeds {
+            let mut a = around([0.5; 6]);
+            a.now = at(hour);
+            let mut mind = Mind::new(seed);
+            if let Some(text) = diary {
+                mind.learn(&[(a.now, text.into())], a.now);
+            }
+            all.extend(live(&mut mind, &mut a, 120));
+        }
+        all
+    };
+    for seeds in [0..8, 8..16] {
+        let (late, morning) = (ate(22, None, seeds.clone()), ate(8, None, seeds.clone()));
+        assert!(count(&late, "code") > count(&morning, "code"));
+        assert!(count(&late, "nap") < count(&morning, "nap"));
+        assert!(count(&late, "dance") + count(&late, "walk") > count(&morning, "dance") + count(&morning, "walk"));
+        let (won, lost) = (ate(20, Some("10 連で限定が来た"), seeds.clone()), ate(20, Some("ドリームリンクの 10 連で爆死"), seeds));
+        assert!(count(&won, "dance") > count(&lost, "dance"));
+        assert!(count(&won, "alone") < count(&lost, "alone"));
+        assert!(count(&won, "game") < count(&lost, "game"));
+    }
+}
+
+#[test]
+fn half_a_year_of_ups_and_downs_leaves_her_herself() {
+    let mut tones = BTreeMap::new();
+    let mut halves = [BTreeMap::<String, f64>::new(), BTreeMap::new()];
+    let mut mind = Mind::new(11);
+    let mut dice = 5;
+    let start = at(0);
+    for day in 0..180 {
+        for hour in [9, 14, 21, 23] {
+            let mut a = around([0.0; 6].map(|_: f64| 0.2 + 0.6 * next(&mut dice)));
+            a.now = start + Duration::days(day) + Duration::hours(hour);
+            let text = ["10 連で限定が来た", "ドリームリンクの 10 連で爆死", "1 時間レスバして論破した", "深夜のレスバを晒された"][(next(&mut dice) * 4.0) as usize];
+            if next(&mut dice) < 0.4 {
+                mind.learn(&[(a.now, text.into())], a.now);
+            }
+            // 使う人は、1 か月まるごと来ないこともある
+            if !(60..90).contains(&day) && next(&mut dice) < 0.5 {
+                mind.cared(next(&mut dice), false, a.now);
+            }
+            for _ in 0..60 {
+                a.now += Duration::seconds(30);
+                if let Some(will) = mind.think(&a) {
+                    mind.finished(will.id, if next(&mut dice) < 0.1 { End::Stopped } else { End::Done }, a.now);
+                    *halves[usize::from(day >= 90)].entry(will.kind).or_default() += 1.0;
+                }
+            }
+            let feeling = mind.feeling(&mind.lacks(&a.life), a.talk, a.now);
+            assert!(feeling.good.abs() <= 1.0 && feeling.stir.abs() <= 1.0);
+            let away = (75..90).contains(&day);
+            *tones.entry((away, feeling.tone().name())).or_insert(0) += 1;
+        }
+    }
+    let share = |away: bool, names: &[&str]| {
+        let all: i32 = tones.iter().filter(|(k, _)| k.0 == away).map(|x| x.1).sum();
+        f64::from(tones.iter().filter(|(k, _)| k.0 == away && names.contains(&k.1)).map(|x| x.1).sum::<i32>()) / f64::from(all)
+    };
+    let down = ["少し沈んでいる", "少し気が立っている"];
+    // いろいろな気分になるが、いやな気分に居つかない。来ない日が続いても、それだけでは沈まない
+    assert!(tones.keys().filter(|k| !k.0).count() >= 5, "{tones:?}");
+    assert!(share(false, &down) < 0.35 && share(true, &down) < 0.35, "{tones:?}");
+    assert!(share(false, &["ふだんどおり"]) > 0.4 && share(false, &["機嫌がいい"]) < 0.35, "{tones:?}");
+    // 前の 3 か月とあとの 3 か月で、することの並びが似ている（相関 0.7 以上）
+    let (x, y): (Vec<f64>, Vec<f64>) = KINDS.iter().map(|k| (halves[0].get(k.id).copied().unwrap_or(0.0), halves[1].get(k.id).copied().unwrap_or(0.0))).unzip();
+    let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+    let (mx, my) = (mean(&x), mean(&y));
+    let sum = |f: &dyn Fn(f64, f64) -> f64| x.iter().zip(&y).map(|(a, b)| f(a - mx, b - my)).sum::<f64>();
+    let alike = sum(&|a, b| a * b) / (sum(&|a, _| a * a) * sum(&|_, b| b * b)).sqrt();
+    assert!(alike >= 0.7, "{alike}");
+}
+
+#[test]
+fn no_answer_is_taken_quietly_and_an_answer_gladly() {
+    let mut a = around(CALM);
+    a.scene = Scene::Beside;
+    let call = |answer: Option<i64>| {
+        let mut mind = Mind::new(1);
+        let will = mind.force("call", &a).unwrap();
+        mind.finished(will.id, End::Done, a.now);
+        if let Some(minutes) = answer {
+            mind.cared(0.3, false, a.now + Duration::minutes(minutes));
+        }
+        mind.pass(a.now + Duration::minutes(15));
+        mind
+    };
+    let later = a.now + Duration::minutes(15);
+    let (none, soon) = (call(None), call(Some(2)));
+    let good = |m: &Mind| m.feeling(&m.lacks(&a.life), a.talk, later);
+    assert!(good(&soon).good > good(&none).good + 0.2);
+    // 返事がなくても、それだけで沈まない。理由にも出さない
+    assert_eq!(good(&none).tone(), Tone::Usual);
+    assert_eq!(none.mood_why(Tone::Low, later), None);
+    assert!(none.whens(Tone::Usual, Some(a.scene), later).contains(&When::Unanswered));
+    assert!(!soon.whens(Tone::Usual, Some(a.scene), later).contains(&When::Unanswered));
+}
+
+#[test]
+fn seeing_the_user_after_days_is_a_quiet_joy_not_a_reproach() {
+    let mut mind = Mind::new(1);
+    mind.cared(0.2, false, at(9));
+    mind.cared(0.2, false, at(20));
+    assert_eq!(mind.back, None);
+    let later = at(20) + Duration::days(10);
+    mind.cared(0.2, false, later);
+    let feeling = mind.feeling(&mind.lacks(&CALM), Feeling::default(), later);
+    assert_eq!(feeling.tone(), Tone::Happy);
+    assert_eq!(mind.mood_why(Tone::Happy, later), Some("久しぶりに顔を見たから".into()));
+}
+
+#[test]
+fn a_long_talk_does_not_spoil_her_mood() {
+    let mut mind = Mind::new(1);
+    let mut now = at(15);
+    for _ in 0..40 {
+        mind.cared(0.4, true, now);
+        now += Duration::minutes(1);
+        let tone = mind.feeling(&mind.lacks(&CALM), Feeling::default(), now).tone();
+        assert!(!matches!(tone, Tone::Low | Tone::Prickly | Tone::Dull), "{tone:?}");
+        assert!(!mind.whens(tone, None, now).contains(&When::Crowded));
+    }
+    // 撫でられすぎて気分が動いても、使う人のせいにした理由は言わない
+    for _ in 0..40 {
+        mind.cared(0.4, false, now);
+    }
+    assert_eq!(mind.mood_why(Tone::Prickly, now), None);
+}
+
+#[test]
+fn what_was_forgotten_leaves_no_mood_reason() {
+    for clear in [false, true] {
+        let mut mind = Mind::new(1);
+        let mut a = around([0.5; 6]);
+        mind.learn(&[(a.now, "ドリームリンクの 10 連で爆死".into())], a.now);
+        assert_eq!(mind.mood_why(Tone::Low, a.now), Some("今日のガチャがだめだったから".into()));
+        for _ in 0..30 {
+            live(&mut mind, &mut a, 5);
+            if mind.recent.iter().any(|w| w.why.ends_with("取り返したいし")) {
+                break;
+            }
+        }
+        assert!(mind.recent.iter().any(|w| w.why.ends_with("取り返したいし")));
+        if clear {
+            mind.clear(a.now);
+        } else {
+            mind.forget(&["爆死".into()]);
+        }
+        assert_eq!(mind.mood_why(Tone::Low, a.now), None);
+        assert!(!mind.whens(Tone::Usual, None, a.now).contains(&When::Lost));
+        assert!(mind.recent.iter().all(|w| !w.why.contains("取り返したいし")));
+    }
+}
+
+#[test]
+fn working_beside_her_every_day_is_not_a_long_absence() {
+    let mut mind = Mind::new(1);
+    let mut a = around(CALM);
+    a.scene = Scene::Beside;
+    mind.cared(0.2, false, a.now);
+    for _ in 0..6 {
+        a.now += Duration::hours(12);
+        mind.think(&a);
+    }
+    mind.cared(0.2, false, a.now);
+    assert_eq!(mind.back, None);
+}
+
 /// 1 晩の意思を読む：`cargo test print_an_evening -- --ignored --nocapture`
 #[test]
 #[ignore = "読むため"]
@@ -316,9 +489,16 @@ fn print_an_evening() {
         let mut a = around([0.45, 0.5, 0.6, 0.45, 0.35, 0.5]);
         let mut mind = Mind::new(seed);
         let day = |hours: i64, text: &str| (a.now - Duration::hours(hours), text.to_string());
-        mind.past.learn(&[day(50, "ネルカが肉じゃがを作ってくれた"), day(26, "ドリームリンクの 10 連で爆死"), day(4, "すやすやタイマーのバグを 1 つ直したら別のバグが 2 つ増えた")], a.now);
-        for w in live(&mut mind, &mut a, 180) {
-            println!("{} {}{}（{:?}・{}）", w.at.format("%H:%M"), if w.say { "" } else { "（思っただけ）" }, w.words, w.outcome, w.why);
+        mind.learn(&[day(50, "ネルカが肉じゃがを作ってくれた"), day(1, if seed == 1 { "ドリームリンクの 10 連で爆死" } else { "1 時間レスバして論破した" }), day(26, "ドリームリンクの 10 連で爆死"), day(4, "すやすやタイマーのバグを 1 つ直したら別のバグが 2 つ増えた")], a.now);
+        for i in 0..18 {
+            let tone = mind.feeling(&mind.lacks(&a.life), a.talk, a.now).tone();
+            println!("〔{}・{}〕", tone.name(), mind.mood_why(tone, a.now).unwrap_or("思い当たらない".into()));
+            if i == 9 {
+                mind.cared(0.8, false, a.now);
+            }
+            for w in live(&mut mind, &mut a, 10) {
+                println!("{} {}{}（{:?}・{}）", w.at.format("%H:%M"), if w.say { "" } else { "（思っただけ）" }, w.words, w.outcome, w.why);
+            }
         }
         println!("浮かんだ記憶：{:?}", mind.past.shown(a.now));
     }

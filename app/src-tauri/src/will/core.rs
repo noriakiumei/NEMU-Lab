@@ -8,7 +8,8 @@
 //! 3. 高まり：したさに押されて、候補が並んで少しずつ高まる。もれるので、弱いしたさでは、いつまでも届かない
 //! 4. 意思：しきい値に届いた 1 つだけが、意思になる。理由を一緒に残す
 //!
-//! 記憶（`past.rs`）は、2 のしたさを何割か増やすか減らす。足りなさがなければ、思い出しても、つぶやくだけで動かない。
+//! 記憶（`past.rs`）と人柄（`ways.rs`）は、2 のしたさを何割か増やすか減らす。足りなさがなければ、思い出しても、つぶやくだけで動かない。
+//! 気分（`mood.rs`）は、あったことで揺れ、したさ・めんどうさ・言い方・口数に効く。
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -16,7 +17,9 @@ use chrono::{Duration, NaiveDateTime, Timelike};
 use serde::{Deserialize, Serialize};
 
 use super::kinds::{Act, Kind, Pose, KINDS, REMEMBER};
+use super::mood::{Feeling, Happening, Mood, Tone};
 use super::past::{hunch, Moment, Past};
+use super::ways::{self, When};
 use crate::life::calendar::Weather;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -95,6 +98,20 @@ const CALL_GAP: i64 = 60;
 const CALL_GIVE_UP: u32 = 2;
 /// 終わりの知らせを待つ長さ（分）
 const LOST_AFTER: i64 = 5;
+/// 声をかけたあと、これだけたっても手が空かなければ、返事がなかったことにする（分）
+const ANSWER_IN: i64 = 10;
+/// 返事がなかったこと・久しぶりに会ったこと・勝ち負けが、人柄の決まりに効いている長さ（分）
+const UNANSWERED_FOR: i64 = 60;
+const BACK_FOR: i64 = 30;
+const NEWS_FOR: i64 = 180;
+/// これだけ間があけば「久しぶり」（時間）
+const LONG_TIME: i64 = 40;
+/// かまわれた分がこれ以上なら、かまわれすぎ
+const CROWDED: f64 = 0.8;
+/// チャットだけで、かまわれた分がたまる上限
+const TALKED: f64 = 0.6;
+/// 気分のときの言い方を使う割合
+const IN_TONE: f64 = 0.7;
 /// 残しておく意思の数
 const KEEP: usize = 40;
 
@@ -137,6 +154,8 @@ pub struct Around {
     pub heavy: bool,
     pub scene: Scene,
     pub weather: Weather,
+    /// 使う人との会話から出た気分（`persona`）
+    pub talk: Feeling,
     pub sitting: bool,
     /// いまのところに座れるか（足場のない宙では座らない）
     pub can_sit: bool,
@@ -224,6 +243,8 @@ struct Calls {
     count: u32,
     ignored: u32,
     last: Option<NaiveDateTime>,
+    /// 最後の声かけに返事がなかったことを、もう受け止めたか
+    noted: bool,
 }
 
 /// ネムの意思の状態（この PC のファイルに残す）
@@ -250,6 +271,19 @@ pub struct Mind {
     pub recent: VecDeque<Will>,
     /// 記憶
     pub past: Past,
+    /// 気分
+    mood: Mood,
+    /// 最後にかまわれたとき・久しぶりに会ったとき
+    seen: Option<NaiveDateTime>,
+    back: Option<NaiveDateTime>,
+    /// 最近の勝ち負け（いつ, 勝ったか）
+    news: Option<(NaiveDateTime, bool)>,
+}
+
+/// 考えるときの、気分と場面
+struct Inner {
+    feeling: Feeling,
+    whens: Vec<When>,
 }
 
 pub(super) fn next(seed: &mut u64) -> f64 {
@@ -282,16 +316,23 @@ impl Mind {
         let seconds = self.clock.map_or(0.0, |c| (now - c).num_milliseconds() as f64 / 1000.0).max(0.0);
         self.clock = Some(now);
         // 時計が戻った（PC の時刻を直した）ときは、先の時刻を今にする。そうしないと、戻った分だけ何も思わなくなる
-        for at in self.recent.iter_mut().map(|w| &mut w.at).chain(&mut self.said).chain(&mut self.calls.last).chain(self.unfinished.as_mut().map(|u| &mut u.at)) {
+        for at in self.recent.iter_mut().map(|w| &mut w.at).chain(&mut self.said).chain(&mut self.calls.last).chain(self.unfinished.as_mut().map(|u| &mut u.at)).chain(&mut self.seen).chain(&mut self.back).chain(self.news.as_mut().map(|n| &mut n.0)) {
             *at = now.min(*at);
         }
         self.past.clamp(now);
+        self.mood.clamp(now);
         let minutes = seconds / 60.0;
+        self.mood.pass(minutes);
         fade(&mut self.eased, |id| NEED.iter().find(|n| n.id == id).map_or(30.0, |n| n.back), minutes);
         fade(&mut self.bored, |_| BORED_FOR, minutes);
         self.touched *= (-minutes / 8.0).exp();
         if self.calls.day != Some(now.date()) {
             self.calls = Calls { day: Some(now.date()), last: self.calls.last, ..Calls::default() };
+        }
+        if self.calls.ignored > 0 && !self.calls.noted && self.calls.last.is_some_and(|t| now - t >= Duration::minutes(ANSWER_IN)) {
+            self.calls.noted = true;
+            // 少しだけ。使う人のせいに聞こえないように、気分の理由には出さない
+            self.mood.feel(Happening { id: "unanswered", good: -0.1, stir: -0.05, why: String::new(), dated: false, at: now }, now);
         }
         // 終わりの知らせが来ないまま（アプリを閉じたなど）の意思は、止まったことにする
         for will in &mut self.recent {
@@ -313,7 +354,8 @@ impl Mind {
                 Need::Body => 0.7,
                 Need::Company => 0.6,
                 Need::Curiosity => 0.65,
-                Need::Quiet => (self.touched - 0.8).clamp(0.0, 1.0),
+                // 気分が沈むと、静かにしたくなる
+                Need::Quiet => (self.touched - CROWDED).max(0.0) + (1.5 * self.mood.low()).min(0.7),
                 _ => life[i],
             };
             *lack = (base - self.eased.get(info.id).copied().unwrap_or(0.0)).clamp(0.0, 1.0);
@@ -321,11 +363,68 @@ impl Mind {
         lacks
     }
 
-    /// `now` での足りなさ（見せるため。状態は変えない）
-    pub fn lacks_at(&self, life: &[f64; 6], now: NaiveDateTime) -> [f64; NEEDS] {
+    /// `now` まで進めた状態（見せるため。もとは変えない）
+    pub fn at(&self, now: NaiveDateTime) -> Self {
         let mut then = self.clone();
         then.pass(now);
-        then.lacks(life)
+        then
+    }
+
+    /// いまの気分
+    pub fn feeling(&self, lacks: &[f64; NEEDS], talk: Feeling, now: NaiveDateTime) -> Feeling {
+        self.mood.now(now, lacks[Need::Sleep as usize], lacks[Need::Hunger as usize], talk)
+    }
+
+    /// 気分 `tone` のもとになったこと
+    pub fn mood_why(&self, tone: Tone, now: NaiveDateTime) -> Option<String> {
+        self.mood.why(tone, now)
+    }
+
+    /// いまの場面（人柄の決まりと見くらべる）。使う人が何をしているか分からなければ、`scene` は None
+    pub fn whens(&self, tone: Tone, scene: Option<Scene>, now: NaiveDateTime) -> Vec<When> {
+        let hour = now.hour();
+        let lately = |at: Option<NaiveDateTime>, minutes: i64| at.is_some_and(|t| now - t <= Duration::minutes(minutes));
+        let news = self.news.filter(|n| lately(Some(n.0), NEWS_FOR)).map(|n| n.1);
+        [
+            (When::Late, !(4..22).contains(&hour)),
+            (When::Morning, (5..12).contains(&hour)),
+            (When::Beside, scene == Some(Scene::Beside)),
+            (When::Cared, (0.15..CROWDED).contains(&self.touched)),
+            (When::Crowded, self.touched >= CROWDED),
+            (When::Unanswered, self.calls.noted && self.calls.ignored > 0 && lately(self.calls.last, UNANSWERED_FOR)),
+            (When::Back, lately(self.back, BACK_FOR)),
+            (When::Won, news == Some(true)),
+            (When::Lost, news == Some(false)),
+            (When::Mood(tone), tone != Tone::Usual),
+        ]
+        .into_iter()
+        .filter_map(|(when, yes)| yes.then_some(when))
+        .collect()
+    }
+
+    fn inner(&self, lacks: &[f64; NEEDS], around: &Around) -> Inner {
+        let feeling = self.feeling(lacks, around.talk, around.now);
+        Inner { feeling, whens: self.whens(feeling.tone(), Some(around.scene), around.now) }
+    }
+
+    /// 箱庭の日記の新しい行を覚える。いいこと・いやなことなら、気分も動く
+    pub fn learn(&mut self, diary: &[(NaiveDateTime, String)], now: NaiveDateTime) {
+        self.pass(now);
+        for new in self.past.learn(diary, now) {
+            let good = if new.bad { -0.4 } else { 0.4 };
+            // だめだったガチャは、がっくりする。だめだったレスバは、気が立つ
+            let stir = match (new.bad, new.topic) {
+                (true, "gacha" | "delivery") => -0.1,
+                (true, "argue") => 0.3,
+                _ => 0.2,
+            };
+            let how = if new.bad { "だめだった" } else { "よかった" };
+            let why = format!("{}が{how}から", new.name);
+            self.mood.feel(Happening { id: new.topic, good, stir, why, dated: true, at: new.at }, now);
+            if new.contest && self.news.is_none_or(|n| n.0 <= new.at) {
+                self.news = Some((new.at.min(now), !new.bad));
+            }
+        }
     }
 
     /// 記憶のきっかけと見くらべる、いまの様子
@@ -378,13 +477,16 @@ impl Mind {
     }
 
     fn may_say(&self, around: &Around) -> bool {
+        // 沈んでいるときは、口数が減る
+        let low = self.feeling(&self.lacks(&around.life), around.talk, around.now).tone() == Tone::Low;
         let (_, beside, alone) = around.pace.gaps();
         let gap = if around.scene == Scene::Beside { beside } else { alone };
+        let gap = if low { gap * 3 / 2 } else { gap };
         self.said.is_none_or(|t| around.now - t >= Duration::minutes(gap))
     }
 
     /// いま `kind` をどれだけしたいか
-    fn wanting(&self, kind: &Kind, lacks: &[f64; NEEDS], around: &Around, moment: &Moment) -> f64 {
+    fn wanting(&self, kind: &Kind, lacks: &[f64; NEEDS], around: &Around, moment: &Moment, inner: &Inner) -> f64 {
         if !self.allowed(kind, around) {
             return 0.0;
         }
@@ -406,6 +508,7 @@ impl Mind {
             relief *= 0.7;
         }
         relief *= 1.0 + (self.past.tilt(kind.id, around.now) + hunch(kind.id, moment)).clamp(-TILT_MAX, TILT_MAX);
+        relief *= 1.0 + ways::tilt(kind.id, &inner.whens);
         if kind.id == REMEMBER {
             relief += COMES_UP;
         }
@@ -413,8 +516,8 @@ impl Mind {
         if self.resumes(kind, around.now) {
             relief += RESUME;
         }
-        // めんどうさ：眠いほど、重く感じる
-        (relief - 0.08 * kind.effort * (1.0 + lacks[Need::Sleep as usize])).max(0.0)
+        // めんどうさ：眠いほど重く、元気なほど軽く感じる
+        (relief - 0.08 * kind.effort * (1.0 + lacks[Need::Sleep as usize]) * (1.0 - 0.4 * inner.feeling.stir)).max(0.0)
     }
 
     fn resumes(&self, kind: &Kind, now: NaiveDateTime) -> bool {
@@ -424,17 +527,24 @@ impl Mind {
     /// 少し考える。しきい値に届いたことがあれば、意思を 1 つ返す
     pub fn think(&mut self, around: &Around) -> Option<Will> {
         let seconds = self.pass(around.now).min(STEP_MAX);
+        if around.scene != Scene::Alone {
+            self.met(around.now);
+        }
         if around.scene == Scene::Together {
             return None;
         }
         let lacks = self.lacks(&around.life);
         let moment = self.moment(around, &lacks);
-        self.past.wander(&moment, &mut self.seed);
+        if let Some(good) = self.past.wander(&moment, &mut self.seed) {
+            let why = self.past.about(around.now).map_or(String::new(), |about| format!("{about}{REMINDED}"));
+            self.mood.feel(Happening { id: "memory", good, stir: 0.0, why, dated: false, at: around.now }, around.now);
+        }
         let (gap, ..) = around.pace.gaps();
         if self.recent.back().is_some_and(|w| around.now - w.at < Duration::seconds(gap)) {
             return None;
         }
-        let wanting: Vec<f64> = KINDS.iter().map(|k| self.wanting(k, &lacks, around, &moment)).collect();
+        let inner = self.inner(&lacks, around);
+        let wanting: Vec<f64> = KINDS.iter().map(|k| self.wanting(k, &lacks, around, &moment, &inner)).collect();
         for (kind, want) in KINDS.iter().zip(&wanting) {
             let noise = NOISE * (next(&mut self.seed) + next(&mut self.seed) - 1.0) * seconds.sqrt();
             let x = self.rising.entry(kind.id.into()).or_default();
@@ -474,16 +584,20 @@ impl Mind {
     fn decide(&mut self, kind: &Kind, lacks: &[f64; NEEDS], around: &Around, may_drop: bool) -> Will {
         let again = self.resumes(kind, around.now);
         let need = driving(kind, lacks);
-        // 言い方の強さは、もとの欲求の足りなさで決まる
-        let strength = if lacks[need as usize] >= STRONG {
+        let inner = self.inner(lacks, around);
+        let tone = inner.feeling.tone();
+        // 言い方の強さは、もとの欲求の足りなさで決まる。元気なほど、少し強く言う
+        let much = lacks[need as usize] + 0.1 * inner.feeling.stir;
+        let strength = if much >= STRONG {
             Strength::Go
-        } else if lacks[need as usize] >= USUAL {
+        } else if much >= USUAL {
             Strength::Want
         } else {
             Strength::Maybe
         };
-        // 弱い気持ちは、口に出してから思い直すことがある
-        let dropped = may_drop && strength == Strength::Maybe && !matches!(kind.act, Act::NotYet | Act::Call) && kind.id != REMEMBER && !again && next(&mut self.seed) < 0.12;
+        // 弱い気持ちは、口に出してから思い直すことがある。沈んでいるとき・だるいときは、もう少し多い
+        let doubt = if matches!(tone, Tone::Low | Tone::Dull) { 0.22 } else { 0.12 };
+        let dropped = may_drop && strength == Strength::Maybe && !matches!(kind.act, Act::NotYet | Act::Call) && kind.id != REMEMBER && !again && next(&mut self.seed) < doubt;
         let outcome = if dropped {
             Outcome::Dropped
         } else if kind.act == Act::NotYet {
@@ -492,13 +606,16 @@ impl Mind {
             Outcome::Doing
         };
         let thought = if kind.id == REMEMBER { self.past.say(around.now, &mut self.seed) } else { None };
-        let mut words = thought.unwrap_or_else(|| self.word(kind, strength));
+        let mut words = thought.unwrap_or_else(|| self.word(kind, strength, tone));
         // 記憶に傾けられてしたくなったなら、それが理由
         let because = kind.id == REMEMBER || self.past.tilt(kind.id, around.now) >= BECAUSE;
         let why = match self.past.about(around.now).filter(|_| because) {
             _ if again => "さっき途中で止まったから".to_string(),
             Some(about) => format!("{about}{REMINDED}"),
-            None => NEED[need as usize].why.to_string(),
+            None => match ways::because(kind.id, &inner.whens) {
+                Some(more) => format!("{}。{more}", NEED[need as usize].why),
+                None => NEED[need as usize].why.to_string(),
+            },
         };
         if again {
             words = format!("さっきの続き。{words}");
@@ -535,6 +652,7 @@ impl Mind {
             // 応えてもらえたら `answered` が 0 に戻す
             self.calls.ignored += 1;
             self.calls.last = Some(around.now);
+            self.calls.noted = false;
         }
         self.recent.push_back(will.clone());
         while self.recent.len() > KEEP {
@@ -544,12 +662,14 @@ impl Mind {
     }
 
     /// 言葉を選ぶ。最近使っていないものから
-    fn word(&mut self, kind: &Kind, strength: Strength) -> String {
+    fn word(&mut self, kind: &Kind, strength: Strength, tone: Tone) -> String {
         let all = match strength {
             Strength::Maybe => kind.maybe,
             Strength::Want => kind.want,
             Strength::Go => kind.go,
         };
+        let moody = ways::lines(kind.id, tone, strength);
+        let all = if !moody.is_empty() && next(&mut self.seed) < IN_TONE { &moody } else { all };
         let last = |line: &str| self.recent.iter().rposition(|w| w.words.contains(line)).map_or(-1, |i| i as i64);
         let oldest = all.iter().map(|l| last(l)).min().unwrap_or(-1);
         let fresh: Vec<&str> = all.iter().filter(|l| last(l) == oldest).copied().collect();
@@ -580,6 +700,7 @@ impl Mind {
         if kind.act == Act::Call {
             return;
         }
+        self.felt_doing(kind, how, now);
         match how {
             End::Done => self.ease(kind, 1.0),
             // 思い出しただけのことに、続きはない
@@ -593,10 +714,41 @@ impl Mind {
         }
     }
 
+    /// したことで、気分が動く
+    fn felt_doing(&mut self, kind: &Kind, how: End, now: NaiveDateTime) {
+        let (id, good, stir, why) = match how {
+            End::Done if kind.act == Act::Dance => ("danced", 0.18, 0.2, "踊って楽しかったから"),
+            End::Done if kind.act == Act::Walk => ("walked", 0.08, 0.1, "歩いて気分が変わったから"),
+            End::Stopped if kind.id != REMEMBER => ("cut-short", -0.12, 0.1, "していたことが途中で止まったから"),
+            _ => return,
+        };
+        self.mood.feel(Happening { id, good, stir, why: why.into(), dated: false, at: now }, now);
+    }
+
+    /// 使う人の顔を見た（かまわれた・となりで PC を使っている）
+    fn met(&mut self, now: NaiveDateTime) {
+        if self.seen.replace(now).is_some_and(|t| now - t >= Duration::hours(LONG_TIME)) {
+            self.back = Some(now);
+            self.mood.feel(Happening { id: "back", good: 0.3, stir: 0.1, why: "久しぶりに顔を見たから".into(), dated: false, at: now }, now);
+        }
+    }
+
     /// 使う人にかまってもらった（撫でる・クリック・チャット）。`much` は 0〜1
-    pub fn cared(&mut self, much: f64, now: NaiveDateTime) {
+    /// `talk` はチャット。話しただけでは、かまわれすぎにならない
+    pub fn cared(&mut self, much: f64, talk: bool, now: NaiveDateTime) {
         self.pass(now);
-        self.touched = (self.touched + much).min(2.0);
+        self.touched = if talk { self.touched.max((self.touched + much).min(TALKED)) } else { (self.touched + much).min(2.0) };
+        self.met(now);
+        let answered = self.calls.ignored > 0 && !self.calls.noted;
+        let (id, good, stir, why) = if answered {
+            ("answered", 0.35, 0.2, "声をかけたら、応えてもらえたから")
+        } else if self.touched >= CROWDED && !talk {
+            // 使う人のせいに聞こえないように、理由には出さない
+            ("crowded", -0.1, 0.05, "")
+        } else {
+            ("cared", 0.25 * much, 0.15 * much, "かまってもらったから")
+        };
+        self.mood.feel(Happening { id, good, stir, why: why.into(), dated: false, at: now }, now);
         let x = self.eased.entry(NEED[Need::Company as usize].id.into()).or_default();
         *x = (*x + 0.6 * much).min(1.0);
         self.calls.ignored = 0;
@@ -605,7 +757,11 @@ impl Mind {
     /// 「忘れて」と言われたことばの入った出来事と、それをもとにした意思を消す
     pub fn forget(&mut self, words: &[String]) {
         if self.past.forget(words) {
-            self.recent.retain(|w| !w.why.ends_with(REMINDED));
+            // 勝ち負けも、どの出来事のものか分からないので、まとめて消す
+            let of_news = |w: &Will| [When::Won, When::Lost].iter().any(|when| ways::note(*when).is_some_and(|n| w.why.ends_with(n)));
+            self.recent.retain(|w| !w.why.ends_with(REMINDED) && !of_news(w));
+            self.news = None;
+            self.mood.forget_reasons();
         }
         self.recent.retain(|w| !words.iter().any(|word| w.words.contains(word.as_str())));
     }
@@ -614,6 +770,8 @@ impl Mind {
     pub fn clear(&mut self, now: NaiveDateTime) {
         self.past.clear(now);
         self.recent.clear();
+        self.mood.forget_reasons();
+        self.news = None;
     }
 
     /// 使う人のことばに出てきた、昔の話（番号, 頭脳に渡す文）

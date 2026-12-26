@@ -123,6 +123,8 @@ AI に任せた作業は `tasks.json` に残る（`src-tauri/src/tasks.rs`）。
 - 少し前に自分からしたことは、次に話しかけたとき、「（内側）」の短い文で頭脳に渡す
 - 昔の 50 話（`will/episodes.rs`）と毎日の出来事（箱庭の日記から）は、きっかけ（時刻・天気・したことなど）で 1 つずつ浮かび、したさを少し増やしたり減らしたりする（`will/past.rs`。決めた理由は [`docs/decisions/072-nemu-memory.md`](../docs/decisions/072-nemu-memory.md)）。毎日の出来事は、思い出さないと薄れて消える
 - 使う人のことばに昔の話が出てきたら、ネムの中に残っている形だけを頭脳に渡す。忘れた話は「知らない」と渡す。話を足す・直すときは `will/episodes.rs`
+- 気分（`will/mood.rs`）は、ガチャの勝ち負け・踊ったこと・かまわれたこと・思い出したことなどで揺れ、数時間でネムのふだん（夜は元気、朝はだるい）に戻る。同じことには慣れる。したいこと・言い方・口数に効き、ふだんとちがうときだけチャットの頭脳にも一言渡す。使う人との会話から出る気分は、前からの `persona/`（決めた理由は [`docs/decisions/074-nemu-mood.md`](../docs/decisions/074-nemu-mood.md)）
+- 「夜がふけるほど作りたくなる」のような人柄の決まりと、気分ごとの言い方は `will/ways.rs`
 - 言い方や間を変えたら `cargo test print_an_evening -- --ignored --nocapture` で 1 晩分を読む
 
 ## 記憶・人格（V2）
@@ -414,7 +416,7 @@ nemu.send({ type: "setShadow", on: false }); // 影を消す（true でつける
 | `src-tauri/src/cli.rs` | AI の CLI（Claude Code・Codex・Antigravity）の名前と探し方。チャットと「AI に任せる」で同じものを使う |
 | `src-tauri/src/mcp.rs` | `hand.rs` と `memory/` の MCP サーバーを立てる共通の部分（rmcp＋axum、`127.0.0.1` と毎回ちがう URL） |
 | `src-tauri/src/memory/` | NEMU. の記憶（OpenClaw と同じ形）。MCP サーバー（`memory_search`・`memory_get`・`memory_write`・`memory_edit`・`forget`・`use_pc`）、ファイル（`files.rs`）、検索（`search.rs`）、思い出した記録（`recall.rs`）、Dreaming（`dreaming.rs`） |
-| `src-tauri/src/will/` | ネムの意思。欲求から意思を 1 つ決めるところ（`core.rs`）、したいことの一覧（`kinds.rs`）、昔の話（`episodes.rs`）と記憶の浮かび方（`past.rs`）、体・チャット・設定とつなぐところ（`mod.rs`） |
+| `src-tauri/src/will/` | ネムの意思。欲求から意思を 1 つ決めるところ（`core.rs`）、したいことの一覧（`kinds.rs`）、昔の話（`episodes.rs`）と記憶の浮かび方（`past.rs`）、気分（`mood.rs`）と人柄（`ways.rs`）、体・チャット・設定とつなぐところ（`mod.rs`） |
 | `src-tauri/src/persona/` | 記憶・人格（V2）。チャット・記憶・箱庭と中核をつなぐところ（`mod.rs`）と、使う人のことばから経験を読むところ（`signals.rs`） |
 | `src-tauri/src/talk/` | 会話の短期記憶（`mod.rs`）、雑談を言うかの判断（`judge.rs`）、日本語の読み取り（`words.rs`） |
 | `src-tauri/experience/` | 記憶・人格の中核（経験・感情・関係性・行動意図・バックアップ）。アプリとは別の crate |

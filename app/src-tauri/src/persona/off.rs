@@ -22,6 +22,9 @@ pub fn hold_back(_: &AppHandle, _: Room) {}
 pub fn mood(_: Room) -> Option<&'static str> {
     None
 }
+pub fn settled(_: Room) -> bool {
+    true
+}
 pub fn feeling(_: Room) -> Option<(&'static str, f64)> {
     None
 }
