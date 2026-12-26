@@ -9,13 +9,15 @@
 <!-- 自動：ここから（dev.mjs record が書き直す。手で直さない） -->
 - ブランチ：`feature/dance-watch-resolve`
 - 基準：`80298db`（origin/main との分かれ目）
-- 変わった場所：app（1）、app/src-tauri（7）、app/src（4）、app/tests（1）、docs/decisions（1）（コミットしていないもの 14 件）
+- 変わった場所：app（2）、app/src-tauri（7）、app/src（4）、app/tests（1）、docs/decisions（1）、docs/records（1）
 - 変えた共通の境目：Tauri の IPC
-- 領域の仕様：docs/decisions/037-ai-consent-and-copilot-key.md
+- 領域の仕様：DESIGN.md、docs/ui.md、docs/decisions/037-ai-consent-and-copilot-key.md
 - 試験（`dev.mjs test` が残したもの。動かしていないものは通ったことにしない）：
-  - 選ばれたが動かしていない：軽いチェック、フロントエンド、アプリ全体（Windows・インストーラー）
-- 状態：作業中（最終保存 2026-12-26 15:22 JST）
-<!-- nemu-tests: [] -->
+  - 軽いチェック：通った（`cdaa889`、2026-12-26 15:32 JST）
+  - フロントエンド：通った（`cdaa889`、2026-12-26 15:32 JST）
+  - 選ばれたが動かしていない：アプリ全体（Windows・インストーラー）
+- 状態：作業中（最終保存 2026-12-26 15:32 JST）
+<!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"cdaa889bf906f025a0f17a7f01b4ff261dc8c71a","result":"passed","dirty":false},{"job":"frontend","name":"フロントエンド","sha":"cdaa889bf906f025a0f17a7f01b4ff261dc8c71a","result":"passed","dirty":false}] -->
 <!-- 自動：ここまで -->
 
 ## 目的
