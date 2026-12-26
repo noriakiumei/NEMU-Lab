@@ -33,6 +33,7 @@
     "allow-dance-watch-frame",
     "allow-dance-watch-alive",
     "allow-dance-watch-sound",
+    "allow-dance-watch-like",
     "allow-dance-watch-done"
   ]
 }

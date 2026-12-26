@@ -795,10 +795,12 @@ export function poseDance(pose: Pose, rig: Rig, groove: Groove, body: DanceBody)
   const { k } = now;
   const d = danceAt(now.dance, now.at);
   const legs = groove.legs > 0;
-  const bones = hasLegs(d) && !now.stay;
-  if (legs && !now.stay) Object.assign(out, bones ? poseLegsByBones(pose, rig, k, body, now.dance, now.at) : poseLegs(pose, rig, now.dance, k, body, now.at));
+  // 上半身だけで踊る（骨ごとの動きのない踊り）：脚と腰は動かさず、立ったまま、腕・上半身・頭だけを踊りの形にする
+  const upperOnly = !!now.upper && !now.dance.take;
+  const bones = hasLegs(d) && !now.stay && !upperOnly;
+  if (legs && !now.stay && !upperOnly) Object.assign(out, bones ? poseLegsByBones(pose, rig, k, body, now.dance, now.at) : poseLegs(pose, rig, now.dance, k, body, now.at));
   const small = legs ? 1 : 0.6;
-  const yaw = legs ? soft(d.yaw * AMP.turn, bones ? TURN : MAX.yaw) : 0;
+  const yaw = legs && !upperOnly ? soft(d.yaw * AMP.turn, bones ? TURN : MAX.yaw) : 0;
   const twist = soft(d.twist * AMP.turn, MAX.twist) * small;
   const pitch = soft(d.pitch * AMP.lean, MAX.pitch) * small;
   const roll = soft(d.roll * AMP.lean, MAX.roll) * small;
