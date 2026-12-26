@@ -551,6 +551,11 @@ pub fn mood(room: Room) -> Option<&'static str> {
     attempt(|_, db| Ok(db.person(place(room))?.mood.label()))
 }
 
+/// 部屋 `room` で、頭脳に渡すほどの気分がないか（`will` が、ネムのふだんの気分を代わりに渡してよいか）
+pub fn settled(room: Room) -> bool {
+    attempt(|_, db| Ok(mood_text(&db.person(place(room))?).is_none())).unwrap_or(true)
+}
+
 /// 部屋 `room` での、いまの気分の名前と高ぶり（-1〜1）。声の話し方に使う
 pub fn feeling(room: Room) -> Option<(&'static str, f64)> {
     attempt(|_, db| {

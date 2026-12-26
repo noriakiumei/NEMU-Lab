@@ -270,9 +270,12 @@ impl Event {
 
     fn tilt(&self, now: NaiveDateTime) -> Option<(&'static str, f64)> {
         let topic = self.topic()?;
-        // 気持ちは中身と別に薄れる。いやな気持ちのほうが速い
-        let (tilt, fades) = if self.bad { (topic.bad_tilt, 0.3) } else { (topic.good_tilt, 0.12) };
-        Some((topic.kind, tilt * (1.0 + days(now, self.at)).powf(-fades)))
+        Some((topic.kind, if self.bad { topic.bad_tilt } else { topic.good_tilt } * self.faded(now)))
+    }
+
+    /// 残っている気持ち（1〜0）。気持ちは中身と別に薄れる。いやな気持ちのほうが速い
+    fn faded(&self, now: NaiveDateTime) -> f64 {
+        (1.0 + days(now, self.at)).powf(if self.bad { -0.3 } else { -0.12 })
     }
 }
 
@@ -302,6 +305,18 @@ pub struct Shown {
     at: NaiveDateTime,
     text: String,
     when: &'static str,
+}
+
+/// 新しく覚えた出来事
+#[derive(Debug, Clone, PartialEq)]
+pub struct News {
+    pub at: NaiveDateTime,
+    pub topic: &'static str,
+    /// 「今日のガチャ」など
+    pub name: String,
+    pub bad: bool,
+    /// 勝ち負け・うまくいったかどうかのあることか
+    pub contest: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -370,11 +385,17 @@ impl Past {
         self.read
     }
 
-    /// 箱庭の日記の新しい行を覚える
-    pub fn learn(&mut self, diary: &[(NaiveDateTime, String)], now: NaiveDateTime) {
+    /// 箱庭の日記の新しい行を覚える。覚えたことを返す
+    pub fn learn(&mut self, diary: &[(NaiveDateTime, String)], now: NaiveDateTime) -> Vec<News> {
+        let mut news = Vec::new();
         for (at, text) in diary {
             self.read = self.read.max(Some(*at));
-            self.keep(*at, text);
+            if self.keep(*at, text) {
+                news.extend(self.days.back().and_then(|e| {
+                    let topic = e.topic()?;
+                    Some(News { at: e.at, topic: topic.id, name: format!("{}{}", when(now, e.at), topic.name), bad: e.bad, contest: ["gacha", "argue", "code"].contains(&topic.id) })
+                }));
+            }
         }
         let mut bases: Vec<f64> = self.days.iter().map(|e| self.day_base(e, now)).collect();
         let mut keep = bases.iter().map(|b| *b > DAY_LOST).collect::<Vec<_>>().into_iter();
@@ -387,6 +408,7 @@ impl Past {
             self.days.remove(weakest);
         }
         self.day_uses.retain(|(at, _)| self.days.iter().any(|e| e.at == *at));
+        news
     }
 
     /// デスクトップで自分がしたこと
@@ -396,11 +418,14 @@ impl Past {
         }
     }
 
-    fn keep(&mut self, at: NaiveDateTime, text: &str) {
+    /// 覚えたら true
+    fn keep(&mut self, at: NaiveDateTime, text: &str) -> bool {
         // 同じ時刻の出来事は、はじめの 1 つだけ（時刻で見分けるため）
         if let Some(event) = Event::new(at, text).filter(|_| self.days.iter().all(|e| e.at != at)) {
             self.days.push_back(event);
+            return true;
         }
+        false
     }
 
     /// 「忘れて」と言われたことばの入った出来事を消す。消したものがあれば true
@@ -447,11 +472,11 @@ impl Past {
         (start.exp() + traces(now, self.uses_of(Which::Past(episode.no)))).ln()
     }
 
-    /// きっかけに合う記憶があれば、1 つ浮かべる
-    pub fn wander(&mut self, moment: &Moment, seed: &mut u64) {
+    /// きっかけに合う記憶があれば、1 つ浮かべる。浮かべたら、その記憶が気分を動かす分（-1〜1）を返す
+    pub fn wander(&mut self, moment: &Moment, seed: &mut u64) -> Option<f64> {
         let now = moment.now;
         if self.log.back().is_some_and(|s| now - s.at < Duration::minutes(GAP)) {
-            return;
+            return None;
         }
         let mut past = Vec::new();
         for e in EPISODES {
@@ -479,7 +504,7 @@ impl Past {
         }
         // 昔の話と毎日の出来事は、半々で選ぶ（新しいことだけに埋まらないように）
         let from = match (past.is_empty(), recent.is_empty()) {
-            (true, true) => return,
+            (true, true) => return None,
             (true, false) => recent,
             (false, true) => past,
             (false, false) => if next(seed) < 0.5 { past } else { recent },
@@ -489,6 +514,15 @@ impl Past {
         let mut roll = next(seed) * weights.iter().sum::<f64>();
         let i = weights.iter().position(|w| { roll -= w; roll <= 0.0 }).unwrap_or(0);
         self.surface(from[i].0, next(seed) < KEPT_IN, now);
+        Some(self.feel(from[i].0, now))
+    }
+
+    /// 思い出したときの気持ち。いやな気持ちのほうが、速く薄れる
+    fn feel(&self, which: Which, now: NaiveDateTime) -> f64 {
+        match which {
+            Which::Past(no) => episodes::feel(no),
+            Which::Day(at) => self.event(at).map_or(0.0, |e| if e.bad { -0.2 * e.faded(now) } else { 0.2 * e.faded(now) }),
+        }
     }
 
     /// さっき浮かんだばかりか
