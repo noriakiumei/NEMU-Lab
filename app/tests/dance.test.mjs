@@ -33,6 +33,7 @@ const first = (await vite.ssrLoadModule("/src/dance/first-dances.json")).default
 const { watchedDances } = await vite.ssrLoadModule("/src/dance/watched.ts");
 const { builtInDances } = await vite.ssrLoadModule("/src/dance/built-in.ts");
 const DT = 1 / 60;
+const NAMES_ALL = [...CHANNELS, ...LEG_CHANNELS, ...MORE_CHANNELS, ...TOE_CHANNELS];
 
 /** 2 拍で 1 往復、腰を左右に出して腕を振る人（y が上。脚の長さ 0.9 m）。拍ちょうどで動きが止まる */
 function dancer({ bpm = 120, seconds = 20, fps = 60, turn = 0, walk = 0, size = 1 } = {}) {
@@ -1133,6 +1134,36 @@ test("足：腰を左右に動かしても、床についている足は、そ�
     assert.ok(range((s) => s[foot].x) < 0.008, `${foot} の足が、横へ ${range((s) => s[foot].x).toFixed(4)} m 動いた`);
     // 足首は、かかとを上下させるぶんだけ前後に動く（つま先は動かない）
     assert.ok(range((s) => s[foot].z) < 0.02, `${foot} の足が、前後へ ${range((s) => s[foot].z).toFixed(4)} m 動いた`);
+  }
+});
+
+/** 片足ずつ、かかとを上げて床のすぐ上を横へ踏み出して戻す人。2 拍ごとに、踏み出す足が入れかわる（動画と同じ 1 秒 24 コマ） */
+function stepper({ bpm = 120, seconds = 20, fps = 24 } = {}) {
+  const { frames } = dancer({ bpm, seconds, fps });
+  const heels = [];
+  const out = frames.map((f, i) => {
+    const beat = ((i / fps) * bpm) / 60;
+    const [side, sign] = beat % 4 < 2 ? ["right", -1] : ["left", 1];
+    const far = 0.25 * Math.sin((Math.PI * (beat % 2)) / 2) ** 2;
+    const move = (p, k) => [p[0] + sign * far * k, p[1] + 0.02 * k, p[2]];
+    heels.push(side === "right" ? [0, 0.3] : [0.3, 0]);
+    return { ...f, [`${side}Knee`]: move(f[`${side}Knee`], 0.5), [`${side}Ankle`]: move(f[`${side}Ankle`], 1) };
+  });
+  return { fps, frames: out, faced: true, heels };
+}
+
+test("足：止まっている足は、もう片方がかかとを上げて踏み出しても、乗る足が入れかわっても、床についたまま動かない", () => {
+  const learned = learnDance(stepper(), { bpm: 120, first: 0, sure: 1 });
+  const [ly, ry] = [NAMES_ALL.indexOf("leftFootY"), NAMES_ALL.indexOf("rightFootY")];
+  // 乗る足が入れかわる所で、両足が浮かない（浮くと、跳んだとみなされて腰が止まる）
+  const lifted = Math.max(...learned.frames.map((row) => Math.min(row[ly], row[ry])));
+  assert.ok(lifted < 1e-3, `両足が ${lifted} 浮いた`);
+  const { seen } = feetOf(made(learned));
+  for (const [foot, from] of [["left", 0], ["right", 2]]) {
+    const still = seen.filter((s) => s.beat % 4 > from + 0.3 && s.beat % 4 < from + 1.7);
+    assert.ok(still.length > 300);
+    const range = Math.max(...still.map((s) => s[foot].x)) - Math.min(...still.map((s) => s[foot].x));
+    assert.ok(range < 0.015, `${foot} の足が、止まっているはずのあいだに、横へ ${range.toFixed(3)} m 動いた`);
   }
 });
 
