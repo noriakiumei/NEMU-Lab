@@ -2,6 +2,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { type Dance, parseDance } from "./dance";
 import { asDance, learnWithSound } from "./learn-file";
 import { mergeDance } from "./merge";
+import { packTake, parseNotes, resolveDance, SOLVER, type Take } from "./notes";
 import type { Shot } from "./video";
 
 // 見て覚える（決定 062）：使う人が再生している踊りの動画を、横で見て覚える。
@@ -45,7 +46,7 @@ async function nextShot(): Promise<Shot | Stop> {
 }
 
 /** 1 曲ぶん見て、踊りを作る。覚えられなければ dance は null。again は、また見てよい（すぐ止まった・撮れなかっただけ） */
-async function watchOne(): Promise<{ dance: Dance | null; again: boolean }> {
+async function watchOne(): Promise<{ dance: Dance | null; again: boolean; take?: Take }> {
   const [{ readShotsAlone }, { seenSkeleton }] = await Promise.all([import("./video-frame"), import("./video")]);
   const shots: Shot[] = [];
   // 使う人が「見て覚える」を切ったら、読んでいる途中でもやめて、撮った画像を手放す
@@ -92,21 +93,54 @@ async function watchOne(): Promise<{ dance: Dance | null; again: boolean }> {
     if ((learned.soundSure ?? 0) < BEAT_SURE || !learned.sound) return { dance: null, again: false };
     const name = `見て覚えた踊り ${new Date().toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}`;
     const fresh = { ...asDance(name, learned, "再生していた動画を見て覚えた"), id: `watch-${Date.now().toString(36)}` };
+    // 読み取った関節の点だけを残す（画像と音は残さない）。使っていない時に、ここから解き直す（`notes.ts`）
+    const take = learned.beat ? packTake(shots.map((s) => s.at), found, learned.beat, learned.learned.from) : undefined;
     // 同じ曲・同じ振り付けを前にも見ていたら、上書きせず、前の踊りに混ぜて精度を上げる（決定 062 の追記）。別の振り付けなら、別の踊りとして覚える
     try {
       // 同じ音の踊りが、振り付けごとにいくつかあることもある。順に試して、混ざったものを残す
       for (const [raw, shift] of await invoke<[unknown, number][]>("dance_watch_like", { sound: learned.sound })) {
         const kept = parseDance(raw);
         const merged = kept && mergeDance(kept, fresh, shift);
-        if (merged) return { dance: merged.dance, again: false };
+        if (merged) return { dance: merged.dance, again: false, ...(take ? { take: { ...take, shift } } : {}) };
       }
     } catch (error) {
       console.error("前に覚えた踊りに混ぜられなかった", error);
     }
-    return { dance: fresh, again: false };
+    return { dance: fresh, again: false, ...(take ? { take } : {}) };
   } finally {
     clearInterval(alive);
     shots.length = 0;
+  }
+}
+
+/** 解き直せる踊りがないかを聞く間隔（ミリ秒） */
+const RESOLVE_EVERY = 60_000;
+
+/**
+ * 使う人が PC を使っていないあいだに、見て覚えた踊りを、残してある関節の点から解き直す（決定 062 の追記）。
+ * どれを・いつ解き直すかは src-tauri/src/dances/notes.rs が決める（前の版の解き方で作った踊りを、1 つずつ）
+ */
+export async function resolveDances() {
+  if (!isTauri()) return;
+  for (;;) {
+    await sleep(RESOLVE_EVERY);
+    try {
+      const next = await invoke<[unknown, unknown] | null>("dance_notes_next", { solver: SOLVER });
+      if (!next) continue;
+      const id = (next[0] as { id?: unknown } | null)?.id;
+      if (typeof id !== "string") continue;
+      const [kept, notes] = [parseDance(next[0]), parseNotes(next[1])];
+      let dance: Dance | null = null;
+      try {
+        dance = kept && notes && resolveDance(kept, notes);
+      } catch (error) {
+        console.error("踊りを解き直せなかった", error);
+      }
+      // 踊りや点が読めなくても・解き直せなくても、知らせる（同じ踊りを、何度も試さない）
+      await invoke("dance_notes_done", { id, solver: SOLVER, dance });
+    } catch (error) {
+      console.error(error);
+    }
   }
 }
 
@@ -122,7 +156,7 @@ export async function watchDances() {
       } catch (error) {
         console.error("見て覚えられなかった", error);
       }
-      await invoke("dance_watch_done", result);
+      await invoke("dance_watch_done", { ...result, solver: SOLVER });
     } catch (error) {
       console.error(error);
     }
