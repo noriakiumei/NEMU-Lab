@@ -1470,6 +1470,18 @@ function playSample(motion: SampleMotion) {
     case "grooveLull":
       nemu.sampleGroove("lull", 76, 18);
       break;
+    case "grooveSnap":
+      nemu.sampleGroove("snap", 104);
+      break;
+    case "grooveAkimbo":
+      nemu.sampleGroove("akimbo", 96);
+      break;
+    case "grooveHeart":
+      nemu.sampleGroove("heart", 80, 18);
+      break;
+    case "grooveClasp":
+      nemu.sampleGroove("clasp", 80, 18);
+      break;
     case "grooveRock":
       nemu.sampleGroove("rock", 116);
       break;

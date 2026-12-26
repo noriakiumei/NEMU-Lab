@@ -21,7 +21,7 @@ const { soleOf } = await vite.ssrLoadModule("/src/characters/motion.ts");
 const { PX_PER_METER } = await vite.ssrLoadModule("/src/stage.ts");
 const DT = 1 / 60;
 /** 1 度に 1 つだけ出る乗り方（人の動きから取ったものと、手で作ったもの） */
-const KINDS = ["twist", "swing", "march", "clap", "jump", "rock", "lull"];
+const KINDS = ["twist", "swing", "march", "clap", "jump", "rock", "lull", "snap", "akimbo", "heart", "clasp"];
 /** 乗り方の名前（踊りから切り出した乗り方は、踊りの名前） */
 const nameOf = (kind) => kind.dance?.name ?? kind;
 
@@ -103,10 +103,10 @@ test("拍が分からないときは、拍に合わせる乗り方をせず、�
 
 /** 雰囲気ごとの、合う乗り方（actor/groove.ts の SUITS）が出ているか */
 const SUITING = {
-  gentle: (g, part) => g.drift > 0.4 || g.lull > 0.4 || (g.sway > 0.4 && g.bounce < 0.3 && g.nod < 0.6) || part?.feels.includes("gentle"),
+  gentle: (g, part) => g.drift > 0.4 || g.lull > 0.4 || g.heart > 0.4 || g.clasp > 0.4 || (g.sway > 0.4 && g.bounce < 0.3 && g.nod < 0.6) || part?.feels.includes("gentle"),
   bouncy: (g, part) => ["twist", "swing", "march", "clap", "jump"].some((k) => g[k] > 0.4) || g.sway > 0.9 || part?.feels.includes("bouncy"),
-  sad: (g) => g.lull > 0.4 || g.drift > 0.4,
-  cool: (g) => g.nod > 0.8 || g.march > 0.4 || g.rock > 0.4,
+  sad: (g) => g.lull > 0.4 || g.heart > 0.4 || g.clasp > 0.4 || g.drift > 0.4,
+  cool: (g) => g.nod > 0.8 || ["march", "rock", "snap", "akimbo"].some((k) => g[k] > 0.4),
   intense: (g, part) => ["march", "jump", "rock"].some((k) => g[k] > 0.4) || g.nod > 0.8 || part?.feels.includes("intense"),
 };
 /** J-POP のような曲を流して、盛り上がりが level のあいだに、雰囲気 kind に合う乗り方が出ていた長さの割合。feel は曲に付いている雰囲気 */
@@ -154,7 +154,7 @@ test("場面の雰囲気が変わったら、8 拍の区切りまでに乗り方
 });
 
 test("話しているあいだは、手を大きく使う乗り方をやめて、軽くうなずく", () => {
-  for (const kind of ["clap", "jump", "lull", PARTS[0]]) {
+  for (const kind of ["clap", "jump", "lull", "snap", "heart", PARTS[0]]) {
     const amount = (g) => (kind.dance ? g.dance?.k ?? 0 : g[kind]);
     const c = new GrooveClock();
     c.only = kind;
