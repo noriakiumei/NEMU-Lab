@@ -49,13 +49,31 @@ function choose(sentence: string, mood: Feeling, previous: readonly Feeling[]): 
   return found;
 }
 
+/** 気持ちがとくに強い文だけの、大げさな顔。hyper：大はしゃぎ、heart：大好き、blank：ことばを失う */
+export type Burst = "hyper" | "heart" | "blank";
+/** 大げさな顔をすることばと、そのときの気持ち（沈んだ話の途中では出さない）。声の話し方は変えない */
+const BURSTS: [Burst, RegExp, readonly Feeling[]][] = [
+  ["heart", /(大好き|だいすき)(?!じゃ|では)/, ["neutral", "joy", "laugh", "shy", "cheer"]],
+  ["hyper", /^(やった|わーい|よっしゃ)[ーぁあっ〜]*[！!]|最高[ーっ〜]*[！!]/, ["neutral", "joy", "laugh"]],
+  ["blank", /^(え|えっ|は|はっ|うそ)[、]?…+[？?！!。]*$/, ["neutral", "surprise"]],
+];
+const burstOf = (line: string, feeling: Feeling) =>
+  BURSTS.find(([, pattern, feelings]) => feelings.includes(feeling) && pattern.test(line))?.[0];
+
+/** 返事の 1 文ぶん。burst は、大げさな顔をするときだけ付く（1 つの返事に 1 回まで） */
+export interface FeelingLine {
+  feeling: Feeling;
+  seconds: number;
+  burst?: Burst;
+}
+
 /** 短い文でも、この字数の文と同じ長さだけ顔を見せる */
 const SHORTEST = 8;
 
 /** 返事を文に分け、seconds 秒を文の長さで分けて、それぞれの文を話すあいだの気持ちと長さ（秒）を並べる。続けて同じ気持ちなら 1 つにまとめる */
-export function readFeelings(text: string, mood: Feeling = "neutral", seconds = 6): { feeling: Feeling; seconds: number }[] {
+export function readFeelings(text: string, mood: Feeling = "neutral", seconds = 6): FeelingLine[] {
   const said: Feeling[] = [];
-  const out: { feeling: Feeling; seconds: number }[] = [];
+  const out: FeelingLine[] = [];
   for (const sentence of text.match(/[^。！？!?\n]+[。！？!?…]*|[。！？!?…]+/g) ?? []) {
     const line = sentence.trim();
     if (!line) continue;
@@ -63,8 +81,9 @@ export function readFeelings(text: string, mood: Feeling = "neutral", seconds = 
     said.push(feeling);
     const size = Math.max(SHORTEST, [...line].length);
     const last = out[out.length - 1];
-    if (last?.feeling === feeling) last.seconds += size;
-    else out.push({ feeling, seconds: size });
+    const burst = QUIET.includes(mood) || out.some((l) => l.burst) ? undefined : burstOf(line, feeling);
+    if (last?.feeling === feeling && !last.burst && !burst) last.seconds += size;
+    else out.push(burst ? { feeling, seconds: size, burst } : { feeling, seconds: size });
   }
   const total = out.reduce((sum, line) => sum + line.seconds, 0);
   return out.map((line) => ({ ...line, seconds: (line.seconds / total) * seconds }));

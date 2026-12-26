@@ -1607,7 +1607,7 @@ export class HumanoidBody implements CharacterBody {
     addRotation(pose, "spine", 0, 0.09 * s * n, 0);
     addRotation(pose, "chest", 0, 0.05 * s * n, 0);
     // 速いほど前へ傾く。速くなるときはさらに前へ、止まるときは体を起こす
-    const lean = (0.04 * pace + 0.03 * clamp(accel / 2, -1, 1)) * n;
+    const lean = (0.075 * pace + 0.03 * clamp(accel / 2, -1, 1)) * n;
     addRotation(pose, "spine", lean, 0, 0);
     addRotation(pose, "head", -lean * 0.6, 0, 0);
   }
@@ -2753,7 +2753,9 @@ export class HumanoidBody implements CharacterBody {
    */
   private reachPoke(m: Motion) {
     const p = m.poke;
-    if (!p || p.ready <= 0 || m.tap?.point || m.low || m.typing) return;
+    // 打ち始めたら、打つ構えに入るぶんだけ抜く（いきなり離すと、腕が 1 コマで飛ぶ）
+    const ready = p ? p.ready * (1 - (m.typing?.k ?? 0)) : 0;
+    if (!p || ready <= 0 || m.tap?.point || m.low) return;
     const arm = p.side === 1 ? "left" : "right";
     this.tappingHand = arm;
     const { up, at } = this.boneFinder(m);
@@ -2772,7 +2774,7 @@ export class HumanoidBody implements CharacterBody {
     tip.addScaledVector(direction, POKE_READY.reach * L * p.push);
     // ひじは下へ、少し外と後ろへ張る
     const pole = new THREE.Vector3(0, -1, 0).addScaledVector(out, 0.35).addScaledVector(front, -0.3);
-    this.aimIndex(arm, tip, direction, out, pole, POKE_ROLL, p.ready, up);
+    this.aimIndex(arm, tip, direction, out, pole, POKE_ROLL, ready, up);
   }
 
   /** 正規化ボーンの最後の節から、人差し指の先端を求める。 */

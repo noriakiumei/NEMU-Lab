@@ -117,3 +117,14 @@ for (const [how, at, name, to] of [
     assert.ok(value < 16, `${bone} changed its turn by ${value.toFixed(1)} deg/frame² at frame ${frame}`);
   });
 }
+
+// 裏操作のパネルをつついている途中で打ち始めても、つつく腕がいきなり離れない
+test("panel to typing: the poking arm eases into the keyboard pose", () => {
+  const { value, bone, frame } = worst((actor) => {
+    actor.panel(true);
+    for (let i = 0; i < 78; i++) actor.update(DT);
+    actor.typeText("NEMU.");
+  }, 2);
+  if (process.env.SHOW) console.log("panel>type", value.toFixed(1), bone, frame);
+  assert.ok(value < 6, `${bone} changed its turn by ${value.toFixed(1)} deg/frame² at frame ${frame}`);
+});
