@@ -44,8 +44,8 @@ const AFTER_END: f64 = 2.0;
 /// 1 コマ：帯ごとの対数の強さから、そのコマの平均を引いたもの（音量によらない）
 pub type Frame = [f32; BANDS];
 
-/// 音を、帯の強さのコマにする
-pub struct Printer {
+/// 入ってくる音を、中の細かさ（`RATE`）にそろえる
+pub struct Resample {
     /// 入ってくる音 1 個が、中の細かさでいくつぶんか
     step: f64,
     /// 細かさを落とす前にかける、高い音を落とす重み（中の細かさで入ってくる音には、かけない）
@@ -56,17 +56,9 @@ pub struct Printer {
     /// 次に取り出す場所（入ってきた音の何個前か。0〜1）
     phase: f64,
     before: f64,
-    /// 細かさを落とした音（輪）
-    ring: Vec<f64>,
-    at: usize,
-    wait: usize,
-    window: Vec<f64>,
-    bands: Vec<(usize, usize)>,
-    /// いちばん大きかったコマの強さ（無音を見分けるのに使う）
-    loudest: f32,
 }
 
-impl Printer {
+impl Resample {
     pub fn new(sample_rate: f64) -> Self {
         let step = RATE / sample_rate;
         // 細かさを落とすときに折り返す高い音を、先に落とす（6.5 kHz から上）
@@ -86,23 +78,14 @@ impl Printer {
         } else {
             vec![1.0]
         };
-        let bin = RATE / SIZE as f64;
-        let edge = |k: usize| LOW * (HIGH / LOW).powf(k as f64 / BANDS as f64);
-        let bands = (0..BANDS)
-            .map(|k| {
-                let lo = (edge(k) / bin).round() as usize;
-                (lo, ((edge(k + 1) / bin).round() as usize).max(lo + 1))
-            })
-            .collect();
-        let window = (0..SIZE).map(|i| 0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / SIZE as f64).cos()).collect();
-        Self { step, input: vec![0.0; taps.len()], taps, input_at: 0, phase: 0.0, before: 0.0, ring: vec![0.0; SIZE], at: 0, wait: HOP, window, bands, loudest: f32::MIN }
+        Self { step, input: vec![0.0; taps.len()], taps, input_at: 0, phase: 0.0, before: 0.0 }
     }
 
-    /// 1 サンプル（左右を混ぜたもの）を入れる。1/20 秒分たまるたびに、コマを返す。無音のコマは None を入れて返す
-    pub fn push(&mut self, sample: f64, mut found: impl FnMut(Option<Frame>)) {
+    /// 1 サンプル（左右を混ぜたもの）を入れる。中の細かさの音ができるたびに、渡す
+    pub fn push(&mut self, sample: f64, mut out: impl FnMut(f64)) {
         let sample = if sample.is_finite() { sample } else { 0.0 };
         if self.taps.len() == 1 {
-            return self.take(sample, &mut found);
+            return out(sample);
         }
         let n = self.taps.len();
         self.input[self.input_at] = sample;
@@ -113,9 +96,53 @@ impl Printer {
         while self.phase >= 1.0 {
             self.phase -= 1.0;
             let back = self.phase / self.step;
-            self.take(now + (self.before - now) * back, &mut found);
+            out(now + (self.before - now) * back);
         }
         self.before = now;
+    }
+}
+
+/// 音を、帯の強さのコマにする
+pub struct Printer {
+    resample: Resample,
+    /// 細かさを落とした音（輪）
+    ring: Vec<f64>,
+    at: usize,
+    wait: usize,
+    window: Vec<f64>,
+    bands: Vec<(usize, usize)>,
+    /// いちばん大きかったコマの強さ（無音を見分けるのに使う）
+    loudest: f32,
+}
+
+impl Printer {
+    pub fn new(sample_rate: f64) -> Self {
+        let bin = RATE / SIZE as f64;
+        let edge = |k: usize| LOW * (HIGH / LOW).powf(k as f64 / BANDS as f64);
+        let bands = (0..BANDS)
+            .map(|k| {
+                let lo = (edge(k) / bin).round() as usize;
+                (lo, ((edge(k + 1) / bin).round() as usize).max(lo + 1))
+            })
+            .collect();
+        let window = (0..SIZE).map(|i| 0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / SIZE as f64).cos()).collect();
+        Self { resample: Resample::new(sample_rate), ring: vec![0.0; SIZE], at: 0, wait: HOP, window, bands, loudest: f32::MIN }
+    }
+
+    /// 1 サンプル（左右を混ぜたもの）を入れる。1/20 秒分たまるたびに、コマを返す。無音のコマは None を入れて返す
+    pub fn push(&mut self, sample: f64, mut found: impl FnMut(Option<Frame>)) {
+        // 中の細かさより粗い音（8 kHz など）でも、1 個から出るのは数個まで
+        let mut got = [0.0; 8];
+        let mut count = 0;
+        self.resample.push(sample, |s| {
+            if count < got.len() {
+                got[count] = s;
+                count += 1;
+            }
+        });
+        for &s in &got[..count] {
+            self.take(s, &mut found);
+        }
     }
 
     fn take(&mut self, sample: f64, found: &mut impl FnMut(Option<Frame>)) {

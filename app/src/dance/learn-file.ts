@@ -16,6 +16,8 @@ export interface Found {
   learned: Learned;
   unsure: boolean;
   sound?: DanceSound;
+  /** 音から読んだ拍の、はっきりさ（音がなければ、ない）。曲に合わせて動いている動画かを見分けるのに使う */
+  soundSure?: number;
 }
 
 /** 踊りのところの音を切り出す。start は、切り出した音のはじめから、踊りのはじめの拍までの秒数 */
@@ -59,10 +61,22 @@ export async function learnFile(file: File, bpm: number | undefined, progress: (
   const skeleton = await readVideoAlone(file, progress, signal);
   const sound = await readSound(file);
   signal.throwIfAborted();
-  const beat = sound && beatOfSound(sound.samples, sound.rate, bpm);
-  const found: Found = beat && beat.sure >= SOUND_SURE ? { learned: learnDance(skeleton, beat), unsure: false } : byMotion(skeleton);
-  const print = sound && (await soundOf(sound.samples, sound.rate, found.learned));
+  const found = await learnWithSound(skeleton, sound, bpm);
   signal.throwIfAborted();
+  return found;
+}
+
+/** 関節の動きと、そのときの音（あれば）から覚える。拍は音から読み、読めなければ動きから読む。音があれば、サビの音の特徴も作る */
+export async function learnWithSound(skeleton: Skeleton, sound: { rate: number; samples: Float32Array } | null, bpm?: number): Promise<Found> {
+  const beat = sound && beatOfSound(sound.samples, sound.rate, bpm);
+  let found: Found;
+  if (beat && beat.sure >= SOUND_SURE) found = { learned: learnDance(skeleton, beat), unsure: false };
+  else {
+    const byMotion = beatOfMotion(skeleton, bpm);
+    found = { learned: learnDance(skeleton, byMotion), unsure: bpm === undefined && byMotion.sure < MOTION_SURE };
+  }
+  if (beat) found.soundSure = beat.sure;
+  const print = sound && (await soundOf(sound.samples, sound.rate, found.learned));
   return print ? { ...found, sound: print } : found;
 }
 

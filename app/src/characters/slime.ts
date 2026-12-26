@@ -2,6 +2,7 @@ import * as THREE from "three";
 import type { CharacterBody, IdleAct, Motion, PatMood } from "../character";
 import type { Emotion } from "../messages";
 import { clamp, PX_PER_METER } from "../stage";
+import { breathAt } from "./living";
 import { dozeSit, idleFace, idleWeight, keys } from "./idle-pose";
 import { patFace } from "./pat-pose";
 
@@ -172,7 +173,7 @@ class SlimeBody implements CharacterBody {
 
   pose(m: Motion) {
     const dt = m.dt;
-    let sy = 1 + Math.sin(m.time * 2) * 0.03; // 呼吸
+    let sy = 1 + breathAt(m.time) * 0.03; // 呼吸
     let lean = 0; // 傾き（ラジアン。プラスで画面の左へ傾く）
     this.rise = 0;
 

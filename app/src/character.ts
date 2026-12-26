@@ -66,6 +66,8 @@ export interface Motion {
   /** 床から浮いている高さ（カーソルになって浮く分・ジャンプ・押すときに跳ぶ分の合計）と、クリックされてはねている高さ */
   lift: number;
   hop: number;
+  /** はねているあいだの、ひざ・腕の形（actor/curves.ts の hopAt）。はねていなければ null か省く */
+  hopShape?: import("./actor/curves").HopShape | null;
   /** カーソルになって浮いている度合いと、そのために浮いている高さ */
   floating: number;
   floatLift: number;
@@ -257,6 +259,9 @@ export interface IdleMotion {
   take?: import("./characters/gesture/script").GestureTake;
   /** 前の動きから、手を腰のうしろで組んだまま始まる（idle.ts の CLASPED。いったん下ろしてまた組まない） */
   clasped?: boolean;
+  /** 台本のない動きの、この回の速さ（1 がふつう）と、途中の速さの変わり方（ラジアン）。t はこの速さで進む（idle.ts の paceOf） */
+  pace?: number;
+  drift?: number;
 }
 
 /**

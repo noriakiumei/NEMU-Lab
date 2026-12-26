@@ -6,6 +6,7 @@
 
 pub mod find;
 pub mod practice;
+pub mod watch;
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;

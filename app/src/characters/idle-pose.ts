@@ -15,6 +15,7 @@ import {
 import { CLASP_OUT } from "../idle";
 import { coughAt, gestureAt, lookAt, yawnAt } from "./gesture/play";
 import type { GestureTake } from "./gesture/script";
+import { poseBreath, tapping } from "./living";
 
 // 人型の待機の動き（何も指示がないあいだ）。どの動きをいつするかはアプリ（idle.ts）が決め、ここは骨の角度だけを決める。
 // 骨の決まりは motion.ts（右腕は T ポーズで -x、z をプラスに回すと下がる。x をマイナスに回すと前へ振れる。
@@ -90,16 +91,6 @@ export const PHONE_ARM: ArmShape = [0.6, -0.69, 1.51, 0.51, 0.84, 0.04, 0.72, -0
  */
 const PHONE_FINGERS = [0.25, 0.3, 0.2] as const;
 const PHONE_THUMB = -0.25;
-/**
- * つま先トントン：手を腰のうしろで組むまでに通る形。外へ開く → 体のななめ後ろへ引く → 腰のうしろで左右に離して構える → 組む。
- * 手首と指先が体・コートの外を通るように、順に測って決めた
- */
-const TAP_PATH: readonly ArmShape[] = [
-  [0.28, -0.52, 0, -0.52, -0.08, 0, -0.09, 0.1],
-  [0.56, -0.52, 0, -0.79, -0.28, 0, -0.04, 0.26],
-  [1.51, -0.63, 0.6, -0.4, 0.76, 0.23, 0.21, -0.08],
-  [1.8, -0.84, 0.7, -0.22, 1.08, 0.2, 0.17, -0.13],
-];
 const ARM_REST: ArmShape = [0, 0, 0, 0, 0, 0, 0, 0];
 
 // ---- 立ったしぐさ（指示書 I）の腕の形 ----
@@ -115,7 +106,7 @@ const REACH = { fwd: 1.45, in: 0.3, elbow: 0.08 };
  * 手を腰のうしろで組む：腕を下ろした形から、体の横の外を回して、腰のうしろで両手を重ねるまでに通る形（大本.MOV の立ち姿）。
  * under は先に腰に当てる手（左）、over はその上に重ねる手（右）。
  * NEMU. の体で、手首を置く場所（腰の骨から見て、横 5 cm・上 9 cm・後ろ 15.5 cm。上の手はさらに 2 cm 後ろ）とひじの場所から角度を解き、
- * 途中の形ごとに、後ろから見て手・前腕がコートに埋まらないことを測って決めた。TAP_PATH（つま先トントン）は、両手が 10 cm 離れてコートから 6〜10 cm 浮くので使わない。
+ * 途中の形ごとに、後ろから見て手・前腕がコートに埋まらないことを測って決めた。つま先トントンも、同じ形を使う。
  * 形は、手首が進む長さ（全部で 37 cm）が同じになるように並べてある（途中で手が急に速くならない）。
  * in は組むのにかける時間（秒。撮影では 0.7〜1.0 秒。NEMU. はコートの外を回すので少し長い）、lag は上に重ねる手が遅れる時間（秒）、curl は指を軽く曲げる度合い
  */
@@ -709,11 +700,7 @@ export function poseIdle(pose: Pose, rig: Rig, m: Motion, armDown: number, hip: 
   /** ふだんの呼吸のゆれ（humanoid.ts の pose が足している分）を、w だけ止める。息を止める・吐ききる間を静かに見せる */
   const holdBreath = (w: number) => {
     if (w <= 0) return;
-    const b = Math.sin(m.time * 2);
-    addRotation(pose, "spine", -b * 0.02 * w, 0, 0);
-    addRotation(pose, "chest", b * 0.025 * w, 0, 0);
-    addRotation(pose, "rightShoulder", 0, 0, b * 0.03 * w);
-    addRotation(pose, "leftShoulder", 0, 0, -b * 0.03 * w);
+    poseBreath(pose, m.time, -w, !!rig.bones.chest);
   };
   /** 肩を上げる（プラス）・落とす（マイナス）。右肩は z をマイナスに回すと上がる */
   const shrug = (v: number) => {
@@ -892,17 +879,21 @@ export function poseIdle(pose: Pose, rig: Rig, m: Motion, armDown: number, hip: 
     }
     case "stretch": {
       // 両手を上げて背伸び。いちばん伸びたところで、つま先立ちになって左右に少しゆれる
-      const g = keys(k, [
-        [0, 0],
-        [0.3, 1],
-        [0.75, 1],
-        [1, 0],
-      ]) * a;
+      // 背中が先に伸びはじめ、使うほうの腕、頭、反対の腕の順についてくる（全部が同じコマで動いて止まると、板のように見える）。
+      // 下ろすときも、同じ順に力が抜ける。late は、背中より遅れる時間（秒）
+      const up = (late: number) => {
+        const u = (i.t - late) / (i.time - 0.3);
+        return keys(u, [[0, 0], [0.3, 1], [0.75, 1], [1, 0]]) * a;
+      };
+      const g = up(0);
+      const arms = { [R]: up(0.08), [L]: up(0.24) } as Record<"right" | "left", number>;
       // 腕は前から上へ振り上げる（横から上げると、コートの袖が大きく広がる）。
       // 上げた腕は Y の字に開く（まっすぐ上に上げると、袖がフードの耳と髪に入る）
       for (const side of ["right", "left"] as const) {
-        arm(side, -2.8 * g, (Math.PI / 2 - STRETCH_OPEN - armDown) * g, 0.1 * g);
-        around(side, g);
+        // 反対の腕は、少しだけ低く、ひじがゆるむ
+        const w = arms[side];
+        arm(side, (side === R ? -2.8 : -2.68) * w, (Math.PI / 2 - STRETCH_OPEN - armDown) * w, (side === R ? 0.1 : 0.2) * w);
+        around(side, w);
       }
       const top = keys(k, [
         [0.3, 0],
@@ -910,8 +901,12 @@ export function poseIdle(pose: Pose, rig: Rig, m: Motion, armDown: number, hip: 
         [0.68, 1],
         [0.78, 0],
       ]) * a;
-      addRotation(pose, "spine", -0.12 * g, 0, Math.sin(i.t * 2.6) * 0.08 * top);
-      addRotation(pose, "head", -0.18 * g, 0, 0);
+      // 伸びきったところで、使うほうの脇腹、反対の脇腹の順にゆっくり伸ばす。伸びているあいだは息を止め、下ろしながら肩の力が抜ける
+      const lean = keys(k, [[0.32, 0], [0.45, 1], [0.6, -0.6], [0.72, 0]]) * a;
+      addRotation(pose, "spine", -0.12 * g, 0, 0.08 * s * lean);
+      addRotation(pose, "head", -0.18 * up(0.2), 0, -0.05 * s * lean);
+      shrug(0.08 * top - 0.05 * keys(k, [[0.76, 0], [0.88, 1], [1, 0]]) * a);
+      holdBreath(top);
       // つま先の先は床につけたまま、かかとを上げた分だけ体が浮く
       out.rise += tiptoe(pose, rig, 0.35 * top);
       // 両足でつま先立ちになるので、体重は真ん中に戻す
@@ -925,22 +920,17 @@ export function poseIdle(pose: Pose, rig: Rig, m: Motion, armDown: number, hip: 
         [0.9, Math.PI * 2],
       ]) * s;
       addRotation(pose, "head", 0.22 * Math.sin(phase) * a + 0.05 * a, 0, 0.22 * Math.sin(phase + Math.PI / 2) * a * Math.min(1, Math.abs(phase)));
+      // 首の重さにつられて、上体が少し遅れて、小さく同じほうへ傾く。肩の力は抜いておく
+      const follow = Math.max(0, Math.abs(phase) - 0.5) * s;
+      addRotation(pose, "spine", 0.035 * Math.sin(follow) * a, 0, 0.03 * Math.sin(follow + Math.PI / 2) * a * Math.min(1, Math.abs(follow)));
+      shrug(-0.03 * a);
       break;
     }
     case "toeTap": {
       // 手を腰のうしろで組んで、片方のつま先でトントン（待ちくたびれた）
-      const tap = Math.abs(Math.sin(i.t * Math.PI * 2.2));
-      const g = keys(k, [
-        [0, 0],
-        [0.24, 1],
-        [0.8, 1],
-        [1, 0],
-      ]) * a;
-      // 手は、体の横から外を回って、腰のうしろへ行く（まっすぐ動かすと、手が腰のポーチと体を通り抜ける）
-      for (const side of ["right", "left"] as const) {
-        armAlong(side, TAP_PATH, g);
-        around(side, g / 0.5, 0);
-      }
+      const tap = tapping(i.t - 0.7, 2.2, Math.round((i.pace ?? 1) * 1000));
+      // 手は、手を後ろで組むほかの動きと同じ道を通る（片手ずつ少しずらして回し、腰のうしろで重ねる）
+      clasp();
       // トントンする足には体重を乗せない（反対の足で立つ）。その足は少し前に出し、かかとを床につけたまま、つま先だけ上げ下げする。
       // 先にかかとを床に下ろしてから、トントンを始める（かかとを浮かす動きと重なると、足が床から浮く）
       const go = smooth((a - 0.35) / 0.65);
@@ -994,7 +984,8 @@ export function poseIdle(pose: Pose, rig: Rig, m: Motion, armDown: number, hip: 
         [0.94, 1],
         [1, 0],
       ]) * a;
-      const swipe = Math.max(0, Math.sin(i.t * 7)) * (Math.sin(i.t * 0.9) > 0.3 ? 1 : 0) * 0.06 * g * (i.act === "findLine" ? 0 : 1);
+      // 読んではすべらせる：すべらせる間隔と長さは、毎回違う
+      const swipe = i.act === "findLine" ? 0 : 0.06 * g * tapping(i.t, 1.1, Math.round((i.pace ?? 1) * 1000) + 5);
       // ひじを曲げて、両手を胸の前でそろえる（スマホの下半分を、左右から持つ）。
       // 腕が短いので、ひじを体の横につけたまま前腕を立てる
       for (const side of ["right", "left"] as const) {

@@ -18,6 +18,12 @@ NEMU. の動きの名前（ani_）が、コードのどこに当たり、どう�
 4. その `id` を選んだときにすることを、`app/src-tauri/src/tray.rs` の `play_motion` に足す。待機の動き（`idle-` で始まる id）は、`IdleAct` にあれば足さなくてよい。
 5. その動きをしているあいだ、足もとの札に名前が出るように、`app/src/actor.ts` の `motionNames` に足す。
 
+## いつも続いている動き
+
+呼吸・まばたき・ぼんやりしているときの目の小さな動きは、名前を付けない土台の動きで、`characters/living.ts` にまとめてあります。決まった周期の波をそのままくり返すと機械に見えるので、長さ・大きさ・間隔を 1 回ごとに変えます。台本のない待機の動きも、`idle.ts` の `paceOf` が、進む速さを毎回と途中で少しずつ変えます（通る形は変えません）。
+
+返事を話しているあいだの、うなずき・首のかしげ・片手の手ぶりも、名前を付けない土台の動きで、`characters/talk-pose.ts` にまとめてあります。口の形の開け閉めから声の区切りと大きいところを聞き分け、区切りごとに形を替えます。大きさは気持ちで変わります。腰かけている・考えている・撫でられている・歩いているあいだは、手を出しません。
+
 ## 名前のある動き
 
 | 動きの名前 | コードでの名前 | 場所 | 見かた |
@@ -41,7 +47,7 @@ NEMU. の動きの名前（ani_）が、コードのどこに当たり、どう�
 | ani_カーソルになる | `followCursor` の `mode` が `"become"` | `messages.ts`、`actor.ts` | 「動きを見る」→「カーソルになる」 |
 | ani_つかまれる | `grab`・`dragTo`・`letGo` | `actor.ts` | NEMU. をマウスでつかんで動かす。「動きを見る」→「つかまれる」でも出る |
 | ani_回される | `startSpin`・`spinTo`・`endSpin` | `actor/follow.ts` | Ctrl を押しながら NEMU. を左右にドラッグする。「動きを見る」→「回される」でも出る |
-| ani_はねる | `hop` | `actor.ts` | NEMU. をクリックする。「動きを見る」→「はねる」でも出る |
+| ani_はねる | `hop` | `actor.ts`、`actor/curves.ts` の `hopAt` | NEMU. をクリックする。「動きを見る」→「はねる」でも出る。軽くかがんでから跳び、着地をひざで受けとめる。腕は体に遅れて浮く。高さは 1 回ごとに少し変わる |
 | ani_考え中 | `status` の `state` が `"thinking"`（AI に任せた作業で、次の手を考えているあいだ。チャットの返事を待つあいだは出さない） | `messages.ts`、`actor.ts`、`actor/think.ts`、`characters/think-pose.ts` | 「動きを見る」→「状態：考え中」 |
 | ani_作業中 | `status` の `state` が `"working"` | `messages.ts`、`actor.ts` | 「動きを見る」→「状態：作業中」 |
 | ani_確認待ち | `status` の `state` が `"waiting"` | `messages.ts`、`actor.ts` | 「動きを見る」→「状態：確認待ち」 |
@@ -49,9 +55,9 @@ NEMU. の動きの名前（ani_）が、コードのどこに当たり、どう�
 | ani_体重移動 | 小さいほうは `Motion` の `rest`。大きいほうは待機の動き（`IdleAct`）の `"shift"` | `character.ts`、`idle.ts` | 何もしないで立っていると、小さく出る。大きいほうは「動きを見る」→「待機を見る」→「体重移動」 |
 | ani_きょろきょろ | 待機の動き（`IdleAct`）の `"look"`。毎回少しずれる（台本：`gesture/scripts.ts`） | `character.ts`、`idle.ts`、`characters/gesture/` | 「動きを見る」→「待機を見る」→「きょろきょろ」 |
 | ani_あくび | 待機の動き（`IdleAct`）の `"yawn"`。毎回少しずれる（台本：`gesture/scripts.ts`） | `character.ts`、`idle.ts`、`characters/gesture/` | 「動きを見る」→「待機を見る」→「あくび」 |
-| ani_のび | 待機の動き（`IdleAct`）の `"stretch"`（ani_背伸びジャンプで押す の `"stretch"` とは別） | `character.ts`、`idle.ts` | 「動きを見る」→「待機を見る」→「のび」 |
+| ani_のび | 待機の動き（`IdleAct`）の `"stretch"`（ani_背伸びジャンプで押す の `"stretch"` とは別）。背中 → 使うほうの腕 → 頭 → 反対の腕の順に、少しずつ遅れて動く | `character.ts`、`idle.ts` | 「動きを見る」→「待機を見る」→「のび」 |
 | ani_首回し | 待機の動き（`IdleAct`）の `"neck"` | `character.ts`、`idle.ts` | 「動きを見る」→「待機を見る」→「首回し」 |
-| ani_つま先トントン | 待機の動き（`IdleAct`）の `"toeTap"` | `character.ts`、`idle.ts` | 「動きを見る」→「待機を見る」→「つま先トントン」 |
+| ani_つま先トントン | 待機の動き（`IdleAct`）の `"toeTap"`。手は ani_手を後ろで組んで立つ と同じ形で組む。打つ高さと間は 1 回ごとに違う | `character.ts`、`idle.ts` | 「動きを見る」→「待機を見る」→「つま先トントン」 |
 | ani_頭かき | 待機の動き（`IdleAct`）の `"scratch"`。毎回少しずれる（台本：`gesture/scripts.ts`） | `character.ts`、`idle.ts`、`characters/gesture/` | 「動きを見る」→「待機を見る」→「頭かき」 |
 | ani_スマホ | 待機の動き（`IdleAct`）の `"phone"` | `character.ts`、`idle.ts` | 「動きを見る」→「待機を見る」→「スマホ」 |
 | ani_居眠り | 待機の動き（`IdleAct`）の `"doze"` | `character.ts`、`idle.ts` | 「動きを見る」→「待機を見る」→「居眠り」 |
