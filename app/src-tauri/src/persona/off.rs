@@ -5,6 +5,7 @@
 use serde_json::Value;
 use tauri::AppHandle;
 
+use crate::chat::early::When;
 use crate::chat::Room;
 use crate::memory::Owner;
 
@@ -13,7 +14,7 @@ const NONE: &str = "この OS では、記憶・人格は使えない";
 
 pub fn init(_: &AppHandle) {}
 pub fn heard(_: &AppHandle, _: Room, _: &str) {}
-pub fn context(_: Owner, _: Room, _: u64, _: bool) -> String {
+pub fn context(_: Owner, _: Room, _: u64, _: bool, _: When) -> String {
     String::new()
 }
 pub fn replied(_: Room, _: Option<&str>) {}

@@ -3,7 +3,8 @@
 //! 文字起こしは sherpa-onnx と、日本語のモデル（既定は ReazonSpeech。設定で替えられる。`hear/model.rs`）。API キーもお金も使わず、音声は外へ送らない・ファイルに残さない。
 //! 既定のモデル（約 150 MB）は、初めて使うときに Hugging Face からダウンロードする。決めた理由は docs/decisions/033-voice-input.md
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{channel, Receiver};
 use std::sync::Mutex;
 use tauri::AppHandle;
 use tauri_plugin_global_shortcut::{Modifiers, Shortcut, ShortcutState};
@@ -18,6 +19,9 @@ pub(crate) mod copilot_key;
 /// 小さい声を、聞き取りやすい大きさにそろえる
 #[cfg_attr(not(windows), allow(dead_code))]
 mod gain;
+/// 話し終わりと決まる前の「少し黙った」を見つける
+#[cfg_attr(not(windows), allow(dead_code))]
+mod pause;
 /// 文字起こしのモデルの一覧と、どれを使うか
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) mod model;
@@ -355,20 +359,34 @@ fn start_listening(app: &AppHandle) {
                 }
             }
         };
+        let on_pause = {
+            let app = app.clone();
+            move |paused: Option<engine::Audio>| match paused {
+                Some(audio) if ALWAYS.load(Ordering::SeqCst) && !crate::voice::speaking() => prepare_early(&app, audio),
+                Some(_) => {}
+                None => forget_early(),
+            }
+        };
         let on_segment = {
             let app = app.clone();
-            move |audio: engine::Audio| {
+            move |audio: engine::Audio, quiet: bool| {
                 // NEMU. 自身の声は、区切りを見つける前に捨ててある（engine::listen の own_voice）。
                 // ここでは、返事の声を作っているあいだに届いた声を送らない（言い足しで返事を止めない）
                 if !ALWAYS.load(Ordering::SeqCst) || crate::voice::speaking() {
+                    forget_early();
                     return;
                 }
                 crate::voice::send(&app, crate::voice::VoiceRequest::Stop);
                 crate::voice::stage(&app, "文字にしている");
-                heard_audio(&app, audio, false);
+                // 黙ってから先に文字にしてあれば、それを使う
+                match early_text(quiet) {
+                    Some(text) => heard_text(&app, text, false),
+                    None => heard_audio(&app, audio, false),
+                }
             }
         };
-        let listened = engine::listen(&app, |from| crate::voice::sounded_since(from, ECHO_TAIL), on_voice, on_segment);
+        let listened = engine::listen(&app, |from| crate::voice::sounded_since(from, ECHO_TAIL), on_voice, on_pause, on_segment);
+        forget_early();
         TALKING.store(false, Ordering::SeqCst);
         if let Err(e) = listened {
             eprintln!("待ち受けを始められなかった: {e}");
@@ -376,6 +394,51 @@ fn start_listening(app: &AppHandle) {
             listening_failed(&app);
         }
     });
+}
+
+/// 先に始めた用意（決定 070）の番号。話が続いたら進める（前の番号の用意は、もう要らない）
+static EARLY: AtomicU64 = AtomicU64::new(0);
+/// 先に文字にしたことばの受け取り口
+static EARLY_TEXT: Mutex<Option<Receiver<String>>> = Mutex::new(None);
+/// 先の文字起こしが終わるのを、話し終わってから待つ長さ。過ぎたら、ふつうに文字にする
+const EARLY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// 少し黙ったとき：ここまでの声を文字にし、返事の用意を始める。使う人には何も見せない
+fn prepare_early(app: &AppHandle, audio: engine::Audio) {
+    forget_early();
+    let number = EARLY.load(Ordering::SeqCst);
+    let (tx, rx) = channel();
+    *EARLY_TEXT.lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let still = || EARLY.load(Ordering::SeqCst) == number;
+        if !engine::model_ready(&app) {
+            return;
+        }
+        // 失敗したら何も渡さない（話し終わってから、ふつうに文字にする）
+        let Ok(text) = engine::transcribe(&app, &audio) else { return };
+        let text = text.trim().to_string();
+        let _ = tx.send(text.clone());
+        if !text.is_empty() && still() {
+            crate::chat::early::start(&app, &text, still);
+        }
+    });
+}
+
+/// 話が続いた・聞くのをやめた：先の用意を捨てる
+fn forget_early() {
+    EARLY.fetch_add(1, Ordering::SeqCst);
+    *EARLY_TEXT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    crate::chat::early::cancel();
+}
+
+/// 話し終わったとき：先に文字にしたことば。黙ってからまた話していた（`quiet` でない）なら捨てる
+fn early_text(quiet: bool) -> Option<String> {
+    let text = EARLY_TEXT.lock().unwrap_or_else(|e| e.into_inner()).take().filter(|_| quiet).and_then(|rx| rx.recv_timeout(EARLY_WAIT).ok());
+    if text.as_ref().is_none_or(|t| t.is_empty()) {
+        forget_early();
+    }
+    text
 }
 
 /// 待ち受けを始められなかったとき：オフに戻し、設定の画面に知らせる（画面がオンのまま、何も聞いていない状態にしない）。
@@ -519,6 +582,11 @@ fn heard_audio(app: &AppHandle, audio: engine::Audio, key: bool) {
             return;
         }
     };
+    heard_text(app, text, key);
+}
+
+/// 文字にしたことばを、チャットに送る
+fn heard_text(app: &AppHandle, text: String, key: bool) {
     show_state(app, AgentState::Idle, None);
     if text.trim().is_empty() {
         if key {
@@ -530,6 +598,8 @@ fn heard_audio(app: &AppHandle, audio: engine::Audio, key: bool) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         if let Err(e) = crate::chat::send_heard(app.clone(), text).await {
+            // 断られたら、先の用意も要らない
+            forget_early();
             crate::voice::stage(&app, "終わり");
             say(&app, &e, Emotion::Neutral);
         }
@@ -688,21 +758,22 @@ mod engine {
     /// 止めるまで、マイクを開いたままにして、話した区切りごとに on_segment を呼ぶ（このスレッドで動く）。
     /// own_voice（渡した時刻からいままでに NEMU. の声が鳴ったか）が true のあいだの音は、区切りを見つけるところに渡さずに捨てる。
     /// 区切りができてから長さと時刻で見分ける形では、話し終わりを待つ 2 秒のあいだに「黙ってからの時間」が過ぎ、短い声がすり抜けた。
-    /// on_voice は、声が始まった（true）・終わった（false）とき
-    pub fn listen(app: &AppHandle, own_voice: impl Fn(std::time::Instant) -> bool, on_voice: impl Fn(bool), on_segment: impl Fn(Audio)) -> Result<(), String> {
+    /// on_voice は、声が始まった（true）・終わった（false）とき。
+    /// on_pause は、話し終わりと決まる前に少し黙ったとき（ここまでの声）と、そこからまた話しはじめた・忘れたとき（None）。
+    /// on_segment の 2 つ目は、最後の on_pause の声が、話の全部か
+    pub fn listen(app: &AppHandle, own_voice: impl Fn(std::time::Instant) -> bool, on_voice: impl Fn(bool), on_pause: impl Fn(Option<Audio>), on_segment: impl Fn(Audio, bool)) -> Result<(), String> {
         use sherpa_onnx::{LinearResampler, SileroVadModelConfig, VadModelConfig, VoiceActivityDetector};
         prepare_runtime(app)?;
         let stop = Arc::new(AtomicBool::new(false));
         if let Some(old) = LISTENING.lock().unwrap_or_else(|e| e.into_inner()).replace(stop.clone()) {
             old.store(true, Ordering::SeqCst);
         }
-        let config = VadModelConfig {
+        let config = |silence: f32| VadModelConfig {
             silero_vad: SileroVadModelConfig {
                 model: vad_path(app).map(|path| path.to_string_lossy().into_owned()),
                 // 小さな物音では区切らない。0.5 では、小さめの声やマイクから離れた声を聞き逃していた
                 threshold: 0.4,
-                // 2 秒黙ったら、話し終わったとみる（0.6 秒では、話の途中の間で切れていた）
-                min_silence_duration: 2.0,
+                min_silence_duration: silence,
                 // 0.3 秒より短い音（せき・キーの音）は声とみない
                 min_speech_duration: 0.3,
                 window_size: VAD_WINDOW as i32,
@@ -712,7 +783,11 @@ mod engine {
             num_threads: 1,
             ..Default::default()
         };
-        let vad = VoiceActivityDetector::create(&config, 30.0).ok_or("声の区切りのモデルを読み込めなかった")?;
+        // 2 秒黙ったら、話し終わったとみる（0.6 秒では、話の途中の間で切れていた）
+        let vad = VoiceActivityDetector::create(&config(2.0), 30.0).ok_or("声の区切りのモデルを読み込めなかった")?;
+        // その前の少し黙ったところも見つけて、返事の用意を先に始める
+        let quick = VoiceActivityDetector::create(&config(super::pause::PAUSE), 30.0).ok_or("声の区切りのモデルを読み込めなかった")?;
+        let mut said = super::pause::Said::default();
         let buffer = Arc::new(Mutex::new(Vec::<f32>::new()));
         let (stream, rate) = open_mic(buffer.clone())?;
         let resampler = if rate == VAD_RATE { None } else { Some(LinearResampler::create(rate as i32, VAD_RATE as i32).ok_or("音の速さを変えられない")?) };
@@ -733,6 +808,10 @@ mod engine {
                 super::Heard::Forget => {
                     pending.clear();
                     vad.reset();
+                    quick.reset();
+                    if std::mem::take(&mut said).quiet() {
+                        on_pause(None);
+                    }
                     // NEMU. の声に合わせて下げた倍率を、使う人の声に持ち越さない
                     follow = super::gain::Follow::new();
                     if std::mem::take(&mut talking) {
@@ -750,16 +829,28 @@ mod engine {
                 // しきい値を下げるより、小さい声を大きくしてから渡すほうが聞き逃さない
                 follow.apply(window);
                 vad.accept_waveform(window);
+                quick.accept_waveform(window);
             }
             pending.drain(..whole);
             if vad.detected() != talking {
                 talking = !talking;
                 on_voice(talking);
             }
+            let mut paused = None;
+            while let Some(segment) = quick.front() {
+                paused = said.paused(segment.start().max(0) as usize, segment.samples(), VAD_RATE as usize).map(<[f32]>::to_vec);
+                quick.pop();
+            }
+            if said.resumed(quick.detected()) {
+                on_pause(None);
+            } else if let Some(samples) = paused.filter(|_| vad.is_empty()) {
+                on_pause(Some(Audio { samples, rate: VAD_RATE }));
+            }
             while let Some(segment) = vad.front() {
                 let samples = segment.samples().to_vec();
+                let end = segment.start().max(0) as usize + samples.len();
                 vad.pop();
-                on_segment(Audio { samples, rate: VAD_RATE });
+                on_segment(Audio { samples, rate: VAD_RATE }, said.finish(end, VAD_RATE as usize));
             }
         }
         drop(stream);
@@ -971,7 +1062,7 @@ mod engine {
     pub fn recording() -> bool {
         false
     }
-    pub fn listen(_: &AppHandle, _own_voice: impl Fn(std::time::Instant) -> bool, _on_voice: impl Fn(bool), _on_segment: impl Fn(Audio)) -> Result<(), String> {
+    pub fn listen(_: &AppHandle, _own_voice: impl Fn(std::time::Instant) -> bool, _on_voice: impl Fn(bool), _on_pause: impl Fn(Option<Audio>), _on_segment: impl Fn(Audio, bool)) -> Result<(), String> {
         Err("声で話しかけるのは Windows だけ".into())
     }
     pub fn download(_: &AppHandle) -> Result<(), String> {

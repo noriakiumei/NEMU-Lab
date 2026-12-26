@@ -231,6 +231,9 @@ mod tests {
     use std::io::Write;
     use std::sync::atomic::Ordering;
 
+    use crate::chat::early::{may_change, open, preparing, Early, Step};
+    use crate::chat::Room;
+    use std::time::Duration;
     use crate::chat::STOP;
 
     use super::*;
@@ -261,6 +264,29 @@ mod tests {
                     });
                 } else if j["type"] == "user" {
                     said(json!({ "type": "result", "subtype": "success", "is_error": false, "result": "新しい返事" }));
+                }
+                continue;
+            }
+            // 先に渡されたことばに答える Claude Code（`chat/early.rs`）。「道具」なら道具を使おうとし、「長い」なら止められるまで終わらない
+            if kind == "claude-early" {
+                let mut said = |v: Value| {
+                    let _ = writeln!(out, "{v}");
+                    let _ = out.flush();
+                };
+                let result = |text: &str| json!({ "type": "result", "subtype": "success", "is_error": false, "result": text });
+                let text = j["message"]["content"].as_str().unwrap_or("");
+                if j["request"]["subtype"] == "interrupt" {
+                    said(json!({ "type": "result", "subtype": "error_during_execution", "is_error": true, "result": "" }));
+                } else if text == "道具" {
+                    said(json!({ "type": "stream_event", "event": { "type": "content_block_start", "content_block": { "type": "tool_use", "name": "Bash" } } }));
+                    said(json!({ "type": "control_request", "request_id": "t1", "request": { "subtype": "can_use_tool", "tool_name": "Bash", "input": {} } }));
+                } else if text == "思い出す" {
+                    said(json!({ "type": "stream_event", "event": { "type": "content_block_start",
+                        "content_block": { "type": "tool_use", "name": "mcp__nemu_memory__memory_search" } } }));
+                    said(result("思い出した"));
+                } else if !text.is_empty() && text != "長い" {
+                    said(json!({ "type": "stream_event", "event": { "type": "content_block_delta", "delta": { "text": text } } }));
+                    said(result(&format!("聞いた：{text}")));
                 }
                 continue;
             }
@@ -333,6 +359,78 @@ mod tests {
         assert!(first.unwrap().stopped);
         std::thread::sleep(std::time::Duration::from_millis(500));
         assert!(!agent.alive(), "サブエージェントの結果を出す前に、CLI が終わっている");
+    }
+
+    /// 話し終わりを待つあいだの進み方：`waits` 回は待ち、そのあと `then`
+    fn after(waits: usize, then: Step) -> impl Fn() -> Step {
+        let left = std::cell::Cell::new(waits);
+        move || match left.get() {
+            0 => then,
+            n => {
+                left.set(n - 1);
+                Step::Wait
+            }
+        }
+    }
+
+    fn early(text: &str) -> Early {
+        Early { room: Room::Nemu, text: text.into(), fresh: false, told: [false; 2] }
+    }
+
+    /// 先に渡したことばで話し終わったら、同じ返事を受け取る（もう一度は渡さない）
+    #[test]
+    fn an_early_answer_is_used_when_the_user_is_done() {
+        let _stop = STOP_IN_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut agent = Agent::spawn(Brain::Claude, fake("claude-early"), work_dir().unwrap()).unwrap();
+        for said in ["こんにちは", "思い出す"] {
+            agent.ask_early(early(said), said, after(30, Step::Go)).unwrap();
+            assert!(!agent.replay.is_empty(), "待っているあいだに届いた行をためている");
+            assert!(!may_change(), "引き継ぐまで、何かを変える道具は使えない");
+            agent.take_early(Room::Nemu, Some(said), |_, _| String::new()).unwrap();
+            assert!(agent.asked && preparing(), "頼みを登録するまで開けない");
+            open();
+            assert!(may_change());
+            let reply = agent.claude_turn(None, "").unwrap();
+            assert_eq!(reply.text, if said == "思い出す" { "思い出した".to_string() } else { format!("聞いた：{said}") });
+            assert!(!agent.unheard && agent.replay.is_empty() && !agent.asked);
+        }
+        // 部屋かことばが違う・先に渡していない手がかりがあるなら、捨てて頼み直す
+        let same = Some("こんにちは");
+        for (room, request, cues) in [(Room::Nelka, same, ""), (Room::Nemu, Some("別のこと"), ""), (Room::Nemu, None, ""), (Room::Nemu, same, "手がかり")] {
+            agent.ask_early(early("こんにちは"), "こんにちは", after(3, Step::Go)).unwrap();
+            agent.take_early(room, request, |_, _| cues.to_string()).unwrap();
+            assert!(!agent.asked && agent.unheard && agent.early.is_none() && may_change());
+            assert_eq!(std::mem::take(&mut agent.cues), cues, "頼み直すときに渡す");
+            assert_eq!(agent.claude_turn(None, "カレー").unwrap().text, "聞いた：カレー");
+        }
+    }
+
+    /// 話が続いた・道具を使おうとしたら捨てる。捨てた返事は、次の返事に混ざらない
+    #[test]
+    fn an_early_answer_is_dropped_when_the_user_goes_on_or_a_tool_is_needed() {
+        let _stop = STOP_IN_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut agent = Agent::spawn(Brain::Claude, fake("claude-early"), work_dir().unwrap()).unwrap();
+        // 途中で止める・もう書き終えている・道具（決まっていなくても自分でやめる）
+        for (said, step) in [("長い", after(3, Step::Drop)), ("ラーメン", after(30, Step::Drop)), ("道具", after(usize::MAX, Step::Wait))] {
+            agent.unheard = false;
+            // 捨てた返事から呼ばれた道具は、止まったあとに順番が来ても、何も変えない
+            let late = std::thread::spawn(|| {
+                std::thread::sleep(Duration::from_millis(40));
+                may_change()
+            });
+            agent.ask_early(early(said), said, step).unwrap();
+            assert!(agent.unheard && agent.early.is_none() && agent.replay.is_empty(), "{said}");
+            if said == "長い" {
+                assert!(!late.join().unwrap(), "{said}");
+            }
+            assert!(may_change());
+            let reply = agent.claude_turn(None, "カレー").unwrap();
+            assert_eq!(reply.text, "聞いた：カレー", "{said} のあと");
+        }
+        // 用意したまま頭脳が終わっても、道具は使えるように戻る
+        agent.ask_early(early("ラーメン"), "ラーメン", after(1, Step::Go)).unwrap();
+        drop(agent);
+        assert!(may_change());
     }
 
     /// Antigravity：1 つの CLI に 2 回話しかけられ、返事の文だけを返す（使う人のことばの写し・道具は入れない）

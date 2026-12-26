@@ -449,19 +449,19 @@ struct TellArgs {
 impl Tools {
     #[tool(description = "使う人からの複数工程の依頼全体を、専用の作業セッションに渡す。原文は自動で渡る。チャットは待たずに作業番号を伝えて返答する。うまくいかなかった・止めた作業をやり直すときは、その作業番号を retry_of に入れる。")]
     async fn start_task(&self, Parameters(args): Parameters<StartTaskArgs>) -> Result<String, ErrorData> {
-        blocking(move || start_task(&args.brief, args.retry_of)).await
+        acting(move || start_task(&args.brief, args.retry_of)).await
     }
 
     #[tool(description = "指定した作業の進捗(status)を確認する、追加指示(update)を送る、停止(stop)する。変更には作業番号が必要。")]
     async fn manage_task(&self, Parameters(args): Parameters<ManageTaskArgs>) -> Result<String, ErrorData> {
-        blocking(move || manage_task(args).unwrap_or_else(|e| e)).await
+        acting(move || manage_task(args).unwrap_or_else(|e| e)).await
     }
 
     #[tool(
         description = "使う人のパソコンのアプリやブラウザを、実際に操作する。音楽をかける・アプリで何かする・Web のページを開いて操作する、のように画面の操作がいる頼みごとに使う（調べて答えるだけなら使わない）。終わるのは待たずに返る。終わったら、結果がこの会話に届く。"
     )]
     async fn use_pc(&self, Parameters(args): Parameters<UsePcArgs>) -> Result<String, ErrorData> {
-        blocking(move || use_pc(args.task.trim())).await
+        acting(move || use_pc(args.task.trim())).await
     }
 
     #[tool(
@@ -483,13 +483,13 @@ impl Tools {
     )]
     async fn memory_write(&self, Parameters(args): Parameters<WriteArgs>) -> Result<String, ErrorData> {
         let owner = self.owner;
-        blocking(move || memory_write(owner, matches!(args.file, Target::LongTerm), args.text.trim())).await
+        acting(move || memory_write(owner, matches!(args.file, Target::LongTerm), args.text.trim())).await
     }
 
     #[tool(description = "NEMU. の記憶のファイル（MEMORY.md や日記）の文を直す。old_text をちょうど 1 か所ふくむこと。new_text が空なら消す。古くなった長期記憶を直すのに使う。")]
     async fn memory_edit(&self, Parameters(args): Parameters<EditArgs>) -> Result<String, ErrorData> {
         let owner = self.owner;
-        blocking(move || memory_edit(owner, &args.path, &args.old_text, &args.new_text)).await
+        acting(move || memory_edit(owner, &args.path, &args.old_text, &args.new_text)).await
     }
 
     #[tool(
@@ -497,7 +497,7 @@ impl Tools {
     )]
     async fn forget(&self, Parameters(args): Parameters<ForgetArgs>) -> Result<String, ErrorData> {
         let owner = self.owner;
-        blocking(move || forget_matching(owner, args.query.trim())).await
+        acting(move || forget_matching(owner, args.query.trim())).await
     }
 
     #[tool(
@@ -505,7 +505,7 @@ impl Tools {
     )]
     async fn tell_sibling(&self, Parameters(args): Parameters<TellArgs>) -> Result<String, ErrorData> {
         let owner = self.owner;
-        blocking(move || tell_sibling(owner, args.text.trim())).await
+        acting(move || tell_sibling(owner, args.text.trim())).await
     }
 }
 
@@ -517,6 +517,11 @@ fn tell_sibling(owner: Owner, text: &str) -> String {
         Ok(_) => format!("{}に伝えた", owner.other().name()),
         Err(e) => format!("伝えられなかった（{e}）"),
     }
+}
+
+/// 何かを変える道具。使う人がまだ話している途中（返事の用意を先に始めているだけ。`chat/early.rs`）なら、使わせない
+async fn acting(work: impl FnOnce() -> String + Send + 'static) -> Result<String, ErrorData> {
+    blocking(move || if crate::chat::early::may_change() { work() } else { "使う人がまだ話している途中なので、いまは使えない".into() }).await
 }
 
 /// 道具の中身は、ファイルの読み書きや NEMU. の体を動かす準備で止まることがあるので、tokio のスレッドの外でする
@@ -538,7 +543,10 @@ fn memory_search(owner: Owner, query: &str, max: usize) -> String {
         }
         let hits = search::search(&chunks, query, max, improvements::on(improvements::MEMORY_FUZZY));
         // 日記の行が思い出されたことを数える（Dreaming が長期記憶に移すかを決めるのに使う）
-        recall::record(s, query, &hits, recall::Signal::Recall, false, now())?;
+        // 先に用意している返事は捨てるかもしれないので、数えない
+        if !crate::chat::early::preparing() {
+            recall::record(s, query, &hits, recall::Signal::Recall, false, now())?;
+        }
         Ok(hits)
     });
     // 使う人が自分で言った好み・覚えてと言ったこと（`persona/`）も一緒に返す

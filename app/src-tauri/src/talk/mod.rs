@@ -24,6 +24,7 @@ use std::sync::Mutex;
 use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime};
 use serde::{Deserialize, Serialize};
 
+use crate::chat::early::When;
 use crate::chat::Room;
 use crate::memory::Owner;
 use judge::{Candidate, Decision, Verdict};
@@ -934,23 +935,30 @@ pub fn heavy(owner: Owner) -> bool {
 }
 
 /// チャットの頭脳に話しかける前に渡す文。同じ会話で前に渡したのと同じか、伝えることがなければ空。
-/// 新しい会話のはじめ（`fresh`）なら、続きから話せるように最近のやりとりも渡す。`toast` は、通知で見せて、まだ会話に出ていないひとこと
-pub fn for_chat(owner: Owner, room: Room, conversation: u64, fresh: bool, toast: Option<&str>) -> String {
+/// 新しい会話のはじめ（`fresh`）なら、続きから話せるように最近のやりとりも渡す。`toast` は、通知で見せて、まだ会話に出ていないひとことと、その話題。
+/// `when` は、どのことばについて作るか
+pub fn for_chat(owner: Owner, room: Room, conversation: u64, fresh: bool, toast: Option<(&[String], &str)>, when: When) -> String {
     with(|t| {
         let now = now();
-        let talk = t.room(room);
+        let mut talk = std::borrow::Cow::Borrowed(t.room(room));
+        if let Some(text) = when.ahead() {
+            talk.to_mut().heard(text, toast.map(|(keys, _)| keys).unwrap_or_default(), now);
+        }
         let mut lines = talk.care(now);
         if fresh {
             // いま話しかけられたことばは、頼みの文にある
             let asked = usize::from(talk.lines.back().is_some_and(|l| l.user));
             lines.splice(0..0, talk.recent(owner, 6, asked, now));
         }
-        if let Some(toast) = toast {
+        if let Some((_, toast)) = toast {
             let toast = clip(toast, LINE_CHARS);
             lines.push(format!("- デスクトップの通知で、あなたからこう話しかけた（使う人の次のことばは、その返事かもしれない）：「{toast}」"));
         }
         let text = lines.join("\n");
         let sent = &mut t.sent[room as usize][owner as usize];
+        if let Some(gone) = when.gone(&text, conversation, sent) {
+            return gone;
+        }
         if text.is_empty() || *sent == (conversation, text.clone()) {
             return String::new();
         }
