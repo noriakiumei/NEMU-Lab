@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { legsOf, type Leg } from "./leap-feet";
 import type { AnklePut } from "./gait";
+import { Spring } from "./gaze";
 import { soleOf, type Rig } from "./motion";
 
 // 歩きの 1 周期（walk-clip.ts）で歩くとき、床についている足を、床の同じ場所に残す。
@@ -11,8 +12,11 @@ import { soleOf, type Rig } from "./motion";
 
 /** 足首を戻す量の上限。これより大きくずれたら、足がすべるほうを選ぶ（脚が伸びきらないように） */
 const REACH = 0.14;
-/** 足が浮いているあいだに、戻した分を消していく速さ（1/秒） */
-const RELEASE = 14;
+/** 足が浮いているあいだに、戻した分を消していくばねの時間（秒。小さいほど速い）と、速さの上限（メートル/秒） */
+const RELEASE_TIME = 0.1;
+const RELEASE_SPEED = 3;
+/** 着いた足を、床の同じ場所に残しはじめるまでの時間（秒）。着いた瞬間に足をぴたっと止めると、ひざの角度がかくんと変わる */
+const CATCH_TIME = 0.07;
 /** 止まるとき、ずれがこれより小さければ、踏み直さずに寄せて立つ形にそろえる（メートル）と、寄せる速さ（1/秒） */
 const EASE = 0.045;
 const EASE_RATE = 12;
@@ -34,8 +38,10 @@ const UP = new THREE.Vector3(0, 1, 0);
 
 interface Foot {
   /** 足首を戻している量 */
-  x: number;
-  z: number;
+  x: Spring;
+  z: Spring;
+  /** 床の同じ場所に残す度合い（0〜1） */
+  hold: number;
   /** 前のコマの、かかとと、つま先の付け根の場所（戻す前） */
   heel: THREE.Vector3;
   ball: THREE.Vector3;
@@ -80,7 +86,7 @@ export class ClipFeet {
 
   /** 足首を戻すのをやめる（腰の高さは、次の apply からなめらかに戻す） */
   loosen() {
-    this.feet?.forEach((foot) => { foot.x = foot.z = 0; });
+    this.feet?.forEach((foot) => { foot.x.reset(); foot.z.reset(); });
   }
 
   /** 足を床に残すために、いま腰を下げている量 */
@@ -136,14 +142,14 @@ export class ClipFeet {
       }
       return { ankle, turn, heel, ball, onHeel: front.y > ON_HEEL };
     });
-    const feet = (this.feet ??= now.map(({ heel, ball }) => ({ x: 0, z: 0, heel, ball })));
+    const feet = (this.feet ??= now.map(({ heel, ball }) => ({ x: new Spring(), z: new Spring(), hold: 1, heel, ball })));
     if (taken) {
       // 1 コマめ：引き継いだ場所に、このコマで足もとが動いた分だけ戻して置く
       now.forEach(({ ankle }, i) => {
-        feet[i].x = taken[i].at.x - ankle.x;
-        feet[i].z = taken[i].at.z - ankle.z;
+        feet[i].x.reset(taken[i].at.x - ankle.x);
+        feet[i].z.reset(taken[i].at.z - ankle.z);
       });
-      this.reach = feet.map((foot) => Math.max(REACH, Math.hypot(foot.x, foot.z) + TAKE_REACH));
+      this.reach = feet.map((foot) => Math.max(REACH, Math.hypot(foot.x.value, foot.z.value) + TAKE_REACH));
     }
     let need = 0;
     const targets = now.map((at, i) => {
@@ -151,31 +157,30 @@ export class ClipFeet {
       if (planted[i]) {
         // 床についている点が、床の上で動いた分を戻す
         const [from, to] = at.onHeel ? [foot.heel, at.heel] : [foot.ball, at.ball];
-        foot.x -= to.x - from.x + move.x;
-        foot.z -= to.z - from.z + move.z;
-        if (stopping && Math.hypot(foot.x, foot.z) < EASE) {
-          foot.x *= Math.exp(-dt * EASE_RATE);
-          foot.z *= Math.exp(-dt * EASE_RATE);
+        foot.hold = Math.min(1, foot.hold + dt / CATCH_TIME);
+        let x = foot.x.value - (to.x - from.x + move.x) * smooth(foot.hold);
+        let z = foot.z.value - (to.z - from.z + move.z) * smooth(foot.hold);
+        if (stopping && Math.hypot(x, z) < EASE) {
+          x *= Math.exp(-dt * EASE_RATE);
+          z *= Math.exp(-dt * EASE_RATE);
         }
         const reach = this.reach[i];
-        const far = Math.hypot(foot.x, foot.z);
-        if (far > reach) {
-          foot.x *= reach / far;
-          foot.z *= reach / far;
-        }
+        const over = Math.min(1, reach / Math.max(1e-6, Math.hypot(x, z)));
+        foot.x.reset(x * over);
+        foot.z.reset(z * over);
       } else {
         this.reach[i] = REACH;
-        const keep = Math.exp(-dt * RELEASE);
-        foot.x *= keep;
-        foot.z *= keep;
+        foot.hold = 0;
+        foot.x.update(0, RELEASE_TIME, RELEASE_SPEED, dt);
+        foot.z.update(0, RELEASE_TIME, RELEASE_SPEED, dt);
       }
       foot.heel = at.heel;
       foot.ball = at.ball;
       const target = at.ankle.clone();
-      target.x += foot.x;
-      target.z += foot.z;
+      target.x += foot.x.value;
+      target.z += foot.z.value;
       const hip = root.worldToLocal(this.legs[i].upper.getWorldPosition(new THREE.Vector3()));
-      need = Math.max(need, this.legs[i].dropToReach(hip, target, KNEE_ROOM) * Math.min(1, Math.hypot(foot.x, foot.z) / 0.03));
+      need = Math.max(need, this.legs[i].dropToReach(hip, target, KNEE_ROOM) * Math.min(1, Math.hypot(foot.x.value, foot.z.value) / 0.03));
       return target;
     });
     // 腰は、なめらかに下げる
@@ -183,7 +188,7 @@ export class ClipFeet {
     const drop = this.drop;
     this.last = targets.map((target) => target.clone());
     this.legs.forEach((leg, i) => {
-      if (drop < 1e-5 && Math.hypot(feet[i].x, feet[i].z) < 1e-5 && left === 0) return;
+      if (drop < 1e-5 && Math.hypot(feet[i].x.value, feet[i].z.value) < 1e-5 && left === 0) return;
       leg.solve(root.localToWorld(targets[i].addScaledVector(UP, drop)), now[i].turn, forward, 1);
     });
     return drop;
