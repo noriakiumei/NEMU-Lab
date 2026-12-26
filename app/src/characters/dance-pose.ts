@@ -35,6 +35,58 @@ const TOE = 0.45;
 /** 手を入れない、コートの太さ（肩幅の半分との比。横・前後）と、その高さの上の端（腕の長さとの比。肩から下へ） */
 const COAT = { side: 1.15, depth: 0.95, top: 0.3 };
 
+/** 腕と脚の動きで、これより速い往復（Hz）は弱める。人の関節は重さのあるばねなので、これより速くは行き来しない */
+const EASE = 4.2;
+/** 手を打つ・合わせる瞬間の腕は、もう少し速い動きまで残す（打つところで、手が離れて見えないように） */
+const EASE_CLAP = 7;
+/** 平らにするときに、1 拍を区切る数 */
+const EASE_PER_BEAT = 16;
+/** 脚を伸びきらせない（脚の長さのこの割合まで）。伸びきる手前では、腰や足が少し動くだけで、ひざの角度が大きく変わる */
+const SOFT_KNEE = 0.985;
+
+interface Eased {
+  key: string;
+  /** 区切りごとの値。使うところだけ作る */
+  rows: (number[] | undefined)[];
+}
+const eased = { arm: new WeakMap<Dance, Eased>(), leg: new WeakMap<Dance, Eased>() };
+
+/**
+ * 踊りの at 拍めの値を、前後の値と混ぜて平らにする（踊りは前もって分かっているので、先の値も使える。遅れない）。
+ * 重みは 2G(σ) − G(√2σ)：ゆっくりの動きの大きさを変えずに、速いふるえだけを弱める。quats は、値の並びのうち、四元数の始まる場所（符号をそろえて混ぜる）
+ */
+function ease(part: keyof typeof eased, dance: Dance, at: number, key: string, quats: readonly number[], make: (at: number) => number[], hz = EASE): number[] {
+  let kept = eased[part].get(dance);
+  if (kept?.key !== key) eased[part].set(dance, (kept = { key, rows: [] }));
+  const { rows } = kept;
+  const n = dance.beats * EASE_PER_BEAT;
+  const row = (i: number) => (rows[((i % n) + n) % n] ??= make((((i % n) + n) % n) / EASE_PER_BEAT));
+  const s = at * EASE_PER_BEAT;
+  const middle = Math.round(s);
+  const sigma = ((1.567 / (2 * Math.PI * hz)) * dance.bpm * EASE_PER_BEAT) / 60;
+  const wide = Math.ceil(sigma * 4);
+  const near = row(middle);
+  const out = near.map(() => 0);
+  let sum = 0;
+  for (let i = middle - wide; i <= middle + wide; i++) {
+    const x = ((i - s) / sigma) ** 2;
+    const w = 2 * Math.exp(-x / 2) - Math.exp(-x / 4) / Math.SQRT2;
+    const values = row(i);
+    sum += w;
+    const flip = quats.map((q) => values[q]! * near[q]! + values[q + 1]! * near[q + 1]! + values[q + 2]! * near[q + 2]! + values[q + 3]! * near[q + 3]! < 0);
+    values.forEach((v, k) => {
+      const q = quats.findIndex((from) => k >= from && k < from + 4);
+      out[k]! += q >= 0 && flip[q] ? -v * w : v * w;
+    });
+  }
+  for (let k = 0; k < out.length; k++) out[k]! /= sum;
+  for (const q of quats) {
+    const long = Math.hypot(out[q]!, out[q + 1]!, out[q + 2]!, out[q + 3]!) || 1;
+    for (let k = q; k < q + 4; k++) out[k]! /= long;
+  }
+  return out;
+}
+
 /** 上限に近づくほど、なめらかに止める */
 const soft = (v: number, max: number) => max * Math.tanh(v / max);
 
@@ -249,8 +301,11 @@ function pairHands(left: THREE.Vector3, right: THREE.Vector3, d: DancePose, shap
   return { w, way: way.clone(), left: middle.clone().addScaledVector(way, apart * (1 - RIGHT_MOVES)), right: middle.clone().addScaledVector(way, -apart * RIGHT_MOVES) };
 }
 
-/** wrist は、手首の向きに使う少し前の形（なければ、手はまっすぐ） */
-function poseArms(pose: Pose, d: DancePose, k: number, body: DanceBody, wrist?: DancePose, shoulder = SHOULDER) {
+type ArmBones = Partial<Record<"left" | "right", { upper: THREE.Quaternion; lower: THREE.Quaternion; hand: THREE.Quaternion }>>;
+
+/** 腕と手の骨の向き。向きの読めない腕は入れない。wrist は、手首の向きに使う少し前の形（なければ、手はまっすぐ） */
+function armBones(d: DancePose, body: DanceBody, wrist?: DancePose, shoulder = SHOULDER): ArmBones {
+  const out: ArmBones = {};
   const read = (name: "left" | "right") => {
     upper.set(d[`${name}ArmX`], d[`${name}ArmY`], d[`${name}ArmZ`]);
     fore.set(d[`${name}ForeX`], d[`${name}ForeY`], d[`${name}ForeZ`]);
@@ -270,9 +325,9 @@ function poseArms(pose: Pose, d: DancePose, k: number, body: DanceBody, wrist?: 
     rest.set(side, 0, 0);
     to.setFromUnitVectors(rest, upper);
     const local = fore.clone().applyQuaternion(to.clone().invert());
-    turnBone(pose, `${name}UpperArm`, to, k);
     const chain = to.clone();
-    turnBone(pose, `${name}LowerArm`, to.setFromUnitVectors(rest, local), k);
+    to.setFromUnitVectors(rest, local);
+    out[name] = { upper: chain.clone(), lower: to.clone(), hand: new THREE.Quaternion() };
     return [{ name, side, fore: fore.clone(), chain: chain.multiply(to) }];
   });
   for (const arm of arms) {
@@ -300,7 +355,34 @@ function poseArms(pose: Pose, d: DancePose, k: number, body: DanceBody, wrist?: 
       if (angle > WRIST) from.copy(spin.identity().slerp(from, WRIST / angle));
       to.slerp(from.multiply(back), pair.w);
     }
-    turnBone(pose, `${arm.name}Hand`, to, k);
+    out[arm.name]!.hand.copy(to);
+  }
+  return out;
+}
+
+/** 四元数を 6 つ並べたときの、それぞれの始まり */
+const SIX_QUATS = [0, 4, 8, 12, 16, 20];
+
+/** 両手が合わさっている度合い（0〜1）。両手の間を覚えていない踊りは 0 */
+const touching = (d: DancePose) => (d.handsX === undefined ? 0 : 1 - THREE.MathUtils.smoothstep(Math.hypot(d.handsX, d.handsY ?? 0, d.handsZ ?? 0), HANDS_TOUCH, PAIR[1]));
+
+/** 腕と手を、踊りの at 拍めの形へ k だけ動かす。踊りから切り出した乗り方（loose）は、前もってなめらかにしてあるので、そのまま使う */
+function poseArms(pose: Pose, dance: Dance, at: number, d: DancePose, k: number, body: DanceBody, loose: ReturnType<typeof looseArms> | null) {
+  let arms = armBones(loose?.d ?? d, body, loose?.wrist, dance.shoulder);
+  if (!loose && arms.left && arms.right) {
+    const { shape } = body;
+    const key = [body.shoulder, body.arm, shape?.upper, shape?.fore, shape?.arm].join();
+    const flat = ({ left, right }: ArmBones) => [left, right].flatMap((a) => (a ? [a.upper, a.lower, a.hand] : [back.identity(), back, back]).flatMap((q) => q.toArray()));
+    const row = ease("arm", dance, at, key, SIX_QUATS, (t) => flat(armBones(danceAt(dance, t), body, undefined, dance.shoulder)), THREE.MathUtils.lerp(EASE, EASE_CLAP, touching(d)));
+    const bone = (i: number) => new THREE.Quaternion().fromArray(row, i * 4);
+    arms = { left: { upper: bone(0), lower: bone(1), hand: bone(2) }, right: { upper: bone(3), lower: bone(4), hand: bone(5) } };
+  }
+  for (const name of ["left", "right"] as const) {
+    const arm = arms[name];
+    if (!arm) continue;
+    turnBone(pose, `${name}UpperArm`, arm.upper, k);
+    turnBone(pose, `${name}LowerArm`, arm.lower, k);
+    turnBone(pose, `${name}Hand`, arm.hand, k);
   }
 }
 
@@ -315,43 +397,57 @@ function poseFingers(pose: Pose, hands: Dance["hands"], k: number) {
   }
 }
 
-/** 足と腰。体の動く量（メートル）を返す */
-function poseLegs(pose: Pose, rig: Rig, d: DancePose, k: number, body: DanceBody, at: number): GrooveResult {
+/** 足の置き場と腰の高さ（脚の長さ = 1）。左右の足の [横, 前後, 高さ, かかとを上げたぶんの高さ, 前へ出すぶん（メートル）, 足首の角度] と、[横, 前後, 跳ぶ高さ, 腰を下げる量, 両足のかかとで上がる高さ, 腰の向き] */
+function footSpots(d: DancePose, rig: Rig, at: number): number[] {
   const leg = rig.thigh + rig.shin;
-  const x = soft(d.x * AMP.shift, MAX.shift) * k;
-  const z = soft(d.z * AMP.shift, MAX.shift) * k;
+  const x = soft(d.x * AMP.shift, MAX.shift);
+  const z = soft(d.z * AMP.shift, MAX.shift);
   const feet = (["left", "right"] as const).map((side) => ({
-    side,
-    x: soft(d[`${side}FootX`] * AMP.foot, MAX.foot) * k - x,
-    z: soft(d[`${side}FootZ`] * AMP.foot, MAX.foot) * k - z,
-    up: soft(Math.max(0, d[`${side}FootY`]) * AMP.lift, MAX.lift) * k,
+    x: soft(d[`${side}FootX`] * AMP.foot, MAX.foot) - x,
+    z: soft(d[`${side}FootZ`] * AMP.foot, MAX.foot) - z,
+    up: soft(Math.max(0, d[`${side}FootY`]) * AMP.lift, MAX.lift),
   }));
   // 両足が浮いていれば、跳んでいる
   const rise = Math.min(feet[0]!.up, feet[1]!.up);
-  let down = Math.max(0, soft(d.down * AMP.down, MAX.down) * k + rise);
+  let down = Math.max(0, soft(d.down * AMP.down, MAX.down) + rise);
   for (const f of feet) {
     f.up -= rise;
-    // 腰が高すぎて足が届かないときは、届くまで下げる
-    down = Math.max(down, 1 - Math.sqrt(Math.max(0, 1 - f.x * f.x - f.z * f.z)) - f.up);
+    // 腰が高すぎて足が届かないとき・ひざが伸びきるときは、届くまで下げる
+    down = Math.max(down, 1 - Math.sqrt(Math.max(0, SOFT_KNEE ** 2 - f.x * f.x - f.z * f.z)) - f.up);
   }
   const sole = soleOf(rig);
   // かかと：床についている足は、少し浮かせて、拍に合わせて上下させる（つま先の先は、床の同じ所に残す）
   const heels = feet.map((f) => {
-    const angle = (TIPTOE + heelBob(at)) * (1 - THREE.MathUtils.smoothstep(f.up, 0.02, 0.08)) * k;
+    const angle = (TIPTOE + heelBob(at)) * (1 - THREE.MathUtils.smoothstep(f.up, 0.02, 0.08));
     return { angle, up: (sole.toe * Math.sin(angle) - sole.ankle * (1 - Math.cos(angle))) / leg, front: sole.toe * (1 - Math.cos(angle)) + sole.ankle * Math.sin(angle) };
   });
   // 両足ともかかとを上げたぶんは、体ごと上がる
   const tip = Math.min(heels[0]!.up, heels[1]!.up);
-  feet.forEach((f, i) => {
-    const tilt = Math.asin(THREE.MathUtils.clamp(f.x, -0.7, 0.7));
-    addRotation(pose, `${f.side}UpperLeg`, 0, 0, tilt);
-    addRotation(pose, `${f.side}Foot`, 0, 0, -tilt);
+  return [
+    ...feet.flatMap((f, i) => [f.x, f.z, f.up, heels[i]!.up, heels[i]!.front, Math.max(heels[i]!.angle, Math.min(TOE, Math.asin(Math.min(1, (f.up * leg * 0.8) / sole.toe))))]),
+    x, z, rise, down, tip, soft(d.yaw * AMP.turn, MAX.yaw),
+  ];
+}
+
+const rigKey = (rig: Rig, body: DanceBody) => {
+  const sole = soleOf(rig);
+  return [rig.thigh, rig.shin, rig.thighFront, rig.shinBack, body.half, sole.toe, sole.ankle].join();
+};
+
+/** 足と腰。体の動く量（メートル）を返す */
+function poseLegs(pose: Pose, rig: Rig, dance: Dance, k: number, body: DanceBody, at: number): GrooveResult {
+  const leg = rig.thigh + rig.shin;
+  const row = ease("leg", dance, at, rigKey(rig, body), [], (t) => footSpots(danceAt(dance, t), rig, t)).map((v) => v * k);
+  const [x, z, rise, down, tip, yaw] = row.slice(12) as [number, number, number, number, number, number];
+  (["left", "right"] as const).forEach((side, i) => {
+    const [fx, fz, lift, heel, front, pitch] = row.slice(i * 6, i * 6 + 6) as [number, number, number, number, number, number];
+    const tilt = Math.asin(THREE.MathUtils.clamp(fx, -0.7, 0.7));
+    addRotation(pose, `${side}UpperLeg`, 0, 0, tilt);
+    addRotation(pose, `${side}Foot`, 0, 0, -tilt);
     // 横へ傾けた脚は、その分だけ長く使う
-    const up = 1 - (1 - f.up - (heels[i]!.up - tip) - down) / Math.cos(tilt);
-    const toe = Math.min(TOE, Math.asin(Math.min(1, (f.up * leg * 0.8) / sole.toe)));
-    moveFoot(pose, rig, f.side, f.z * leg + heels[i]!.front, up * leg, Math.max(toe, heels[i]!.angle));
+    const up = 1 - (1 - lift - (heel - tip) - down) / Math.cos(tilt);
+    moveFoot(pose, rig, side, fz * leg + front, up * leg, pitch, 0.02);
   });
-  const yaw = soft(d.yaw * AMP.turn, MAX.yaw) * k;
   addRotation(pose, "hips", 0, yaw, 0);
   // 腰が回っても、足は置いた場所に残す
   const more = plantFeet(pose, rig, body.half, body.front, 0, yaw);
@@ -421,7 +517,7 @@ function moveAnkle(foot: Pick<Foot, "thigh" | "shin" | "sign">, rig: Rig, dx: nu
   reach.z += dz;
   if (deep !== undefined) reach.y = -Math.max(deep, (rig.thigh + rig.shin) * 0.45);
   // 届かないほど遠くへは、動かさない
-  const far = Math.min(reach.length(), (rig.thigh + rig.shin) * 0.999);
+  const far = Math.min(reach.length(), (rig.thigh + rig.shin) * SOFT_KNEE);
   reach.setLength(far);
   const along = (rig.thigh * rig.thigh - rig.shin * rig.shin + far * far) / (2 * far);
   const out = Math.sqrt(Math.max(0, rig.thigh * rig.thigh - along * along));
@@ -518,8 +614,7 @@ const STEP_UP = 0.06;
  * 合わせなかったほうの足は、ついた場所に残るように、足首をずらして脚を解き直す（fix）
  */
 function rootPath(dance: Dance, rig: Rig, body: DanceBody): Path {
-  const sole = soleOf(rig);
-  const key = [rig.thigh, rig.shin, rig.thighFront, rig.shinBack, body.half, sole.toe, sole.ankle].join();
+  const key = rigKey(rig, body);
   const kept = paths.get(dance);
   if (kept?.key === key) return kept;
   const n = dance.frames.length;
@@ -619,13 +714,15 @@ function rootAt(dance: Dance, at: number, rig: Rig, body: DanceBody): { x: numbe
  * 腰の高さは、低いほうの足が床につくように決め、腰の場所は、ついている足がすべらないように決める。
  * 足首：床の近くでは足の裏を床と平行にしてから、かかとを上げる（つま先の先で立つ）。上げた足は、半分だけすねについて行く
  */
-function poseLegsByBones(pose: Pose, rig: Rig, d: DancePose, k: number, body: DanceBody, dance: Dance, at: number): GrooveResult {
+function legBones(rig: Rig, body: DanceBody, dance: Dance, at: number): number[] {
+  const d = danceAt(dance, at);
+  const out: number[] = [];
   const leg = rig.thigh + rig.shin;
   const front = rig.thighFront ?? 0;
   const back = rig.shinBack ?? 0;
   const root = rootAt(dance, at, rig, body);
   const legs = legsOf(d, rig, body, at, root.fix);
-  const tilt = legs.tilt * k;
+  const { tilt } = legs;
   /** 立っているときの、脚のつけ根から足首までの深さ */
   const stand = rig.thigh * Math.cos(front) + rig.shin * Math.cos(back);
   for (const f of legs.feet) {
@@ -643,19 +740,26 @@ function poseLegsByBones(pose: Pose, rig: Rig, d: DancePose, k: number, body: Da
     local.copy(shin).applyQuaternion(whole.copy(swing).invert());
     rest.set(0, -Math.cos(back), -Math.sin(back));
     twist.setFromUnitVectors(rest, local);
-    turnBone(pose, `${f.side}UpperLeg`, swing, k);
-    turnBone(pose, `${f.side}LowerLeg`, twist, k);
+    out.push(...swing.toArray(), ...twist.toArray());
     // 足の裏：床と平行に（腰を傾けたぶんも戻す）してから、かかとを上げる。上げた足は、半分だけすねについて行く
     whole.copy(swing).multiply(twist).invert().multiply(level.setFromAxisAngle(FRONT, -tilt));
     const lifted = THREE.MathUtils.smoothstep((legs.low - f.deep - f.up) / leg, 0.03, 0.2);
     whole.slerp(twist.identity(), lifted * 0.5).multiply(level.setFromAxisAngle(SIDE, f.heel));
-    turnBone(pose, `${f.side}Foot`, whole, k);
+    out.push(...whole.toArray());
   }
-  addRotation(pose, "hips", 0, legs.yaw * k, tilt);
+  // 立っているときより腰が下がるぶんと、上がるぶん（かかとを上げた・腰が傾いて立っている側の腰が下がった・跳んだ）
+  return [...out, legs.yaw, tilt, stand - legs.low, legs.rise, root.x, root.z];
+}
+
+/** もも・すねの向きを覚えた踊りの、脚と腰を、ポーズに足す */
+function poseLegsByBones(pose: Pose, rig: Rig, k: number, body: DanceBody, dance: Dance, at: number): GrooveResult {
+  const row = ease("leg", dance, at, rigKey(rig, body), SIX_QUATS, (t) => legBones(rig, body, dance, t));
+  (["leftUpperLeg", "leftLowerLeg", "leftFoot", "rightUpperLeg", "rightLowerLeg", "rightFoot"] as const).forEach((bone, i) => turnBone(pose, bone, to.fromArray(row, i * 4), k));
+  const [yaw, tilt, drop, rise, shift, slide] = row.slice(24).map((v) => v * k) as [number, number, number, number, number, number];
+  addRotation(pose, "hips", 0, yaw, tilt);
   addRotation(pose, "spine", 0, 0, -tilt / 2);
   addRotation(pose, "chest", 0, 0, -tilt / 2);
-  // 立っているときより腰が下がるぶんと、上がるぶん（かかとを上げた・腰が傾いて立っている側の腰が下がった・跳んだ）
-  return { drop: Math.max(0, stand - legs.low) * k, rise: (legs.rise + Math.max(0, legs.low - stand)) * k, shift: root.x * k, slide: root.z * k };
+  return { drop: Math.max(0, drop), rise: rise + Math.max(0, -drop), shift, slide };
 }
 
 /** 脚の向きも覚えた踊りか */
@@ -684,7 +788,7 @@ export function poseDance(pose: Pose, rig: Rig, groove: Groove, body: DanceBody)
   const d = danceAt(now.dance, now.at);
   const legs = groove.legs > 0;
   const bones = hasLegs(d) && !now.stay;
-  if (legs && !now.stay) Object.assign(out, bones ? poseLegsByBones(pose, rig, d, k, body, now.dance, now.at) : poseLegs(pose, rig, d, k, body, now.at));
+  if (legs && !now.stay) Object.assign(out, bones ? poseLegsByBones(pose, rig, k, body, now.dance, now.at) : poseLegs(pose, rig, now.dance, k, body, now.at));
   const small = legs ? 1 : 0.6;
   const yaw = legs ? soft(d.yaw * AMP.turn, bones ? TURN : MAX.yaw) : 0;
   const twist = soft(d.twist * AMP.turn, MAX.twist) * small;
@@ -701,7 +805,7 @@ export function poseDance(pose: Pose, rig: Rig, groove: Groove, body: DanceBody)
   );
   if (legs) {
     const loose = now.stay ? looseArms(now.dance, now.at + 0.03 * wander(groove.beat, 23, 2)) : null;
-    poseArms(pose, loose?.d ?? d, k, body, loose?.wrist, now.dance.shoulder);
+    poseArms(pose, now.dance, now.at, d, k, body, loose);
     poseFingers(pose, now.dance.hands, k);
   }
   return out;

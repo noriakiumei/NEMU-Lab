@@ -120,7 +120,7 @@ button:disabled { cursor: default; }
 .row-title { font: var(--type-title-md); }
 .row-note { color: var(--color-on-surface-variant); font: var(--type-body-sm); }
 /* 縦に積む行（名前の下に、入力欄や一覧が来るもの） */
-.stack { display: grid; gap: var(--space-sm); padding: var(--space-md) 0; }
+.stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-sm); padding: var(--space-md) 0; }
 .card > .row:last-child, .card > .stack:last-child { padding-bottom: 0; }
 /* 長い補足は「くわしく」に畳む */
 .more { color: var(--color-on-surface-variant); font: var(--type-body-sm); }
