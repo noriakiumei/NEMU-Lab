@@ -542,9 +542,13 @@ test("顔は、盛り上がりに合わせて変わる。替えるのは拍の�
     let last;
     let since = 0;
     let changes = 0;
+    let level = 0;
+    let from = 0;
     listen(210, { bpm, energy: heardAs(songLoud) }, (t, g, c) => {
       if (!g || t < 8) return;
-      faces[c.level].add(g.face);
+      if (c.level !== level) [level, from] = [c.level, g.beat];
+      // 顔は次の 4 拍の区切りで替わる（替えたばかりなら、その次）。それまでは、前の場面の顔のまま
+      if (g.beat - from > 8) faces[c.level].add(g.face);
       if (last !== undefined && g.face !== last) {
         assert.ok(t - since > 1.4, `${bpm} BPM で ${(t - since).toFixed(2)} 秒しか続かない`);
         since = t;
