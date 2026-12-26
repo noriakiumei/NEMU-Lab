@@ -1,4 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import type { Dance } from "./dance";
 import { asDance, learnWithSound } from "./learn-file";
 import type { Shot } from "./video";
 
@@ -13,6 +14,8 @@ const EVERY = 55;
 const PROBE_AFTER = 5;
 const PROBE_SHOTS = 6;
 const PROBE_FOUND = 3;
+/** 音から読んだ拍が、これよりはっきりしていれば、曲に合わせた踊りとみなす。試した曲は 0.5、話し声に似せた音は 0.1 までだった */
+export const BEAT_SURE = 0.2;
 /** 音の細かさ（Hz。src-tauri の RATE と同じ） */
 const RATE = 16000;
 
@@ -24,50 +27,74 @@ export function spread<T>(items: readonly T[], count: number): T[] {
   return Array.from({ length: count }, (_, i) => items[Math.floor(((i + 0.5) * items.length) / count)]!);
 }
 
-async function nextShot(): Promise<Shot | null> {
+/** 画像をもらえなかった理由（src-tauri/src/dances/watch.rs と合わせる）：使う人が切った・ここまで・この 1 枚は撮れなかった */
+type Stop = "off" | "end" | "skip";
+/** 続けて撮れなかったら、あきらめる枚数 */
+const MAX_SKIPS = 5;
+/** 人の動きを読んでいるあいだ、使う人が切っていないかを確かめる間隔（ミリ秒） */
+const ALIVE = 2000;
+
+async function nextShot(): Promise<Shot | Stop> {
   try {
     const bytes = await invoke<ArrayBuffer>("dance_watch_frame");
     return { at: new DataView(bytes).getFloat64(0, true), image: new Blob([bytes.slice(8)], { type: "image/jpeg" }) };
-  } catch {
-    // 曲が替わった・止まった・ウィンドウが見えなくなった・長さの上限まで見た
-    return null;
+  } catch (why) {
+    return why === "off" || why === "skip" ? why : "end";
   }
 }
 
-/** 1 曲ぶん見て、踊りを作る。覚えられなければ null */
-async function watchOne() {
+/** 1 曲ぶん見て、踊りを作る。覚えられなければ dance は null。again は、また見てよい（すぐ止まった・撮れなかっただけ） */
+async function watchOne(): Promise<{ dance: Dance | null; again: boolean }> {
   const [{ readShotsAlone }, { seenSkeleton }] = await Promise.all([import("./video-frame"), import("./video")]);
   const shots: Shot[] = [];
-  // 人が映っていない動画（歌だけの動画など）を、終わりまで撮り続けない。確かめているあいだも、撮るのは止めない
-  let probe: Promise<void> | null = null;
-  let nobody = false;
-  for (;;) {
-    const began = performance.now();
-    const shot = await nextShot();
-    if (!shot || nobody) break;
-    shots.push(shot);
-    if (!probe && shot.at >= PROBE_AFTER) {
-      probe = readShotsAlone(spread(shots, PROBE_SHOTS)).then(
-        (found) => void (nobody = found.filter(Boolean).length < PROBE_FOUND),
-        () => void (nobody = true),
-      );
+  // 使う人が「見て覚える」を切ったら、読んでいる途中でもやめて、撮った画像を手放す
+  const off = new AbortController();
+  const alive = setInterval(() => {
+    invoke<boolean>("dance_watch_alive").then((on) => on || off.abort(), () => off.abort());
+  }, ALIVE);
+  try {
+    // 人が映っていない動画（歌だけの動画など）を、終わりまで撮り続けない。確かめているあいだも、撮るのは止めない
+    let probe: Promise<void> | null = null;
+    let nobody = false;
+    let skips = 0;
+    while (!nobody && !off.signal.aborted) {
+      const began = performance.now();
+      const shot = await nextShot();
+      if (shot === "off") return { dance: null, again: true };
+      if (shot === "end" || (shot === "skip" && ++skips > MAX_SKIPS)) break;
+      if (shot !== "skip") {
+        skips = 0;
+        shots.push(shot);
+        if (!probe && shot.at >= PROBE_AFTER) {
+          probe = readShotsAlone(spread(shots, PROBE_SHOTS), off.signal).then(
+            (found) => void (nobody = found.filter(Boolean).length < PROBE_FOUND),
+            () => void (nobody = true),
+          );
+        }
+      }
+      await sleep(Math.max(0, EVERY - (performance.now() - began)));
     }
-    await sleep(Math.max(0, EVERY - (performance.now() - began)));
+    // 確かめる前に終わった（すぐ止めた・タブを替えた）なら、次にまた見る
+    if (!probe) return { dance: null, again: true };
+    await probe;
+    off.signal.throwIfAborted();
+    if (nobody) return { dance: null, again: false };
+    // 音は、撮り終えたらすぐもらう（人の動きを読んでいるあいだに、古い音が流れていかないように）
+    const whole = new Float32Array(await invoke<ArrayBuffer>("dance_watch_sound", { to: shots.at(-1)!.at }));
+    const found = await readShotsAlone(shots, off.signal);
+    const seen = seenSkeleton(shots.map((s) => s.at), found);
+    if (!seen) return { dance: null, again: false };
+    const samples = whole.subarray(Math.round(seen.from * RATE), Math.round(seen.to * RATE));
+    const sound = samples.some((v) => Math.abs(v) > 0.01) ? { rate: RATE, samples } : null;
+    const learned = await learnWithSound(seen.skeleton, sound);
+    // 拍が音から読めない（曲に合わせた踊りではない。話している動画など）・音の特徴がない（曲のどこで踊るかが分からない）なら、覚えない
+    if ((learned.soundSure ?? 0) < BEAT_SURE || !learned.sound) return { dance: null, again: false };
+    const name = `見て覚えた踊り ${new Date().toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}`;
+    return { dance: { ...asDance(name, learned, "再生していた動画を見て覚えた"), id: `watch-${Date.now().toString(36)}` }, again: false };
+  } finally {
+    clearInterval(alive);
+    shots.length = 0;
   }
-  await probe;
-  if (!probe || nobody) return null;
-  const found = await readShotsAlone(shots);
-  const seen = seenSkeleton(shots.map((s) => s.at), found);
-  shots.length = 0;
-  if (!seen) return null;
-  const bytes = await invoke<ArrayBuffer>("dance_watch_sound", { from: seen.from, to: seen.to });
-  const samples = new Float32Array(bytes);
-  const sound = samples.some((v) => Math.abs(v) > 0.01) ? { rate: RATE, samples } : null;
-  const learned = await learnWithSound(seen.skeleton, sound);
-  // 音の特徴がなければ、曲のどこで踊るかが分からないので、覚えない
-  if (!learned.sound) return null;
-  const dance = asDance(`見て覚えた踊り ${new Date().toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}`, learned, "再生していた動画を見て覚えた");
-  return { ...dance, id: `watch-${Date.now().toString(36)}` };
 }
 
 export async function watchDances() {
@@ -76,13 +103,13 @@ export async function watchDances() {
     await sleep(LOOK);
     try {
       if (!(await invoke<boolean>("dance_watch_start"))) continue;
-      let dance = null;
+      let result: Awaited<ReturnType<typeof watchOne>> = { dance: null, again: true };
       try {
-        dance = await watchOne();
+        result = await watchOne();
       } catch (error) {
         console.error("見て覚えられなかった", error);
       }
-      await invoke("dance_watch_done", { dance });
+      await invoke("dance_watch_done", result);
     } catch (error) {
       console.error(error);
     }

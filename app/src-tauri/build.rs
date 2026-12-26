@@ -131,6 +131,7 @@ fn main() {
             "dance_watching_set",
             "dance_watch_start",
             "dance_watch_frame",
+            "dance_watch_alive",
             "dance_watch_sound",
             "dance_watch_done",
             "song_feels",

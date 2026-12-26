@@ -31,6 +31,7 @@
     "allow-dance-practice-done",
     "allow-dance-watch-start",
     "allow-dance-watch-frame",
+    "allow-dance-watch-alive",
     "allow-dance-watch-sound",
     "allow-dance-watch-done"
   ]

@@ -16,7 +16,7 @@ const { applyTake, landing, takeAmount } = await vite.ssrLoadModule("/src/charac
 const { allDances, CHANNELS, danceAt, danceRate, faceAt, HANDS_TOUCH, heelBob, LEG_CHANNELS, MORE_CHANNELS, parseDance, parseSound, PER_BEAT, readStarts, TAKE_UNIT, writeStarts } = await vite.ssrLoadModule("/src/dance/dance.ts");
 const { beatOfMotion, beatOfSound, findClaps, learnDance, shapeClaps, toChannels } = await vite.ssrLoadModule("/src/dance/learn.ts");
 const { cutSound, learnWithSound } = await vite.ssrLoadModule("/src/dance/learn-file.ts");
-const { spread } = await vite.ssrLoadModule("/src/dance/watch.ts");
+const { BEAT_SURE, spread } = await vite.ssrLoadModule("/src/dance/watch.ts");
 const { readBvh } = await vite.ssrLoadModule("/src/dance/bvh.ts");
 const { readVmd } = await vite.ssrLoadModule("/src/dance/vmd.ts");
 const stock = (await vite.ssrLoadModule("/src/dance/stock-dances.json")).default;
@@ -1319,8 +1319,20 @@ test("骨ごとの動き：上げた足は、抜けるとき、横を先に寄�
       const start = Math.round((beat * 0.5 + 0.2) * rate);
       for (let n = 0; n < 800 && start + n < samples.length; n++) samples[start + n] = Math.sin(n * 0.5) * Math.exp(-n / 200) * 0.8;
     }
-    const { learned, unsure } = await learnWithSound(made.skeleton, { rate, samples });
+    const { learned, unsure, soundSure } = await learnWithSound(made.skeleton, { rate, samples });
     assert.equal(unsure, false);
+    assert.ok(soundSure >= BEAT_SURE, `拍のはっきりさ: ${soundSure}`);
+    // 話し声に似せた音（長さも間もふぞろいな、短い音の並び）では、拍がはっきりしない（見て覚えるは、これを踊りにしない）
+    const talk = new Float32Array(rate * 20);
+    let seed = 7;
+    const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+    for (let t = 0; t < 20; ) {
+      const [len, gap, f, a] = [0.08 + rnd() * 0.25, rnd() < 0.15 ? 0.3 + rnd() * 0.6 : rnd() * 0.08, 120 + rnd() * 200, 0.2 + rnd() * 0.5];
+      for (let i = Math.round(t * rate); i < Math.min(talk.length, Math.round((t + len) * rate)); i++) talk[i] = Math.sin((i * f * 6.283) / rate) * a * Math.sin((Math.PI * (i / rate - t)) / len);
+      t += len + gap;
+    }
+    const spoken = (await learnWithSound(made.skeleton, { rate, samples: talk })).soundSure;
+    assert.ok(spoken < BEAT_SURE, `話し声の拍のはっきりさ: ${spoken}`);
     assert.ok(Math.abs(learned.bpm - 120) < 1.5, `テンポ: ${learned.bpm}`);
     assert.ok(learned.beats >= 8 && learned.frames.length === learned.beats * PER_BEAT);
     // 短すぎれば覚えない

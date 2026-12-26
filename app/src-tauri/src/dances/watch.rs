@@ -30,6 +30,13 @@ const MIN_NAME: usize = 3;
 const GAP: f64 = 0.1;
 /// 見始めてから、長さの上限とこの秒数がたっても終わりの知らせがなければ、画面側が止まったとみなす
 const STALE: f64 = 180.0;
+/// 見て覚えた踊りの id のはじめと、その数の上限（話している動画などを踊りと取り違えても、ほかの踊りの置き場をふさがない）
+const WATCHED: &str = "watch-";
+const MAX_WATCHED: usize = 40;
+/// 画面側へ返す、終わりの理由（`app/src/dance/watch.ts` と合わせる）：使う人が切った・ここまで・この 1 枚は撮れなかった
+const OFF: &str = "off";
+const END: &str = "end";
+const SKIP: &str = "skip";
 /// 覚えられなかった曲を、アプリを閉じるまで試し直さない数の上限
 const MAX_TRIED: usize = 500;
 
@@ -39,11 +46,13 @@ struct Tape {
     resample: Resample,
     samples: VecDeque<f32>,
     at: Instant,
+    /// 取り始めた時刻
+    since: Instant,
 }
 
 impl Tape {
     fn new(rate: f64, at: Instant) -> Self {
-        Self { rate, resample: Resample::new(rate), samples: VecDeque::new(), at }
+        Self { rate, resample: Resample::new(rate), samples: VecDeque::new(), at, since: at }
     }
 
     /// `now` までに届いた音を足す
@@ -65,12 +74,14 @@ impl Tape {
         self.at = now;
     }
 
-    /// `from` 秒前から `to` 秒前まで（`now` から数えて）の音
+    /// `from` 秒前から `to` 秒前まで（`now` から数えて）の音。取っておいた分より前は、無音で埋める（長さと時刻を変えない）
     fn cut(&self, from: f64, to: f64, now: Instant) -> Vec<f32> {
         let late = now.duration_since(self.at).as_secs_f64();
-        let back = |seconds: f64| self.samples.len().saturating_sub((((seconds - late).max(0.0)) * RATE).round() as usize);
-        let (first, last) = (back(from), back(to));
-        self.samples.range(first..last.max(first)).copied().collect()
+        // いちばん新しい音から、何個前か
+        let back = |seconds: f64| ((seconds - late) * RATE).round() as i64;
+        let (first, last) = (back(from), back(to).max(0));
+        let have = self.samples.len() as i64;
+        (last..first).rev().map(|k| if k < have { self.samples[(have - 1 - k) as usize] } else { 0.0 }).collect()
     }
 }
 
@@ -86,7 +97,9 @@ pub fn taping() -> bool {
 pub fn hear(rate: f64, samples: &[f64]) {
     let now = Instant::now();
     let mut tape = TAPE.lock().unwrap_or_else(|e| e.into_inner());
-    if !taping() {
+    // 見終えた・画面側が止まったまま長くたったら、取るのをやめて手放す
+    if !taping() || tape.as_ref().is_some_and(|t| now.duration_since(t.since).as_secs_f64() > MAX_SECONDS + STALE) {
+        TAPING.store(false, Ordering::Relaxed);
         *tape = None;
         return;
     }
@@ -125,14 +138,42 @@ fn session() -> std::sync::MutexGuard<'static, Option<Session>> {
     SESSION.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// 見るのをやめる。取っておいた音も手放す
 fn close(session: &mut Option<Session>) -> Option<Session> {
     TAPING.store(false, Ordering::Relaxed);
+    *TAPE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     session.take()
 }
 
 /// この曲を見始めてよいか（OS には触らない）。`has_dance` は、もう踊りがある。`tried` は、前に見て覚えられなかった
 fn wanted(title: &str, has_dance: bool, declined: bool, tried: bool, room: bool) -> bool {
     title.chars().count() >= MIN_NAME && !has_dance && !declined && !tried && room
+}
+
+/// 見て覚えた踊りを、まだ増やせるか
+fn room(dances: &[Dance]) -> bool {
+    dances.len() < super::MAX_DANCES && dances.iter().filter(|d| d.id.starts_with(WATCHED)).count() < MAX_WATCHED
+}
+
+/// 見ている最中に、次の画像を撮らずに終わる理由（OS には触らない）。`off` は、使う人が切った（画面側は、撮った画像をすぐ捨てる）
+fn stop(on: bool, same_song: bool, seconds: f64) -> Option<&'static str> {
+    if !on {
+        Some(OFF)
+    } else if !same_song || seconds >= MAX_SECONDS {
+        Some(END)
+    } else {
+        None
+    }
+}
+
+/// 見終えた踊りを、その曲に結びつける。画面側の言う曲は使わない。見ているあいだに踊りが付いた曲・使う人が外した曲なら None
+fn bind(mut dance: Dance, title: String, artist: String, has_dance: bool, declined: bool) -> Option<Dance> {
+    if has_dance || declined || !dance.id.starts_with(WATCHED) {
+        return None;
+    }
+    // 音の特徴で、見たところを聞き分けて踊る
+    dance.songs = vec![Song { title, artist, own: true, part: Some("hype".into()), at: vec![] }];
+    Some(dance)
 }
 
 #[cfg(windows)]
@@ -148,14 +189,14 @@ fn window_of(_title: &str) -> Option<isize> {
 #[cfg(windows)]
 fn shot(hwnd: isize, title: &str) -> Result<Vec<u8>, String> {
     if !crate::screen::song_window::still_titled(hwnd, title) {
-        return Err("動画のウィンドウが見えなくなった".into());
+        return Err(END.into());
     }
-    crate::screen::song_window::shot(hwnd, SIDE)
+    crate::screen::song_window::shot(hwnd, SIDE).map_err(|_| SKIP.to_string())
 }
 
 #[cfg(not(windows))]
 fn shot(_hwnd: isize, _title: &str) -> Result<Vec<u8>, String> {
-    Err("この OS では見られない".into())
+    Err(END.into())
 }
 
 // ---- 画面から呼ぶコマンド ----
@@ -185,7 +226,7 @@ pub fn dance_watch_start(app: AppHandle) -> bool {
     let (title, artist) = (crate::music::plain(&song.1), crate::music::plain(&song.2));
     let tried = TRIED.lock().unwrap_or_else(|e| e.into_inner()).contains(&(title.clone(), artist.clone()));
     let has_dance = super::for_song(&song.1, &song.2).is_some();
-    let room = super::with(|dances| dances.len() < super::MAX_DANCES);
+    let room = super::with(|dances| room(dances));
     if !wanted(&song.1, has_dance, practice::is_declined(&app, &title, &artist), tried, room) {
         return false;
     }
@@ -201,24 +242,20 @@ pub fn dance_watch_start(app: AppHandle) -> bool {
 }
 
 /// いまの画像。はじめの 8 バイトが、見始めてからの秒数（f64、小さい桁から）。続きが JPEG。
-/// 曲が替わった・止まった・ウィンドウが見えなくなった・長さの上限まで見たら Err（画面側は、そこまでで覚える）
+/// Err は、終わりの理由：`off`（使う人が切った・見ていない）、`end`（曲が替わった・止まった・ウィンドウが見えなくなった・長さの上限まで見た）、
+/// `skip`（この 1 枚は撮れなかった。続けてよい）
 #[tauri::command(async)]
 pub fn dance_watch_frame(app: AppHandle) -> Result<tauri::ipc::Response, String> {
-    let (hwnd, title, since) = {
+    let (hwnd, title, since, same_song) = {
         let session = session();
-        let Some(now) = session.as_ref() else { return Err("見ていない".into()) };
-        if *NOW.lock().unwrap_or_else(|e| e.into_inner()) != Some(now.song.clone()) {
-            return Err("曲が替わった".into());
-        }
-        (now.hwnd, now.song.1.clone(), now.since)
+        let Some(now) = session.as_ref() else { return Err(OFF.into()) };
+        let same_song = *NOW.lock().unwrap_or_else(|e| e.into_inner()) == Some(now.song.clone());
+        (now.hwnd, now.song.1.clone(), now.since, same_song)
     };
-    if !practice::watching(&app) {
-        return Err("見て覚えるを切った".into());
-    }
-    if since.elapsed().as_secs_f64() >= MAX_SECONDS {
-        return Err("ここまで".into());
-    }
     let at = since.elapsed().as_secs_f64();
+    if let Some(why) = stop(practice::watching(&app), same_song, at) {
+        return Err(why.into());
+    }
     let jpeg = shot(hwnd, &title)?;
     // 撮るのにかかった時間のまん中を、この画像の時刻にする
     let at = (at + since.elapsed().as_secs_f64()) / 2.0;
@@ -228,34 +265,45 @@ pub fn dance_watch_frame(app: AppHandle) -> Result<tauri::ipc::Response, String>
     Ok(tauri::ipc::Response::new(bytes))
 }
 
-/// 見始めてから `from` 秒目〜`to` 秒目の、PC から出ていた音（16 kHz。f32 を小さい桁から並べたもの）
+/// まだ見ている最中か（使う人が切ったら false。画面側は、人の動きを読んでいる途中でもやめる）
 #[tauri::command(async)]
-pub fn dance_watch_sound(from: f64, to: f64) -> Result<tauri::ipc::Response, String> {
+pub fn dance_watch_alive(app: AppHandle) -> bool {
+    practice::watching(&app) && session().is_some()
+}
+
+/// 見始めてから `to` 秒目までの、PC から出ていた音（16 kHz。f32 を小さい桁から並べたもの）。撮り終えたら、すぐ呼ぶ。
+/// 渡したら、取っておいた音は手放して、取るのもやめる
+#[tauri::command(async)]
+pub fn dance_watch_sound(to: f64) -> Result<tauri::ipc::Response, String> {
     let since = session().as_ref().map(|s| s.since).ok_or("見ていない")?;
-    if !(from.is_finite() && to.is_finite() && from >= 0.0 && to > from && to - from <= TAPE_SECONDS) {
+    if !(to.is_finite() && to > 0.0 && to <= MAX_SECONDS + 1.0) {
         return Err("秒数が正しくない".into());
     }
     let now = Instant::now();
     let passed = now.duration_since(since).as_secs_f64();
-    let tape = TAPE.lock().unwrap_or_else(|e| e.into_inner());
-    let samples = tape.as_ref().map(|t| t.cut(passed - from, passed - to, now)).unwrap_or_default();
+    TAPING.store(false, Ordering::Relaxed);
+    let tape = TAPE.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let samples = tape.map(|t| t.cut(passed, passed - to, now)).unwrap_or_default();
     Ok(tauri::ipc::Response::new(samples.iter().flat_map(|s| s.to_le_bytes()).collect::<Vec<u8>>()))
 }
 
-/// 見終えた知らせ。dance があれば、見ていた曲のサビとして覚える。なければ、覚えられなかった
+/// 見終えた知らせ。dance があれば、見ていた曲のサビとして覚える。なければ、覚えられなかった。
+/// `again` は、また見てよい（すぐ止まった・撮れなかっただけ）。そうでなければ、アプリを閉じるまで見直さない
 #[tauri::command(async)]
-pub fn dance_watch_done(app: AppHandle, dance: Option<Dance>) -> Result<(), String> {
+pub fn dance_watch_done(app: AppHandle, dance: Option<Dance>, again: bool) -> Result<(), String> {
     let Some(done) = close(&mut session()) else { return Err("見ていない".into()) };
     let (title, artist) = (crate::music::plain(&done.song.1), crate::music::plain(&done.song.2));
-    let Some(mut dance) = dance else {
+    let Some(dance) = dance else {
         let mut tried = TRIED.lock().unwrap_or_else(|e| e.into_inner());
-        if tried.len() < MAX_TRIED {
+        if !again && tried.len() < MAX_TRIED {
             tried.push((title, artist));
         }
         return Ok(());
     };
-    // どの曲で踊るかは、ここで決める（画面側の言うままにしない）。音の特徴で、見たところを聞き分けて踊る
-    dance.songs = vec![Song { title, artist, own: true, part: Some("hype".into()), at: vec![] }];
+    // 見ているあいだに、この曲に踊りが付いた・使う人が外したなら、残さない
+    let has_dance = super::for_song(&done.song.1, &done.song.2).is_some();
+    let declined = practice::is_declined(&app, &title, &artist);
+    let Some(dance) = bind(dance, title, artist, has_dance, declined) else { return Ok(()) };
     super::dance_save(app.clone(), dance)?;
     // 曲名は残さない
     practice::note(&app, "再生していた動画を見て、踊りを 1 つ覚えた");
@@ -287,9 +335,16 @@ mod tests {
         assert!((early.len() as i64 - 16_000).abs() <= 2 && (late.len() as i64 - 16_000).abs() <= 2, "{} {}", early.len(), late.len());
         assert!((crossings(&early) as i64 - 200).abs() <= 3, "低い音のところ: {}", crossings(&early));
         assert!((crossings(&late) as i64 - 2000).abs() <= 20, "高い音のところ: {}", crossings(&late));
-        // 取っておいた分より前は、あるところまで
-        assert!(tape.cut(100.0, 3.0, now).len() <= 16_000 + 2);
+        // 取っておいた分より前は、無音で埋める（長さと時刻は変えない）
+        let long = tape.cut(6.0, 3.0, now);
+        assert_eq!(long.len(), 48_000);
+        assert!(long[..30_000].iter().all(|s| *s == 0.0) && long[40_000..].iter().any(|s| s.abs() > 0.3));
         assert!(tape.cut(1.0, 2.0, now).is_empty(), "逆向き");
+        // あとから頼んでも（音が届かなくなってから 40 秒たっても）、同じ区間が同じ長さで返る
+        let later = now + Duration::from_secs(40);
+        let again = tape.cut(41.5, 40.5, later);
+        assert_eq!(again.len(), late.len());
+        assert!((crossings(&again) as i64 - 2000).abs() <= 20);
     }
 
     #[test]
@@ -317,5 +372,36 @@ mod tests {
         assert!(!wanted("あの曲 踊ってみた", false, false, true, true), "前に覚えられなかった");
         assert!(!wanted("あの曲 踊ってみた", false, false, false, false), "もう覚えられない");
         assert!(!wanted("曲", false, false, false, true), "短い名前では、ウィンドウを見分けられない");
+    }
+
+    fn dance(id: &str) -> Dance {
+        serde_json::from_value(serde_json::json!({ "id": id, "name": "踊り", "songs": [{ "title": "画面側が言う曲", "artist": "" }] })).unwrap()
+    }
+
+    #[test]
+    fn watching_ends_when_switched_off_or_the_song_changes_or_it_is_long_enough() {
+        assert_eq!(stop(true, true, 10.0), None);
+        assert_eq!(stop(false, true, 10.0), Some(OFF), "切ったら、すぐやめる");
+        assert_eq!(stop(true, false, 10.0), Some(END), "曲が替わった");
+        assert_eq!(stop(true, true, MAX_SECONDS), Some(END));
+        assert_eq!(stop(false, false, MAX_SECONDS), Some(OFF), "切ったほうが先");
+    }
+
+    #[test]
+    fn the_song_of_a_watched_dance_is_decided_here() {
+        let bound = bind(dance("watch-a"), "見ていた曲".into(), "歌う人".into(), false, false).expect("残す");
+        assert_eq!(bound.songs, [Song { title: "見ていた曲".into(), artist: "歌う人".into(), own: true, part: Some("hype".into()), at: vec![] }]);
+        assert_eq!(bind(dance("watch-a"), "見ていた曲".into(), String::new(), true, false), None, "見ているあいだに踊りが付いた");
+        assert_eq!(bind(dance("watch-a"), "見ていた曲".into(), String::new(), false, true), None, "使う人が外した");
+        assert_eq!(bind(dance("dance-a"), "見ていた曲".into(), String::new(), false, false), None, "見て覚えた踊りではない");
+    }
+
+    #[test]
+    fn watched_dances_do_not_fill_the_shelf() {
+        let mut dances: Vec<Dance> = (0..MAX_WATCHED - 1).map(|i| dance(&format!("watch-{i}"))).collect();
+        dances.push(dance("dance-a"));
+        assert!(room(&dances));
+        dances.push(dance("watch-last"));
+        assert!(!room(&dances));
     }
 }

@@ -16,6 +16,8 @@ export interface Found {
   learned: Learned;
   unsure: boolean;
   sound?: DanceSound;
+  /** 音から読んだ拍の、はっきりさ（音がなければ、ない）。曲に合わせて動いている動画かを見分けるのに使う */
+  soundSure?: number;
 }
 
 /** 踊りのところの音を切り出す。start は、切り出した音のはじめから、踊りのはじめの拍までの秒数 */
@@ -73,6 +75,7 @@ export async function learnWithSound(skeleton: Skeleton, sound: { rate: number; 
     const byMotion = beatOfMotion(skeleton, bpm);
     found = { learned: learnDance(skeleton, byMotion), unsure: bpm === undefined && byMotion.sure < MOTION_SURE };
   }
+  if (beat) found.soundSure = beat.sure;
   const print = sound && (await soundOf(sound.samples, sound.rate, found.learned));
   return print ? { ...found, sound: print } : found;
 }

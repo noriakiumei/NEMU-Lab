@@ -197,6 +197,7 @@ pub fn run() {
             dances::watch::dance_watching_set,
             dances::watch::dance_watch_start,
             dances::watch::dance_watch_frame,
+            dances::watch::dance_watch_alive,
             dances::watch::dance_watch_sound,
             dances::watch::dance_watch_done,
             music::song_feels,
