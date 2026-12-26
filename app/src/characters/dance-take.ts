@@ -53,12 +53,20 @@ export function takeAmount(groove: Groove | null | undefined, size: readonly num
   return now && !now.stay && groove.legs > 0 && takeFits(now.dance, size) ? now.k * groove.legs : 0;
 }
 
-/** 1 回りの中の at 拍めの、前後のコマと、そのあいだの割合。コマのない所は、はじめ・終わりの形のまま */
-function around(take: DanceTake, at: number): [number[], number[], number] {
+/**
+ * 1 回りの中の at 拍めの、前後 2 コマずつと、それぞれの混ぜる重さ。コマのない所は、はじめ・終わりの形のまま。
+ * 直線でつなぐと、コマのたびに速さが急に変わってカクついて見えるので、速さもつながる曲線（Catmull-Rom）で混ぜる
+ */
+function around(take: DanceTake, at: number): { frames: number[][]; weights: number[] } {
   const n = take.frames.length;
   const s = THREE.MathUtils.clamp((at - take.first) * take.perBeat, 0, n - 1);
   const i = Math.floor(s);
-  return [take.frames[i]!, take.frames[Math.min(i + 1, n - 1)]!, s - i];
+  const u = s - i;
+  const [u2, u3] = [u * u, u * u * u];
+  return {
+    frames: [i - 1, i, i + 1, i + 2].map((k) => take.frames[THREE.MathUtils.clamp(k, 0, n - 1)]!),
+    weights: [(-u3 + 2 * u2 - u) / 2, (3 * u3 - 5 * u2 + 2) / 2, (-3 * u3 + 4 * u2 + u) / 2, (u3 - u2) / 2],
+  };
 }
 
 const now = new THREE.Quaternion();
@@ -67,23 +75,40 @@ const spot = new THREE.Vector3();
 const nextSpot = new THREE.Vector3();
 const read = (out: THREE.Quaternion, frame: number[], b: number) => out.fromArray(frame, 3 + b * 4).normalize();
 
+/** 前後のコマの b 番めの骨の向きを、重さで混ぜる。符号だけ違う同じ向きは、いちばん近いコマ（2 つめ）にそろえてから */
+function mix(out: THREE.Quaternion, { frames, weights }: ReturnType<typeof around>, b: number) {
+  read(out, frames[1]!, b);
+  const [ox, oy, oz, ow] = [out.x, out.y, out.z, out.w];
+  let [x, y, z, w] = [0, 0, 0, 0];
+  frames.forEach((frame, i) => {
+    read(next, frame, b);
+    const k = weights[i]! * (next.x * ox + next.y * oy + next.z * oz + next.w * ow < 0 ? -1 : 1);
+    x += next.x * k;
+    y += next.y * k;
+    z += next.z * k;
+    w += next.w * k;
+  });
+  return out.set(x, y, z, w).normalize();
+}
+
 /** 踊りの at 拍めの形を、いまの骨の形へ k だけ混ぜる。hips は、立っているときの腰の骨の場所。upper なら、上半身だけの動きを使う */
 export function applyTake(rig: Rig, dance: Dance, at: number, k: number, hips: THREE.Vector3, upper = false) {
   const take = (upper && dance.upper) || dance.take!;
   // 踊りのはじめの拍より前（負）は、そのまま
   const into = at < 0 ? at : at % dance.beats;
-  const [a, b, u] = around(take, into);
+  const near = around(take, into);
   // 2 回りめからは、前の回りの終わりの形から移る
   const seam = at >= dance.beats && into < SEAM ? 1 - THREE.MathUtils.smoothstep(into / SEAM, 0, 1) : 0;
   const last = take.frames.at(-1)!;
   take.bones.forEach((name, i) => {
     const bone = rig.bones[name as BoneName];
     if (!bone) return;
-    read(now, a, i).slerp(read(next, b, i), u);
+    mix(now, near, i);
     if (seam > 0) now.slerp(read(next, last, i), seam);
     bone.quaternion.slerp(now, k);
   });
-  spot.fromArray(a).lerp(nextSpot.fromArray(b), u);
+  spot.set(0, 0, 0);
+  near.frames.forEach((frame, i) => spot.addScaledVector(nextSpot.fromArray(frame), near.weights[i]!));
   if (seam > 0) spot.lerp(nextSpot.fromArray(last), seam);
   rig.bones.hips?.position.copy(hips).addScaledVector(spot, (legOf(rig) / TAKE_UNIT) * k);
 }
