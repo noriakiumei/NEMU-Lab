@@ -196,6 +196,35 @@ for (const first of [-1, 1]) {
   });
 }
 
+for (const facing of [false, true]) {
+  test(`walk: the body is carried past the middle of the feet when the front foot lands (${facing ? "the computed walk" : "turning steps"})`, () => {
+    // 後ろの足で蹴って体を前へ送り、着いた前の足に乗る。体が足より後ろに残ったまま歩かない（決定 060）
+    const s = stand();
+    const { actor, body } = s;
+    try {
+      actor.x = 200;
+      // 進む向きを向いてから歩き出すと計算した歩き（clip）、正面から歩き出すと 1 歩ずつの踏みかえ（gait）で歩く
+      if (facing) walk(s, actor.x + 300, 1);
+      actor.walkTo(actor.x + 1000);
+      const at = (name) => body.rig.bones[name].getWorldPosition(new Vector3()).x;
+      const gaps = [];
+      for (let i = 0; i < 220; i++) {
+        actor.update(DT);
+        const feet = [at("leftFoot"), at("rightFoot")];
+        gaps.push({ wide: Math.abs(feet[0] - feet[1]), off: at("hips") - (feet[0] + feet[1]) / 2, clip: body.clipWalk });
+      }
+      // 両足の間がいちばん開いたところ（前の足が着くところ）。歩き出しの小さい 1 歩は見ない
+      const lands = gaps.filter((g, i) => i > 0 && i < 219 && g.wide > 0.35 && g.wide >= gaps[i - 1].wide && g.wide > gaps[i + 1].wide);
+      assert.ok(lands.length >= 4, `${lands.length} steps`);
+      assert.ok(lands.every((g) => g.clip === facing));
+      const mean = lands.reduce((sum, g) => sum + g.off, 0) / lands.length;
+      assert.ok(mean > (facing ? 0.04 : 0.075), `hips ${(mean * 100).toFixed(1)} cm from the middle of the feet`);
+    } finally {
+      body.dispose();
+    }
+  });
+}
+
 test("walk: each body uses the walk computed for it, and the debug choice wins", async () => {
   const { walkClip } = await vite.ssrLoadModule("/src/characters/walk-clip.ts");
   const nemu = walkClip(), nelka = walkClip("nelka");

@@ -315,6 +315,14 @@ export interface Groove {
   face: string | null;
   /** 大きく乗っている度合い（0 静か・0.5 そこそこ・1 サビ） */
   big: number;
+  /** 手を使う乗り方（clap・snap・akimbo・heart・lull）に付いている体の動きを、どれだけ使うか（0〜1）。ほかの体の動きと組み合わせるときは小さい */
+  own: number;
+  /** 右手で指を鳴らし、左手を腰に当てる度合い（0〜1。snap と akimbo の両方が出ているとき） */
+  split: number;
+  /** 手拍子・指を鳴らす場所を、ふだんの場所からずらす量（体の左・上がプラス。characters/arm-reach.ts の長さ） */
+  place: { x: number; up: number };
+  /** 乗る大きさ（何倍か） */
+  grow: number;
   /** 手拍子を何拍に 1 回打つか */
   clapEvery: 1 | 2;
   /** 静かに揺れる動きの、1 往復の拍 */
