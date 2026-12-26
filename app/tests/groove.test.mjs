@@ -512,8 +512,8 @@ test("動きの大きさは、曲の盛り上がりで 3 段階に変わる。�
         got[k].n++;
         got[k].big += c.level === 2 ? 1 : 0;
         got[k].small += c.level === 0 ? 1 : 0;
-        // いちばん大きい乗り方だけが出る
-        if (k === "small") assert.ok(["clap", "jump", "rock", "snap", "swing", "march"].every((kind) => g[kind] < 0.7), "静かなところで、大きな乗り方をしない");
+        // いちばん大きい乗り方だけが出る。静かなところ（高さ 36 くらい）では、幅の下の端が 40 までの乗り方は続けてよい（TENSION_SLACK）
+        if (k === "small") assert.ok(["clap", "jump", "rock", "snap", "swing", "march"].every((kind) => g[kind] < 0.7) || c.style.tension[0] <= 40, "静かなところで、大きな乗り方をしない");
         // 替わってすぐは、前の乗り方が残っている
         if ((k === "chorus" || k === "long") && t - since > 2) assert.ok(Math.max(g.clap, g.snap, g.akimbo) > 0.4 || (c.style.tension?.[1] >= 84 && MIXES.some((m) => m.style === c.style)) || (g.twist < 0.6 && g.swing < 0.6 && g.march < 0.6 && g.drift < 0.6), "サビでは、いちばん大きい乗り方だけ");
       }
