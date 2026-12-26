@@ -169,7 +169,7 @@ export const MIXES: readonly GrooveMix[] = [
   mix("腰に手を当てて、横にゆったり", 0.8, 1, { nod: 0.3, drift: 0.8, akimbo: 1, own: 0.1, tension: [24, 52] }),
   mix("小さくジャンプ", 1.5, 0, { nod: 0.3, jump: 0.5, tension: [76, 92] }),
   mix("両腕を大きく振る", 1.5, 0.5, { nod: 0.5, bounce: 0.7, swing: 1.35, tension: [64, 90] }),
-  mix("大きく足踏みしながら手拍子", 1.5, 0, { nod: 0.5, bounce: 0.4, march: 1.15, clap: 1, own: 0.4, tension: [80, 100] }),
+  mix("大きく足踏みしながら手拍子", 1.5, 0, { nod: 0.5, bounce: 0.4, march: 1.08, clap: 1, own: 0.4, tension: [80, 100] }),
   mix("体全体で前後と上下に乗りながら、手拍子", 2, 1, { nod: 0.35, rock: 1, clap: 1, own: 0.3, tension: [90, 100] }),
   mix("ジャンプしながら手拍子", 3, 0, { nod: 0.2, jump: 1, clap: 1, own: 0.2, tension: [92, 100] }),
   mix("大きく横にゆったり、ひざも使って", 0, 2, { nod: 0.4, bounce: 1, drift: 1, tension: [70, 94] }),
