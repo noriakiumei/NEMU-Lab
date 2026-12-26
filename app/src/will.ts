@@ -30,7 +30,7 @@ export type WillEnd = "done" | "stopped" | "never";
 export interface WillMind {
   think(senses: Senses, kind?: string): Promise<Will | null>;
   finished(id: number, how: WillEnd): void;
-  cared(much: number): void;
+  cared(much: number, talk: boolean): void;
 }
 
 /** 意思を見せるために、体とまわりに頼むこと */
@@ -108,11 +108,11 @@ export class WillRunner {
     this.mind.finished(doing.will.id, "stopped");
   }
 
-  /** 使う人にかまってもらった（撫でる・クリック・チャット） */
-  cared(much: number) {
+  /** 使う人にかまってもらった（撫でる・クリック・チャット）。`talk` は、チャットか */
+  cared(much: number, talk = false) {
     if (this.sinceCare < CARE_GAP) return;
     this.sinceCare = 0;
-    this.mind.cared(much);
+    this.mind.cared(much, talk);
   }
 
   /** 確かめるため：待たずに、この種類の意思を出す */

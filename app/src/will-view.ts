@@ -1,4 +1,4 @@
-// 設定の「ネムの意思」：意思が出る多さと、いまの気持ち・最近したかったこと・浮かんだ記憶・まだできないこと。中身は src-tauri/src/will/。
+// 設定の「ネムの意思」：意思が出る多さと、いまの気分・最近したかったこと・浮かんだ記憶・まだできないこと。中身は src-tauri/src/will/。
 // デバッグの「意思を試す」は、選んだ意思の種類を localStorage に書き、NEMU. のウィンドウ（will.ts）が受け取る。
 // ブラウザで開いたとき（npm run dev）は、見本を見せる。
 import { invoke, isTauri } from "@tauri-apps/api/core";
@@ -7,7 +7,7 @@ import { readWillLevel, WILL_KEY, WILL_TRY_KEY } from "./will";
 
 type Past = { at: string; words: string; why: string; outcome: "doing" | "done" | "stopped" | "never" | "dropped" | "notYet" };
 type Memory = { at: string; text: string; when: string };
-type View = { needs: [string, number][]; recent: Past[]; memories: Memory[]; notYet: [string, number][]; kinds: [string, string][] };
+type View = { mood: [string, string | null]; ways: [string, string][]; needs: [string, number][]; recent: Past[]; memories: Memory[]; notYet: [string, number][]; kinds: [string, string][] };
 
 const OUTCOMES: Record<Past["outcome"], string> = {
   doing: "しているところ",
@@ -21,6 +21,8 @@ const OUTCOMES: Record<Past["outcome"], string> = {
 const REFRESH = 5000;
 
 const MOCK: View = {
+  mood: ["機嫌がいい", "今日のガチャがよかったから"],
+  ways: [["夜がふけるほど", "作りたくなる"], ["機嫌がいいと", "体が先に動く"]],
   needs: [["体を動かしたい", 0.7], ["刺激がほしい", 0.55], ["眠い", 0.4], ["おなかがすいた", 0.35]],
   recent: [
     { at: "2026-12-26T21:21:00", words: "踊ろうかな。だれも見てないし", why: "刺激がほしかったから", outcome: "done" },
@@ -63,6 +65,7 @@ export function setupWillView() {
   const level = document.querySelector<HTMLSelectElement>("#will-level")!;
   const recent = document.querySelector<HTMLElement>("#will-recent")!;
   const memories = document.querySelector<HTMLElement>("#will-memories")!;
+  const mood = document.querySelector<HTMLElement>("#will-mood")!;
   const state = document.querySelector<HTMLElement>("#will-state")!;
   const tries = document.querySelector<HTMLElement>("#will-tries")!;
 
@@ -80,10 +83,12 @@ export function setupWillView() {
     const text = JSON.stringify(view);
     if (!view || text === shown) return;
     shown = text;
+    mood.replaceChildren(list([[view.mood[0], view.mood[1] ?? ""]], ""));
     recent.replaceChildren(list(view.recent.map((w) => [w.words, `${time(w.at)}・${OUTCOMES[w.outcome]}・${w.why}`]), "まだありません。ネムがデスクトップにいるあいだに、少しずつ増えます。"));
     memories.replaceChildren(list(view.memories.map((m) => [m.text, `${time(m.at)}・${m.when}`]), "まだありません。きっかけがあると、昔のことや最近のことを思い出します。"));
     state.replaceChildren(
       facts("いまの気持ち", view.needs.map(([name, lack]) => [name, needWord(lack)])),
+      facts("こういうときは、こうする", view.ways.length ? view.ways : [["いまはありません", ""]]),
       facts("したいのに、まだできないこと", view.notYet.length ? view.notYet.map(([name, n]) => [name, `${n} 回`]) : [["いまはありません", ""]]),
     );
     if (tries.childElementCount !== view.kinds.length) {
