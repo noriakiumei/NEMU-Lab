@@ -1405,3 +1405,35 @@ test("骨ごとの動き：上げた足は、抜けるとき、横を先に寄�
     assert.deepEqual(spread([1, 2], 6), [1, 2]);
   });
 }
+
+test("関節の速さが、急に変わらない：はじめから入っている踊りの腕と脚", () => {
+  const bones = ["leftUpperArm", "leftLowerArm", "rightUpperArm", "rightLowerArm", "leftUpperLeg", "leftLowerLeg", "leftFoot", "rightUpperLeg", "rightLowerLeg", "rightFoot"];
+  const rough = [];
+  for (const raw of [...first, ...stock]) {
+    const actor = stand();
+    actor.body.bodyShape = { ...SHAPE, upper: 0.26, fore: 0.26 };
+    actor.setDances([parseDance(raw)]);
+    const was = {};
+    const worst = { arm: 0, leg: 0 };
+    let danced = 0;
+    for (let t = 0; t < 8 + (raw.beats * 60) / raw.bpm; t += DT) {
+      play(actor, t, raw.bpm, raw.id);
+      actor.update(DT);
+      const { inDance, danceK } = actor.grooveClock;
+      danced = inDance && danceK === 1 ? danced + 1 : 0;
+      for (const name of bones) {
+        const q = actor.body.rig.bones[name].quaternion.clone();
+        const before = was[name];
+        // 1 コマでの回り方（度）を、向きつきで
+        const turn = before && q.clone().multiply(before.q.clone().invert());
+        const v = turn ? new Vector3(turn.x, turn.y, turn.z).multiplyScalar((Math.sign(turn.w) || 1) * 2 * (180 / Math.PI)) : null;
+        const part = name.includes("Arm") ? "arm" : "leg";
+        if (danced > 3 && before?.v) worst[part] = Math.max(worst[part], v.distanceTo(before.v) * (DT * 60) ** -2);
+        was[name] = { q, v };
+      }
+    }
+    if (worst.arm > 6 || worst.leg > 2.5) rough.push(`${raw.id}：腕 ${worst.arm.toFixed(1)}、脚 ${worst.leg.toFixed(1)}`);
+    actor.dispose?.();
+  }
+  assert.deepEqual(rough, [], "1 コマ（1/60 秒）での速さの変わり方（度）");
+});
