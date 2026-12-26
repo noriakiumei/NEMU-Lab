@@ -256,7 +256,8 @@ pub fn dance_watch_start(app: AppHandle) -> bool {
     let Some(song) = NOW.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return false };
     let (title, artist) = (crate::music::plain(&song.1), crate::music::plain(&song.2));
     let tried = TRIED.lock().unwrap_or_else(|e| e.into_inner()).contains(&(title.clone(), artist.clone()));
-    let has_dance = super::for_song(&song.1, &song.2).is_some();
+    // NEMU. がテンポだけで付けた踊りは、「もう踊りがある」に数えない（その曲の振り付けを見て覚えたら、置きかえる）
+    let has_dance = super::for_song(&song.1, &song.2).is_some_and(|(_, song)| !song.guessed());
     let room = super::with(|dances| room(dances));
     if !wanted(&song.1, has_dance, practice::is_declined(&app, &title, &artist), tried, room) {
         return false;
@@ -345,7 +346,7 @@ pub fn dance_watch_done(app: AppHandle, dance: Option<Dance>, again: bool, take:
         return Ok(());
     };
     // 見ているあいだに、この曲に踊りが付いた・使う人が外したなら、残さない
-    let has_dance = super::for_song(&done.song.1, &done.song.2).is_some();
+    let has_dance = super::for_song(&done.song.1, &done.song.2).is_some_and(|(_, song)| !song.guessed());
     let declined = practice::is_declined(&app, &title, &artist);
     // 前に見て覚えた踊りと同じ id なら、同じ曲の別の動画を合わせたもの。その曲を引き継ぐ
     let kept = super::with(|dances| dances.iter().find(|d| d.id == dance.id && d.id.starts_with(WATCHED)).map(|d| d.songs.clone()));
