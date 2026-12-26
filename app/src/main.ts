@@ -160,7 +160,7 @@ const stroll = new StrollDirector(
     },
   },
 );
-// ---- ネムの意思（will.ts、決定 071）。頻度は設定の画面（localStorage の WILL_KEY） ----
+// ---- ネムの意思（will.ts、決定 073）。頻度は設定の画面（localStorage の WILL_KEY） ----
 let willLevel = readWillLevel(localStorage.getItem(WILL_KEY));
 /** 意思で動くのは、ネムだけ（ネルカ・仮の体は、前と同じに散歩する） */
 const isNemu = () => activeCharacter?.id === "nemu";
@@ -193,7 +193,7 @@ const will = new WillRunner(
       return quitting || inRoom || nemu.holding || nemu.patted || (work.typing && (nemu.sampling || stroll.phase !== "off"));
     },
     get senses() {
-      return { scene: nemu.scene, sitting: nemu.seated, canSit: nemu.canSitHere, standUp: nemu.mayStandUp, walk: strollLevel !== "off" && !nemu.seated, dance: dances.length > 0 };
+      return { scene: nemu.scene, sitting: nemu.seated, canSit: nemu.canSitHere, standUp: nemu.mayStandUp, walk: strollLevel !== "off" && !nemu.seated, dance: dances.length > 0 && !nemu.hearsMusic };
     },
     say: (words) => bubble.show(words),
     idle: (act) => nemu.chooseIdle(act),
@@ -214,7 +214,10 @@ const will = new WillRunner(
     get dancing() {
       return nemu.sampling;
     },
-    endDance: () => nemu.endGrooveSample(),
+    endDance: () => nemu.leaveSample(),
+    get music() {
+      return nemu.hearsMusic;
+    },
   },
   () => (isNemu() ? willLevel : "off"),
 );
