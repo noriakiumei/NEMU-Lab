@@ -43,13 +43,13 @@ const SONG = [[0, 0.5], [15, 0.36], [40, 0.5], [60, 0.68], [90, 0.5], [100, 0.36
 const songLoud = (t) => SONG.findLast(([from]) => t >= from)[1] * (1 + 0.04 * Math.sin(t * 5.1));
 
 /** 曲を流し続けて、コマごとの揺れを渡す。energy は時刻（秒）から決める */
-function listen(seconds, { bpm = 120, confidence = 0.6, energy = () => 1, feel = null } = {}, each) {
+function listen(seconds, { bpm = 120, confidence = 0.6, energy = () => 1, feel = null, near = null } = {}, each) {
   const c = new GrooveClock();
   let sent = 0;
   for (let t = 0; t < seconds; t += DT) {
     if (t - sent >= 0.1 || t === 0) {
       sent = t;
-      c.setMusic({ playing: true, song: 1, bpm, phase: (t * bpm) / 60, confidence, energy: energy(t), feel });
+      c.setMusic({ playing: true, song: 1, bpm, phase: (t * bpm) / 60, confidence, energy: energy(t), feel, near });
     }
     each(t, c.update(DT, true), c);
   }
@@ -570,4 +570,63 @@ test("曲が流れているあいだは、静かなところでも、自分か�
   }
   assert.equal(could, 0);
   assert.ok(far < 1, `動いた ${far.toFixed(0)} px`);
+});
+
+test("悲しい曲では、2 番めの雰囲気が何でも、手をたたいたり指を鳴らしたりしない", () => {
+  for (const near of [null, "gentle", "cool", "bouncy"]) {
+    listen(1200, { bpm: 80, energy: heardAs((t) => songLoud(t % 220)), feel: "sad", near }, (_t, g) => {
+      if (g) assert.ok(g.clap + g.snap < 0.02, `near ${near}`);
+    });
+  }
+});
+
+/** 曲を流して、体を揺らす速さ（拍/秒）を、コマごとに渡す。heard(t) は、その時刻に送られてくるテンポと拍の位置 */
+function speeds(seconds, heard, each) {
+  const c = new GrooveClock();
+  let sent = -1;
+  for (let t = 0; t < seconds; t += DT) {
+    if (t - sent >= 0.1) {
+      sent = t;
+      c.setMusic({ playing: true, song: 1, confidence: 0.6, energy: 1, ...heard(t) });
+    }
+    const before = c.beatNow;
+    c.update(DT, true);
+    each(t, (c.beatNow - before) / DT, c);
+  }
+}
+
+test("途中で拍の位置が半拍ずれて送られてきても、急に速くならない。5 秒ほどで拍に合う", () => {
+  let off = 0;
+  speeds(60, (t) => ({ bpm: 120, phase: t * 2 + (t > 30 ? 0.45 : 0) }), (t, v, c) => {
+    if (t > 20) assert.ok(v > 1.75 && v < 2.25, `${t.toFixed(1)} 秒で ${(v * 60).toFixed(0)} BPM`);
+    const d = c.beatNow - (t * 2 + 0.45 + 0.04);
+    if (t > 40) off = Math.max(off, Math.abs(d - Math.round(d)));
+  });
+  assert.ok(off < 0.06, `ずれ ${off.toFixed(2)} 拍`);
+});
+
+test("倍・半分に数え直されても、揺れる速さは変わらない。境目のテンポでも行ったり来たりしない", () => {
+  for (const [a, b] of [[80, 160], [160, 80], [164, 168], [120, 60]]) {
+    speeds(60, (t) => {
+      const bpm = t > 30 ? b : a;
+      return { bpm, phase: (t * bpm) / 60 };
+    }, (t, v) => {
+      if (t > 20) assert.ok(Math.abs((v * 60) / a - 1) < 0.15, `${a}→${b}：${t.toFixed(1)} 秒で ${(v * 60).toFixed(0)} BPM`);
+    });
+  }
+});
+
+test("少しのあいだ違うテンポに数え間違えられても、今の速さのまま進む。続いたら、ゆっくり移る", () => {
+  const at = (t, bpm, from) => ({ bpm, phase: ((t - from) * bpm) / 60 });
+  speeds(60, (t) => (t > 30 && t < 36 ? at(t, 160, 30) : at(t, 120, 0)), (t, v) => {
+    if (t > 20) assert.ok(v > 1.75 && v < 2.25, `${t.toFixed(1)} 秒で ${(v * 60).toFixed(0)} BPM`);
+  });
+  let last = null;
+  let most = 0;
+  speeds(70, (t) => (t > 30 ? at(t, 160, 30) : at(t, 120, 0)), (t, v, c) => {
+    if (t > 20 && last !== null) most = Math.max(most, Math.abs(v - last));
+    last = v;
+    if (t > 55) assert.ok(Math.abs(c.bpm - 160) < 2);
+  });
+  assert.ok(most < 0.45, `1 コマでの速さの変わり方 ${most.toFixed(2)} 拍/秒`);
 });

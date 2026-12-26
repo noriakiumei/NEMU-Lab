@@ -40,6 +40,20 @@ const LOCK = 0.15;
 const PULL = 2.5;
 /** テンポを、送られてきたテンポへ寄せる速さ */
 const TEMPO_FOLLOW = 2;
+/**
+ * 曲にノっている途中で、急に速く・遅くならないようにする（踊りは、曲の決まった所に合わせるので、この決まりを使わない）。
+ * - PULL_MOST：拍の位置を寄せるときの、速さの変わり方の上限（テンポに対する割合）。半拍ずれていると、上限なしでは一瞬 1.6 倍の速さになる
+ * - SAME_TEMPO：これより近ければ、同じテンポの測り方のぶれとみなす（割合）
+ * - HOLD：STEADY 秒より長く同じテンポでノっていた曲で、別のテンポが送られてきても、これだけ続くまでは今のテンポのまま進む（音の細かい所の数え間違いが多いので）
+ * - SHIFT：別のテンポへ移る速さ（TEMPO_FOLLOW の代わり）
+ */
+const PULL_MOST = 0.1;
+const SAME_TEMPO = 0.08;
+const STEADY = 15;
+const HOLD = 8;
+const SHIFT = 0.8;
+/** 決めた踊りのサビの、これより手前からは、拍の位置に急いで合わせる（拍） */
+const NEAR_CHORUS = 16;
 /** 送られてこなくなったら、曲が止まったとみなすまで（アプリの中の不具合で止まったときのため） */
 const STALE = 1.5;
 /** 体の動きが音より遅れて見えないよう、少し先の拍を見る（拍の数） */
@@ -151,7 +165,8 @@ const PLACES: Record<"clap" | "snap", readonly { x: number; up: number }[]> = {
   clap: [{ x: 0, up: 0 }, { x: 0.24, up: 0.04 }, { x: -0.24, up: 0.04 }, { x: 0, up: -0.2 }, { x: 0.24, up: 0.28 }, { x: -0.24, up: 0.28 }],
   snap: [{ x: 0, up: 0 }, { x: 0.2, up: 0 }, { x: -0.2, up: 0 }, { x: 0, up: 0.28 }],
 };
-const GROWS = [1, 0.75, 1.15] as const;
+/** 盛り上がりごとの、8 拍ごとに替わる大きさ（何倍か）。サビがいちばん大きく見えるよう、サビでは小さくしすぎず、そこそこのところでは大きくしすぎない */
+const GROWS = [[1, 0.75, 1.08], [1, 0.75, 1.08], [1, 0.92, 1.15]] as const;
 
 /** 踊りから切り出した乗り方に足す、うなずき */
 const PART_NOD = 0.35;
@@ -187,7 +202,7 @@ const STYLES: [Style, number, number][] = [
 ];
 /** 雰囲気に合う乗り方か */
 const SUITS: Record<SongFeel, (s: Style) => boolean> = {
-  bouncy: (s) => s.part?.feels.includes("bouncy") || s.sway >= 0.9 || s.twist + s.swing + s.march + s.clap + s.jump > 0,
+  bouncy: (s) => s.part?.feels.includes("bouncy") || s.sway >= 0.9 || s.twist + s.swing + s.march + s.jump > 0 || (s.clap > 0 && s.drift === 0),
   gentle: (s) => s.part?.feels.includes("gentle") || s.drift + s.lull + s.heart > 0 || (s.sway >= 0.6 && s.bounce <= 0.2),
   sad: (s) => s.part?.feels.includes("sad") || (s.lull + s.drift + s.heart > 0 && s.clap + s.snap === 0),
   intense: (s) => s.part?.feels.includes("intense") || (s.nod >= 0.85 && s.akimbo === 0) || s.march + s.jump + s.rock > 0,
@@ -260,6 +275,10 @@ export class GrooveClock {
   /** 最後に届いたテンポ（体を揺らす速さにそろえたもの。tempo はこれに少しずつ寄る）と、拍のずれ */
   private heardTempo = 0;
   private beatOff = 0;
+  /** 同じテンポでノっている長さ・別のテンポが送られ続けている長さと、別のテンポへ移っている途中か */
+  private steadyFor = 0;
+  private otherFor = 0;
+  private shifting = false;
   private chorusDance: Dance | null = null;
   private chorusRate = 1;
   /** いまの踊りを、音の大きさでなく、サビの始まりの時刻で始めた */
@@ -384,6 +403,12 @@ export class GrooveClock {
     return at < end - CHORUS_LEAST && Math.abs(this.tempo / this.heardTempo - 1) < 0.03 && Math.abs(this.beatOff) < 0.2;
   }
 
+  /** 踊っている（移る途中も）か、決めた踊りのサビがもうすぐか */
+  private get nearDance(): boolean {
+    const at = this.chorusAt;
+    return this.style.dance !== null || this.inDance || this.full !== null || (at !== null && at > -NEAR_CHORUS);
+  }
+
   /** 決めた踊りを 1 拍に何拍進めるか。境目のテンポで行ったり来たりしないよう、大きく外れるまで選び直さない */
   private updateChorusRate() {
     const dance = this.assigned;
@@ -445,6 +470,10 @@ export class GrooveClock {
 
   private startSong() {
     this.heardTempo = 0;
+    this.steadyFor = 0;
+    this.otherFor = 0;
+    this.placeTo = { x: 0, up: 0 };
+    this.growTo = 1;
     this.songLevel.start();
     this.danceTurn = -Infinity;
     this.level = 1;
@@ -470,20 +499,41 @@ export class GrooveClock {
     const locked = !!m && m.bpm > 0 && m.confidence >= LOCK;
     // テンポ：体を揺らすのに合う速さにそろえる（倍・半分）
     let scale = 1;
+    /** 送られてきたテンポを使わず、今のテンポのまま進むか */
+    let hold = false;
+    // 踊ると決めてある曲では、曲の決まった所に合わせるほうを先にする
+    const settled = !this.assigned && !this.style.dance;
     if (locked) this.lockedAt = this.time;
     if (locked) {
       scale = m.bpm > TEMPO_MAX ? 0.5 : m.bpm < TEMPO_MIN ? 2 : 1;
-      this.heardTempo = m.bpm * scale;
-      this.tempo += (m.bpm * scale - this.tempo) * Math.min(1, dt * TEMPO_FOLLOW);
+      if (settled && this.heardTempo > 0) {
+        // 倍・半分に数え直されただけなら、今の速さのまま揺れる
+        const far = (k: number) => Math.abs(Math.log2((m.bpm * k) / this.heardTempo));
+        for (const k of [0.5, 1, 2]) if (far(k) < far(scale)) scale = k;
+        const other = Math.abs((m.bpm * scale) / this.heardTempo - 1) > SAME_TEMPO;
+        this.otherFor = other ? this.otherFor + dt : 0;
+        hold = other && this.steadyFor >= STEADY && this.otherFor < HOLD;
+        if (other && !hold) this.steadyFor = 0;
+      } else this.otherFor = 0;
+      if (!hold) {
+        const first = this.heardTempo <= 0;
+        if (first || Math.abs((m.bpm * scale) / this.tempo - 1) <= SAME_TEMPO) this.shifting = false;
+        else if (!first && Math.abs((m.bpm * scale) / this.heardTempo - 1) > SAME_TEMPO) this.shifting = settled;
+        this.heardTempo = m.bpm * scale;
+        this.steadyFor += dt;
+        this.tempo += (this.heardTempo - this.tempo) * Math.min(1, dt * (this.shifting ? SHIFT : TEMPO_FOLLOW));
+      }
     }
     const beatBefore = this.beat;
     this.beat += (dt * this.tempo) / 60;
-    if (locked) {
+    if (locked && !hold) {
       // 送られてきた拍の位置（送られてから進んだ分も足す）に、少しずつ寄せる。半分の速さで揺れるときは、近いほうの拍にそろえる
       const heard = m.phase + ((this.time - this.heardAt) * m.bpm) / 60 + AHEAD / scale;
       const step = Math.min(scale, 1);
       this.beatOff = wrap(heard * scale - this.beat, step);
-      this.beat += this.beatOff * Math.min(1, dt * PULL);
+      const pull = this.beatOff * Math.min(1, dt * PULL);
+      const most = !this.nearDance && this.moving && !this.waitBeat ? (dt * this.tempo * PULL_MOST) / 60 : Infinity;
+      this.beat += clamp(pull, -most, most);
     }
     if (m) this.energy += (m.energy - this.energy) * Math.min(1, dt);
     const beats = this.beat - beatBefore;
@@ -716,7 +766,7 @@ export class GrooveClock {
     const places = this.style.clap > 0 ? PLACES.clap : this.style.snap > 0 && !this.style.split ? PLACES.snap : null;
     const turn = <T>(all: readonly T[]) => all[this.only ? this.varied % all.length : Math.floor(Math.random() * all.length)]!;
     this.placeTo = places ? turn(places) : { x: 0, up: 0 };
-    this.growTo = turn(GROWS);
+    this.growTo = turn(GROWS[this.level]);
     this.varied++;
   }
 
@@ -783,8 +833,8 @@ export class GrooveClock {
   }
 }
 
-/** 雰囲気（どちらとも言えるときは、2 つのどちらか）に合う乗り方か */
-const suited = (feel: SongFeel, near: SongFeel | null) => (s: Style) => !!(SUITS[feel](s) || (near && SUITS[near](s)));
+/** 雰囲気（どちらとも言えるときは、2 つのどちらか）に合う乗り方か。悲しい曲では、もう片方が何でも、手をたたいたり指を鳴らしたりしない */
+const suited = (feel: SongFeel, near: SongFeel | null) => (s: Style) => !!(SUITS[feel](s) || (near && SUITS[near](s))) && !(feel === "sad" && s.clap + s.snap > 0);
 
 /** 次の乗り方を、いまの盛り上がりに合うものから選ぶ。ゆっくりの曲では、横にゆったり揺れる乗り方が選ばれやすい。雰囲気が分かっていれば、合うものだけから選ぶ。いまの乗り方（not）は、ほかに合うものがあれば選ばない */
 function pick(slow: boolean, not: Style, feel: SongFeel | null, near: SongFeel | null, level: Level): Style {
