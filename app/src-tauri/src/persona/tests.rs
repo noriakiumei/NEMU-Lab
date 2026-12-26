@@ -198,8 +198,9 @@ fn words_not_finished_yet_recall_the_same_and_leave_nothing() {
     let mut db = temp.open();
     say(&mut db, Place::Nemu, "プリンが大好きなんだ！");
     let count = |db: &Store| db.listing(Place::Nemu, 200).unwrap().len();
-    let before = count(&db);
     for text in ["おやつにプリン買ってきた", "今日は自分でやる", "ラーメンが大好きなんだ！"] {
+        // 前のことばを `say` で覚えた分は数えない
+        let before = count(&db);
         let ahead = foresee(&mut db, Place::Nemu, text).unwrap();
         assert_eq!(count(&db), before, "{text}");
         let early = told(&db, &ahead, None);
