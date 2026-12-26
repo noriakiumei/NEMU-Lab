@@ -244,6 +244,7 @@ impl Gate {
     pub fn music(&mut self, playing: bool, song: u32, track: &str, beat: Option<Beat>, t: f64) -> bool {
         if !playing {
             self.music = false;
+            self.sum = 0.0;
             self.lost();
             self.blind = None;
             return false;
