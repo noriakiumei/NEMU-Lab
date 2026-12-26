@@ -119,8 +119,8 @@ impl Loopback {
         self.rate
     }
 
-    /// 前に読んでから貯まった波形を、左右を混ぜた 1 サンプルずつ `each` に渡す。読めなくなったら false（出力先が替わったなど）
-    pub fn read(&mut self, mut each: impl FnMut(f64)) -> bool {
+    /// 前に読んでから貯まった波形を、1 サンプルずつ `each` に渡す（左右を混ぜたもの・左・右。左右に分かれていなければ、3 つとも同じ）。読めなくなったら false（出力先が替わったなど）
+    pub fn read(&mut self, mut each: impl FnMut(f64, f64, f64)) -> bool {
         loop {
             // SAFETY: GetBuffer が返した `data` は、ReleaseBuffer まで `frames` フレーム分（フレームは channels 個のサンプル）読める
             unsafe {
@@ -138,17 +138,24 @@ impl Loopback {
                 let silent = flags & SILENT != 0 || data.is_null();
                 for frame in 0..frames as usize {
                     let mut sum = 0.0;
+                    let mut sides = [0.0; 2];
                     if !silent {
                         for channel in 0..self.channels {
                             let at = frame * self.channels + channel;
-                            sum += match self.sample {
+                            let value = match self.sample {
                                 Sample::Float32 => f64::from((data as *const f32).add(at).read_unaligned()),
                                 Sample::Int16 => f64::from((data as *const i16).add(at).read_unaligned()) / 32768.0,
                                 Sample::Int32 => f64::from((data as *const i32).add(at).read_unaligned()) / 2_147_483_648.0,
                             };
+                            sum += value;
+                            if channel == 0 {
+                                sides = [value; 2];
+                            } else if channel == 1 {
+                                sides[1] = value;
+                            }
                         }
                     }
-                    each(sum / self.channels as f64);
+                    each(sum / self.channels as f64, sides[0], sides[1]);
                 }
                 if self.capture.ReleaseBuffer(frames).is_err() {
                     return false;

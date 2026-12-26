@@ -29,6 +29,8 @@ mod mood;
 mod onset;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod sense;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod section;
 pub(crate) mod print;
 pub(crate) mod search;
 #[cfg(windows)]
@@ -85,6 +87,10 @@ pub struct MusicPayload {
     pub confidence: f64,
     /// いまの大きさが、ここ十数秒の平均の何倍か（サビで 1 を超える）
     pub energy: f64,
+    /// 左右で違う成分の大きさ（対数。`section.rs`）。曲の区切りを見分けるのに使う。左右に分かれていない音・波形を読めないときは None
+    pub wide: Option<f64>,
+    /// 曲の中の手拍子（2 拍に 1 回）から何拍たったか（0〜2）。はっきりしなければ None
+    pub claps: Option<f64>,
     /// この曲で踊ると決めてある踊り（`dances.rs`）。曲名の代わりに、踊りの id だけを送る
     pub dance: Option<String>,
     /// その踊りを踊るところ。フルなら None
@@ -293,6 +299,8 @@ impl Listener {
             phase,
             confidence,
             energy: if self.playing { self.tracker.energy() } else { 0.0 },
+            wide: None,
+            claps: None,
             dance: None,
             part: None,
             chorus: None,
@@ -681,6 +689,7 @@ pub fn watch(window: tauri::WebviewWindow) {
         let mut mood = mood::Judge::default();
         // 音楽か、話し声や効果音かを、音から聞き分ける係（決定 066）
         let mut gate = sense::Gate::default();
+        let mut section = section::Section::default();
         let mut noted: Option<(String, String)> = None;
         // テンポを調べたか確かめた、曲の鳴り始めの番号と曲名。同じ曲が続いているあいだは、調べ直さない
         let mut asked: Option<(u32, String, String)> = None;
@@ -697,6 +706,7 @@ pub fn watch(window: tauri::WebviewWindow) {
                 if wave.take().is_some() {
                     listener.no_wave();
                     gate.lost();
+                    section.lost();
                 }
             } else if wave.is_none() && t >= wave_retry {
                 // 開けなければ（出力先がない・ほかのアプリが占有している）、音量だけで推定して、しばらくしてからまた試す
@@ -714,10 +724,11 @@ pub fn watch(window: tauri::WebviewWindow) {
                 // 「見て覚える」の最中は、音も渡す（`dances/watch.rs`）
                 let taping = crate::dances::watch::taping();
                 taped.clear();
-                let alive = loopback.read(|sample| {
+                let alive = loopback.read(|sample, left, right| {
                     found.extend(onsets.push(sample));
                     mood.sample(rate, sample);
                     gate.sample(rate, sample);
+                    section.sample(rate, left, right);
                     chorus.sample(rate, sample);
                     if taping {
                         taped.push(sample);
@@ -740,6 +751,7 @@ pub fn watch(window: tauri::WebviewWindow) {
                     listener.no_wave();
                     chorus.lost();
                     gate.lost();
+                    section.lost();
                 }
             }
             let payload = listener.step(t, peak);
@@ -805,6 +817,10 @@ pub fn watch(window: tauri::WebviewWindow) {
                 let beat = beat::Beat { bpm: payload.bpm, phase: payload.phase, confidence: payload.confidence };
                 let music = gate.music(payload.playing, payload.song, &listener.track, Some(beat), t);
                 payload.playing &= music || danced;
+                if payload.playing {
+                    payload.wide = section.wide();
+                    payload.claps = section.claps(&beat);
+                }
                 // ファイルに書いて体に知らせるあいだ、測るのを止めないように、別のスレッドで
                 if !kept.is_empty() {
                     let app = window.app_handle().clone();
