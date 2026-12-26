@@ -14,8 +14,11 @@ export const WALK_LEAD = 0.1;
 /** 進む向きへ向いて歩き出すとき、残る足へ体重を移す時間と、横（π/2）を向くために足を踏みかえる時間（秒） */
 const STEP_SHIFT = 0.15;
 const STEP_OPEN = 0.17;
+/** 後ろへ向き直って歩き出す（TURN_BACK ラジアンより大きく回る）ときに、もう 1 歩その場で踏みかえる時間（秒） */
+const TURN_BACK = 1.9;
+const STEP_BACK = 0.36;
 /** turn（ラジアン）だけ向きを変えて歩き出すとき、足もとが動き出す前に要る時間（秒） */
-export const stepLead = (turn: number) => STEP_SHIFT + STEP_OPEN * Math.min(1.6, turn / (Math.PI / 2));
+export const stepLead = (turn: number) => STEP_SHIFT + STEP_OPEN * Math.min(1.6, turn / (Math.PI / 2)) + (turn > TURN_BACK ? STEP_BACK : 0);
 /** 画面の左右の端から、これより外には出ない（CSS ピクセル） */
 export let EDGE = 60;
 /** はねる：かがむ（すぐ応えるように短く）・宙にいる・着地してひざで受けとめて立つ時間（秒）と、高さ（メートル。宙にいる時間は、この高さを重力で落ちる時間に合わせてある） */

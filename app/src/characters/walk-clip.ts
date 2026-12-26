@@ -26,8 +26,8 @@ interface Clip {
   contact?: number[][];
   bones: Record<string, number[][]>;
 }
-/** 脚の骨 */
-const LEG = /Leg|Foot|Toes/;
+/** 脚の骨（足首まで） */
+const LEG = /Leg|Foot/;
 const DEFAULT_CLIP = "body";
 const CLIPS: Record<string, Clip> = { body, nelka, normal, active, youthful, feminine, masculine, elderly, exhausted };
 
