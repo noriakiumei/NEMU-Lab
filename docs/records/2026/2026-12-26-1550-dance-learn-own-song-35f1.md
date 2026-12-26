@@ -9,12 +9,14 @@
 <!-- 自動：ここから（dev.mjs record が書き直す。手で直さない） -->
 - ブランチ：`fix/dance-learn-own-song`
 - 基準：`8f9f12e`（origin/main との分かれ目）
-- 変わった場所：app/src-tauri（4）、docs/decisions（1）（コミットしていないもの 5 件）
+- 変わった場所：app/src-tauri（4）、docs/decisions（1）、docs/records（1）
 - 領域の仕様：docs/voice.md
 - 試験（`dev.mjs test` が残したもの。動かしていないものは通ったことにしない）：
-  - 選ばれたが動かしていない：軽いチェック、アプリ全体（Windows・インストーラー）
-- 状態：作業中（最終保存 2026-12-26 15:50 JST）
-<!-- nemu-tests: [] -->
+  - 軽いチェック：通った（`2562191`、2026-12-26 15:55 JST）
+  - フロントエンド：通った（`2562191`、2026-12-26 15:55 JST）
+  - 選ばれたが動かしていない：アプリ全体（Windows・インストーラー）
+- 状態：作業中（最終保存 2026-12-26 15:55 JST）
+<!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"2562191f7f2841114fce6625d9bedba2ce8f34c5","result":"passed","dirty":false},{"job":"frontend","name":"フロントエンド","sha":"2562191f7f2841114fce6625d9bedba2ce8f34c5","result":"passed","dirty":false}] -->
 <!-- 自動：ここまで -->
 
 ## 目的
