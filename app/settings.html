@@ -454,11 +454,13 @@
             <section class="card" data-ui="song-feel" aria-labelledby="song-feel-title">
               <h3 id="song-feel-title" class="card-title">曲の雰囲気</h3>
               <p class="card-note">流れている音から曲の雰囲気（はねる・ゆったり・しっとり・激しい・かっこいい）を読んで、曲へのノリ方（体の揺らし方）を変えます。曲についてのコメントや感想を貼ると、「リズムが好き」「しっとり」「激しい」などのことばから読んだ雰囲気のほうを使います。「1:12 のリズムが好き」のように時刻があれば、その場面だけ変えます。読むのはこの PC の中だけで、貼った文は残しません。</p>
+              <p class="card-note">Spotify など、曲名と再生位置が分かるアプリで 1 回通して聞いた曲は、サビなどの区切りの時刻と盛り上がりを覚えて、次からは先を知って動きます。音は残しません。覚えるのはこの PC の中だけで、下のボタンか「チャットの記録を消す」で消せます。</p>
               <label class="field"><span class="field-label">曲</span><select id="song-feel-song" class="select"></select></label>
               <label class="field"><span class="field-label">コメント・感想</span><textarea id="song-feel-text" class="input" rows="4" placeholder="1:12 からのリズム好きなんだよね"></textarea></label>
               <div class="button-row">
                 <button id="song-feel-add" class="button is-tonal" type="button">雰囲気を読む</button>
                 <button id="song-feel-clear" class="button is-text" type="button">この曲の雰囲気を消す</button>
+                <button id="song-plan-clear" class="button is-text" type="button">この曲の区切りを忘れる</button>
               </div>
               <p id="song-feel-now" class="row-note"></p>
               <p id="song-feel-status" class="row-note" role="status"></p>

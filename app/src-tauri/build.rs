@@ -144,6 +144,7 @@ fn main() {
             "song_look_up",
             "song_feel_add",
             "song_feel_clear",
+            "song_plan_clear",
             "notify_try",
             "care_settings",
             "care_switch",

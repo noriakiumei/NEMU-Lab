@@ -3,11 +3,14 @@
 //! - 曲名・アーティスト名・聞いた回数と長さ・最後に聞いた時刻・テンポを、ドキュメント\NEMU\music\heard.json に残す
 //! - チャットで話しかけられたとき、いま流れている曲と、最近聞いた曲を、頭脳に渡す（曲の話についていけるように）
 //! - 前に聞いた曲がまた流れたら、覚えているテンポを手がかりにする（倍・半分の数え間違いを減らす）
+//! - 1 回通して聞いた曲は、区切りの時刻と盛り上がりの高さも残す（`plan.rs`。決定 070）
 //! - 「〜は忘れて」と言われたら、そのことばをふくむ曲を消す。「チャットの記録を消す」では全部消す
 //!
 //! ここは、OS にもファイルにも触らない（テストできる）。読み書きは `mod.rs`。
 
 use serde::{Deserialize, Serialize};
+
+use super::plan::Plan;
 
 /// 覚えておく曲の数。越えたら、最後に聞いたのが古いものから忘れる
 const MAX_SONGS: usize = 500;
@@ -31,6 +34,9 @@ pub struct Song {
     /// テンポ（BPM）。分からなければ 0
     #[serde(default)]
     pub bpm: f64,
+    /// 曲の区切り。1 回通して聞くまで・はっきりしない曲では None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<Plan>,
 }
 
 /// 聞き終えた 1 回分
@@ -53,7 +59,7 @@ pub struct Heard {
 pub fn clip(text: &str) -> String {
     let plain: String = text.chars().map(|c| if "（）()「」『』[]【】<>".contains(c) || c.is_control() { ' ' } else { c }).collect();
     let line = plain.split_whitespace().collect::<Vec<_>>().join(" ");
-    line.chars().take(NAME_CHARS).collect()
+    line.chars().take(NAME_CHARS).collect::<String>().trim_end().to_string()
 }
 
 impl Heard {
@@ -77,7 +83,7 @@ impl Heard {
                     song.bpm = listen.bpm;
                 }
             }
-            None => self.songs.push(Song { title, artist, plays: 1, seconds, last: at.to_string(), bpm: listen.bpm.max(0.0) }),
+            None => self.songs.push(Song { title, artist, plays: 1, seconds, last: at.to_string(), bpm: listen.bpm.max(0.0), plan: None }),
         }
         if self.songs.len() > MAX_SONGS {
             // 時刻は桁をそろえた文字なので、文字の順が時刻の順
@@ -97,6 +103,17 @@ impl Heard {
     pub fn bpm_of(&self, title: &str, artist: &str) -> Option<f64> {
         let (title, artist) = (clip(title), clip(artist));
         self.songs.iter().find(|s| s.title == title && s.artist == artist).map(|s| s.bpm).filter(|b| *b > 0.0)
+    }
+
+    /// 覚えている曲の区切り
+    pub fn plan_of(&self, title: &str, artist: &str) -> Option<&Plan> {
+        self.songs.iter().find(|s| s.title == title && s.artist == artist)?.plan.as_ref()
+    }
+
+    /// 曲の区切りを覚える（None なら忘れる）。記録にない曲なら false
+    pub fn set_plan(&mut self, title: &str, artist: &str, plan: Option<Plan>) -> bool {
+        let song = self.find(title, artist);
+        song.map(|s| s.plan = plan).is_some()
     }
 
     /// `words` のどれかを曲名かアーティスト名にふくむ曲を忘れる。忘れたものがあれば true
@@ -151,10 +168,27 @@ mod tests {
     }
 
     #[test]
+    fn keeps_the_plan_until_it_is_forgotten() {
+        let plan = Plan { length: 200.0, parts: Vec::new() };
+        let mut h = Heard::default();
+        assert!(!h.set_plan("夜の歌", "だれか", Some(plan.clone())), "聞いた曲の記録にない曲");
+        h.add(&listen("夜の歌", "だれか", 128.0), "2026-12-24 10:00");
+        assert!(!serde_json::to_string(&h).unwrap().contains("plan"));
+        assert!(h.set_plan("夜の歌", "だれか", Some(plan.clone())));
+        h.add(&listen("夜の歌", "だれか", 128.0), "2026-12-24 11:00");
+        let read: Heard = serde_json::from_str(&serde_json::to_string(&h).unwrap()).unwrap();
+        assert_eq!(read.plan_of("夜の歌", "だれか"), Some(&plan));
+        h.set_plan("夜の歌", "だれか", None);
+        assert_eq!(h.plan_of("夜の歌", "だれか"), None);
+    }
+
+    #[test]
     fn a_song_without_a_title_is_not_kept() {
         let mut h = Heard::default();
         h.add(&listen("  ", "だれか", 100.0), "2026-12-24 10:00");
         assert!(h.songs.is_empty());
+        let long = format!("{} つづき", "あ".repeat(NAME_CHARS - 1));
+        assert_eq!(clip(&clip(&long)), clip(&long), "切ったところが空白でも、もう一度そろえて変わらない");
     }
 
     #[test]

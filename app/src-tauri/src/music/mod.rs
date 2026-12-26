@@ -18,6 +18,8 @@
 //! 踊りにサビの音の特徴が置いてある曲では、波形から同じ特徴を出して、サビのどこかを聞き分ける（`print.rs`。決定 058）。
 //! これも、比べたら捨てる。持っているのは、直近 3 秒ぶんの特徴だけ。
 //!
+//! 1 回通して聞いた曲は、区切りと盛り上がりの高さを覚えて、次からは先を知って動く（`plan.rs`。決定 070）。残すのは、時刻と高さだけ。
+//!
 //! 曲名・アーティスト名は、曲が替わったかを見るのと、聞いた曲を覚えておく（`heard.rs`）のに使う。フロントエンドには送らない。
 //! 使う人が設定で入れたときだけ、テンポを調べるために曲名を外へ送る（`search.rs`。決定 053）。
 //! Windows 以外では何もしない。
@@ -27,6 +29,8 @@ mod beat;
 mod heard;
 mod mood;
 mod onset;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod plan;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod sense;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -118,6 +122,8 @@ pub struct MusicPayload {
     pub feel: Option<Feel>,
     /// 音から読んだ雰囲気がはっきり分けられないときの、もう 1 つの雰囲気
     pub near: Option<Feel>,
+    /// 覚えている曲の、いまの区切りと次の区切り（`plan.rs`）。覚えていない曲・何秒目か分からないアプリでは None
+    pub plan: Option<plan::Ahead>,
 }
 
 /// SMTC から読んだこと
@@ -338,6 +344,7 @@ impl Listener {
             upper: false,
             feel: None,
             near: None,
+            plan: None,
         })
     }
 
@@ -382,8 +389,30 @@ struct Shelf {
     now: Option<(String, String, f64)>,
     /// いま流れている曲を忘れるよう、音を聞いているスレッドに伝える
     drop_now: bool,
+    /// 区切りを出したが、まだ聞き終えていない（聞いた曲の記録に入っていない）曲（曲名, アーティスト名, 区切り）
+    planned: Option<(String, String, plan::Plan)>,
+    /// 忘れるよう言われた曲。音を聞いているスレッドが受け取って、集めている途中のものも捨てる
+    forgot: Vec<Forgot>,
     /// チャットの頭脳（ネム・ネルカ）に、前に渡した文と、その会話の番号
     sent: [(u64, String); 2],
+}
+
+/// 忘れるよう言われたこと
+enum Forgot {
+    /// このことばのどれかを、曲名かアーティスト名にふくむ曲
+    Words(Vec<String>),
+    /// この曲（曲名, アーティスト名）の区切り
+    Plan(String, String),
+}
+
+impl Forgot {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn covers(&self, (title, artist): (&str, &str)) -> bool {
+        match self {
+            Self::Words(words) => named(words, title) || named(words, artist),
+            Self::Plan(t, a) => plain(title) == *t && plain(artist) == *a,
+        }
+    }
 }
 
 static SHELF: Mutex<Option<Shelf>> = Mutex::new(None);
@@ -471,6 +500,8 @@ pub fn forget(words: &[String]) {
                 save_heard(heard);
             }
         }
+        shelf.planned.take_if(|(title, artist, _)| named(words, title) || named(words, artist));
+        shelf.forgot.push(Forgot::Words(words.to_vec()));
         // いま流れている曲も、言われた言葉を含んでいれば忘れる
         if shelf.now.as_ref().is_some_and(|(title, artist, _)| named(words, title) || named(words, artist)) {
             shelf.now = None;
@@ -565,6 +596,8 @@ pub struct SongView {
     notes: Vec<about::Note>,
     /// 音から読んだ雰囲気（はっきり分けられなければ 2 つ）
     sound: Vec<Feel>,
+    /// 覚えている、サビの始まり（秒）。区切りを覚えていなければ None
+    choruses: Option<Vec<f64>>,
 }
 
 #[derive(serde::Serialize)]
@@ -578,13 +611,19 @@ pub struct FeelView {
 #[tauri::command(async)]
 pub fn song_feels() -> FeelView {
     let songs = songs();
+    let mut plans: std::collections::HashMap<(String, String), Vec<f64>> = with_shelf(|shelf| {
+        let kept = shelf.heard.iter().flat_map(|h| &h.songs).filter_map(|s| Some((&s.title, &s.artist, s.plan.as_ref()?)));
+        let fresh = shelf.planned.iter().map(|(title, artist, plan)| (title, artist, plan));
+        kept.chain(fresh).map(|(title, artist, plan)| ((title.clone(), artist.clone()), plan.parts.iter().filter(|p| p.chorus > 0).map(|p| p.at).collect())).collect()
+    });
     with_about(|about| FeelView {
         look_up: about.look_up,
         songs: songs
             .into_iter()
             .map(|(title, artist)| {
                 let known = about.get(&title, &artist);
-                SongView { bpm: known.and_then(|s| s.bpm), notes: known.map(|s| s.notes.clone()).unwrap_or_default(), sound: known.and_then(|s| s.sound.as_ref()).map(|s| std::iter::once(s.feel).chain(s.near).collect()).unwrap_or_default(), title, artist }
+                let choruses = plans.remove(&(title.clone(), artist.clone()));
+                SongView { choruses, bpm: known.and_then(|s| s.bpm), notes: known.map(|s| s.notes.clone()).unwrap_or_default(), sound: known.and_then(|s| s.sound.as_ref()).map(|s| std::iter::once(s.feel).chain(s.near).collect()).unwrap_or_default(), title, artist }
             })
             .collect(),
     })
@@ -606,6 +645,49 @@ pub fn song_feel_add(title: String, artist: String, text: String) -> Result<usiz
 #[tauri::command(async)]
 pub fn song_feel_clear(title: String, artist: String) -> Result<(), String> {
     change_about(|about| about.clear_notes(&title, &artist))
+}
+
+/// 覚えた区切りを忘れる。次に通して聞いたら、また覚える
+#[tauri::command(async)]
+pub fn song_plan_clear(title: String, artist: String) {
+    with_shelf(|shelf| {
+        shelf.planned.take_if(|(t, a, _)| *t == title && *a == artist);
+        if let Some(heard) = shelf.heard.as_mut() {
+            if heard.set_plan(&title, &artist, None) {
+                save_heard(heard);
+            }
+        }
+        shelf.forgot.push(Forgot::Plan(title, artist));
+    });
+}
+
+/// 終わりまで聞いた曲の区切りを出して、残す。「忘れて」と言われた曲・曲として数えない音は残さない
+#[cfg(windows)]
+fn keep_plan(heard: plan::Heard) {
+    let (title, artist) = (plain(&heard.title), plain(&heard.artist));
+    let Some(plan) = heard.plan() else { return };
+    with_shelf(|shelf| {
+        // 記録にもう入っている曲なら、すぐ残す。はじめての曲は、聞き終えて記録に入るまで待つ
+        if let Some(heard) = shelf.heard.as_mut() {
+            if heard.set_plan(&title, &artist, Some(plan.clone())) {
+                save_heard(heard);
+                return;
+            }
+        }
+        if shelf.now.as_ref().is_some_and(|(t, a, _)| plain(t) == title && plain(a) == artist) {
+            shelf.planned = Some((title, artist, plan));
+        }
+    });
+}
+
+/// 覚えている曲の、いまの区切りと次の区切り
+#[cfg(windows)]
+fn ahead(title: &str, artist: &str, media: &Media) -> Option<plan::Ahead> {
+    let position = media.position_now()?;
+    with_shelf(|shelf| {
+        let fresh = shelf.planned.as_ref().filter(|(t, a, _)| t == title && a == artist).map(|(_, _, plan)| plan);
+        fresh.or_else(|| shelf.heard.as_ref()?.plan_of(title, artist))?.at(position, media.length)
+    })
 }
 
 /// 音から読んだ雰囲気を残す。前と同じなら書かない。「忘れて」と言われた曲は残さない
@@ -674,6 +756,7 @@ pub fn clear() {
         shelf.heard = Some(Heard::default());
         shelf.now = None;
         shelf.drop_now = true;
+        shelf.planned = None;
         shelf.sent = Default::default();
     });
     forget_about(None);
@@ -694,6 +777,10 @@ fn note(finished: Vec<Listen>, now: Option<(&str, &str)>, shown: bool, bpm: f64)
             let at = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
             for listen in &finished {
                 heard.add(listen, &at);
+            }
+            // 区切りは、曲を聞き終えて、記録に入ってから足す
+            if let Some((title, artist, plan)) = shelf.planned.take() {
+                heard.set_plan(&title, &artist, Some(plan));
             }
             save_heard(heard);
         }
@@ -748,6 +835,11 @@ pub fn watch(window: tauri::WebviewWindow) {
         // 音楽か、話し声や効果音かを、音から聞き分ける係（決定 066）
         let mut gate = sense::Gate::default();
         let mut section = section::Section::default();
+        // 曲の区切りを覚える係（決定 070）。known は、いまの曲の区切りをもう覚えているか
+        let mut notes = plan::Notes::default();
+        let mut known = false;
+        let mut musical = false;
+        let mut forgot_at = 0.0;
         let mut noted: Option<(String, String)> = None;
         // テンポを調べたか確かめた、曲の鳴り始めの番号と曲名。同じ曲が続いているあいだは、調べ直さない
         let mut asked: Option<(u32, String, String)> = None;
@@ -776,6 +868,22 @@ pub fn watch(window: tauri::WebviewWindow) {
                 });
             }
             let peak = meter.peak();
+            // 忘れるよう言われた曲は、まだ記録に入っていなくても・止めているあいだでも、集めたものを捨てる
+            if t >= forgot_at {
+                forgot_at = t + SEND_EVERY;
+                for forgot in with_shelf(|shelf| std::mem::take(&mut shelf.forgot)) {
+                    let now = listener.current_song().is_some_and(|song| forgot.covers(song));
+                    if now || notes.song().is_some_and(|song| forgot.covers(song)) {
+                        notes.forget();
+                    }
+                    if now && matches!(forgot, Forgot::Words(_)) {
+                        listener.forget_current();
+                    }
+                }
+            }
+            if let Some(heard) = notes.place(listener.current_song().filter(|_| !known), listener.media.position_now(), listener.media.length, musical, listener.round) {
+                std::thread::spawn(move || keep_plan(heard));
+            }
             if let Some((loopback, onsets)) = wave.as_mut() {
                 found.clear();
                 let rate = loopback.rate();
@@ -787,6 +895,7 @@ pub fn watch(window: tauri::WebviewWindow) {
                     mood.sample(rate, sample);
                     gate.sample(rate, sample);
                     section.sample(rate, left, right);
+                    notes.sample(rate, left, right);
                     chorus.sample(rate, sample);
                     if let Some(found) = guess.sample(rate, sample) {
                         guessed = Some(found);
@@ -814,6 +923,7 @@ pub fn watch(window: tauri::WebviewWindow) {
                     guess.lost();
                     gate.lost();
                     section.lost();
+                    notes.lost();
                 }
             }
             let payload = listener.step(t, peak);
@@ -826,6 +936,7 @@ pub fn watch(window: tauri::WebviewWindow) {
                 let (hint, dropped) = note(finished, now.as_ref().map(|(title, artist)| (title.as_str(), artist.as_str())), shown, bpm);
                 if dropped {
                     listener.forget_current();
+                    notes.forget();
                 }
                 // 調べたテンポは、曲の途中で届く
                 listener.set_hint(hint);
@@ -890,12 +1001,16 @@ pub fn watch(window: tauri::WebviewWindow) {
                 // 音楽だと分かるまで・話し声や効果音のあいだは、体には「鳴っていない」と伝える。踊ると決めてある曲は、待たない
                 let beat = beat::Beat { bpm: payload.bpm, phase: payload.phase, confidence: payload.confidence };
                 let music = gate.music(payload.playing, payload.song, &listener.track, Some(beat), t);
+                musical = music;
                 payload.playing &= music || danced;
+                let ahead = noted.as_ref().and_then(|(title, artist)| ahead(&plain(title), &plain(artist), &listener.media));
+                known = ahead.is_some();
                 if payload.playing {
                     payload.wide = section.wide();
                     payload.low = section.low();
                     payload.bright = section.bright();
                     payload.claps = section.claps(&beat);
+                    payload.plan = ahead;
                 }
                 // ファイルに書いて体に知らせるあいだ、測るのを止めないように、別のスレッドで
                 if !kept.is_empty() {
@@ -924,6 +1039,14 @@ mod tests {
         // 合うのを待っているあいだは「まだ」。待っていなければ、分からない（体が、音の大きさで見分ける）
         assert_eq!(chorus_now(None, None, true), (Some(CHORUS_NOT_YET), false));
         assert_eq!(chorus_now(None, None, false), (None, false));
+    }
+
+    #[test]
+    fn what_was_forgotten_covers_the_songs_it_names() {
+        let words = Forgot::Words(vec!["夜の".into()]);
+        assert!(words.covers(("夜の歌", "だれか")) && !words.covers(("朝の歌", "だれか")));
+        let plan = Forgot::Plan("夜の歌".into(), "だれか".into());
+        assert!(plan.covers(("夜の歌 ", "だれか")) && !plan.covers(("夜の歌", "べつの人")));
     }
 
     /// 120 BPM のキックと、ずっと鳴っている音

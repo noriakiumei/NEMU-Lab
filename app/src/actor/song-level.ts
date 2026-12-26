@@ -1,4 +1,4 @@
-import type { SongFeel } from "../backend";
+import type { SongFeel, SongPlan } from "../backend";
 import { clamp } from "../stage";
 
 // 曲のいまの盛り上がりを、高さ（0〜1）と 3 段階（0 静か・1 そこそこ・2 サビのように盛り上がっている）で出す。
@@ -10,6 +10,8 @@ import { clamp } from "../stage";
 // - 大きさ：左右に分かれていない音のとき、広がりの代わりに使う。Rust から届く大きさ（Music.energy）は、ここ十数秒の平均の何倍かなので、
 //   長いサビでは 1 に戻ってしまう。平均がどう動いたか（平均の対数は、1 秒に (energy - 1) / 平均を取る長さ だけ動く）を足し合わせて、曲の始めから比べられる大きさに戻す
 //
+// 前に通して聞いて覚えた曲（Music.plan）では、測らずに、覚えた区切りの高さに合わせる。先が分かるので、区切りちょうどで変わる（決定 070）。
+//
 // 高さの決まり（本人、2026-12-26）：サビは、ほかの場面より上。1 番のサビ → 2 番のサビ → ラスサビ の順に高くなる。
 // ふだんはだんだん変え、曲が急に変わった所（変曲点）だけ、一気に変える。
 
@@ -20,6 +22,7 @@ export interface Sound {
   bright?: number | null;
   left?: number | null;
   loud?: number | null;
+  plan?: SongPlan | null;
 }
 
 /** Rust が平均を取る長さ（秒。src-tauri/src/music/beat.rs の AVERAGE_TIME と合わせる） */
@@ -90,6 +93,9 @@ const START_HEIGHT = 0.3;
 /** 高さがこれより低ければ、静かな場面（段階 0）。行ったり来たりしないよう差をつける */
 const QUIET = 0.38;
 const QUIET_GAP = 0.04;
+/** 覚えている曲：次の区切りの、この長さ（秒）だけ前に、行き先を決める（乗り方が、区切りの拍で替わるように）。だんだん変わる所は、この長さをかけて次の高さへ */
+const LEAD = 0.3;
+const RAMP = 4;
 /** 高さが変わる速さ（1 秒あたり）。急に変わったときと、だんだん変わるとき */
 const FAST_RATE = 5;
 const SLOW_RATE = 0.6;
@@ -126,6 +132,8 @@ export class SongLevel {
   aim: number = START_HEIGHT;
   /** いま、急に変わったところか */
   sudden = false;
+  /** 覚えている曲の、区切りのところか（乗り方を、すぐ次の拍で替えてよい） */
+  turn = false;
   /** 何番めのサビまで来たか */
   chorus = 0;
   /** 平均の大きさ（対数。曲の始めを 0 とする） */
@@ -148,6 +156,7 @@ export class SongLevel {
   private next = 0;
   private time = 0;
   /** サビの中か・切り替わってから・サビから出たいと思い始めてから・サビでなくなってからの長さ（秒） */
+  private plan: SongPlan | null = null;
   private high = false;
   private since = 0;
   private lower = 0;
@@ -161,7 +170,7 @@ export class SongLevel {
     this.bass = 1;
     // サビの途中で止まっていたら、戻ってから入り直しても、次のサビとは数えない
     if (this.high) this.apart = 0;
-    this.high = this.sudden = false;
+    this.high = this.sudden = this.turn = false;
     this.since = this.lower = 0;
     if (again && this.time > OPENING) {
       this.level = 1;
@@ -182,6 +191,7 @@ export class SongLevel {
     this.average += ((energy - 1) * dt) / AVERAGE_TIME;
     const { wide, low, bright } = sound;
     this.left = sound.left ?? Infinity;
+    this.plan = sound.plan ?? null;
     // 音の大きさが届いていなければ、平均との比から組み立てる
     const loud = sound.loud !== undefined ? sound.loud : energy < CAPPED ? this.average + Math.log(Math.max(FLOOR, energy)) : null;
     for (const [part, value] of Object.entries({ wide, low, bright, loud }) as [keyof typeof PARTS, number | null | undefined][]) {
@@ -198,7 +208,26 @@ export class SongLevel {
     return this.level;
   }
 
+  /** 覚えている曲の区切りに合わせる */
+  private follow(plan: SongPlan) {
+    this.sums = {};
+    const next = plan.next;
+    const soon = next !== null && next.wait <= LEAD;
+    const { height, chorus } = soon ? next : plan;
+    if (this.high !== chorus > 0 || (chorus > 0 && chorus !== this.chorus)) this.since = this.lower = this.apart = 0;
+    else this.since += STEP;
+    this.high = chorus > 0;
+    if (this.high) this.chorus = chorus;
+    this.turn = soon || plan.since < LEAD;
+    this.sudden = soon ? next.sudden : plan.sudden && plan.since < 1;
+    // サビの出入りと、急に変わる所のほかは、手前からだんだん変える
+    const gradual = !soon && next !== null && !next.sudden && chorus === 0 && next.chorus === 0;
+    this.settle(clamp(gradual ? height + (next.height - height) * clamp(1 - next.wait / RAMP, 0, 1) : height, 0, 1));
+  }
+
   private look(bias: number) {
+    if (this.plan) return this.follow(this.plan);
+    this.turn = false;
     const least = Math.max(LEAST_KNOWN, 1 - this.time / (KNOWN / (1 - LEAST_KNOWN)));
     this.next -= STEP;
     const remember = this.next <= 0;
@@ -263,7 +292,11 @@ export class SongLevel {
         this.since = this.apart = 0;
       }
     }
-    const usual = this.high ? CHORUS[Math.min(CHORUS.length, this.chorus) - 1]! : OTHER[0] + (OTHER[1] - OTHER[0]) * clamp(place, 0, 1);
+    this.settle(this.high ? CHORUS[Math.min(CHORUS.length, this.chorus) - 1]! : OTHER[0] + (OTHER[1] - OTHER[0]) * clamp(place, 0, 1));
+  }
+
+  /** 高さを usual へ近づけ、段階を決める */
+  private settle(usual: number) {
     // ラスサビの終わりのほうは、だんだん盛り下がる（本人、2026-12-26）
     if (!this.high) this.fadeFrom = FADE[0];
     else if (this.since < FADE_AFTER) this.fadeFrom = Math.min(FADE[0], this.left);
