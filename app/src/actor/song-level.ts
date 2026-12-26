@@ -19,6 +19,7 @@ export interface Sound {
   low?: number | null;
   bright?: number | null;
   left?: number | null;
+  loud?: number | null;
 }
 
 /** Rust が平均を取る長さ（秒。src-tauri/src/music/beat.rs の AVERAGE_TIME と合わせる） */
@@ -82,7 +83,7 @@ const FADE_TO = 0.3;
 const FADE_AFTER = 8;
 /** これより低くなったら、サビの乗り方をやめる */
 const FADED = 0.7;
-/** 波形が届かなくなってから、音の大きさだけで見るのに切り替えるまで（秒） */
+/** 波形が届かなくなってから・左右の違いがなくなってから、音の大きさだけで見るのに切り替えるまで（秒） */
 const LOST = 15;
 /** 鳴り始めの高さ */
 const START_HEIGHT = 0.3;
@@ -178,7 +179,8 @@ export class SongLevel {
     this.average += ((energy - 1) * dt) / AVERAGE_TIME;
     const { wide, low, bright } = sound;
     this.left = sound.left ?? Infinity;
-    const loud = energy < CAPPED ? this.average + Math.log(Math.max(FLOOR, energy)) : null;
+    // 音の大きさが届いていなければ、平均との比から組み立てる
+    const loud = sound.loud !== undefined ? sound.loud : energy < CAPPED ? this.average + Math.log(Math.max(FLOOR, energy)) : null;
     for (const [part, value] of Object.entries({ wide, low, bright, loud }) as [keyof typeof PARTS, number | null | undefined][]) {
       if (value == null) continue;
       const sum = (this.sums[part] ??= [0, 0]);
@@ -207,7 +209,8 @@ export class SongLevel {
     const at: Partial<Record<keyof typeof PARTS, number>> = {};
     let share = 0;
     // 波形は届いているのに左右の違いがなくなったのは、伴奏が抜けて歌だけになったとき
-    const alone = this.lost !== null && !this.sums.wide && !!this.sums.low;
+    if (this.lost !== null && !this.sums.wide && this.sums.low) this.lost += STEP;
+    const alone = this.lost !== null && this.lost < LOST && !this.sums.wide && !!this.sums.low;
     if (alone) {
       at.wide = 0;
       share += PARTS.wide.share;

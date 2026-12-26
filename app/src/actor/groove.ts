@@ -273,6 +273,7 @@ export class GrooveClock {
   private music: Music | null = null;
   private heardAt = 0;
   private song = 0;
+  private round: number | undefined;
   private phase: Phase = "off";
   /** いまの段階の残り（notice・rest は秒、intro・groove は拍） */
   private left = 0;
@@ -473,10 +474,11 @@ export class GrooveClock {
   setMusic(music: Music) {
     // 同じ曲でも、語りや広告で止まったあとは、また乗り始める
     if (music.playing && (music.song !== this.song || !this.music?.playing)) {
-      const again = music.song === this.song || !!music.resumed;
+      const again = music.round === undefined ? music.song === this.song : music.round === this.round;
       this.song = music.song;
       this.startSong(again);
-    }
+    } else if (music.playing && music.round !== this.round) this.songLevel.start();
+    if (music.playing) this.round = music.round;
     if (!music.playing) this.stopSong();
     const feel = music.feel ?? null;
     this.near = music.near ?? null;
@@ -629,7 +631,7 @@ export class GrooveClock {
     if (this.phase === "groove" && Math.floor(beatBefore / BAR) !== Math.floor(this.beat / BAR)) this.vary();
     // サビは、順番で決めた大きさを越えない（越えると、どのサビも同じ大きさになる）。ほかの場面は、1 番のサビを越えない
     const most = this.only ? SIZES[1] : level === 2 ? this.levelSize : OTHER_MOST;
-    const loud = clamp(this.levelSize * this.feelSize * this.grow, 0.5, most);
+    const loud = clamp(this.levelSize * this.feelSize * this.grow, 0.5, most * Math.min(1, this.feelSize));
     // 鳴り始めは、頭から入り、ひざ・左右の揺れがあとから加わる
     const layer = this.phase === "intro" ? this.into : Infinity;
     // 拍に合わせられないときは、拍で揺れる代わりに、横にゆったり揺れる

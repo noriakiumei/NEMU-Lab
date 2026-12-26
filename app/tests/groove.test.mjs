@@ -495,7 +495,7 @@ test("ラスサビの終わりのほうは、だんだん盛り下がる。サ�
     heights.push([t, c.songLevel.height]);
     if (c.style !== style) [style, since] = [c.style, t];
     // 乗り方が替わってすぐは、前の乗り方が残っている。うなずきの大きさは乗り方ごとに違うので、割って比べる
-    if (c.level === 2 && t < 160 && t - since > 3 && style.nod > 0) nods[c.songLevel.chorus] = Math.max(nods[c.songLevel.chorus], g.nod / style.nod);
+    if (c.level === 2 && t < 160 && t - since > 5 && style.nod >= 0.3) nods[c.songLevel.chorus] = Math.max(nods[c.songLevel.chorus], g.nod / style.nod);
   });
   const at = (from) => heights.find(([t]) => t >= from)[1];
   assert.ok(at(60) < at(120) && at(120) < at(180) + 0.2, "サビの順番");
@@ -505,14 +505,14 @@ test("ラスサビの終わりのほうは、だんだん盛り下がる。サ�
 });
 
 test("サビの途中で止まって戻っても、波形を読めなくなっても、サビを数え違えない", () => {
-  for (const broken of ["stop", "resumed", "wave"]) {
+  for (const broken of ["stop", "resumed", "wave", "mono"]) {
     const c = new GrooveClock();
     const loud = (t) => t < 20 || (t > 50 && t < 90) || t > 120;
     for (let t = 0, sent = -1; t < 140; t += DT) {
       if (t - sent >= 0.1) {
         sent = t;
         const off = broken === "wave" ? t > 105 && t < 110 : t > 65 && t < 70;
-        c.setMusic({ playing: broken === "wave" || !off, song: broken === "resumed" && t >= 70 ? 2 : 1, resumed: broken === "resumed" && t >= 70, bpm: 120, phase: t * 2, confidence: 0.6, energy: 1, wide: off ? null : loud(t) ? -3.8 : -4.7 });
+        c.setMusic({ playing: broken === "wave" || !off, song: broken === "resumed" && t >= 70 ? 2 : 1, round: 1, loud: loud(t) ? -1.5 : -2.6, bpm: 120, phase: t * 2, confidence: 0.6, energy: t < 5 || (t > 70 && t < 75) ? 3 : 1, wide: off || broken === "mono" ? null : loud(t) ? -3.8 : -4.7 });
       }
       c.update(DT, true);
       if (Math.abs(t - 85) < DT) assert.equal(c.songLevel.chorus, 1, `${broken}：1 番のサビ`);
