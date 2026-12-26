@@ -9,6 +9,7 @@ import { ClipFeet, TAKE_TIME } from "./clip-feet";
 import { Gait } from "./gait";
 import { LegSprings } from "./leg-spring";
 import { JointSprings, SPRING } from "./joint-spring";
+import { HandContact } from "./contact";
 import { LeapFeet } from "./leap-feet";
 import { dozeHands, HUMANOID_IDLE_ACTS, idleWeight, gestureState, palmAmount, poseIdle, restState } from "./idle-pose";
 import { glanceAt, poseBreath } from "./living";
@@ -493,6 +494,7 @@ export class HumanoidBody implements CharacterBody {
   /** 描いた回数と、手を伸ばす腕（reachArm）の前のコマの向き */
   private frame = 0;
   private readonly springs: JointSprings;
+  readonly contact: HandContact;
   private readonly legSprings: LegSprings;
   private readonly reached: Partial<Record<"left" | "right", { frame: number; from: THREE.Quaternion; goal: THREE.Quaternion; swap: number }>> = {};
   /**
@@ -547,6 +549,7 @@ export class HumanoidBody implements CharacterBody {
     this.leapFeet = new LeapFeet(this.rig, this.object);
     this.gait = new Gait(this.rig, this.object);
     this.springs = new JointSprings(this.rig);
+    this.contact = new HandContact(this.rig);
     this.legSprings = new LegSprings(this.rig, this.object);
     this.clipFeet = new ClipFeet(this.rig, this.object);
     this.legObjects = new Set(BONES.flatMap((name) => (/Leg|Foot|Toe/.test(name) && this.rig.bones[name]) || []));
@@ -1148,6 +1151,8 @@ export class HumanoidBody implements CharacterBody {
     const rate = this.springRate(m);
     this.springs.apply(m.dt, rate);
     this.springLegs(m, rate, offsetY);
+    // 手と手・腕と腕が重なっていたら、表面で止める（カンペは、両手の場所を紙に合わせてある）
+    this.contact.apply(m.dt, !m.cue);
     this.placePhone();
     this.cardTitle = m.pocket?.title ?? "";
     this.placeCard();
