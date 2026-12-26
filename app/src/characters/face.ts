@@ -115,6 +115,10 @@ function motionFace(m: Motion, heldFor: number): (Face & { linger?: boolean }) |
   return null;
 }
 
+/** 半目の絵を使う表情（NEMU. のモデルでは、どれも同じ目の絵）と、目を閉じているとみなす度合い（vrm.ts と同じ。これより小さいと半目になる） */
+const HALF_EYES = ["relaxed", "sleepy", "drowsy"];
+const SHUT = 0.6;
+
 /** 毎フレーム、出す顔を選ぶ。つかまれてからの時間や、目が回った具合を覚えておく。1 つの体に 1 つ */
 export class FaceClock {
   private heldFor = 0;
@@ -127,6 +131,15 @@ export class FaceClock {
 
   /** 出す顔。null なら、ふだんの顔（目を閉じる度合いは closed で別に渡す） */
   update(m: Motion): { face: Face | null; closed: number } {
+    const now = this.choose(m);
+    // 曲に乗っているあいだは、半目（ジト目に見える）にしない。覚えた踊りの表情・話している気持ちの顔・撫でられている顔はそのまま
+    const dance = m.groove?.dance;
+    if (!m.groove || (dance && !dance.stay && dance.k > 0.5) || m.feeling || m.emotion !== "neutral" || m.pat) return now;
+    const half = now.face !== null && HALF_EYES.includes(now.face.expression);
+    return { face: half ? face("cat") : now.face, closed: now.closed < SHUT ? 0 : now.closed };
+  }
+
+  private choose(m: Motion): { face: Face | null; closed: number } {
     this.updateDizzy(m);
     this.heldFor = m.held > 0.5 ? this.heldFor + m.dt : 0;
     const doing = motionFace(m, this.heldFor);
@@ -149,10 +162,9 @@ export class FaceClock {
     const groove = grooveFace(m);
     if (groove) return { face: face(groove.expression, groove.fallback), closed: Math.max(idle.closed, groove.closed) };
     if (idle.closed > 0) return { face: null, closed: idle.closed };
-    const mood = m.mood && !(m.groove && m.mood === "drowsy") ? MOOD_FACES[m.mood] : null;
+    const mood = m.mood ? MOOD_FACES[m.mood] : null;
     if (mood) return { face: mood, closed: 0 };
-    // 曲に乗っているあいだは、眠そうな目にしない
-    const nodding = m.lateNight && !m.think && !m.groove && m.time % NIGHT_CYCLE > NIGHT_CYCLE * (1 - NIGHT_SHARE);
+    const nodding = m.lateNight && !m.think && m.time % NIGHT_CYCLE > NIGHT_CYCLE * (1 - NIGHT_SHARE);
     return { face: nodding ? face("sleepy") : null, closed: 0 };
   }
 
