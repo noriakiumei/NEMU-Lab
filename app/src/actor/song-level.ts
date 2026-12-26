@@ -18,6 +18,7 @@ export interface Sound {
   wide?: number | null;
   low?: number | null;
   bright?: number | null;
+  left?: number | null;
 }
 
 /** Rust が平均を取る長さ（秒。src-tauri/src/music/beat.rs の AVERAGE_TIME と合わせる） */
@@ -75,6 +76,14 @@ const OPENING = 30;
 /** サビの高さ（1 番・2 番・3 つめから先）。ほかの場面は、いちばん弱い所から、いちばん強い所まで */
 const CHORUS = [0.8, 0.88, 0.96] as const;
 const OTHER = [0.2, 0.66] as const;
+/** 曲の終わり（長さが分かるとき）：残りがこの長さ（秒）になってから、終わりの少し前まで、だんだんこの高さまで下げる。サビに入ってすぐは下げない（秒） */
+const FADE = [35, 6] as const;
+const FADE_TO = 0.3;
+const FADE_AFTER = 8;
+/** これより低くなったら、サビの乗り方をやめる */
+const FADED = 0.7;
+/** 波形が届かなくなってから、音の大きさだけで見るのに切り替えるまで（秒） */
+const LOST = 15;
 /** 鳴り始めの高さ */
 const START_HEIGHT = 0.3;
 /** 高さがこれより低ければ、静かな場面（段階 0）。行ったり来たりしないよう差をつける */
@@ -126,6 +135,12 @@ export class SongLevel {
   private sums: Partial<Record<keyof typeof PARTS, [number, number]>> = {};
   /** 低音の強さ（この曲のここまでと比べて。0〜1） */
   private bass = 1;
+  /** 曲の終わりまでの長さ（秒）。分からなければ無限大 */
+  private left = Infinity;
+  /** 残りがこの長さ（秒）になったら、盛り下がり始める */
+  private fadeFrom: number = FADE[0];
+  /** 広がりが分かっていた曲で、波形が届かなくなってからの長さ（秒）。広がりが分からない曲では null */
+  private lost: number | null = null;
   private wait = STEP;
   private next = 0;
   private time = 0;
@@ -137,12 +152,12 @@ export class SongLevel {
 
   /** 曲が鳴り始めた。again は、同じ曲が途中で止まって、また鳴り始めたとき（曲の始まりを過ぎていれば、ここまでの様子を持ち続け、控えめに戻さない） */
   start(again = false) {
-    this.average = 0;
-    this.scales.loud = new Scale();
     this.recent = [];
     this.sums = {};
     this.wait = STEP;
     this.bass = 1;
+    // サビの途中で止まっていたら、戻ってから入り直しても、次のサビとは数えない
+    if (this.high) this.apart = 0;
     this.high = this.sudden = false;
     this.since = this.lower = 0;
     if (again && this.time > OPENING) {
@@ -151,8 +166,10 @@ export class SongLevel {
     }
     this.level = 0;
     this.height = START_HEIGHT;
+    this.average = 0;
     this.scales = { wide: new Scale(), loud: new Scale(), low: new Scale(), bright: new Scale() };
     this.song = [];
+    this.lost = null;
     this.time = this.next = this.apart = this.chorus = 0;
   }
 
@@ -160,8 +177,8 @@ export class SongLevel {
     this.time += dt;
     this.average += ((energy - 1) * dt) / AVERAGE_TIME;
     const { wide, low, bright } = sound;
-    // 大きさは、広がりが分からないときだけ使う
-    const loud = wide == null && energy < CAPPED ? this.average + Math.log(Math.max(FLOOR, energy)) : null;
+    this.left = sound.left ?? Infinity;
+    const loud = energy < CAPPED ? this.average + Math.log(Math.max(FLOOR, energy)) : null;
     for (const [part, value] of Object.entries({ wide, low, bright, loud }) as [keyof typeof PARTS, number | null | undefined][]) {
       if (value == null) continue;
       const sum = (this.sums[part] ??= [0, 0]);
@@ -181,18 +198,32 @@ export class SongLevel {
     this.next -= STEP;
     const remember = this.next <= 0;
     if (remember) this.next += EVERY;
+    // 広がりが分かっていた曲で、波形が届かなくなったら（出力先が替わったなど）、しばらくはいまの高さのまま待つ
+    if (this.sums.wide) this.lost = 0;
+    else if (this.lost !== null && !this.sums.low && (this.lost += STEP) < LOST) {
+      this.sums = {};
+      return;
+    }
     const at: Partial<Record<keyof typeof PARTS, number>> = {};
     let share = 0;
+    // 波形は届いているのに左右の違いがなくなったのは、伴奏が抜けて歌だけになったとき
+    const alone = this.lost !== null && !this.sums.wide && !!this.sums.low;
+    if (alone) {
+      at.wide = 0;
+      share += PARTS.wide.share;
+    }
     for (const [part, [sum, time]] of Object.entries(this.sums) as [keyof typeof PARTS, [number, number]][]) {
       const scale = this.scales[part];
       const value = sum / time;
       if (remember) scale.remember(value);
+      // 大きさは、広がりが分からないときだけ使う（分かるあいだも、あとで比べられるよう覚えておく）
+      if (part === "loud" && (this.sums.wide || alone)) continue;
       at[part] = scale.at(value, PARTS[part].least * least);
       share += PARTS[part].share;
     }
     this.sums = {};
     // 広がりも大きさも分からないあいだは、決めない
-    if (share < 0.5) return;
+    if (at.wide === undefined && at.loud === undefined) return;
     // 伴奏がほとんど鳴っていないときの明るさは、当てにならない
     if (at.bright !== undefined) at.bright *= Math.min(1, (at.wide ?? at.loud ?? 0) * 2);
     this.bass += ((at.low ?? 1) - this.bass) * Math.min(1, STEP / NOW);
@@ -226,10 +257,15 @@ export class SongLevel {
         this.since = this.apart = 0;
       }
     }
-    const goal = this.high ? CHORUS[Math.min(CHORUS.length, this.chorus) - 1]! : OTHER[0] + (OTHER[1] - OTHER[0]) * clamp(place, 0, 1);
+    const usual = this.high ? CHORUS[Math.min(CHORUS.length, this.chorus) - 1]! : OTHER[0] + (OTHER[1] - OTHER[0]) * clamp(place, 0, 1);
+    // ラスサビの終わりのほうは、だんだん盛り下がる（本人、2026-12-26）
+    if (!this.high) this.fadeFrom = FADE[0];
+    else if (this.since < FADE_AFTER) this.fadeFrom = Math.min(FADE[0], this.left);
+    const fade = clamp((this.fadeFrom - this.left) / Math.max(1, this.fadeFrom - FADE[1]), 0, 1);
+    const goal = Math.min(usual, CHORUS.at(-1)! + (FADE_TO - CHORUS.at(-1)!) * fade);
     // サビに入る・出るところは、少しずつではなく、はっきり変える
     const fast = this.sudden || this.since < 1;
     this.height += (goal - this.height) * Math.min(1, STEP * (fast ? FAST_RATE : SLOW_RATE));
-    this.level = this.high ? 2 : this.height < QUIET + (this.level === 0 ? QUIET_GAP : 0) ? 0 : 1;
+    this.level = this.high && (fade === 0 || this.height > FADED) ? 2 : this.height < QUIET + (this.level === 0 ? QUIET_GAP : 0) ? 0 : 1;
   }
 }

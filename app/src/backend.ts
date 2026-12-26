@@ -37,6 +37,10 @@ export interface Music {
   energy: number;
   /** 左右で違う成分の大きさ（対数）。サビで大きくなる。左右に分かれていない音・分からないときは null */
   wide?: number | null;
+  /** さっきまで聞いていたのと同じ曲を、途中から聞き直しているか */
+  resumed?: boolean;
+  /** 曲の終わりまでの長さ（秒）。分からなければ null */
+  left?: number | null;
   /** 低音の大きさと、明るさ（高い音の割合）。どちらも対数。分からないときは null */
   low?: number | null;
   bright?: number | null;

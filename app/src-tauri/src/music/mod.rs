@@ -62,6 +62,8 @@ const HOLD: f64 = 0.3;
 const GAP: f64 = 1.5;
 /// 再生中のままでも、音がこれより長く（秒）しなければ、聞いていないとみなす
 const SILENT_STOP: f64 = 4.0;
+/// 同じ曲名で鳴り直したとき、曲のこれより先（秒）なら、途中から聞き直しているとみなす（頭に戻っていれば、もう 1 回聞いている）
+const MIDWAY: f64 = 10.0;
 /// SMTC に出ないアプリ：拍のはっきりした音が、これより長く（秒）続いたら曲とみなす
 const SOUND_ONLY_AFTER: f64 = 8.0;
 const SOUND_ONLY_CONFIDENCE: f64 = 0.25;
@@ -89,6 +91,10 @@ pub struct MusicPayload {
     pub energy: f64,
     /// 左右で違う成分の大きさ（対数。`section.rs`）。曲の区切りを見分けるのに使う。左右に分かれていない音・波形を読めないときは None
     pub wide: Option<f64>,
+    /// さっきまで聞いていたのと同じ曲を、途中から聞き直しているか（一時停止して戻した・曲の中の無音）
+    pub resumed: bool,
+    /// 曲の終わりまでの長さ（秒）。再生しているアプリが教えてくれなければ None
+    pub left: Option<f64>,
     /// 低音の大きさと、明るさ（どちらも対数。`section.rs`）。使い方は `wide` と同じ
     pub low: Option<f64>,
     pub bright: Option<f64>,
@@ -131,6 +137,12 @@ impl Media {
     pub fn position_now(&self) -> Option<f64> {
         Some(self.position? + self.read_at.map_or(0.0, |at| at.elapsed().as_secs_f64()))
     }
+
+    /// 曲の終わりまでの長さ（秒）
+    fn left(&self) -> Option<f64> {
+        let left = self.length? - self.position_now()?;
+        (self.playing && left >= 0.0).then_some(left)
+    }
 }
 
 /// いま聞いている曲の、ここまでの様子
@@ -156,6 +168,10 @@ pub struct Listener {
     song: u32,
     song_at: f64,
     track: String,
+    /// 最後に鳴っていた曲（`Media::track`）
+    played: String,
+    /// いまの曲は、さっきまでと同じ曲の続きか
+    resumed: bool,
     /// 最後に音が出ていた時刻
     heard: Option<f64>,
     quiet_since: Option<f64>,
@@ -279,6 +295,7 @@ impl Listener {
             self.track.clone_from(&self.media.track);
             // 曲名は、鳴り始めより少し遅れて届くことがある
             if self.playing {
+                self.played.clone_from(&self.media.track);
                 self.current.title.clone_from(&self.media.title);
                 self.current.artist.clone_from(&self.media.artist);
             }
@@ -303,6 +320,8 @@ impl Listener {
             confidence,
             energy: if self.playing { self.tracker.energy() } else { 0.0 },
             wide: None,
+            resumed: self.resumed,
+            left: self.media.left(),
             low: None,
             bright: None,
             claps: None,
@@ -321,6 +340,7 @@ impl Listener {
         self.playing = true;
         self.song += 1;
         self.song_at = t;
+        self.resumed = !self.played.is_empty() && self.media.track == self.played && self.media.position_now().is_some_and(|at| at > MIDWAY);
         self.track.clone_from(&self.media.track);
     }
 }
@@ -924,6 +944,23 @@ mod tests {
         l.set_media(playing_media("a"));
         let sent = run(&mut l, 10.0, 12.0, music);
         assert_eq!(sent.first().map(|p| p.song), Some(2), "また再生したら、次の鳴り始め");
+    }
+
+    #[test]
+    fn tells_a_resumed_song_from_one_played_again() {
+        let at = |position| Media { position: Some(position), length: Some(200.0), ..playing_media("a") };
+        let mut l = Listener::default();
+        l.set_media(at(60.0));
+        let sent = run(&mut l, 0.0, 8.0, music);
+        assert!(sent.iter().all(|p| !p.resumed), "はじめて聞く曲");
+        assert_eq!(sent.last().and_then(|p| p.left), Some(140.0));
+        for (t, position, resumed) in [(8.0, 70.0, true), (12.0, 0.0, false)] {
+            l.set_media(Media::default());
+            run(&mut l, t, t + 2.0, |_| 0.0);
+            l.set_media(at(position));
+            let sent = run(&mut l, t + 2.0, t + 4.0, music);
+            assert_eq!(sent.last().map(|p| p.resumed), Some(resumed), "{position} 秒から");
+        }
     }
 
     #[test]

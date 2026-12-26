@@ -166,7 +166,7 @@ const PLACES: Record<"clap" | "snap", readonly { x: number; up: number }[]> = {
   snap: [{ x: 0, up: 0 }, { x: 0.2, up: 0 }, { x: -0.2, up: 0 }, { x: 0, up: 0.28 }],
 };
 /** 盛り上がりごとの、8 拍ごとに替わる大きさ（何倍か）。サビがいちばん大きく見えるよう、サビでは小さくしすぎず、そこそこのところでは大きくしすぎない */
-const GROWS = [[1, 0.75, 1.08], [1, 0.75, 1.08], [1, 0.92, 1.15]] as const;
+const GROWS = [[1, 0.75, 1.08], [1, 0.75, 1.08], [1, 0.97, 1.04]] as const;
 
 /** 踊りから切り出した乗り方に足す、うなずき */
 const PART_NOD = 0.35;
@@ -215,6 +215,8 @@ const LEVEL_HEIGHT = [0.3, 0.55, 0.96] as const;
 /** 高さ（0〜1）から、動きの大きさ・左右の揺れの大きさ・手を使う乗り方の大きさ（0〜1）を決める。[いちばん低い高さ, いちばん高い高さ] のあいだを、まっすぐつなぐ */
 const HEIGHTS = [0.3, 0.96] as const;
 const SIZES = [0.7, 1.1] as const;
+/** サビのほかの場面の、いちばん大きい動き */
+const OTHER_MOST = 0.95;
 /** 左右の揺れだけに掛ける大きさ（何倍か）。サビの前から左右に大きく揺れると、激しすぎて見える（本人の講評、2026-12-26） */
 const SWAY_SIZES = [0.55, 1] as const;
 /** 曲の中の手拍子が聞こえるときに、手拍子の選ばれやすさを何倍にするか */
@@ -471,7 +473,7 @@ export class GrooveClock {
   setMusic(music: Music) {
     // 同じ曲でも、語りや広告で止まったあとは、また乗り始める
     if (music.playing && (music.song !== this.song || !this.music?.playing)) {
-      const again = music.song === this.song;
+      const again = music.song === this.song || !!music.resumed;
       this.song = music.song;
       this.startSong(again);
     }
@@ -616,6 +618,7 @@ export class GrooveClock {
     // 拍に合わせられないときは、うなずきとひざを控えめに
     const sure = locked ? 1 : 0.4;
     this.feelSize += ((this.feel ? FEEL_SIZE[this.feel] : 1) - this.feelSize) * Math.min(1, dt);
+    const level = this.only ? this.style.levels.at(-1)! : this.level;
     const height = this.only ? LEVEL_HEIGHT[this.style.levels.includes(1) ? 1 : this.style.levels[0]!] : this.songLevel.height;
     const high = clamp((height - HEIGHTS[0]) / (HEIGHTS[1] - HEIGHTS[0]), 0, 1);
     // 急に変わるか、だんだん変わるかは、高さのほうで決めてある（song-level.ts）。ここでは、角を丸めるだけ
@@ -624,7 +627,9 @@ export class GrooveClock {
     this.swaySize += (SWAY_SIZES[0] + (SWAY_SIZES[1] - SWAY_SIZES[0]) * high - this.swaySize) * follow;
     this.big += (high - this.big) * follow;
     if (this.phase === "groove" && Math.floor(beatBefore / BAR) !== Math.floor(this.beat / BAR)) this.vary();
-    const loud = clamp(this.levelSize * this.feelSize * this.grow, 0.5, SIZES[1]);
+    // サビは、順番で決めた大きさを越えない（越えると、どのサビも同じ大きさになる）。ほかの場面は、1 番のサビを越えない
+    const most = this.only ? SIZES[1] : level === 2 ? this.levelSize : OTHER_MOST;
+    const loud = clamp(this.levelSize * this.feelSize * this.grow, 0.5, most);
     // 鳴り始めは、頭から入り、ひざ・左右の揺れがあとから加わる
     const layer = this.phase === "intro" ? this.into : Infinity;
     // 拍に合わせられないときは、拍で揺れる代わりに、横にゆったり揺れる
