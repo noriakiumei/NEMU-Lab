@@ -1119,12 +1119,14 @@ export class HumanoidBody implements CharacterBody {
     const off = rate === null || m.held > 0 || m.floating > 0 || m.low?.kind === "edge";
     // 向きを変えながら踏みかえる動きは、足の運びをそのまま見せる（着く時刻と、体の向きがずれないように）
     const steps = m.tap || m.leap ? LEG_RATE_TOUCH : m.scroll || this.facingScreen > 0.0001 ? null : LEG_RATE;
-    this.legSprings.apply(m.dt, off ? null : LEG_RATE, root - offsetY + m.lift + m.hop, root, off ? null : steps, this.walkWeight);
+    this.legSprings.apply(m.dt, m.cue ? Infinity : off ? null : LEG_RATE, root - offsetY + m.lift + m.hop, root, off ? null : steps, this.walkWeight);
   }
 
-  /** 胴・頭・腕の関節を追いかけるばねの速さ（joint-spring.ts）。曲に乗っているあいだは null（そのまま見せる） */
+  /** 胴・頭・腕の関節を追いかけるばねの速さ（joint-spring.ts）。曲に乗っているあいだは null（だんだん速くして、そのまま見せる）、カンペは Infinity（すぐに、そのまま見せる） */
   private springRate(m: Motion): number | null {
-    if (grooveAmount(m.groove) > 0 || m.cue) return null;
+    // カンペは、両手の場所が紙とずれないように、すぐ合わせる
+    if (m.cue) return Infinity;
+    if (grooveAmount(m.groove) > 0) return null;
     if (m.headBump) return m.headBump.flinch > 0.5 ? SPRING.hit : SPRING.touch;
     if (m.tap || m.low || m.leap || m.poke || m.scroll || m.typing || m.pocket || m.headphones) return SPRING.touch;
     return THREE.MathUtils.lerp(SPRING.free, SPRING.walk, this.walkWeight);

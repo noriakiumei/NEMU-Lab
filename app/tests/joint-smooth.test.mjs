@@ -29,7 +29,7 @@ function turned(from, to) {
 }
 
 /** 動きを始めから seconds 秒動かして、骨の回り方が 1 コマで変わった量のいちばん大きいところ（度/コマ²） */
-function worst(start, seconds, settle = 0) {
+function worst(start, seconds, settle = 0, change = null) {
   const random = Math.random;
   Math.random = half;
   try {
@@ -40,6 +40,7 @@ function worst(start, seconds, settle = 0) {
     const history = BONES.map(() => []);
     let most = { value: 0 };
     for (let i = 0; i < seconds * 60; i++) {
+      if (change && i === change.at) change.to(actor);
       actor.update(DT);
       BONES.forEach((bone, index) => {
         const poses = history[index];
@@ -95,5 +96,24 @@ for (const [kind, bpm, limit] of [
     const { value, bone, frame } = worst((actor) => actor.sampleGroove(kind, bpm, 40), 16, 1);
     if (process.env.SHOW) console.log(kind, value.toFixed(1), bone, frame);
     assert.ok(value < limit, `${bone} changed its turn by ${value.toFixed(1)} deg/frame² at frame ${frame}`);
+  });
+}
+
+// 押している途中で別の動きに切りかえても、遅れていた分や足の置き直しで、関節が飛ばない
+const hop = (actor) => actor.hop();
+const jump = (actor) => actor.jump();
+const walk = (actor) => actor.walkTo(actor.x - 300, undefined, "instructed");
+for (const [how, at, name, to] of [
+  ["drop", 7, "hop", hop], // 台へ跳んでいるところ
+  ["drop", 115, "hop", hop], // 高いところではねて、画面の上に頭をぶつける
+  ["drop", 115, "jump", jump],
+  ["prone", 79, "hop", hop], // 脚を後ろへ投げ出したところ
+  ["prone", 79, "walk", walk],
+]) {
+  test(`${how} press interrupted by ${name} at frame ${at}: no joint snaps`, () => {
+    const start = clips.find((clip) => clip.id === `motion-${how}-press`).start;
+    const { value, bone, frame } = worst(start, 3.5, 0, { at, to });
+    if (process.env.SHOW) console.log(how, at, name, value.toFixed(1), bone, frame);
+    assert.ok(value < 16, `${bone} changed its turn by ${value.toFixed(1)} deg/frame² at frame ${frame}`);
   });
 }
