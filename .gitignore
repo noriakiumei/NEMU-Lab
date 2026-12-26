@@ -390,3 +390,6 @@ app/src-tauri/sherpa-dlls/
 
 # 上の Python 用の lib/ に、開発の道具が巻き込まれないようにする
 !tools/dev/lib/
+
+# 作り直している下書きのモデル（手元だけ。リポジトリには入れない）
+app/public/models/nemu-rebuilt.vrm

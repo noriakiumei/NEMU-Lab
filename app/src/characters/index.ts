@@ -3,7 +3,7 @@ import { createPlaceholderBody } from "./placeholder";
 import { createSlimeBody } from "./slime";
 import type { ArmFit } from "./arm-fit";
 import { loadVrmBody } from "./vrm";
-import { clothChoice } from "../cloth-choice";
+import { clothChoice, REBUILT_FILE } from "../cloth-choice";
 import { jointChoice } from "../joint-choice";
 import LIST from "./list.json";
 import { MOCAP_JUMP } from "./mocap-jump";
@@ -34,8 +34,13 @@ export const NELKA_ARM_FIT: ArmFit = {
 
 const loadNemu = () => {
   const now = () => loadVrmBody(`${import.meta.env.BASE_URL}models/nemu.vrm`);
-  if (clothChoice() === "now") return now();
-  return loadVrmBody(`${import.meta.env.BASE_URL}models/nemu-next.vrm`, undefined, true, jointChoice() === "joints").catch((error) => {
+  const choice = clothChoice();
+  if (choice === "now") return now();
+  // 作り直している下書きは、関節を足した骨格で作ってあるので、関節の動きはいつも入れる。ファイルがなければ、いままでのモデル
+  const next = choice === "rebuilt"
+    ? loadVrmBody(`${import.meta.env.BASE_URL}${REBUILT_FILE}`, undefined, true, true)
+    : loadVrmBody(`${import.meta.env.BASE_URL}models/nemu-next.vrm`, undefined, true, jointChoice() === "joints");
+  return next.catch((error) => {
     console.error("新しいモデルを読めなかった", error);
     return now();
   });
