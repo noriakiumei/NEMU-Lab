@@ -225,6 +225,38 @@ for (const facing of [false, true]) {
   });
 }
 
+test("walk: the supporting knee stays nearly straight, and the hips stay high while starting", () => {
+  // 支える脚のひざを曲げすぎない。腰が低いと、支えるあいだずっとひざが曲がったままになる（決定 060）
+  const s = stand();
+  const { actor, body } = s;
+  try {
+    actor.x = 200;
+    const at = (name) => body.rig.bones[name].getWorldPosition(new Vector3());
+    const high = at("hips").y;
+    const knee = (side) => {
+      const [hip, mid, foot] = ["UpperLeg", "LowerLeg", "Foot"].map((bone) => at(side + bone));
+      return (mid.clone().sub(hip).angleTo(foot.sub(mid)) * 180) / Math.PI;
+    };
+    actor.walkTo(actor.x + 1300);
+    let low = high;
+    const passing = [];
+    let before = 0;
+    for (let i = 0; i < 260; i++) {
+      actor.update(DT);
+      low = Math.min(low, at("hips").y);
+      const gap = at("leftFoot").x - at("rightFoot").x;
+      // 片足で立ち、もう片方の足が横を通るところ
+      if (i > 60 && i < 220 && gap * before < 0) passing.push(knee(at("leftFoot").y < at("rightFoot").y ? "left" : "right"));
+      before = gap;
+    }
+    assert.ok(high - low < 0.05, `hips sank ${((high - low) * 100).toFixed(1)} cm`);
+    assert.ok(passing.length >= 4, `${passing.length} steps`);
+    for (const bend of passing) assert.ok(bend < 32, `supporting knee bent ${bend.toFixed(0)} degrees`);
+  } finally {
+    body.dispose();
+  }
+});
+
 test("walk: each body uses the walk computed for it, and the debug choice wins", async () => {
   const { walkClip } = await vite.ssrLoadModule("/src/characters/walk-clip.ts");
   const nemu = walkClip(), nelka = walkClip("nelka");

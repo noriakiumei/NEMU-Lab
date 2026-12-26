@@ -5,6 +5,7 @@
 import json, struct, sys
 from pathlib import Path
 import numpy as np
+from scipy.optimize import linprog
 from scipy.interpolate import CubicSpline, PchipInterpolator
 from scipy.spatial.transform import Rotation as R
 
@@ -12,7 +13,10 @@ G = 9.81
 N = 96  # 1 周期のコマ数。u = 0 で左のかかと、u = 0.5 で右のかかとが着く
 SPEED = 300 / 220  # ふだんの歩く速さ（メートル/秒）
 STEP = 0.52  # 1 歩の長さ（メートル）
-KNEE_ROOM = 0.008  # 脚をいちばん伸ばすところで残す長さ（メートル）。少ないと、伸びきる前後でひざの角度が急に変わる
+# 支えている脚の、ひざをいちばん伸ばすときの角度（度）。床についている割合ごとに決める。人の歩きと同じく、着くときと片足で立つ真ん中でほぼ伸ばし、
+# 着いた直後だけ体重を受けて少し曲げる。0 まで伸ばすと、伸びきる前後でひざの角度が急に変わる
+KNEE = ([0, .11, .30, .50, .62, 1], [16, 18, 13, 13, 16, 16])
+PUSH = 0.35  # 骨盤を上下させる加速度の上限（重力との比）
 LAND_SPEED = 0.5  # 置く直前の足の速さを、床に対して止まる速さへ、どれだけ近づけておくか（1 で止まっている）
 ROUND = 3.0  # 足の通り道の角を丸める幅（コマ）
 STANCE = 0.62  # 足が床についている割合
@@ -67,7 +71,7 @@ def smooth(x):
 
 # ---- 足：かかと → 足の裏 → つま先の付け根の順に、床に残す点を移す ----
 BALL_Z, BALL_Y = off('leftFoot', 'leftToes')[2], rest['leftToes'][1]
-STRIKE, TOE_OFF, FLAT, RISE = deg(14), deg(52), 0.15, 0.35
+STRIKE, TOE_OFF, FLAT, RISE = deg(14), deg(56), 0.15, 0.31
 
 
 def stance(p):
@@ -248,7 +252,7 @@ def target():
     cop = {}
     for side, f in feet.items():
         p = u if side == 'left' else (u + .5) % 1
-        k = PchipInterpolator([0, .04, .10, .24, .42, STANCE, 1], [-.06, -.02, .035, .10, .135, .15, .15])(p)
+        k = PchipInterpolator([0, .05, .12, .28, .45, STANCE, 1], [-.065, -.027, .026, .095, .128, .14, .14])(p)
         lat = f['sg'] * (WIDTH - .008 * smooth((p - .3) / .25))
         cop[side] = np.stack([lat, k + SPEED * T * (MID - p)], 1)
     ds = STANCE - .5
@@ -256,30 +260,38 @@ def target():
     return cop['left'] * left + cop['right'] * (1 - left), left[:, 0]
 
 
+def height(hip):
+    """支えている脚のひざが KNEE より伸びない範囲で、いちばん高くなる、なめらかな骨盤の高さ（低いと、支える脚のひざが曲がったままになる）"""
+    _, P, _, _ = solve(hip)
+    la, lb = np.linalg.norm(off('leftUpperLeg', 'leftLowerLeg')), np.linalg.norm(off('leftLowerLeg', 'leftFoot'))
+    top = np.full(N, np.inf)
+    for side, f in feet.items():
+        p = u if side == 'left' else (u + .5) % 1
+        reach2 = la**2 + lb**2 + 2 * la * lb * np.cos(deg(PchipInterpolator(*KNEE)(p)))
+        d = f['p'] - P[side + 'UpperLeg']
+        y = f['p'][:, 1] + np.sqrt(reach2 - d[:, 0]**2 - d[:, 2]**2) - (P[side + 'UpperLeg'] - hip)[:, 1]
+        top = np.where(p <= STANCE, np.minimum(top, y), top)
+    ks = [(k * W2, g) for k in (2, 4, 6) for g in (np.cos, np.sin)]
+    wave = np.stack([np.ones(N)] + [g(k * u) for k, g in ks], 1)
+    accel = np.stack([np.zeros(N)] + [-(k / T)**2 * g(k * u) for k, g in ks], 1)
+    r = linprog(-wave.mean(0), np.vstack([wave, accel, -accel]), np.concatenate([top, np.full(2 * N, PUSH * G)]), bounds=(None, None))
+    return wave @ r.x
+
+
 def optimise():
     hip0 = rest['hips'].copy()
     goal, share = target()
     sx, sz = np.zeros(N), np.zeros(N)
-    # 骨盤の高さ：両足がついた直後に低く、片足で立つ真ん中で高い
-    amp = 0.0125
-    wave = -amp * cos(.055, 2)
-    base = None
+    y = hip0[1] - .03
     lipm = lambda e, h: np.fft.irfft(np.fft.rfft(e) / (1 + (np.arange(N // 2 + 1) * omega) ** 2 * h / G), N)
     for it in range(25):
-        hip = np.stack([sx, np.zeros(N) + wave, sz], 1) + np.array([0, hip0[1], 0])
-        # 支えている脚が、伸びきらない（ひざ 18 度ぶん残す。切り返しで足を踏みかえるときの余裕）高さまで下げる
-        lo, hi = -.15, .02
-        for _ in range(30):
-            mid = (lo + hi) / 2
-            _, _, _, gap = solve(hip + [0, mid, 0])
-            need = max(g.max() for g in gap.values())
-            lo, hi = (mid, hi) if need < -KNEE_ROOM else (lo, mid)
-        hip = hip + [0, lo, 0]
+        y = height(np.stack([sx, np.zeros(N) + y, sz], 1))
+        hip = np.stack([sx, y, sz], 1)
         q, P, knees, gap = solve(hip)
         z, fy, com = zmp(P, q)
         e = goal - z
         h = com[:, 1].mean()
-        sx += .7 * lipm(e[:, 0], h); d = lipm(e[:, 1], h); sz += .7 * (d if True else 0)
+        sx += .7 * lipm(e[:, 0], h); d = lipm(e[:, 1], h); sz += .7 * d
     return q, P, knees, z, fy, com, goal, hip, share
 
 
