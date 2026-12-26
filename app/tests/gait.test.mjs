@@ -88,6 +88,23 @@ test("walk: planted feet do not slide on the floor", () => {
   }
 });
 
+test("walk: starting with a big turn, the feet step around instead of spinning on the floor", () => {
+  // 右を向いて立っているところから左へ歩く（半回り）。近ければ最後まで gait で、遠ければ途中で ani_歩く の周期へ移る
+  for (const distance of [120, 300, 700]) {
+    const s = stand();
+    try {
+      s.body.setFacing(Math.PI / 2);
+      for (let i = 0; i < 3; i++) s.actor.update(DT);
+      const { done, slide, yaws } = walk(s, s.actor.x - distance, 0.5);
+      assert.equal(done, false);
+      assert.ok(Math.abs(yaws.at(-1) - yaws[0]) > 2.5, "half turn");
+      assert.ok(slide < 0.25, `${distance} px: planted feet slid ${(slide * 100).toFixed(1)} cm`);
+    } finally {
+      s.body.dispose();
+    }
+  }
+});
+
 test("walk: faces the way it walks and keeps that facing after stopping", () => {
   const s = stand();
   try {
