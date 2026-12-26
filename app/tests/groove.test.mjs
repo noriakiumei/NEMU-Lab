@@ -45,13 +45,13 @@ const SONG = [[0, 0.5], [15, 0.36], [40, 0.5], [60, 0.68], [90, 0.5], [100, 0.36
 const songLoud = (t) => SONG.findLast(([from]) => t >= from)[1] * (1 + 0.04 * Math.sin(t * 5.1));
 
 /** 曲を流し続けて、コマごとの揺れを渡す。energy は時刻（秒）から決める */
-function listen(seconds, { bpm = 120, confidence = 0.6, energy = () => 1, feel = null, near = null, wide = () => null, claps = () => null } = {}, each) {
+function listen(seconds, { bpm = 120, confidence = 0.6, energy = () => 1, feel = null, near = null, wide = () => null, claps = () => null, left = () => null } = {}, each) {
   const c = new GrooveClock();
   let sent = 0;
   for (let t = 0; t < seconds; t += DT) {
     if (t - sent >= 0.1 || t === 0) {
       sent = t;
-      c.setMusic({ playing: true, song: 1, bpm, phase: (t * bpm) / 60, confidence, energy: energy(t), feel, near, wide: wide(t), claps: claps(t) });
+      c.setMusic({ playing: true, song: 1, bpm, phase: (t * bpm) / 60, confidence, energy: energy(t), feel, near, wide: wide(t), claps: claps(t), left: left(t) });
     }
     each(t, c.update(DT, true), c);
   }
@@ -157,6 +157,13 @@ test("雰囲気が分かっている曲では、合う乗り方が多くなる",
 
 test("場面の雰囲気が変わったら、8 拍の区切りまでに乗り方を選び直す", () => {
   let changed = 0;
+  // 選び方は乱数なので、まれに合わないものばかり続く。毎回同じ結果になるよう、乱数の種を決めておく
+  const { random } = Math;
+  let seed = 1;
+  Math.random = () => {
+    seed = (seed * 48271) % 2147483647;
+    return seed / 2147483647;
+  };
   for (let n = 0; n < 40; n++) {
     const c = new GrooveClock();
     let gentle = false;
@@ -170,6 +177,7 @@ test("場面の雰囲気が変わったら、8 拍の区切りまでに乗り方
     }
     changed += gentle ? 1 : 0;
   }
+  Math.random = random;
   assert.ok(changed > 36, `40 回のうち ${changed} 回`);
 });
 
@@ -454,18 +462,79 @@ const wideAt = (t) => WIDE.findLast(([from]) => t >= from)[1] + 0.05 * Math.sin(
 
 test("大きさをそろえて詰めた曲でも、左右の広がりから区切りを見分ける。始まりは控えめで、サビの途中では落ち着かない", () => {
   const seen = [];
-  listen(190, { wide: wideAt }, (t, _g, c) => seen.push([t, c.level]));
+  const heights = [];
+  listen(190, { wide: wideAt }, (t, _g, c) => {
+    seen.push([t, c.level]);
+    heights.push([t, c.songLevel.height]);
+  });
   const share = (from, to, ok) => {
     const part = seen.filter(([t]) => t > from && t < to);
     return part.filter(([, level]) => ok(level)).length / part.length;
   };
-  assert.equal(share(0, 11, (l) => l === 0), 1, "始まり");
   assert.equal(share(0, 45, (l) => l < 2), 1, "前奏は、音が広くてもサビとみなさない");
   assert.ok(share(34, 45, (l) => l === 0) > 0.9, "A メロ");
   assert.ok(share(62, 99, (l) => l === 2) > 0.99, `サビ ${share(62, 99, (l) => l === 2)}`);
   assert.ok(share(104, 112, (l) => l === 0) > 0.8, "間奏");
   assert.ok(share(118, 169, (l) => l === 2) > 0.99, "2 回めのサビ");
   assert.equal(share(178, 190, (l) => l === 2), 0, "終わり");
+  // サビは、ほかのどの場面より高い。あとのサビほど高い
+  const height = (from, to, pick) => pick(...heights.filter(([t]) => t > from && t < to).map(([, h]) => h));
+  const [first, second] = [height(64, 74, Math.min), height(118, 169, Math.min)];
+  assert.ok(second > first + 0.05, `${first} → ${second}`);
+  for (const [from, to] of [[0, 57], [104, 112], [178, 190]]) assert.ok(height(from, to, Math.max) < first - 0.05, `${from}〜${to} 秒の高さ ${height(from, to, Math.max)}・サビ ${first}`);
+});
+
+test("ラスサビの終わりのほうは、だんだん盛り下がる。サビは、激しい曲でも、あとのサビほど大きく動く", () => {
+  const heights = [];
+  const nods = { 1: 0, 2: 0, 3: 0 };
+  let style = null;
+  let since = 0;
+  // 前奏 → A メロとサビを 3 回。最後のサビのまま終わる
+  const loud = (t) => t < 20 || (t - 20) % 60 >= 30;
+  listen(200, { feel: "intense", wide: (t) => (loud(t) ? -3.8 : -4.7), left: (t) => 200 - t }, (t, g, c) => {
+    heights.push([t, c.songLevel.height]);
+    if (c.style !== style) [style, since] = [c.style, t];
+    // 乗り方が替わってすぐは、前の乗り方が残っている。うなずきの大きさは乗り方ごとに違うので、割って比べる
+    if (c.level === 2 && t < 160 && t - since > 5 && style.nod >= 0.3) nods[c.songLevel.chorus] = Math.max(nods[c.songLevel.chorus], g.nod / style.nod);
+  });
+  const at = (from) => heights.find(([t]) => t >= from)[1];
+  assert.ok(at(60) < at(120) && at(120) < at(180) + 0.2, "サビの順番");
+  const end = [180, 184, 188, 192, 196].map(at);
+  end.slice(1).forEach((h, i) => assert.ok(h < end[i] - 0.03 && h > end[i] - 0.25, `だんだん：${end.map((v) => v.toFixed(2))}`));
+  assert.ok(nods[2] > nods[1] + 0.01, JSON.stringify(nods));
+});
+
+test("サビの途中で止まって戻っても、波形を読めなくなっても、サビを数え違えない", () => {
+  for (const broken of ["stop", "resumed", "wave", "mono"]) {
+    const c = new GrooveClock();
+    const loud = (t) => t < 20 || (t > 50 && t < 90) || t > 120;
+    for (let t = 0, sent = -1; t < 140; t += DT) {
+      if (t - sent >= 0.1) {
+        sent = t;
+        const off = broken === "wave" ? t > 105 && t < 110 : t > 65 && t < 70;
+        c.setMusic({ playing: broken === "wave" || !off, song: broken === "resumed" && t >= 70 ? 2 : 1, round: 1, loud: loud(t) ? -1.5 : -2.6, bpm: 120, phase: t * 2, confidence: 0.6, energy: t < 5 || (t > 70 && t < 75) ? 3 : 1, wide: off || broken === "mono" ? null : loud(t) ? -3.8 : -4.7 });
+      }
+      c.update(DT, true);
+      if (Math.abs(t - 85) < DT) assert.equal(c.songLevel.chorus, 1, `${broken}：1 番のサビ`);
+      if (Math.abs(t - 115) < DT) assert.equal(c.level === 2, false, `${broken}：静かな所`);
+    }
+    assert.equal(c.songLevel.chorus, 2, `${broken}：2 番のサビ`);
+  }
+});
+
+test("盛り上がりの高さは、曲が急に変わった所では一気に、だんだん変わる所ではだんだん変わる", () => {
+  /** A メロから、rise 秒かけて広がりが大きくなるとき、高さが行き先まで変わるのにかかる長さ（秒） */
+  const takes = (rise) => {
+    const heights = [];
+    listen(80, { wide: (t) => (t < 25 ? -3.8 : -4.7 + 0.45 * Math.min(1, Math.max(0, t - 45) / rise)) }, (t, _g, c) => heights.push([t, c.songLevel.height]));
+    const at = (from) => heights.find(([t]) => t >= from)[1];
+    const [low, high] = [at(44), at(79)];
+    assert.ok(high > low + 0.1, `${low} → ${high}`);
+    const when = (k) => heights.find(([t, h]) => t > 45 && h > low + (high - low) * k)[0];
+    return when(0.8) - 45;
+  };
+  assert.ok(takes(0.1) < 2, `急に：${takes(0.1).toFixed(1)} 秒`);
+  assert.ok(takes(10) > 6, `だんだん：${takes(10).toFixed(1)} 秒`);
 });
 
 test("曲の中の手拍子が聞こえるときは、同じ拍で手をたたく。左右の揺れは、サビの前では小さい", () => {

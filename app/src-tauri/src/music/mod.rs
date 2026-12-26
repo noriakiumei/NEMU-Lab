@@ -62,6 +62,10 @@ const HOLD: f64 = 0.3;
 const GAP: f64 = 1.5;
 /// 再生中のままでも、音がこれより長く（秒）しなければ、聞いていないとみなす
 const SILENT_STOP: f64 = 4.0;
+/// 曲のこれより先（秒）から手前へ戻ったら、はじめから聞き直しているとみなす
+const MIDWAY: f64 = 10.0;
+/// アプリの言う曲の長さより、これだけ（秒）長く鳴っても、曲の終わりとみなす
+const OVERRUN: f64 = 5.0;
 /// SMTC に出ないアプリ：拍のはっきりした音が、これより長く（秒）続いたら曲とみなす
 const SOUND_ONLY_AFTER: f64 = 8.0;
 const SOUND_ONLY_CONFIDENCE: f64 = 0.25;
@@ -89,6 +93,15 @@ pub struct MusicPayload {
     pub energy: f64,
     /// 左右で違う成分の大きさ（対数。`section.rs`）。曲の区切りを見分けるのに使う。左右に分かれていない音・波形を読めないときは None
     pub wide: Option<f64>,
+    /// 何回めに聞く曲か。`song` は鳴り直すたびに増えるが、これは、別の曲になったとき・はじめから聞き直したときだけ増える（サビの数を、続きから数えるのに使う）
+    pub round: u32,
+    /// 音の大きさ（対数）。音が出ていなければ None
+    pub loud: Option<f64>,
+    /// 曲の終わりまでの長さ（秒）。再生しているアプリが教えてくれなければ None
+    pub left: Option<f64>,
+    /// 低音の大きさと、明るさ（どちらも対数。`section.rs`）。使い方は `wide` と同じ
+    pub low: Option<f64>,
+    pub bright: Option<f64>,
     /// 曲の中の手拍子（2 拍に 1 回）から何拍たったか（0〜2）。はっきりしなければ None
     pub claps: Option<f64>,
     /// この曲で踊ると決めてある踊り（`dances.rs`）。曲名の代わりに、踊りの id だけを送る
@@ -128,6 +141,12 @@ impl Media {
     pub fn position_now(&self) -> Option<f64> {
         Some(self.position? + self.read_at.map_or(0.0, |at| at.elapsed().as_secs_f64()))
     }
+
+    /// 曲の終わりまでの長さ（秒）
+    fn left(&self) -> Option<f64> {
+        let left = self.length? - self.position_now()?;
+        (self.playing && left >= -OVERRUN).then_some(left.max(0.0))
+    }
 }
 
 /// いま聞いている曲の、ここまでの様子
@@ -153,6 +172,10 @@ pub struct Listener {
     song: u32,
     song_at: f64,
     track: String,
+    /// 何回めに聞く曲か（`MusicPayload::round`）と、その曲（`Media::track`）・最後に分かった位置（秒）
+    round: u32,
+    round_track: String,
+    round_at: Option<f64>,
     /// 最後に音が出ていた時刻
     heard: Option<f64>,
     quiet_since: Option<f64>,
@@ -255,6 +278,7 @@ impl Listener {
         let sound_only = self.steady_since.is_some_and(|s| t - s >= SOUND_ONLY_AFTER);
         let want = sounding && (self.media.playing || sound_only);
         let was = self.playing;
+        let song = self.song;
         if want && !was {
             self.start_song(t);
         } else if !want && was {
@@ -283,6 +307,7 @@ impl Listener {
         if !self.playing && !was {
             return None;
         }
+        self.count_round(self.song != song);
         let beat = if self.playing { self.tracker.estimate(t).or(beat) } else { None };
         let Beat { bpm, phase, confidence } = beat.unwrap_or(Beat { bpm: 0.0, phase: 0.0, confidence: 0.0 });
         if self.playing && audible && confidence > HEARD_CONFIDENCE {
@@ -300,6 +325,11 @@ impl Listener {
             confidence,
             energy: if self.playing { self.tracker.energy() } else { 0.0 },
             wide: None,
+            round: self.round,
+            loud: if self.playing { self.tracker.loudness() } else { None },
+            left: self.media.left(),
+            low: None,
+            bright: None,
             claps: None,
             dance: None,
             part: None,
@@ -309,6 +339,31 @@ impl Listener {
             feel: None,
             near: None,
         })
+    }
+
+    /// 別の曲になったか、はじめから聞き直しているかを見る。次の曲が鳴ってから曲名・位置が届くまで少し遅れるので、毎回見る
+    fn count_round(&mut self, started: bool) {
+        if !self.playing {
+            return;
+        }
+        if !self.media.playing {
+            // 曲名が分からない音は、鳴り直したら別の曲とみなす
+            if started {
+                self.round += 1;
+                self.round_track.clear();
+                self.round_at = None;
+            }
+            return;
+        }
+        let at = self.media.position_now();
+        let back = self.round_at.is_some_and(|before| before > MIDWAY) && at.is_some_and(|now| now < MIDWAY);
+        if back || self.media.track != self.round_track {
+            self.round += 1;
+            self.round_track.clone_from(&self.media.track);
+            self.round_at = at;
+        } else if at.is_some() {
+            self.round_at = at;
+        }
     }
 
     fn start_song(&mut self, t: f64) {
@@ -838,6 +893,8 @@ pub fn watch(window: tauri::WebviewWindow) {
                 payload.playing &= music || danced;
                 if payload.playing {
                     payload.wide = section.wide();
+                    payload.low = section.low();
+                    payload.bright = section.bright();
                     payload.claps = section.claps(&beat);
                 }
                 // ファイルに書いて体に知らせるあいだ、測るのを止めないように、別のスレッドで
@@ -920,6 +977,43 @@ mod tests {
         l.set_media(playing_media("a"));
         let sent = run(&mut l, 10.0, 12.0, music);
         assert_eq!(sent.first().map(|p| p.song), Some(2), "また再生したら、次の鳴り始め");
+    }
+
+    #[test]
+    fn counts_a_new_round_only_when_a_song_starts_over() {
+        let at = |track, position| Media { position, length: Some(200.0), ..playing_media(track) };
+        let mut l = Listener::default();
+        l.set_media(at("a", Some(60.0)));
+        let sent = run(&mut l, 0.0, 8.0, music);
+        assert_eq!(sent.last().and_then(|p| p.left), Some(140.0));
+        let mut round = sent.last().map(|p| p.round).unwrap();
+        let mut t = 8.0;
+        // 止めて（または短い無音のあと）鳴り直す
+        for (track, position, new, why) in [
+            ("a", Some(70.0), 0, "続きから"),
+            ("a", None, 0, "位置を教えないアプリ"),
+            ("a", Some(0.0), 1, "はじめから"),
+            ("a", Some(199.0), 0, "次の曲の知らせが、まだ届いていない"),
+        ] {
+            l.set_media(Media::default());
+            run(&mut l, t, t + 2.0, |_| 0.0);
+            l.set_media(at(track, position));
+            let sent = run(&mut l, t + 2.0, t + 4.0, music);
+            assert_eq!(sent.last().map(|p| p.round), Some(round + new), "{why}");
+            round += new;
+            t += 4.0;
+        }
+        // 鳴り始めてすぐ曲名が届いた・無音をはさまずに頭へ戻った
+        for (track, position) in [("b", Some(1.0)), ("b", Some(90.0)), ("b", Some(2.0))] {
+            l.set_media(at(track, position));
+            let sent = run(&mut l, t, t + 1.0, music);
+            round += u32::from(position != Some(90.0));
+            assert_eq!(sent.last().map(|p| p.round), Some(round), "{track} {position:?}");
+            t += 1.0;
+        }
+        // アプリの言う長さより、少し長く鳴る
+        l.set_media(at("b", Some(202.0)));
+        assert_eq!(run(&mut l, t, t + 1.0, music).last().and_then(|p| p.left), Some(0.0));
     }
 
     #[test]

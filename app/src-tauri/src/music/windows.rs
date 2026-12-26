@@ -227,7 +227,7 @@ fn timeline(session: &Session) -> Option<(Option<f64>, Option<f64>)> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs_f64();
     let rate = session.GetPlaybackInfo().and_then(|p| p.PlaybackRate()).and_then(|r| r.Value()).unwrap_or(1.0);
     let position = line.Position().ok()?.Duration as f64 / TICKS + (now - told).max(0.0) * rate;
-    Some(((position <= length).then_some(position), Some(length)))
+    Some(((position <= length + super::OVERRUN).then_some(position), Some(length)))
 }
 
 /// このスレッドで COM を使えるようにする（スレッドが終わるまで片づけない）
