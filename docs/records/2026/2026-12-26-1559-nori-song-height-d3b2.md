@@ -9,15 +9,15 @@
 <!-- 自動：ここから（dev.mjs record が書き直す。手で直さない） -->
 - ブランチ：`feature/nori-height`
 - 基準：`8f9f12e`（origin/main との分かれ目。手元の origin/main は 7 コミット先）
-- 変わった場所：app（1）、app/src-tauri（2）、app/src（3）、app/tests（1）、docs/decisions（2）、docs（1）、docs/records（1）
+- 変わった場所：app（1）、app/src-tauri（4）、app/src（3）、app/tests（1）、docs/decisions（2）、docs（1）、docs/records（1）
 - 変えた共通の境目：Tauri の IPC
 - 領域の仕様：docs/voice.md、docs/motions.md、app/src/behavior-record/README.md
 - 試験（`dev.mjs test` が残したもの。動かしていないものは通ったことにしない）：
-  - 軽いチェック：通った（`eaf4bf9`、2026-12-26 16:17 JST）
-  - フロントエンド：通った（`eaf4bf9`、2026-12-26 16:17 JST）
+  - 軽いチェック：通った（`9a5077f`、2026-12-26 16:30 JST）
+  - フロントエンド：通った（`9a5077f`、2026-12-26 16:30 JST）
   - 選ばれたが動かしていない：アプリ全体（Windows・インストーラー）
-- 状態：作業中（最終保存 2026-12-26 16:17 JST）
-<!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"eaf4bf939b17b6222fc0169218d84d0ce601f999","result":"passed","dirty":false},{"job":"frontend","name":"フロントエンド","sha":"eaf4bf939b17b6222fc0169218d84d0ce601f999","result":"passed","dirty":false}] -->
+- 状態：作業中（最終保存 2026-12-26 16:30 JST）
+<!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"9a5077f65bdff40ec6b1489a81e0aca3b13d634f","result":"passed","dirty":false},{"job":"frontend","name":"フロントエンド","sha":"9a5077f65bdff40ec6b1489a81e0aca3b13d634f","result":"passed","dirty":false}] -->
 <!-- 自動：ここまで -->
 
 ## 目的
