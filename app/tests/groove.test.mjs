@@ -380,7 +380,7 @@ test("同じ乗り方のまま、8 拍の区切りで手の場所と大きさが
     if (t < 6 || ((b % 8) + 8) % 8 < 7 || Math.abs(b - Math.round(b)) > 0.02) continue;
     actor.root.updateWorldMatrix(true, true);
     const [l, r] = [leftHand, rightHand].map((h) => spine.worldToLocal(h.getWorldPosition(new Vector3())));
-    assert.ok(l.distanceTo(r) < 0.13, `${l.distanceTo(r).toFixed(2)} m あいている`);
+    assert.ok(l.distanceTo(r) < 0.13, `${JSON.stringify(actor.grooveClock.placeTo)} ${l.distanceTo(r).toFixed(2)} m あいている`);
     at.push(l.add(r).multiplyScalar(0.5));
     grows.add(actor.grooveClock.growTo);
   }

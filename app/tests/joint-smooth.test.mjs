@@ -28,15 +28,15 @@ function turned(from, to) {
   return [d.x, d.y, d.z].map((v) => (sign * v * 2 * 180) / Math.PI);
 }
 
-/** 動きの見本を始めから seconds 秒動かして、骨の回り方が 1 コマで変わった量のいちばん大きいところ（度/コマ²） */
-function worst(id, seconds) {
+/** 動きを始めから seconds 秒動かして、骨の回り方が 1 コマで変わった量のいちばん大きいところ（度/コマ²） */
+function worst(start, seconds, settle = 0) {
   const random = Math.random;
   Math.random = half;
   try {
     const body = createPlaceholderBody();
     const actor = previewActor(new Scene(), body, half);
     for (let i = 0; i < 60; i++) actor.update(DT);
-    clips.find((clip) => clip.id === id).start(actor);
+    start(actor);
     const history = BONES.map(() => []);
     let most = { value: 0 };
     for (let i = 0; i < seconds * 60; i++) {
@@ -44,7 +44,7 @@ function worst(id, seconds) {
       BONES.forEach((bone, index) => {
         const poses = history[index];
         poses.push(new Quaternion().copy(body.rig.bones[bone].quaternion));
-        if (poses.length < 3) return;
+        if (poses.length < 3 || i < settle * 60) return;
         const [a, b, c] = poses.slice(-3);
         const before = turned(a, b);
         const now = turned(b, c);
@@ -70,8 +70,25 @@ for (const [id, seconds, limit] of [
   ["idle-footTest", 4, 8],
 ]) {
   test(`${id}: no joint snaps from one frame to the next`, () => {
-    const { value, bone, frame } = worst(id, seconds);
+    const { value, bone, frame } = worst((actor) => clips.find((clip) => clip.id === id).start(actor), seconds);
     if (process.env.SHOW) console.log(id, value.toFixed(1), bone, frame);
+    assert.ok(value < limit, `${bone} changed its turn by ${value.toFixed(1)} deg/frame² at frame ${frame}`);
+  });
+}
+
+// 「曲にノル」：乗り始めを除いて、拍のたびにカクッとならない（手拍子は、手が当たって止まるので大きめ）
+for (const [kind, bpm, limit] of [
+  ["sway", 150, 3],
+  ["swing", 150, 3],
+  ["march", 150, 4],
+  ["jump", 120, 8],
+  ["snap", 120, 4],
+  ["akimbo", 120, 4],
+  ["clap", 120, 13],
+]) {
+  test(`groove ${kind}: no joint snaps on the beat`, () => {
+    const { value, bone, frame } = worst((actor) => actor.sampleGroove(kind, bpm, 40), 16, 1);
+    if (process.env.SHOW) console.log(kind, value.toFixed(1), bone, frame);
     assert.ok(value < limit, `${bone} changed its turn by ${value.toFixed(1)} deg/frame² at frame ${frame}`);
   });
 }

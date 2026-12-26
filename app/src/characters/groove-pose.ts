@@ -1,7 +1,7 @@
 import type { Motion } from "../character";
 import type { Emotion } from "../messages";
 import { partHips } from "./dance-pose";
-import { chance, downAt, risingAt, strike, wander } from "./human-beat";
+import { above, chance, downAt, risingAt, strike, wander } from "./human-beat";
 import { poseArm } from "./idle-pose";
 import { curlFingers, type HandGoal, reachHand } from "./arm-reach";
 import { addRotation, bendLegs, moveFoot, plantFeet, type Pose, type Rig, soleOf } from "./motion";
@@ -105,6 +105,10 @@ const ARM_LEAD = 0.07;
 const WRIST_LAG = 0.13;
 /** 手拍子・指を鳴らす場所が横へずれたとき、上体がそちらを向く角度（ラジアン。ずれ 1 あたり） */
 const PLACE_TURN = 0.45;
+/** かかとが床から離れはじめるところを、なめらかにする幅（脚の長さとの比） */
+const HEEL_EASE = 0.012;
+/** 脚が伸びきる手前で、腰をゆるめて下げはじめる長さ（脚の長さとの比） */
+const REACH_EASE = 0.02;
 /** 毎回の大きさのずれ（1 に対する割合） */
 const UNEVEN = 0.16;
 /** 下ろした腕：手首が、ひじより遅れて曲がる角度（ラジアン） */
@@ -150,6 +154,8 @@ interface Stance {
   /** 宙にいるあいだ、足を引き上げる高さ（メートル）と、つま先を下げる角度（ラジアン） */
   tuck: number;
   toe: number;
+  /** 曲に乗っている度合い（0〜1） */
+  k: number;
 }
 
 /** 腰を動かしても、床についた足が元の場所から動かないよう、両脚の形を決める。腰が下がる量（メートル）を返す */
@@ -172,7 +178,13 @@ function standLegs(pose: Pose, rig: Rig, hip: HipSize, s: Stance): number {
   });
   // 脚が届かないときは、届くまで腰を下げる
   let down = s.down - s.tall;
-  for (const f of feet) down = Math.max(down, tall - f.up - Math.sqrt(Math.max(0, longest ** 2 - s.x ** 2 - (ahead + f.forward) ** 2)));
+  // 届くぎりぎりの手前から、なめらかに下げはじめる（伸びきってから急に下げると、ひざがカクッとなる）
+  for (const f of feet) {
+    const least = tall - f.up - Math.sqrt(Math.max(0, longest ** 2 - s.x ** 2 - (ahead + f.forward) ** 2));
+    const soft = (rig.thigh + rig.shin) * REACH_EASE * s.k;
+    const over = Math.max(0, soft - Math.abs(down - least));
+    down = Math.max(down, least) + (soft > 0 ? (over * over) / (4 * soft) : 0);
+  }
   for (const f of feet) {
     const y = tall - down - f.up;
     // 腰が左へ動いた分、脚の下の端を右へ傾ける。傾けた脚は、その分だけ長く使う
@@ -214,10 +226,11 @@ function clapHand(b: number, mine: 1 | -1, pace: number, carry: number): HandGoa
   const main = mine === -1;
   const n = Math.floor(b);
   const u = b - n;
-  const size = pace * (main ? CLAP.main : CLAP.other) * (1 + UNEVEN * chance(n, main ? 1 : 2));
-  const open = strike(b, CLAP.hold, CLAP.top) * size;
-  const late = strike(b - CLAP.lag, CLAP.hold, CLAP.top) * size;
-  const early = strike(b + CLAP.lead, CLAP.hold, CLAP.top) * size;
+  // 大きさは打つたびに変わる。替わるのは手が合わさっているとき（先に動くひじ・遅れる手首も、それぞれの進みで決める）
+  const opened = (t: number) => strike(t, CLAP.hold, CLAP.top) * pace * (main ? CLAP.main : CLAP.other) * (1 + UNEVEN * chance(Math.floor(t), main ? 1 : 2));
+  const open = opened(b);
+  const late = opened(b - CLAP.lag);
+  const early = opened(b + CLAP.lead);
   // 打つ場所は毎回少しずれる（両手いっしょに）。開くときは下を、閉じるときは上を通る
   const x = 0.03 + 0.03 * wander(b, 3) + carry;
   return {
@@ -273,10 +286,10 @@ const ON_HEART: HandGoal = { out: 0.02, up: -0.24, front: 0.46, elbow: [1, -0.8,
 /** 指を鳴らす手。鳴らすところ（偶数番めの拍）で手首が落ちる。右の手のほうが大きい */
 function snapHand(b: number, mine: 1 | -1, grow: number): HandGoal {
   const at = (b - 1) / 2 - 0.012 * mine;
-  const size = grow * (mine === -1 ? 1.1 : 0.8) * (1 + UNEVEN * chance(Math.floor(at), mine === 1 ? 31 : 32));
-  const up = strike(at, SNAP.hold, SNAP.top) * size;
-  const early = strike(at + 0.03, SNAP.hold, SNAP.top) * size;
-  const late = strike(at - 0.03, SNAP.hold, SNAP.top) * size;
+  const lifted = (t: number) => strike(t, SNAP.hold, SNAP.top) * grow * (mine === -1 ? 1.1 : 0.8) * (1 + UNEVEN * chance(Math.floor(t), mine === 1 ? 31 : 32));
+  const up = lifted(at);
+  const early = lifted(at + 0.03);
+  const late = lifted(at - 0.03);
   return {
     ...moved(SNAPPING, SNAP.open * up + 0.03 * wander(b, 33, 2), SNAP.lift * up, -0.05 * up),
     elbow: [0.8 + 0.3 * early, -1, -0.5],
@@ -318,7 +331,7 @@ export function poseGroove(pose: Pose, rig: Rig, m: Motion, hip: HipSize): Groov
   // 横にゆったり：4 拍で 1 往復。片方の足に乗ったところで少しとどまる
   const drifted = (lag: number) => {
     const c = Math.cos((Math.PI * (b - lag)) / 2);
-    return Math.sign(c) * Math.abs(c) ** 0.75 * g.drift;
+    return (c + 0.3 * c * (1 - c * c)) * g.drift;
   };
   const drift = drifted(0);
   // 人の動きから取った乗り方：どれも 2 拍で 1 往復。偶数の拍で体の左、奇数の拍で右
@@ -337,7 +350,7 @@ export function poseGroove(pose: Pose, rig: Rig, m: Motion, hip: HipSize): Groov
   /** 片方に寄ったところで少しとどまる、ゆっくりの揺れ */
   const held = (lag: number) => {
     const c = slow(lag);
-    return Math.sign(c) * Math.abs(c) ** 0.8;
+    return c + 0.2 * c * (1 - c * c);
   };
   /** 指を鳴らすところで沈む度合い（2 拍に 1 回） */
   const snapSink = pulse((b - 1) / 2, 0.12, 0.2);
@@ -378,6 +391,8 @@ export function poseGroove(pose: Pose, rig: Rig, m: Motion, hip: HipSize): Groov
     addRotation(pose, "head", -depth * 0.3, 0, 0);
     const part = partHips(g, leg);
     const flying = high(hop.air) * jump * legs;
+    // 足を引くのは、床を離れてからゆっくり（離れたとたんに引くと、ひざがカクッとなる）
+    const tucked = Math.sin(Math.PI * hop.air) ** 2 * jump * legs;
     out.shift = x + part.x;
     out.slide = ROCK.slide * leg * rock * turn * legs + part.z;
     out.rise = JUMP.height * leg * flying * g.grow;
@@ -386,10 +401,11 @@ export function poseGroove(pose: Pose, rig: Rig, m: Motion, hip: HipSize): Groov
       x: out.shift,
       z: out.slide,
       yaw: (SWAY_TWIST * side + DRIFT.twist * drift + LULL.twist * lullBody * slow(0) + AKIMBO.twist * akimboBody * leaning(0) + hipTurn) * legs + part.yaw,
-      heel: { left: (Math.max(0, -free) + both) * leg * legs, right: (Math.max(0, free) + both) * leg * legs },
+      heel: { left: (above(-free, HEEL_EASE) + both) * leg * legs, right: (above(free, HEEL_EASE) + both) * leg * legs },
       tall: both * leg * legs * 0.6,
-      tuck: JUMP.tuck * leg * flying,
-      toe: JUMP.toe * flying,
+      tuck: JUMP.tuck * leg * tucked,
+      toe: JUMP.toe * tucked,
+      k: Math.min(1, level) * legs,
     });
   }
   // 座っているとき：背中で沈み、上半身で左右に揺れる（手はふちについたまま）
@@ -452,8 +468,8 @@ export function poseGroove(pose: Pose, rig: Rig, m: Motion, hip: HipSize): Groov
     // 手拍子で開くとき、肩も少し後ろへ引く（打つところでは 0 なので、手はずれない）
     addRotation(pose, `${arm}Shoulder`, 0, mine * 0.08 * clapOpen, -sign * 0.03 * clapOpen);
 
-    // 横へずらすときは体に近づける（遠いほうの手が届かなくなるので）
-    const placed = (goal: HandGoal) => moved(goal, mine * g.place.x, g.place.up, -0.8 * Math.abs(g.place.x));
+    // 横や下へずらすときは体に近づける（手が届かなくなるので）
+    const placed = (goal: HandGoal) => moved(goal, mine * g.place.x, g.place.up, -0.8 * Math.abs(g.place.x) - 0.5 * Math.max(0, -g.place.up));
     // 片手ずつ別のことをするとき：右手で指を鳴らし、左手は腰
     const snapping = snap * (mine === 1 ? 1 - g.split : 1);
     const resting = akimbo * (mine === 1 ? 1 : 1 - g.split);

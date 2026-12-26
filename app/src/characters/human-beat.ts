@@ -23,12 +23,18 @@ export function wander(b: number, salt: number, every = 1): number {
   return chance(n, salt) + (chance(n + 1, salt) - chance(n, salt)) * reachEase(b / every - n);
 }
 
-/** 打つ動き（手拍子）の、開いている度合い（0〜1）。拍ちょうどで当たり、hold 拍だけ触れたまま、top まで（拍の進み）でゆっくり開き、だんだん速くなって次の拍で当たる */
+const softly = (t: number) => t * t * (3 - 2 * t);
+
+/** 0 より上だけを通す。0 から折れずに、edge くらいの幅でなめらかに立ち上がる */
+export const above = (x: number, edge: number) => (x <= 0 ? 0 : (x * x) / (x + edge));
+
+/** 打つ動き（手拍子）の、開いている度合い（0〜1）。拍ちょうどで当たり、hold 拍だけ触れたまま、top まで（拍の進み）でゆっくり開き、だんだん速くなって、
+ * 当たる直前にふわっとゆるめて次の拍で当たる（いちばん速いまま止めると、ひじがカクッとなる） */
 export function strike(b: number, hold: number, top: number): number {
   const u = b - Math.floor(b);
   if (u < hold) return 0;
   if (u < top) return reachEase((u - hold) / (top - hold));
-  return 1 - ((u - top) / (1 - top)) ** 2.4;
+  return 1 - softly(((u - top) / (1 - top)) ** 1.5);
 }
 
 /** 振り下ろす動きの 1 拍の中の進み。拍ちょうどでいちばん下。上げるほうが、下ろすほうより少し長い。角度（ラジアン）で返す */
