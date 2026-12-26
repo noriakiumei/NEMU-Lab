@@ -93,9 +93,17 @@ async function watchOne(): Promise<{ dance: Dance | null; again: boolean }> {
     const name = `見て覚えた踊り ${new Date().toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}`;
     const fresh = { ...asDance(name, learned, "再生していた動画を見て覚えた"), id: `watch-${Date.now().toString(36)}` };
     // 同じ曲・同じ振り付けを前にも見ていたら、上書きせず、前の踊りに混ぜて精度を上げる（決定 062 の追記）。別の振り付けなら、別の踊りとして覚える
-    const like = await invoke<[unknown, number] | null>("dance_watch_like", { sound: learned.sound });
-    const kept = like && parseDance(like[0]);
-    return { dance: (kept && mergeDance(kept, fresh, like[1])?.dance) || fresh, again: false };
+    try {
+      // 同じ音の踊りが、振り付けごとにいくつかあることもある。順に試して、混ざったものを残す
+      for (const [raw, shift] of await invoke<[unknown, number][]>("dance_watch_like", { sound: learned.sound })) {
+        const kept = parseDance(raw);
+        const merged = kept && mergeDance(kept, fresh, shift);
+        if (merged) return { dance: merged.dance, again: false };
+      }
+    } catch (error) {
+      console.error("前に覚えた踊りに混ぜられなかった", error);
+    }
+    return { dance: fresh, again: false };
   } finally {
     clearInterval(alive);
     shots.length = 0;

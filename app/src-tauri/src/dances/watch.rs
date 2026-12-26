@@ -184,12 +184,16 @@ fn bind(mut dance: Dance, title: String, artist: String, has_dance: bool, declin
     Some(dance)
 }
 
-/// 前に見て覚えた踊りのうち、音の特徴が `sound` と同じ曲の同じ所を含むもの（まだ合わせられるものだけ）の番号と、時刻のずれ（`print::shift`）
-fn like(sound: &Sound, dances: &[Dance]) -> Option<(usize, f64)> {
-    dances.iter().enumerate().filter(|(_, d)| d.id.starts_with(WATCHED) && seen(d) < MAX_SEEN).find_map(|(i, d)| {
-        let kept = serde_json::from_value::<Sound>(d.rest.get("sound")?.clone()).ok().filter(Sound::valid)?;
-        Some((i, crate::music::print::shift(sound, &kept)?))
-    })
+/// 前に見て覚えた踊りのうち、まだ合わせられるものの、id と音の特徴
+fn heard(dances: &[Dance]) -> Vec<(String, Sound)> {
+    let sound = |d: &Dance| serde_json::from_value::<Sound>(d.rest.get("sound")?.clone()).ok().filter(Sound::valid);
+    dances.iter().filter(|d| d.id.starts_with(WATCHED) && seen(d) < MAX_SEEN).filter_map(|d| Some((d.id.clone(), sound(d)?))).collect()
+}
+
+/// `heard` のうち、音の特徴が `sound` と同じ曲の同じ所を含むものの id と、時刻のずれ（`print::shift`）。
+/// 同じ曲に、振り付けの違う踊りがいくつかあることもあるので、全部返す
+fn like(sound: &Sound, heard: &[(String, Sound)]) -> Vec<(String, f64)> {
+    heard.iter().filter_map(|(id, kept)| Some((id.clone(), crate::music::print::shift(sound, kept)?))).collect()
 }
 
 /// 踊りに合わせてある動画の数
@@ -309,13 +313,16 @@ pub fn dance_watch_sound(to: f64) -> Result<tauri::ipc::Response, String> {
 }
 
 /// いま覚えた踊りの音の特徴が、前に見て覚えた踊りと同じ曲の同じ所なら、その踊りと、時刻のずれ（秒。いまの踊りの時刻に足すと、前の踊りの時刻）を返す。
-/// 画面側が、2 つを合わせる（決定 062 の追記）。なければ None
+/// 画面側が、2 つを合わせる（決定 062 の追記）。なければ空
 #[tauri::command(async)]
-pub fn dance_watch_like(sound: Sound) -> Option<(Dance, f64)> {
+pub fn dance_watch_like(sound: Sound) -> Vec<(Dance, f64)> {
     if !sound.valid() {
-        return None;
+        return Vec::new();
     }
-    super::with(|dances| like(&sound, dances).map(|(i, shift)| (dances[i].clone(), shift)))
+    // 照らし合わせは重いので、踊りの置き場を止めたままにしない。音の特徴だけ写して、外で比べる
+    let heard = super::with(|dances| heard(dances));
+    let found = like(&sound, &heard);
+    super::with(|dances| found.into_iter().filter_map(|(id, shift)| Some((dances.iter().find(|d| d.id == id)?.clone(), shift))).collect())
 }
 
 /// 見終えた知らせ。dance があれば、見ていた曲のサビとして覚える。なければ、覚えられなかった。
@@ -447,12 +454,14 @@ mod tests {
             Sound { version: 1, start: 0.0, frames: (0..240).map(|_| (0..16).map(|_| next()).collect()).collect() }
         };
         let with = |id: &str, seed: u64, seen: u64| -> Dance { serde_json::from_value(serde_json::json!({ "id": id, "name": "踊り", "sound": sound(seed), "seen": seen })).unwrap() };
-        let dances = vec![with("dance-a", 3, 1), with("watch-a", 4, 1), with("watch-b", 3, 1)];
-        let (i, shift) = like(&sound(3), &dances).expect("同じ音の、見て覚えた踊り");
-        assert_eq!(i, 2, "使う人が覚えさせた踊り（dance-）には、合わせない");
-        assert!(shift.abs() < 0.06);
-        assert_eq!(like(&sound(5), &dances), None, "別の曲");
-        assert_eq!(like(&sound(3), &[with("watch-b", 3, MAX_SEEN)]), None, "もう十分に見た");
+        let dances = vec![with("dance-a", 3, 1), with("watch-a", 4, 1), with("watch-b", 3, 1), with("watch-c", 3, 2), with("watch-d", 3, MAX_SEEN)];
+        let heard = heard(&dances);
+        assert_eq!(heard.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["watch-a", "watch-b", "watch-c"], "使う人が覚えさせた踊り（dance-）と、もう十分に見た踊りには、合わせない");
+        // 同じ曲に、振り付けの違う踊りが 2 つある。どちらも返す
+        let found = like(&sound(3), &heard);
+        assert_eq!(found.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["watch-b", "watch-c"]);
+        assert!(found.iter().all(|(_, shift)| shift.abs() < 0.06));
+        assert!(like(&sound(5), &heard).is_empty(), "別の曲");
     }
 
     #[test]

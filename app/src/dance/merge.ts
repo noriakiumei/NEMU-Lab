@@ -17,13 +17,11 @@ const LAG = 3;
 const LAG_STEP = 0.5;
 /** 重なりの端で、混ぜる割合を 0 から上げていく長さ（区切り） */
 const RAMP = PER_BEAT;
-/** 混ぜて小さくなった動きを、もとの大きさへ戻すときの、広げる上限 */
-const MAX_GAIN = 1.5;
 /** 値の上限（dance.ts の LIMIT と同じ） */
 const LIMIT = 2;
 
 /** 向きと長さを持つ 3 つ組（腕・脚・両手の間）の、はじめの番号 */
-const TRIPLES = NAMES.flatMap((name, i) => (name.endsWith("X") && NAMES[i + 1]?.endsWith("Y") && NAMES[i + 2]?.endsWith("Z") ? [i] : []));
+export const TRIPLES = NAMES.flatMap((name, i) => (name.endsWith("X") && NAMES[i + 1] === `${name.slice(0, -1)}Y` && NAMES[i + 2] === `${name.slice(0, -1)}Z` ? [i] : []));
 /** 近さを比べる値：腕の向きと、腰の左右・上半身の傾き */
 const COMPARED = NAMES.flatMap((name, i) => (/^(left|right)(Arm|Fore)[XYZ]$/.test(name) || name === "x" || name === "roll" ? [i] : []));
 const HANDS = NAMES.indexOf("handsX");
@@ -89,7 +87,9 @@ export interface Merged {
  * 重なりが短い・別の振り付けなら null（fresh は、別の踊りとして残す）
  */
 export function mergeDance(kept: Dance, fresh: Dance, shift: number): Merged | null {
-  const width = Math.min(kept.frames[0]!.length, fresh.frames[0]!.length);
+  const width = kept.frames[0]!.length;
+  // 前の踊りにある値（つま先の向きなど）が、いまの踊りにないなら、混ぜない（前の踊りの値を削らない）
+  if (fresh.frames[0]!.length < width) return null;
   const slot = 60 / kept.bpm / PER_BEAT;
   let best: { near: number; mirrored: boolean; lag: number; rows: (number[] | null)[] } | null = null;
   for (const mirrored of [false, true]) {
@@ -112,7 +112,8 @@ export function mergeDance(kept: Dance, fresh: Dance, shift: number): Merged | n
     if (!row) return 0;
     let near = RAMP;
     for (let d = 1; d <= RAMP; d++) {
-      if ((k - d >= 0 && !placed[k - d]) || (k + d < placed.length && !placed[k + d])) {
+      // 踊りは、終わりからはじめへ戻って続く。端をまたいだ先も見る
+      if (!placed[(k - d + placed.length) % placed.length] || !placed[(k + d) % placed.length]) {
         near = d;
         break;
       }
@@ -136,21 +137,7 @@ export function mergeDance(kept: Dance, fresh: Dance, shift: number): Merged | n
     }
     return out;
   });
-  // 向きのない値（腰・傾き・足の場所など）は、混ぜると動きが小さくなる。重なりでの揺れの大きさを、混ぜる前の大きさへ戻す
   const shared = placed.flatMap((row, k) => (row ? [k] : []));
-  const inTriple = new Set(TRIPLES.flatMap((c) => [c, c + 1, c + 2]));
-  const spreadOf = (pick: (k: number) => number) => {
-    const mean = shared.reduce((sum, k) => sum + pick(k), 0) / shared.length;
-    return { mean, size: Math.sqrt(shared.reduce((sum, k) => sum + (pick(k) - mean) ** 2, 0) / shared.length) };
-  };
-  for (let c = 0; c < width; c++) {
-    if (inTriple.has(c)) continue;
-    const [a, b, m] = [spreadOf((k) => kept.frames[k]![c]!), spreadOf((k) => placed[k]![c]!), spreadOf((k) => frames[k]![c]!)];
-    if (m.size < 1e-4) continue;
-    const want = a.size + (b.size - a.size) / (seen + 1);
-    const gain = Math.min(MAX_GAIN, Math.max(1, want / m.size));
-    for (const k of shared) frames[k]![c] = m.mean + (frames[k]![c]! - m.mean) * (1 + (gain - 1) * edge[k]!);
-  }
   // 手拍子は、打つ所が 1 区切りずれて混ざると、手が合わなくなる。混ぜたあとで、もう一度、打つ形に直す
   if (HANDS >= 0 && HANDS + 2 < width) shapeClaps(frames, HANDS);
   for (const row of frames) row.forEach((v, c) => (row[c] = Math.round(Math.min(LIMIT, Math.max(-LIMIT, v)) * 1000) / 1000));

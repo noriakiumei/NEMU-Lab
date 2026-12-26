@@ -16,7 +16,7 @@ const { applyTake, landing, takeAmount } = await vite.ssrLoadModule("/src/charac
 const { allDances, CHANNELS, danceAt, danceRate, faceAt, HANDS_TOUCH, heelBob, LEG_CHANNELS, MORE_CHANNELS, parseDance, parseSound, PER_BEAT, readStarts, TAKE_UNIT, TOE_CHANNELS, writeStarts } = await vite.ssrLoadModule("/src/dance/dance.ts");
 const { beatOfMotion, beatOfSound, clapTrains, facesOf, findClaps, learnDance, shapeClaps, toChannels } = await vite.ssrLoadModule("/src/dance/learn.ts");
 const { cutSound, learnWithSound } = await vite.ssrLoadModule("/src/dance/learn-file.ts");
-const { mergeDance, mirrorRow } = await vite.ssrLoadModule("/src/dance/merge.ts");
+const { mergeDance, mirrorRow, TRIPLES } = await vite.ssrLoadModule("/src/dance/merge.ts");
 const { BEAT_SURE, spread } = await vite.ssrLoadModule("/src/dance/watch.ts");
 const { readBvh } = await vite.ssrLoadModule("/src/dance/bvh.ts");
 const { readVmd } = await vite.ssrLoadModule("/src/dance/vmd.ts");
@@ -1560,7 +1560,8 @@ test("同じ振り付けの 2 本めは、前に覚えた踊りに混ぜる：�
   assert.ok(parseDance(dance), "そのまま読める踊り");
   assert.equal(parseDance(dance).seen, 2);
   assert.ok(armError(dance) < 0.8 * Math.min(armError(kept), armError(fresh, -4)), `${armError(dance)}（前 ${armError(kept)}・あと ${armError(fresh, -4)}）`);
-  for (const name of ["x", "roll", "leftFootX", "yaw"]) assert.ok(spreadOf(dance, name) > 0.97 * Math.min(spreadOf(kept, name), spreadOf(fresh, name)), `${name} の動きが小さくなった`);
+  const truth = readDance("watch-t", 1, { noise: 0 });
+  for (const name of ["x", "roll", "leftFootX", "yaw"]) assert.ok(spreadOf(dance, name) > 0.98 * spreadOf(truth, name), `${name} の動きが小さくなった`);
   const arm = (row) => Math.hypot(row[ALL.indexOf("leftArmX")], row[ALL.indexOf("leftArmY")], row[ALL.indexOf("leftArmZ")]);
   const mean = (d) => d.frames.reduce((s, row) => s + arm(row), 0) / d.frames.length;
   assert.ok(Math.abs(mean(dance) - mean(kept)) < 0.01, "腕の向きの長さは、縮まない");
@@ -1593,6 +1594,10 @@ test("左右が反転した動画は、直してから混ぜる。別の振り�
   assert.equal(mergeDance(kept, readDance("watch-c", 3, { other: true }), 0), null, "別の振り付け");
   assert.equal(mergeDance(kept, fresh, 2 * BEAT), null, "同じ踊りの、2 拍ずれた所");
   assert.equal(mergeDance(kept, readDance("watch-d", 4, { beats: 8 }), -27 * BEAT), null, "重なりが 5 拍しかない");
+  // つま先の向きのない、古い読み方の踊りは、混ぜない（前の踊りの値を削らない）
+  assert.equal(mergeDance(kept, { ...fresh, frames: fresh.frames.map((row) => row.slice(0, 45)) }, 0), null);
+  assert.equal(mergeDance({ ...kept, frames: kept.frames.map((row) => row.slice(0, 45)) }, fresh, 0).dance.frames[0].length, 45);
+  assert.deepEqual(TRIPLES.map((i) => ALL[i]), ["leftArmX", "leftForeX", "rightArmX", "rightForeX", "leftThighX", "leftShinX", "rightThighX", "rightShinX", "handsX"], "足の場所は、向きの 3 つ組ではない");
 });
 
 test("一部だけ重なる動画は、重なった所だけを変え、つなぎ目で形が飛ばない", () => {
@@ -1607,8 +1612,16 @@ test("一部だけ重なる動画は、重なった所だけを変え、つな�
   const { frames } = merged.dance;
   frames.forEach((row, k) => (k < 8 * PER_BEAT || k >= 24 * PER_BEAT) && assert.deepEqual(row, kept.frames[k], `${k} 番めは、重なっていない`));
   assert.ok(Math.abs(frames[16 * PER_BEAT][x] - kept.frames[16 * PER_BEAT][x] - 0.1) < 0.03, "まん中では、半分ずつ");
-  const jump = (rows) => Math.max(...rows.slice(1).map((row, k) => Math.abs(row[x] - rows[k][x])));
+  const jump = (rows) => Math.max(...rows.map((row, k) => Math.abs(row[x] - rows.at(k - 1)[x])));
   assert.ok(jump(frames) < jump(kept.frames) + 0.02, `つなぎ目：${jump(frames)}（前は ${jump(kept.frames)}）`);
+  // 終わりまで重なり、はじめは重ならない動画：踊りの終わりからはじめへ戻る所でも、形が飛ばない
+  const tail = readDance("watch-c", 3, { from: 16, beats: 16, noise: 0.01 });
+  const late = mergeDance(kept, { ...tail, frames: tail.frames.map((row) => row.map((v, i) => (i === x ? v + 0.2 : v))) }, 16 * BEAT);
+  assert.ok(jump(late.dance.frames) < jump(kept.frames) + 0.02, `終わりからはじめ：${jump(late.dance.frames)}`);
+  // 動いていない所の読み違いも、混ぜると小さくなる
+  const still = ALL.indexOf("rightFootX");
+  const noisy = mergeDance(readDance("watch-a", 1), readDance("watch-b", 2), 0).dance;
+  assert.ok(spreadOf(noisy, "rightFootX") < 0.8 * spreadOf(readDance("watch-a", 1), "rightFootX"), `${still}：${spreadOf(noisy, "rightFootX")}`);
 });
 
 test("上半身だけで踊る：骨ごとの動きのない踊り（見て覚えた踊りなど）でも、足と腰を動かさずに、腕は踊る", () => {
