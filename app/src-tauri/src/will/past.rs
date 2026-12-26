@@ -428,12 +428,13 @@ impl Past {
         false
     }
 
-    /// 「忘れて」と言われたことばの入った出来事を消す。消したものがあれば true
-    pub fn forget(&mut self, words: &[String]) -> bool {
-        let had = self.days.len();
-        self.days.retain(|e| !words.iter().any(|w| e.text.contains(w.as_str())));
+    /// 「忘れて」と言われたことばの入った出来事を消す。消した出来事の話題（「ガチャ」など）を返す
+    pub fn forget(&mut self, words: &[String]) -> Vec<&'static str> {
+        let hit = |e: &Event| words.iter().any(|w| e.text.contains(w.as_str()));
+        let gone = self.days.iter().filter(|e| hit(e)).filter_map(Event::topic).map(|t| t.name).collect();
+        self.days.retain(|e| !hit(e));
         self.tidy();
-        self.days.len() < had
+        gone
     }
 
     /// 毎日の出来事を全部消す（昔の 50 話は残る）。もう読んだ日記も、読み直さない
@@ -450,6 +451,11 @@ impl Past {
             Which::Past(_) => true,
             Which::Day(at) => self.days.iter().any(|e| e.at == at),
         });
+    }
+
+    /// 出来事の話題の名前、全部
+    pub fn topics() -> Vec<&'static str> {
+        TOPICS.iter().map(|t| t.name).collect()
     }
 
     fn uses_of(&self, which: Which) -> &[NaiveDateTime] {

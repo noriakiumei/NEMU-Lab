@@ -4,11 +4,13 @@
 //! 体が空いているときに `app/src/will.ts` が `will_think` を呼び、意思が返れば、つぶやいて動き、終わったら `will_finished` で知らせる。
 //! 気分は `mood.rs`、「こういうときは、こうする」の人柄と気分ごとの言い方は `ways.rs`（決定 074）。
 //! 昔の 50 話（`episodes.rs`）と毎日の出来事は、きっかけで浮かんで意思を傾け（`past.rs`）、聞かれたらチャットの頭脳に渡す。
+//! 体が空いていないあいだは、ここの時計が代わりに考える（`ponder`。思うだけ）。出た意思は全部、`log.rs` が記録に残す（決定 075）。
 //! 状態は `will.json`（アプリのデータのフォルダ）。ネムがしたこと・思い出したことだけで、使う人のことばは入れない。
 
 mod core;
 mod episodes;
 mod kinds;
+mod log;
 mod mood;
 mod past;
 mod ways;
@@ -35,6 +37,13 @@ const NEWS_FOR: Duration = Duration::minutes(30);
 const TALK_EVERY: Duration = Duration::minutes(1);
 /// 気分をチャットに渡すのは、これより最近に考えていたときだけ（設定が「しない」のときは渡さない）
 const AWAKE_FOR: Duration = Duration::minutes(60);
+/// 体のほうから、これだけ聞かれなければ、代わりに考える。その時計の間隔
+const BODY_QUIET: Duration = Duration::seconds(12);
+const PONDER_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+/// 使う人が何をしていたかを、体から聞いたとおりとみなす長さ
+const SCENE_FOR: Duration = Duration::minutes(3);
+/// `まとめ.md` を書き直す間隔
+const SUMMARY_EVERY: Duration = Duration::minutes(30);
 /// `told` に覚えておく会話の数
 const TOLD_LIMIT: usize = 64;
 
@@ -50,6 +59,13 @@ struct Runtime {
     talk: Option<(NaiveDateTime, Feeling)>,
     /// 最後に考えたとき（設定が「しない」なら、考えない）
     thought: Option<NaiveDateTime>,
+    /// 体から最後に聞いた、まわりの様子
+    seen: Option<(NaiveDateTime, Senses)>,
+    /// 記録を残すフォルダ
+    log: PathBuf,
+    /// 記録に書き足したまま、まだまとめていないか・最後にまとめたとき
+    unsummed: bool,
+    summed: Option<NaiveDateTime>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -73,6 +89,40 @@ fn with<T>(work: impl FnOnce(&mut Runtime) -> T) -> Option<T> {
 }
 
 impl Runtime {
+    /// 状態と、終わり方の決まった意思の記録を残す。`changed` でなければ、状態はときどき
+    fn keep(&mut self, changed: bool, now: NaiveDateTime) {
+        let new = self.mind.unlogged();
+        if let Some(last) = new.last() {
+            // 書けなければ、次のときにもう一度書く
+            match log::append(&self.log, &new) {
+                Ok(()) => {
+                    self.mind.logged(last.id);
+                    self.unsummed = true;
+                }
+                Err(e) => eprintln!("ネムの意思の記録を残せなかった: {e}"),
+            }
+        }
+        if changed || now - self.saved >= SAVE_EVERY {
+            self.save(now);
+        }
+    }
+
+    fn summarize(&mut self, now: NaiveDateTime) {
+        self.summed = Some(now);
+        match log::summarize(&self.log) {
+            Ok(()) => self.unsummed = false,
+            Err(e) => eprintln!("ネムの意思のまとめを書けなかった: {e}"),
+        }
+    }
+
+    /// 記録から、`words` の入った意思と、`topics` の出来事をもとにした意思を消す
+    fn scrub(&self, words: &[String], topics: &[&str]) {
+        let gone = |w: &Will| words.iter().any(|x| w.words.contains(x.as_str())) || self::core::about_day(&w.why, topics);
+        if let Err(e) = log::scrub(&self.log, gone) {
+            eprintln!("ネムの意思の記録から消せなかった: {e}");
+        }
+    }
+
     fn save(&mut self, now: NaiveDateTime) {
         self.saved = now;
         let Some(path) = &self.path else { return };
@@ -93,7 +143,35 @@ pub fn init(app: &AppHandle) {
         .as_deref()
         .and_then(crate::improvements::read_json)
         .unwrap_or_else(|| Mind::new(now.and_utc().timestamp() as u64 ^ u64::from(std::process::id())));
-    *RUNTIME.lock().unwrap_or_else(|e| e.into_inner()) = Some(Runtime { mind, path, saved: now, told: HashMap::new(), learned: None, talk: None, thought: None });
+    *RUNTIME.lock().unwrap_or_else(|e| e.into_inner()) = Some(Runtime { mind, path, saved: now, told: HashMap::new(), learned: None, talk: None, thought: None, seen: None, log: crate::folder::root().join("will"), unsummed: true, summed: None });
+    std::thread::spawn(|| loop {
+        std::thread::sleep(PONDER_EVERY);
+        if crate::tray::is_quitting() {
+            break;
+        }
+        ponder();
+    });
+}
+
+/// 体が空いていない・家にいる・自分から動かない設定のあいだも、思うことは続ける
+fn ponder() {
+    let now = now();
+    let due = with(|rt| rt.seen.as_ref().is_none_or(|(t, _)| (now - *t).abs() >= BODY_QUIET)).unwrap_or(false);
+    if due {
+        learn(now);
+        let around = around(now, None);
+        with(|rt| {
+            // 時間を進め、記憶を浮かべてから思う（体が空いていないので、`think` は意思を返さない）
+            rt.mind.think(&around);
+            rt.mind.ponder(&around);
+            rt.keep(false, now);
+        });
+    }
+    with(|rt| {
+        if rt.unsummed && rt.summed.is_none_or(|t| (now - t).abs() >= SUMMARY_EVERY) {
+            rt.summarize(now);
+        }
+    });
 }
 
 /// 箱庭の日記の新しい行を、出来事として覚える
@@ -123,7 +201,8 @@ fn talk(now: NaiveDateTime) -> Feeling {
 pub fn forget(words: &[String]) {
     if !words.is_empty() {
         with(|rt| {
-            rt.mind.forget(words);
+            let topics = rt.mind.forget(words);
+            rt.scrub(words, &topics);
             rt.save(now());
         });
     }
@@ -134,6 +213,7 @@ pub fn clear() {
     let now = now();
     with(|rt| {
         rt.mind.clear(now);
+        rt.scrub(&[], &past::Past::topics());
         rt.save(now);
     });
 }
@@ -167,6 +247,26 @@ pub struct ToBody {
     act: kinds::Act,
 }
 
+/// まわりの様子。`senses` は体から聞いたもの。なければ、思うだけ
+fn around(now: NaiveDateTime, senses: Option<&Senses>) -> Around {
+    let last = with(|rt| rt.seen.clone().filter(|(t, _)| (now - *t).abs() < SCENE_FOR).map(|s| s.1)).flatten();
+    Around {
+        now,
+        life: life(),
+        heavy: crate::talk::heavy(Owner::Nemu),
+        scene: senses.or(last.as_ref()).map_or(Scene::Alone, |s| s.scene),
+        weather: crate::life::calendar::today(now.date()).weather,
+        talk: talk(now),
+        body: senses.is_some(),
+        sitting: senses.or(last.as_ref()).is_some_and(|s| s.sitting),
+        can_sit: senses.is_none_or(|s| s.can_sit),
+        stand_up: senses.is_none_or(|s| s.stand_up),
+        walk: senses.is_none_or(|s| s.walk),
+        dance: senses.is_none_or(|s| s.dance),
+        pace: senses.map_or(Pace::Mid, |s| s.pace),
+    }
+}
+
 /// 少し考える。したいことが決まれば返す。`kind` は、確かめるために待たずに出す意思の種類（設定の「意思を試す」）
 // 会話の気分を聞くので（`talk`）、画面を止めないように別のスレッドで動かす
 #[tauri::command(async)]
@@ -177,29 +277,16 @@ pub fn will_think(senses: Senses, kind: Option<String>) -> Option<ToBody> {
     }
     let now = now();
     learn(now);
-    let around = Around {
-        now,
-        life: life(),
-        heavy: crate::talk::heavy(Owner::Nemu),
-        scene: senses.scene,
-        weather: crate::life::calendar::today(now.date()).weather,
-        talk: talk(now),
-        sitting: senses.sitting,
-        can_sit: senses.can_sit,
-        stand_up: senses.stand_up,
-        walk: senses.walk,
-        dance: senses.dance,
-        pace: senses.pace,
-    };
+    let around = around(now, Some(&senses));
     with(|rt| {
         rt.thought = Some(now);
+        rt.seen = Some((now, senses));
         let will = match &kind {
             Some(id) => rt.mind.force(id, &around),
             None => rt.mind.think(&around),
         };
-        if will.is_some() || now - rt.saved >= SAVE_EVERY {
-            rt.save(now);
-        }
+        rt.mind.ponder(&around);
+        rt.keep(will.is_some(), now);
         will.map(|w| {
             let act = if w.kind == kinds::REMEMBER && around.sitting { kinds::REMEMBER_SEATED } else { w.act() };
             ToBody { id: w.id, act, words: w.words, say: w.say }
@@ -214,7 +301,7 @@ pub fn will_finished(id: u64, how: End) {
     let now = now();
     with(|rt| {
         rt.mind.finished(id, how, now);
-        rt.save(now);
+        rt.keep(true, now);
     });
 }
 
@@ -224,6 +311,24 @@ pub fn will_cared(much: f64, talk: bool) {
     if much.is_finite() {
         with(|rt| rt.mind.cared(much.clamp(0.0, 1.0), talk, now()));
     }
+}
+
+/// 設定の「記録のフォルダを開く」：まとめを書き直してから、エクスプローラーで開く
+#[tauri::command(async)]
+pub fn will_log_open() -> Result<(), String> {
+    let now = now();
+    let Some(dir) = with(|rt| {
+        rt.summarize(now);
+        rt.log.clone()
+    }) else {
+        return Err("まだ準備中".into());
+    };
+    if !dir.join(log::SUMMARY).exists() {
+        return Err("記録を書けなかった".into());
+    }
+    #[cfg(windows)]
+    std::process::Command::new("explorer.exe").arg(&dir).spawn().map_err(|e| format!("フォルダを開けなかった: {e}"))?;
+    Ok(())
 }
 
 /// 設定画面に見せる、いまの欲求と最近の意思
@@ -237,6 +342,8 @@ pub struct View {
     needs: Vec<(&'static str, f64)>,
     /// 新しい順
     recent: Vec<Will>,
+    /// いま思っていること（新しい順）
+    thoughts: Vec<Will>,
     /// 最近浮かんだ記憶（新しい順）
     memories: Vec<past::Shown>,
     /// したいのに、まだできないこと（多い順）
@@ -259,6 +366,7 @@ pub fn will_view() -> Option<View> {
             ways: ways::names(&mind.whens(tone, None, now)),
             needs: self::core::named(&lacks),
             recent: rt.mind.recent.iter().rev().take(10).cloned().collect(),
+            thoughts: rt.mind.thoughts.iter().rev().take(3).cloned().collect(),
             memories: rt.mind.past.shown(now).into_iter().take(5).collect(),
             not_yet: rt.mind.wishes(),
             kinds: kinds::KINDS.iter().map(|k| (k.id, k.name)).collect(),
@@ -338,7 +446,7 @@ fn note(will: &Will, now: NaiveDateTime) -> String {
         Outcome::Stopped => "途中で止まった",
         Outcome::Dropped => "思い直してやめた",
         Outcome::Never => "できなかった",
-        Outcome::NotYet => "まだしていない（思っただけ）",
+        Outcome::NotYet | Outcome::Thought => "まだしていない（思っただけ）",
     };
     let ago = match (now - will.at).num_minutes() {
         0 => "ついさっき".to_string(),
@@ -374,6 +482,9 @@ mod tests {
             outcome: Outcome::Done,
             again: false,
             say: true,
+            need: Default::default(),
+            mood: String::new(),
+            scene: None,
         };
         let text = note(&will, at + Duration::minutes(4));
         assert!(text.starts_with("（内側。") && text.contains("（内側ここまで）"));

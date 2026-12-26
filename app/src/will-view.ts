@@ -1,13 +1,13 @@
-// 設定の「ネムの意思」：意思が出る多さと、いまの気分・最近したかったこと・浮かんだ記憶・まだできないこと。中身は src-tauri/src/will/。
+// 設定の「ネムの意思」：意思が出る多さと、いまの気分・いま思っていること・最近したかったこと・浮かんだ記憶・まだできないこと。中身は src-tauri/src/will/。
 // デバッグの「意思を試す」は、選んだ意思の種類を localStorage に書き、NEMU. のウィンドウ（will.ts）が受け取る。
 // ブラウザで開いたとき（npm run dev）は、見本を見せる。
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { element, facts } from "./persona-view";
 import { readWillLevel, WILL_KEY, WILL_TRY_KEY } from "./will";
 
-type Past = { at: string; words: string; why: string; outcome: "doing" | "done" | "stopped" | "never" | "dropped" | "notYet" };
+type Past = { at: string; words: string; why: string; outcome: "doing" | "done" | "stopped" | "never" | "dropped" | "notYet" | "thought" };
 type Memory = { at: string; text: string; when: string };
-type View = { mood: [string, string | null]; ways: [string, string][]; needs: [string, number][]; recent: Past[]; memories: Memory[]; notYet: [string, number][]; kinds: [string, string][] };
+type View = { mood: [string, string | null]; ways: [string, string][]; needs: [string, number][]; recent: Past[]; thoughts: Past[]; memories: Memory[]; notYet: [string, number][]; kinds: [string, string][] };
 
 const OUTCOMES: Record<Past["outcome"], string> = {
   doing: "しているところ",
@@ -15,7 +15,8 @@ const OUTCOMES: Record<Past["outcome"], string> = {
   stopped: "途中で止まった",
   never: "できなかった",
   dropped: "やめた",
-  notYet: "思っただけ",
+  notYet: "まだできない",
+  thought: "思っただけ",
 };
 /** 画面を見ているあいだに、読み直す間隔（ミリ秒） */
 const REFRESH = 5000;
@@ -28,6 +29,11 @@ const MOCK: View = {
     { at: "2026-12-26T21:21:00", words: "踊ろうかな。だれも見てないし", why: "刺激がほしかったから", outcome: "done" },
     { at: "2026-12-26T21:12:00", words: "おなかすいた。Uber 頼みたい", why: "おなかがすいたから", outcome: "notYet" },
     { at: "2026-12-26T21:03:00", words: "あっち、見てこようかな", why: "まわりが気になったから", outcome: "stopped" },
+  ],
+  thoughts: [
+    { at: "2026-12-26T21:24:00", words: "あのバグ、直そうかな", why: "なにか作りたかったから。夜だし", outcome: "thought" },
+    { at: "2026-12-26T21:23:00", words: "なんか見に行きたい。いま調子いい", why: "まわりが気になったから。気分いいし", outcome: "thought" },
+    { at: "2026-12-26T21:22:00", words: "ショート見たい", why: "刺激がほしかったから", outcome: "thought" },
   ],
   memories: [
     { at: "2026-12-26T21:18:00", text: "だれも取りに来なかったかぎ", when: "昔のこと" },
@@ -63,6 +69,9 @@ function list(rows: [string, string][], empty: string) {
 
 export function setupWillView() {
   const level = document.querySelector<HTMLSelectElement>("#will-level")!;
+  const thoughts = document.querySelector<HTMLElement>("#will-thoughts")!;
+  const openLog = document.querySelector<HTMLButtonElement>("#will-log")!;
+  const logError = document.querySelector<HTMLElement>("#will-log-error")!;
   const recent = document.querySelector<HTMLElement>("#will-recent")!;
   const memories = document.querySelector<HTMLElement>("#will-memories")!;
   const mood = document.querySelector<HTMLElement>("#will-mood")!;
@@ -76,6 +85,11 @@ export function setupWillView() {
   });
   level.addEventListener("change", () => localStorage.setItem(WILL_KEY, level.value));
 
+  openLog.addEventListener("click", async () => {
+    logError.textContent = "";
+    await invoke("will_log_open").catch((error) => (logError.textContent = String(error)));
+  });
+
   let shown = "";
   async function render() {
     if (document.hidden) return;
@@ -84,6 +98,7 @@ export function setupWillView() {
     if (!view || text === shown) return;
     shown = text;
     mood.replaceChildren(list([[view.mood[0], view.mood[1] ?? ""]], ""));
+    thoughts.replaceChildren(list(view.thoughts.map((w) => [w.words, `${time(w.at)}・${w.why}`]), "もうすぐ何か思います。"));
     recent.replaceChildren(list(view.recent.map((w) => [w.words, `${time(w.at)}・${OUTCOMES[w.outcome]}・${w.why}`]), "まだありません。ネムがデスクトップにいるあいだに、少しずつ増えます。"));
     memories.replaceChildren(list(view.memories.map((m) => [m.text, `${time(m.at)}・${m.when}`]), "まだありません。きっかけがあると、昔のことや最近のことを思い出します。"));
     state.replaceChildren(

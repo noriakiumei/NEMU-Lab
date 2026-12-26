@@ -181,6 +181,8 @@
               <p class="row-note">眠い・退屈・体がかたいなどの気持ちがたまると、「ちょっと歩こうかな」「踊りたい」のように思って、そのとおりに動きます。声は出しません。あなたが打っているあいだと、話しているあいだは始めません。AI は使わず、この PC の中だけで決めます。</p>
               <h4 class="memory-group">いまの気分</h4>
               <div id="will-mood" class="memory-list"></div>
+              <h4 class="memory-group">いま、思っていること</h4>
+              <div id="will-thoughts" class="memory-list"></div>
               <h4 class="memory-group">最近、したかったこと</h4>
               <div id="will-recent" class="memory-list"></div>
               <h4 class="memory-group">最近、思い出したこと</h4>
@@ -189,6 +191,11 @@
                 <summary>いまの気持ちと、まだできないこと</summary>
                 <div id="will-state" class="persona-state"></div>
               </details>
+              <p class="row-note">動けないあいだや「しない」のときも、1 分に 1 回くらい何かを思います。思ったこと・したことは全部、ドキュメントの NEMU フォルダの「will」に残ります。「まとめ.md」の先頭に、次に作るとよいものが並びます。</p>
+              <div class="button-row">
+                <button id="will-log" class="button is-text" type="button">記録のフォルダを開く</button>
+                <span id="will-log-error" class="row-note" role="status"></span>
+              </div>
             </section>
 
             <section class="card" data-ui="stroll" aria-labelledby="stroll-title">

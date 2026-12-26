@@ -185,6 +185,7 @@ pub fn run() {
             will::will_finished,
             will::will_cared,
             will::will_view,
+            will::will_log_open,
             dances::dances_list,
             dances::dance_cloth,
             dances::dance_save,
