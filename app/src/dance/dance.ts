@@ -41,7 +41,8 @@ export type MoreChannel = (typeof MORE_CHANNELS)[number];
 export const TOE_CHANNELS = ["leftToe", "rightToe"] as const;
 export type ToeChannel = (typeof TOE_CHANNELS)[number];
 export type DancePose = Record<Channel, number> & Partial<Record<LegChannel | MoreChannel | ToeChannel, number>>;
-const NAMES: readonly (Channel | LegChannel | MoreChannel | ToeChannel)[] = [...CHANNELS, ...LEG_CHANNELS, ...MORE_CHANNELS, ...TOE_CHANNELS];
+/** 1 区切りの値の名前（並びの順） */
+export const NAMES: readonly (Channel | LegChannel | MoreChannel | ToeChannel)[] = [...CHANNELS, ...LEG_CHANNELS, ...MORE_CHANNELS, ...TOE_CHANNELS];
 /** 1 区切りの値の数：体・足・腕だけ、脚の向きも、両手の間とかかとも、つま先の向きも */
 const WIDTHS: readonly number[] = [CHANNELS.length, CHANNELS.length + LEG_CHANNELS.length, NAMES.length - TOE_CHANNELS.length, NAMES.length];
 /** かかとの値がない踊りで、拍に合わせてかかとを上げる角度（ラジアン）。拍でいちばん下がり、拍と拍のあいだでいちばん上がる */
@@ -154,6 +155,8 @@ export interface Dance {
   upper?: DanceTake;
   /** 表情。なければ、目を輝かせる */
   faces?: DanceFace[];
+  /** 何本の動画を合わせて覚えたか（見て覚えた踊りだけ。dance/merge.ts）。なければ 1 本 */
+  seen?: number;
 }
 
 const TAKE_BONES = 80;
@@ -238,7 +241,7 @@ export function parseDance(raw: unknown): Dance | null {
   const upper = parseTake(d.upper, beats);
   const faces = parseFaces(d.faces, beats);
   const songs = (Array.isArray(d.songs) ? d.songs : []).map((s) => ({ title: text(s?.title, 200), artist: text(s?.artist, 200), ...(s?.own === true ? { own: true as const } : {}), ...(s?.part === "hype" || s?.part === "some" ? { part: s.part } : {}), ...(starts(s?.at).length > 0 ? { at: starts(s?.at) } : {}), ...(eachOf(s?.each)) })).filter((s) => s.title);
-  return { version: 1, id: d.id, name: text(d.name, 60) || d.id, ...(d.unsure === true ? { unsure: true as const } : {}), ...(d.hands === "point" || d.hands === "grip" ? { hands: d.hands } : {}), ...(typeof d.shoulder === "number" && d.shoulder >= 0.15 && d.shoulder <= 0.7 ? { shoulder: d.shoulder } : {}), songs, bpm, beats, source: text(d.source, 300), frames, ...(sound ? { sound } : {}), ...(take ? { take } : {}), ...(take && upper && String(upper.size) === String(take.size) ? { upper } : {}), ...(faces.length > 0 ? { faces } : {}) };
+  return { version: 1, id: d.id, name: text(d.name, 60) || d.id, ...(d.unsure === true ? { unsure: true as const } : {}), ...(d.hands === "point" || d.hands === "grip" ? { hands: d.hands } : {}), ...(typeof d.shoulder === "number" && d.shoulder >= 0.15 && d.shoulder <= 0.7 ? { shoulder: d.shoulder } : {}), songs, bpm, beats, source: text(d.source, 300), frames, ...(sound ? { sound } : {}), ...(take ? { take } : {}), ...(take && upper && String(upper.size) === String(take.size) ? { upper } : {}), ...(faces.length > 0 ? { faces } : {}), ...(Number.isInteger(d.seen) && d.seen! >= 2 && d.seen! <= 99 ? { seen: d.seen } : {}) };
 }
 
 /** 踊りの at 拍めの形。最後まで行ったら、はじめに戻って続ける */

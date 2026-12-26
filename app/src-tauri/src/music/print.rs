@@ -215,6 +215,28 @@ impl Sound {
     }
 }
 
+/// 2 つの音の特徴を同じ曲の同じ所とみなすのに、合ったあと、確かに近いままでいる長さ（秒）
+const SAME: f64 = 3.0;
+
+/// 2 つの音の特徴が、同じ曲の同じ所を含んでいれば、時刻のずれ（秒）を返す：
+/// `fresh` の踊りのはじめの拍から数えた時刻に足すと、`kept` の踊りのはじめの拍から数えた時刻になる。
+/// 別の曲・重なりが短い（6 秒ほどより短い）なら None
+pub fn shift(fresh: &Sound, kept: &Sound) -> Option<f64> {
+    let mut matcher = Matcher::new(kept);
+    let mut found = None;
+    for i in 0..fresh.frames.len() {
+        match (matcher.push(fresh.frame(i)), found) {
+            (Some(at), None) => found = Some(at - ((i + 1) as f64 / FPS - fresh.start)),
+            (None, _) => found = None,
+            _ => {}
+        }
+        if found.is_some() && matcher.held() >= SAME {
+            return found;
+        }
+    }
+    None
+}
+
 /// 流れている音のコマを、置いてある並びと比べる
 pub struct Matcher {
     print: Vec<Option<Frame>>,
@@ -630,6 +652,24 @@ mod tests {
             assert!(heard > 20.0 && heard < 24.5, "{rate} Hz：{heard:.2} 秒めに合った");
             assert!((at - (heard - 20.0)).abs() < 0.06, "{rate} Hz：{at:.3} 秒（正しくは {:.3} 秒）", heard - 20.0);
         }
+    }
+
+    #[test]
+    fn two_sounds_of_the_same_song_tell_how_far_apart_they_start() {
+        // 同じ曲を、別の動画が別の所から切り取っている。音量も違い、ほかの音も混じる
+        let whole = song(7, 40.0, RATE);
+        let kept = sound_of(&whole[(19.5 * RATE) as usize..(32.0 * RATE) as usize], 0.5);
+        let mut seed = 5;
+        let other: Vec<f64> = whole.iter().map(|v| 0.4 * v + 0.01 * (noise(&mut seed) - 0.5)).collect();
+        let fresh = sound_of(&other[(17.0 * RATE) as usize..(30.0 * RATE) as usize], 1.2);
+        // kept の踊りは曲の 20.0 秒め、fresh の踊りは 18.2 秒めから
+        let got = shift(&fresh, &kept).expect("同じ曲");
+        assert!((got - (18.2 - 20.0)).abs() < 0.06, "{got:.3}");
+        let back = shift(&kept, &fresh).expect("逆からも");
+        assert!((back - 1.8).abs() < 0.06, "{back:.3}");
+        // 別の曲・重なりが短い
+        assert_eq!(shift(&sound_of(&song(8, 40.0, RATE)[(17.0 * RATE) as usize..(30.0 * RATE) as usize], 0.0), &kept), None);
+        assert_eq!(shift(&sound_of(&whole[(10.0 * RATE) as usize..(23.0 * RATE) as usize], 0.0), &kept), None, "3.5 秒しか重ならない");
     }
 
     #[test]
