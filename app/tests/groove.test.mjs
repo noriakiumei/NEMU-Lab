@@ -11,7 +11,7 @@ const vite = await createServer({
   appType: "custom",
 });
 after(() => vite.close());
-const { GrooveClock, MIXES, choices } = await vite.ssrLoadModule("/src/actor/groove.ts");
+const { GrooveClock, MIXES, MIXES_BPM, MIXES_SECONDS, choices } = await vite.ssrLoadModule("/src/actor/groove.ts");
 const { PARTS, part: cut } = await vite.ssrLoadModule("/src/actor/groove-parts.ts");
 /** 踊りから切り出した乗り方の見本（いまの PARTS は空なので、しくみはこれで確かめる） */
 const PART = cut("watched-palms", "見本", 0, 2, 1, 1, ["bouncy"]);
@@ -125,6 +125,42 @@ test("どの乗り方も、どこかの高さで選ばれる", () => {
   const single = [...seen].filter((s) => !MIXES.some((m) => m.style === s));
   assert.deepEqual(KINDS.filter((kind) => !single.some((s) => s[kind] === 1)), []);
   assert.equal(PARTS.filter((part) => !single.some((s) => s.part === part)).length, 0);
+});
+
+test("見本「組み合わせを順に」は、時間のうちに全部出る", () => {
+  const seen = new Set();
+  listen(MIXES_SECONDS, { bpm: MIXES_BPM }, (t, g, c) => {
+    c.only = "mixes";
+    if (g) seen.add(c.style);
+  });
+  assert.deepEqual(MIXES.filter((m) => !seen.has(m.style)).map(nameOf), []);
+});
+
+test("高さが一瞬だけ外れて戻ったときは、いまの乗り方を続ける。外れたままなら、早く替える", () => {
+  const run = (back) => {
+    let from = null, at = null, end = null, aim = 0;
+    listen(120, { bpm: 120 }, (t, g, c) => {
+      if (from === null) {
+        // 区切りのすぐあと、まだ 14 拍より長く続くところで外す
+        if (t > 20 && c.phase === "groove" && c.left > 14 && c.beat % 4 < 0.3) {
+          [from, at] = [c.style, t];
+          aim = (from.tension[0] + from.tension[1]) / 200;
+          const far = from.tension[1] < 90 ? 1 : 0.2;
+          Object.defineProperty(c.songLevel, "aim", { get: () => aim, set() {} });
+          Object.defineProperty(c.songLevel, "sudden", { get: () => true, set() {} });
+          run.back = aim;
+          aim = far;
+        }
+      } else {
+        if (back && t - at > 0.5) aim = run.back;
+        if (end === null && c.style !== from) end = t - at;
+      }
+    });
+    assert.ok(from, "試せるところがなかった");
+    return end;
+  };
+  assert.ok(run(true) > 6, "戻ったのに、早く替わった");
+  assert.ok(run(false) < 2.5, "外れたのに、替わらない");
 });
 
 test("1 度に出るのは、1 つか、決めた組み合わせ。決めていない曲では、踊らない", () => {

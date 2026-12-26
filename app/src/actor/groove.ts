@@ -176,6 +176,9 @@ export const MIXES: readonly GrooveMix[] = [
   mix("片手を胸に当てて、大きく左右に", 0, 1.5, { nod: 0.3, bounce: 0.7, sway: 0.85, heart: 1, own: 0.1, tension: [74, 100] }),
   mix("手を前で重ねて、大きく左右に", 0, 1, { nod: 0.25, bounce: 0.7, sway: 0.8, lull: 1, own: 0.1, tension: [74, 100] }),
 ];
+/** 見本で、組み合わせた乗り方を順に全部出すテンポと秒数（1 つ 8 拍。はじめに、鳴り始めの分を足す） */
+export const MIXES_BPM = 112;
+export const MIXES_SECONDS = Math.ceil(((MIXES.length + 1) * BAR * 60) / MIXES_BPM);
 /** 手を動かす場所（体の左がプラス・上がプラス。characters/arm-reach.ts の長さ）と、大きさ（何倍か）。8 拍の区切りで、同じ乗り方のまま替える */
 const PLACES: Record<"clap" | "snap", readonly { x: number; up: number }[]> = {
   clap: [{ x: 0, up: 0 }, { x: 0.24, up: 0.04 }, { x: -0.24, up: 0.04 }, { x: 0, up: -0.2 }, { x: 0.24, up: 0.28 }, { x: -0.24, up: 0.28 }],
@@ -394,7 +397,7 @@ export class GrooveClock {
       return before ? Object.assign(before, { name: next.name, songs: next.songs }) : next;
     });
     const now = this.style.dance;
-    if (now && now !== this.only && !this.dances.includes(now)) this.left = 0;
+    if (now && now !== this.only && !this.dances.includes(now)) [this.left, this.uncut] = [0, null];
   }
 
   /** 踊っているか（移る途中も）。踊りから切り出した乗り方は、「曲にノル」なので入れない */
@@ -505,7 +508,7 @@ export class GrooveClock {
     if (feel !== this.feel) {
       this.feel = feel;
       // 場面が変わった。合わない乗り方をしていたら、次の区切りで選び直す（踊っているときは続ける）
-      if (feel && this.phase === "groove" && !this.style.dance && !suited(feel, this.near)(this.style)) this.left = Math.min(this.left, BAR - (((this.beat % BAR) + BAR) % BAR));
+      if (feel && this.phase === "groove" && !this.style.dance && !suited(feel, this.near)(this.style)) [this.left, this.uncut] = [Math.min(this.left, BAR - (((this.beat % BAR) + BAR) % BAR)), null];
     }
     this.music = music;
     this.heardAt = this.time;
@@ -656,7 +659,7 @@ export class GrooveClock {
     const layer = this.phase === "intro" ? this.into : Infinity;
     // 拍に合わせられないときは、拍で揺れる代わりに、横にゆったり揺れる
     const sway = locked ? s.sway : 0;
-    const drift = locked ? s.drift : Math.max(s.drift, s.sway, s.twist, s.swing, s.march, s.clap, s.jump, s.rock, s.lull, s.snap, s.akimbo, s.heart, (s.dance || s.part) && !this.danceShown ? 1 : 0);
+    const drift = locked ? s.drift : Math.min(1, Math.max(s.drift, s.sway, s.twist, s.swing, s.march, s.clap, s.jump, s.rock, s.lull, s.snap, s.akimbo, s.heart, (s.dance || s.part) && !this.danceShown ? 1 : 0));
     const whole = locked ? loud * smooth((layer - 3) / 3) : 0;
     // 手を決めた場所へ持っていく乗り方は、途中で止めると形がくずれる。大きさは big で変える
     const shape = locked ? smooth((layer - 3) / 3) : 0;
@@ -777,6 +780,9 @@ export class GrooveClock {
     this.clapOn += beats * CLAP_SHIFT;
   }
 
+  /** テンションが外れて早く替えることにしたときの、もとの終わりの拍。区切りまでに合うところへ戻ったら、そこまで続ける */
+  private uncut: number | null = null;
+
   /** 曲の盛り上がりを見て、いまの乗り方が合わなくなったら、次の区切りで選び直す（曲が急に変わったときは、早めに） */
   private updateLevel(dt: number, energy: number) {
     const before = this.level;
@@ -784,7 +790,11 @@ export class GrooveClock {
     if (this.only || this.style.dance || this.waitBeat) return;
     if ((this.phase === "groove" && !fitsTension(this.style, this.songLevel.aim, TENSION_SLACK)) || (this.level !== before && this.phase === "intro" && this.into >= BAR)) {
       const grid = this.songLevel.sudden || this.level > before ? HALF_BAR : BAR;
+      if (this.phase === "groove") this.uncut ??= this.beat + this.left;
       this.left = Math.min(this.left, grid - (((this.beat % grid) + grid) % grid));
+    } else if (this.uncut !== null) {
+      this.left = Math.max(this.left, this.uncut - this.beat);
+      this.uncut = null;
     }
   }
 
@@ -861,6 +871,7 @@ export class GrooveClock {
     this.phase = phase;
     this.style = style;
     this.left = beats;
+    this.uncut = null;
     this.into = 0;
     this.waitBeat = wait;
   }

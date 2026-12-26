@@ -1,4 +1,5 @@
 import { Actor } from "../actor";
+import { MIXES_BPM, MIXES_SECONDS } from "../actor/groove";
 import type { IdleAct } from "../character";
 import { allDances } from "../dance/dance";
 import { builtInDances } from "../dance/built-in";
@@ -40,7 +41,7 @@ const samples: Record<string, Clip> = {
   "groove-snap": clip(26, a => a.sampleGroove("snap", 104, 24)),
   "groove-akimbo": clip(16, a => a.sampleGroove("akimbo", 96)),
   "groove-heart": clip(20, a => a.sampleGroove("heart", 80, 18)),
-  "groove-mixes": clip(60, a => a.sampleGroove("mixes", 112, 58)),
+  "groove-mixes": clip(MIXES_SECONDS + 2, a => a.sampleGroove("mixes", MIXES_BPM, MIXES_SECONDS)),
   "motion-sit": clip(4, a => a.sit(true)),
 };
 for (const style of ["stretch", "leap"] as const) {
