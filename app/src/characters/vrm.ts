@@ -20,6 +20,7 @@ import { clamp } from "../stage";
 import { FaceClock } from "./face";
 import { measureBody } from "./body-shape";
 import { Coat } from "./coat";
+import { measureHands } from "./contact";
 import { CoatCloth } from "./coat-cloth";
 import { HumanoidBody, type HumanoidModel } from "./humanoid";
 import { mouthPart } from "./gesture/surface";
@@ -320,6 +321,7 @@ function vrmModel(loaded: VRM, random: () => number, cloth: boolean): HumanoidMo
     shinBack: legs ? Math.atan2(knee.z - ankle.z, knee.y - ankle.y) : 0,
     sole: ankle ? measureSole(loaded, ankle) : undefined,
     headphones: headphones(loaded.scene, bones),
+    hands: measureHands(loaded, bones),
   };
 
   // 体と服の太さ（踊りの腕を、体の外に出すのに使う）。T ポーズのうちに測る
