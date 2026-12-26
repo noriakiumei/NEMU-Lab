@@ -16,7 +16,7 @@ import type { Feeling } from "./characters/feelings";
  * キャラが持たない動作は、受け取って何もしなければ省略になる。そのキャラなりの代わりの動きで見せてもよい。
  */
 /** キーを打った手が、はねて戻るまでの時間（秒） */
-export const KEY_BOUNCE = 0.1;
+export const KEY_BOUNCE = 0.16;
 
 
 /** 首に掛けたヘッドホンの様子（指示書 G。actor/headphones.ts）。k は 0 = 首、1 = 耳。left・right は、その手がカップに触れている度合い */
@@ -76,7 +76,7 @@ export interface Motion {
   /** しゃがんでいる度合い */
   crouch: number;
   /** ジャンプ：crouch（かがむ）→ air（跳んでいる）→ land（着地してひざで受けとめる）と、その段階の進み */
-  jump: { opening?: boolean; mocap?: boolean; /** 横へ跳ぶ側（1 = 画面の右、-1 = 左） */ side?: 1 | -1; /** 腰かけたところから、ふちを押して跳ぶ */ seated?: boolean; phase: "crouch" | "air" | "land"; k: number } | null;
+  jump: { opening?: boolean; mocap?: boolean; /** 横へ跳ぶ側（1 = 画面の右、-1 = 左） */ side?: 1 | -1; /** 腰かけたところから、ふちを押して跳ぶ */ seated?: boolean; /** 着いたコマで、受けとめずに次の動きへ移る */ onward?: boolean; phase: "crouch" | "air" | "land"; k: number } | null;
   /** 後ろを向いてジャンプで押す（pressAt の style）。いまの段階と進み。体は後ろ（画面のほう）を向いて見せる */
   leap: Leap | null;
   /** 低いところを押す（pressAt で、押す場所が手を下ろした高さより低いとき）。していなければ null */
@@ -112,8 +112,8 @@ export interface Motion {
    * aim はつつく場所の、構えからのずれ（メートル。x は外、y は上、z は前）。side はつつく手の側（1 = 画面の右）
    */
   poke: { ready: number; push: number; bend: number; aim: { x: number; y: number; z: number }; side: 1 | -1 } | null;
-  /** タイピング：手を出している度合い、いま打った手（0 か 1）、最後にキーを打ってからの時間 */
-  typing: { k: number; hand: number; sinceKey: number } | null;
+  /** タイピング：手を出している度合い、いま打った手（0 か 1）、最後にキーを打ってからの時間、もう片方の手で打ってからの時間 */
+  typing: { k: number; hand: number; sinceKey: number; sinceOther: number } | null;
   /**
    * ani_ポケットにしまう（pocket）。t は始めてからの時間（秒。時間割は characters/pocket-pose.ts）。
    * from は閉じたものがあった場所（真ん中が足もとの真ん中からどれだけ右・上か）と大きさ（メートル）。なければ頭の上の少し横。
