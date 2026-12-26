@@ -441,7 +441,7 @@ function vrmModel(loaded: VRM, random: () => number, cloth: boolean): HumanoidMo
     const ownEyes = shown !== null && shown !== MOUTH_ONLY && shown !== HALF_CLOSED;
     // 笑顔の終わり（要望49）：笑った目の絵からふだんの目へ、ぱっと替えず、半目を一瞬はさむ
     if (shown !== lastShown) {
-      if (flatFace && !ownEyes && lastShown && CLOSED_EYE_BLUSH.includes(lastShown)) easing = want.face?.mouth ? DANCE_EYE_EASE : EYE_EASE;
+      if (flatFace && !ownEyes && lastShown && CLOSED_EYE_BLUSH.includes(lastShown)) easing = want.face?.mouth || m.groove ? DANCE_EYE_EASE : EYE_EASE;
       lastShown = shown;
     }
     easing = ownEyes ? 0 : Math.max(0, easing - m.dt);

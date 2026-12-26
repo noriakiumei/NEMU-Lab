@@ -34,6 +34,7 @@
   {"id": "groove-snap", "group": "motion", "set": "music", "label": "曲に乗る（指を鳴らす）", "symbol": "♫", "ani": "ani_曲に乗る"},
   {"id": "groove-akimbo", "group": "motion", "set": "music", "label": "曲に乗る（腰に手を当てて）", "symbol": "♫", "ani": "ani_曲に乗る"},
   {"id": "groove-heart", "group": "motion", "set": "music", "label": "曲に乗る（片手を胸に当てて）", "symbol": "♫", "ani": "ani_曲に乗る"},
+  {"id": "groove-mixes", "group": "motion", "set": "music", "label": "曲に乗る（組み合わせを順に）", "symbol": "♫", "ani": "ani_曲に乗る"},
   {"id": "groove-parts", "group": "motion", "set": "music", "label": "曲に乗る（踊りの一部を順に）", "symbol": "♫", "ani": "ani_曲に乗る"},
   {"id": "motion-sit", "group": "motion", "label": "座る", "symbol": "⌙", "ani": "ani_座る"},
   {"id": "motion-stand-up", "group": "motion", "label": "立ち上がる", "symbol": "⌐", "ani": "ani_立ち上がる"},
