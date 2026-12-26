@@ -131,10 +131,13 @@ interface Style {
   dance: Dance | null;
   /** 踊りの振り付けから切り出した乗り方（groove-parts.ts） */
   part: GroovePart | null;
-  /** 出してよい盛り上がり（song-level.ts） */
-  levels: readonly Level[];
+  /**
+   * 合うテンションの幅（20〜100。曲の盛り上がりの高さ × 100。song-level.ts）。実際の 3D モデルで測った動きの速さをもとに決めた（決定 069）。
+   * サビのほかは 20〜66、1 番のサビは 80、2 番は 88、3 番めから先は 96
+   */
+  tension: readonly [number, number];
 }
-const style = (parts: Partial<Style>): Style => ({ nod: 0, bounce: 0, sway: 0, drift: 0, twist: 0, swing: 0, march: 0, clap: 0, jump: 0, rock: 0, lull: 0, snap: 0, akimbo: 0, heart: 0, own: 1, split: 0, dance: null, part: null, levels: [0, 1, 2], ...parts });
+const style = (parts: Partial<Style>): Style => ({ nod: 0, bounce: 0, sway: 0, drift: 0, twist: 0, swing: 0, march: 0, clap: 0, jump: 0, rock: 0, lull: 0, snap: 0, akimbo: 0, heart: 0, own: 1, split: 0, dance: null, part: null, tension: [20, 100], ...parts });
 
 /** 今ある乗り方を組み合わせた乗り方（本人の希望、2026-12-26：新しい形を作るより、場所・大きさを変える・組み合わせる） */
 export interface GrooveMix {
@@ -147,18 +150,31 @@ export interface GrooveMix {
 const mix = (name: string, usual: number, slow: number, parts: Partial<Style>): GrooveMix => ({ name, usual, slow, style: style(parts) });
 /** 増やすときは、ここに 1 行足す。体の動き（sway〜march）と、手の動き（clap〜heart）を 1 つずつ選び、own で手のほうに付いている体の動きを弱める */
 export const MIXES: readonly GrooveMix[] = [
-  mix("足踏みしながら手拍子", 1, 0, { nod: 0.4, march: 0.9, clap: 1, own: 0.25, levels: [1, 2] }),
-  mix("足踏みしながら指を鳴らす", 0.8, 0, { nod: 0.5, march: 0.9, snap: 1, own: 0.25, levels: [1] }),
-  mix("腰をひねりながら手拍子", 0.8, 0, { nod: 0.4, bounce: 0.4, twist: 0.9, clap: 1, own: 0.15, levels: [1, 2] }),
-  mix("ゆったり揺れながら手拍子", 0, 1, { nod: 0.3, bounce: 0.25, drift: 1, clap: 1, own: 0.1, levels: [1, 2] }),
-  mix("ゆったり揺れながら指を鳴らす", 0.3, 1, { nod: 0.35, bounce: 0.2, drift: 1, snap: 1, own: 0.15, levels: [1] }),
-  mix("腰に手を当てて、腰をひねる", 0.8, 0, { nod: 0.4, bounce: 0.35, twist: 0.8, akimbo: 1, own: 0.15, levels: [1] }),
-  mix("腰に手を当てて、左右に揺れる", 0.8, 0.3, { nod: 0.6, bounce: 0.4, sway: 1, akimbo: 1, own: 0.1, levels: [1] }),
-  mix("腰に手を当てて、全身で", 1, 0, { nod: 0.9, bounce: 0.9, sway: 0.7, akimbo: 1, own: 0.3, levels: [2] }),
-  mix("片手は腰に、もう片方で指を鳴らす", 1, 0.3, { nod: 0.6, snap: 1, akimbo: 1, split: 1, own: 0.6, levels: [1] }),
-  mix("片手を胸に当てて、小さく左右に", 0, 1, { nod: 0.3, bounce: 0.1, sway: 0.6, heart: 1, own: 0.2, levels: [0, 1] }),
-  mix("片手を胸に当てて、ゆったり", 0, 1, { nod: 0.2, bounce: 0.2, drift: 1, heart: 1, own: 0.3, levels: [1, 2] }),
-  mix("手を前で重ねて、ゆったり大きく", 0, 1, { nod: 0.15, bounce: 0.2, drift: 0.9, lull: 1, own: 0.35, levels: [1] }),
+  mix("足踏みしながら手拍子", 1, 0, { nod: 0.4, march: 0.9, clap: 1, own: 0.25, tension: [60, 88] }),
+  mix("足踏みしながら指を鳴らす", 0.8, 0, { nod: 0.5, march: 0.9, snap: 1, own: 0.25, tension: [46, 74] }),
+  mix("腰をひねりながら手拍子", 0.8, 0, { nod: 0.4, bounce: 0.4, twist: 0.9, clap: 1, own: 0.15, tension: [52, 82] }),
+  mix("ゆったり揺れながら手拍子", 0, 1, { nod: 0.3, bounce: 0.25, drift: 1, clap: 1, own: 0.1, tension: [50, 80] }),
+  mix("ゆったり揺れながら指を鳴らす", 0.3, 1, { nod: 0.35, bounce: 0.2, drift: 1, snap: 1, own: 0.15, tension: [40, 70] }),
+  mix("腰に手を当てて、腰をひねる", 0.8, 0, { nod: 0.4, bounce: 0.35, twist: 0.8, akimbo: 1, own: 0.15, tension: [20, 42] }),
+  mix("腰に手を当てて、左右に揺れる", 0.8, 0.3, { nod: 0.6, bounce: 0.4, sway: 1, akimbo: 1, own: 0.1, tension: [42, 78] }),
+  mix("腰に手を当てて、全身で", 1, 0, { nod: 0.9, bounce: 0.9, sway: 0.7, akimbo: 1, own: 0.3, tension: [76, 100] }),
+  mix("片手は腰に、もう片方で指を鳴らす", 1, 0.3, { nod: 0.6, snap: 1, akimbo: 1, split: 1, own: 0.6, tension: [56, 84] }),
+  mix("片手を胸に当てて、小さく左右に", 0, 1, { nod: 0.3, bounce: 0.1, sway: 0.6, heart: 1, own: 0.2, tension: [22, 48] }),
+  mix("片手を胸に当てて、ゆったり", 0, 1, { nod: 0.2, bounce: 0.2, drift: 1, heart: 1, own: 0.3, tension: [44, 76] }),
+  mix("手を前で重ねて、ゆったり大きく", 0, 1, { nod: 0.15, bounce: 0.2, drift: 0.9, lull: 1, own: 0.35, tension: [44, 74] }),
+  // テンションの足りない段に足したもの（本人の希望、2026-12-26：どの高さにも、合う動きがあるように）
+  mix("腰に手を当てて、小さくうなずく", 1.5, 0.5, { nod: 1, bounce: 0.2, akimbo: 1, own: 0.25, tension: [20, 40] }),
+  mix("その場で小さく足踏み", 1.2, 0.3, { nod: 0.4, march: 0.55, tension: [20, 48] }),
+  mix("片手を胸に当てて、小さくうなずく", 0.5, 1, { nod: 0.8, bounce: 0.2, sway: 0.25, heart: 1, own: 0.2, tension: [20, 40] }),
+  mix("腰に手を当てて、横にゆったり", 0.8, 1, { nod: 0.3, drift: 0.8, akimbo: 1, own: 0.1, tension: [24, 52] }),
+  mix("小さくジャンプ", 1.5, 0, { nod: 0.3, jump: 0.5, tension: [76, 92] }),
+  mix("両腕を大きく振る", 1.5, 0.5, { nod: 0.5, bounce: 0.7, swing: 1.35, tension: [64, 90] }),
+  mix("大きく足踏みしながら手拍子", 1.5, 0, { nod: 0.5, bounce: 0.4, march: 1.15, clap: 1, own: 0.4, tension: [80, 100] }),
+  mix("体全体で前後と上下に乗りながら、手拍子", 2, 1, { nod: 0.35, rock: 1, clap: 1, own: 0.3, tension: [90, 100] }),
+  mix("ジャンプしながら手拍子", 3, 0, { nod: 0.2, jump: 1, clap: 1, own: 0.2, tension: [92, 100] }),
+  mix("大きく横にゆったり、ひざも使って", 0, 2, { nod: 0.4, bounce: 1, drift: 1, tension: [70, 94] }),
+  mix("片手を胸に当てて、大きく左右に", 0, 1.5, { nod: 0.3, bounce: 0.7, sway: 0.85, heart: 1, own: 0.1, tension: [74, 100] }),
+  mix("手を前で重ねて、大きく左右に", 0, 1, { nod: 0.25, bounce: 0.7, sway: 0.8, lull: 1, own: 0.1, tension: [74, 100] }),
 ];
 /** 手を動かす場所（体の左がプラス・上がプラス。characters/arm-reach.ts の長さ）と、大きさ（何倍か）。8 拍の区切りで、同じ乗り方のまま替える */
 const PLACES: Record<"clap" | "snap", readonly { x: number; up: number }[]> = {
@@ -173,32 +189,31 @@ const PART_NOD = 0.35;
 /** 踊りから切り出した乗り方を、元のテンポの何倍まで速くしてよいか */
 const PART_HURRY = 1.15;
 /**
- * 乗り方の候補と、選ばれやすさ（ふつうの曲・ゆっくりの曲）。levels は、どの盛り上がりで出すか（本人の指定、2026-12-25）：
- * 0 静かなところ（動きの小さいもの）・1 そこそこ盛り上がっているところ・2 サビのように盛り上がっているところ（いちばん大きいもの）
+ * 乗り方の候補と、選ばれやすさ（ふつうの曲・ゆっくりの曲）。tension は、どのテンションで出すか。どの高さにも、合う乗り方が 3 つ以上あるようにする（tests/groove.test.mjs で確かめる）
  */
 const STYLES: [Style, number, number][] = [
-  [style({ nod: 1, bounce: 0.25, sway: 0.15, levels: [0] }), 3, 1], // うなずくだけ
-  [style({ nod: 0.5, bounce: 0.2, sway: 0.6, levels: [0] }), 2, 1], // 小さく左右に揺れる
-  [style({ nod: 0.35, bounce: 0.1, drift: 1, levels: [0] }), 2, 4], // 体を横にゆったり揺らす
-  [style({ nod: 0.1, lull: 1, levels: [0, 1] }), 0, 1], // 体の前で手を重ねて、目を閉じて静かに左右へ
-  [style({ nod: 0.4, bounce: 0.3, drift: 1, levels: [1] }), 0, 3], // ゆっくりの曲で、ひざも使って横にゆったり
-  [style({ nod: 0.3, bounce: 0.2, sway: 0.7, levels: [1] }), 0, 2], // やわらかく左右に揺れる
-  [style({ nod: 1, bounce: 0.75, levels: [1] }), 1, 0], // 頭を大きく振る
-  [style({ nod: 1, akimbo: 1, levels: [1] }), 1, 0], // 腰に手を当てて、頭と足先で
-  [style({ nod: 0.6, snap: 1, levels: [1] }), 1.5, 0.5], // 指を鳴らす
-  [style({ nod: 0.55, bounce: 0.35, sway: 1, levels: [1] }), 3, 2], // 左右に揺れる
-  [style({ nod: 0.4, bounce: 0.45, twist: 1, levels: [1] }), 2, 0], // 腰をひねる
-  [style({ nod: 0.5, bounce: 0.4, swing: 1, levels: [1] }), 2, 1], // 腰を左右に出して、両腕を振る
-  [style({ nod: 0.6, bounce: 0.3, march: 1, levels: [1] }), 2, 0.5], // その場で足踏み
-  [style({ nod: 0.45, clap: 1, levels: [1, 2] }), 2.5, 1], // 手拍子
-  [style({ nod: 0.85, bounce: 1, sway: 0.75, levels: [2] }), 2, 1], // 全身で
-  [style({ nod: 0.6, bounce: 0.8, sway: 1, levels: [2] }), 1, 3], // ひざを大きく使って、左右に
-  [style({ nod: 0.25, jump: 1, levels: [2] }), 2, 0], // 拍ごとにジャンプ
-  [style({ nod: 0.4, rock: 1, levels: [2] }), 2, 0.5], // 体全体で、前後と上下に
-  [style({ nod: 0.1, heart: 1, levels: [2] }), 0, 1.5], // 片手を胸に当てて、顔を上げてゆっくり左右に
-  [style({ nod: 0.35, bounce: 0.55, drift: 1, levels: [2] }), 0, 1.5], // ひざを大きく使って、横にゆったり
+  [style({ nod: 1, bounce: 0.25, sway: 0.15, tension: [20, 38] }), 3, 1], // うなずくだけ
+  [style({ nod: 0.5, bounce: 0.2, sway: 0.6, tension: [22, 46] }), 2, 1], // 小さく左右に揺れる
+  [style({ nod: 0.35, bounce: 0.1, drift: 1, tension: [24, 55] }), 2, 4], // 体を横にゆったり揺らす
+  [style({ nod: 0.1, lull: 1, tension: [20, 50] }), 0, 1], // 体の前で手を重ねて、目を閉じて静かに左右へ
+  [style({ nod: 0.4, bounce: 0.3, drift: 1, tension: [40, 68] }), 0, 3], // ゆっくりの曲で、ひざも使って横にゆったり
+  [style({ nod: 0.3, bounce: 0.2, sway: 0.7, tension: [38, 74] }), 0, 2], // やわらかく左右に揺れる
+  [style({ nod: 1, bounce: 0.75, tension: [28, 56] }), 1, 0], // 頭を大きく振る
+  [style({ nod: 1, akimbo: 1, tension: [45, 70] }), 1, 0], // 腰に手を当てて、頭と足先で
+  [style({ nod: 0.6, snap: 1, tension: [60, 86] }), 1.5, 0.5], // 指を鳴らす
+  [style({ nod: 0.55, bounce: 0.35, sway: 1, tension: [45, 78] }), 3, 2], // 左右に揺れる
+  [style({ nod: 0.4, bounce: 0.45, twist: 1, tension: [30, 58] }), 2, 0], // 腰をひねる
+  [style({ nod: 0.5, bounce: 0.4, swing: 1, tension: [42, 72] }), 2, 1], // 腰を左右に出して、両腕を振る
+  [style({ nod: 0.6, bounce: 0.3, march: 1, tension: [42, 72] }), 2, 0.5], // その場で足踏み
+  [style({ nod: 0.45, clap: 1, tension: [70, 96] }), 2.5, 1], // 手拍子
+  [style({ nod: 0.85, bounce: 1, sway: 0.75, tension: [76, 100] }), 2, 1], // 全身で
+  [style({ nod: 0.6, bounce: 0.8, sway: 1, tension: [74, 100] }), 1, 3], // ひざを大きく使って、左右に
+  [style({ nod: 0.25, jump: 1, tension: [86, 100] }), 2, 0], // 拍ごとにジャンプ
+  [style({ nod: 0.4, rock: 1, tension: [82, 100] }), 2, 0.5], // 体全体で、前後と上下に
+  [style({ nod: 0.1, heart: 1, tension: [36, 62] }), 0, 1.5], // 片手を胸に当てて、顔を上げてゆっくり左右に
+  [style({ nod: 0.35, bounce: 0.55, drift: 1, tension: [48, 76] }), 0, 1.5], // ひざを大きく使って、横にゆったり
   ...MIXES.map((m): [Style, number, number] => [m.style, m.usual, m.slow]),
-  ...PARTS.map((part): [Style, number, number] => [style({ nod: PART_NOD, part, levels: [1] }), part.usual, part.slow]), // 踊りの振り付けの一部
+  ...PARTS.map((part): [Style, number, number] => [style({ nod: PART_NOD, part, tension: [40, 72] }), part.usual, part.slow]), // 踊りの振り付けの一部
 ];
 /** 雰囲気に合う乗り方か */
 const SUITS: Record<SongFeel, (s: Style) => boolean> = {
@@ -208,10 +223,15 @@ const SUITS: Record<SongFeel, (s: Style) => boolean> = {
   intense: (s) => s.part?.feels.includes("intense") || (s.nod >= 0.85 && s.akimbo === 0) || s.march + s.jump + s.rock > 0,
   cool: (s) => s.part?.feels.includes("cool") || s.nod >= 0.85 || s.march + s.rock + s.snap + s.akimbo > 0,
 };
+/** 乗っている途中で、合う幅からこれだけ外れたら、次の区切りで選び直す（少しの上がり下がりで替えない） */
+const TENSION_SLACK = 4;
+/** 合う幅の端で、選ばれやすさをどれだけ下げるか（0〜1） */
+const EDGE = 0.6;
 /** 雰囲気に合う乗り方の、いちばん小さい選ばれやすさ */
 const SUIT_LEAST = 1;
-/** 見本で見せるときの、段階ごとの高さ */
-const LEVEL_HEIGHT = [0.3, 0.55, 0.96] as const;
+/** 見本で見せるときの高さ（合う幅のまん中）と、段階 */
+const sampleHeight = (s: Style) => (s.tension[0] + s.tension[1]) / 200;
+const sampleLevel = (s: Style): Level => (sampleHeight(s) >= 0.75 ? 2 : sampleHeight(s) >= 0.4 ? 1 : 0);
 /** 高さ（0〜1）から、動きの大きさ・左右の揺れの大きさ・手を使う乗り方の大きさ（0〜1）を決める。[いちばん低い高さ, いちばん高い高さ] のあいだを、まっすぐつなぐ */
 const HEIGHTS = [0.3, 0.96] as const;
 const SIZES = [0.7, 1.1] as const;
@@ -620,8 +640,8 @@ export class GrooveClock {
     // 拍に合わせられないときは、うなずきとひざを控えめに
     const sure = locked ? 1 : 0.4;
     this.feelSize += ((this.feel ? FEEL_SIZE[this.feel] : 1) - this.feelSize) * Math.min(1, dt);
-    const level = this.only ? this.style.levels.at(-1)! : this.level;
-    const height = this.only ? LEVEL_HEIGHT[this.style.levels.includes(1) ? 1 : this.style.levels[0]!] : this.songLevel.height;
+    const level = this.only ? sampleLevel(this.style) : this.level;
+    const height = this.only ? sampleHeight(this.style) : this.songLevel.height;
     const high = clamp((height - HEIGHTS[0]) / (HEIGHTS[1] - HEIGHTS[0]), 0, 1);
     // 急に変わるか、だんだん変わるかは、高さのほうで決めてある（song-level.ts）。ここでは、角を丸めるだけ
     const follow = Math.min(1, dt * 4);
@@ -761,8 +781,8 @@ export class GrooveClock {
   private updateLevel(dt: number, energy: number) {
     const before = this.level;
     this.level = this.songLevel.update(dt, energy, this.feel, this.music ?? {});
-    if (this.level === before || this.only || this.style.dance || this.waitBeat) return;
-    if ((this.phase === "groove" && !this.style.levels.includes(this.level)) || (this.phase === "intro" && this.into >= BAR)) {
+    if (this.only || this.style.dance || this.waitBeat) return;
+    if ((this.phase === "groove" && !fitsTension(this.style, this.songLevel.aim, TENSION_SLACK)) || (this.level !== before && this.phase === "intro" && this.into >= BAR)) {
       const grid = this.songLevel.sudden || this.level > before ? HALF_BAR : BAR;
       this.left = Math.min(this.left, grid - (((this.beat % grid) + grid) % grid));
     }
@@ -776,7 +796,7 @@ export class GrooveClock {
       return;
     }
     if (Math.floor(beatBefore / HALF_BAR) === Math.floor(this.beat / HALF_BAR)) return;
-    const level = this.only ? this.style.levels.at(-1)! : this.level;
+    const level = this.only ? sampleLevel(this.style) : this.level;
     const scene = `${level}${this.feel}`;
     const faces = FACES[level]![this.feel ?? "usual"];
     const held = this.beat - this.faceAt;
@@ -873,7 +893,7 @@ export class GrooveClock {
     let usual = BAR * Math.max(2, Math.round(between(this.level === 2 ? CHORUS_BEATS : GROOVE_BEATS) / BAR));
     if (this.music?.part === "some") usual = Math.min(usual, Math.max(BAR, BAR * Math.round((this.danceTurn - this.beat) / BAR)));
     const kind = only as GrooveKind | null;
-    const next = (kind && STYLES.find((e) => e[0][kind] === 1)?.[0]) || pick(this.slow, this.style, this.feel, this.near, this.level, this.heardClap !== null);
+    const next = (kind && STYLES.find((e) => e[0][kind] === 1)?.[0]) || pick(this.style, { height: this.songLevel.aim, slow: this.slow, feel: this.feel, near: this.near, claps: this.heardClap !== null });
     this.begin("groove", next, (next.jump > 0 ? Math.min(usual, JUMP_BEATS) : usual) + rest, wait);
   }
 
@@ -901,23 +921,43 @@ export class GrooveClock {
 /** 雰囲気（どちらとも言えるときは、2 つのどちらか）に合う乗り方か。悲しい曲では、もう片方が何でも、手をたたいたり指を鳴らしたりしない */
 const suited = (feel: SongFeel, near: SongFeel | null) => (s: Style) => !!(SUITS[feel](s) || (near && SUITS[near](s))) && !(feel === "sad" && s.clap + s.snap > 0);
 
-/** 次の乗り方を、いまの盛り上がりに合うものから選ぶ。ゆっくりの曲では、横にゆったり揺れる乗り方が選ばれやすい。雰囲気が分かっていれば、合うものだけから選ぶ。いまの乗り方（not）は、ほかに合うものがあれば選ばない */
-function pick(slow: boolean, not: Style, feel: SongFeel | null, near: SongFeel | null, level: Level, claps: boolean): Style {
-  const fits = (s: Style) => s !== not && s.levels.includes(level);
-  // この盛り上がりに、雰囲気に合う乗り方がなければ、盛り上がりのほうを先にする
-  const suit = feel && suited(feel, near);
-  const suits = suit && STYLES.some((e) => fits(e[0]) && suit(e[0])) ? suit : null;
-  if (suit && !suits && not.levels.includes(level) && suit(not) && STYLES.some((e) => e[0] === not)) return not;
-  const weight = (entry: (typeof STYLES)[number]) => {
-    if (!fits(entry[0]) || (suits && !suits(entry[0]))) return 0;
-    const usual = (slow ? entry[2] : entry[1]) * (claps && entry[0].clap > 0 ? CLAP_ALONG : 1);
-    return suits ? Math.max(usual, SUIT_LEAST) : usual;
-  };
-  const total = STYLES.reduce((sum, e) => sum + weight(e), 0);
-  let r = Math.random() * total;
-  for (const e of STYLES) {
-    r -= weight(e);
-    if (r <= 0 && weight(e) > 0) return e[0];
+/** このテンションに合う乗り方か（height は 0〜1） */
+const fitsTension = (s: Style, height: number, slack = 0) => height * 100 >= s.tension[0] - slack && height * 100 <= s.tension[1] + slack;
+
+export interface Scene {
+  /** テンション（0〜1） */
+  height: number;
+  slow: boolean;
+  feel: SongFeel | null;
+  near: SongFeel | null;
+  /** 曲の中の手拍子が聞こえるか */
+  claps: boolean;
+}
+
+/** いまのテンションに合う乗り方と、選ばれやすさ。ゆっくりの曲では、横にゆったり揺れる乗り方が選ばれやすい。雰囲気が分かっていれば、合うものだけにする（1 つもなければ、テンションのほうを先にする） */
+export function choices({ height, slow, feel, near, claps }: Scene): [Style, number][] {
+  const fits = STYLES.filter(([s]) => fitsTension(s, height));
+  const suits = feel ? fits.filter(([s]) => suited(feel, near)(s)) : [];
+  return (suits.length > 0 ? suits : fits)
+    .map(([s, usual, unhurried]): [Style, number] => {
+      const weight = (slow ? unhurried : usual) * (claps && s.clap > 0 ? CLAP_ALONG : 1);
+      // 合う幅のまん中に近いほど、選ばれやすい
+      const [low, high] = s.tension;
+      const off = Math.abs(height * 200 - low - high) / (high - low);
+      return [s, (suits.length > 0 ? Math.max(weight, SUIT_LEAST) : weight) * (1 - off * EDGE)];
+    })
+    .filter(([, weight]) => weight > 0);
+}
+
+/** 次の乗り方を選ぶ。いまの乗り方（not）は、ほかに合うものがあれば選ばない */
+function pick(not: Style, scene: Scene): Style {
+  const all = choices(scene);
+  const others = all.filter(([s]) => s !== not);
+  const from = others.length > 0 ? others : all;
+  let r = Math.random() * from.reduce((sum, [, weight]) => sum + weight, 0);
+  for (const [s, weight] of from) {
+    r -= weight;
+    if (r <= 0) return s;
   }
-  return STYLES[0][0];
+  return from[0]?.[0] ?? STYLES[0]![0];
 }
