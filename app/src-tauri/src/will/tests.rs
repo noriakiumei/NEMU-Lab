@@ -6,7 +6,7 @@ fn at(hour: u32) -> NaiveDateTime {
 
 /// 夜 9 時、ひとりで立っている。箱庭の欲求は `life`
 fn around(life: [f64; 6]) -> Around {
-    Around { now: at(21), life, heavy: false, scene: Scene::Alone, sitting: false, can_sit: true, stand_up: false, walk: true, dance: true, pace: Pace::Mid }
+    Around { now: at(21), life, heavy: false, scene: Scene::Alone, weather: Weather::Sunny, sitting: false, can_sit: true, stand_up: false, walk: true, dance: true, pace: Pace::Mid }
 }
 
 const CALM: [f64; 6] = [0.2; 6];
@@ -243,6 +243,40 @@ fn a_wish_that_was_asked_for_is_never_dropped() {
 }
 
 #[test]
+fn a_memory_tilts_the_wish_and_becomes_the_reason() {
+    let mut a = around([0.2, 0.2, 0.2, 0.7, 0.2, 0.2]);
+    a.now = at(23);
+    let mut because = 0;
+    for seed in 0..40 {
+        let mut mind = Mind::new(seed);
+        let wills = live(&mut mind, &mut a.clone(), 60);
+        // 記憶を理由にするのは、その記憶が浮かんでいるときだけ
+        for w in wills.iter().filter(|w| w.why.contains("思い出したから")) {
+            assert!(!w.why.starts_with("を"), "{w:?}");
+            because += usize::from(w.kind != REMEMBER);
+        }
+        // 思い出したことばかりつぶやかない
+        assert!(count(&wills, REMEMBER) <= 2, "{seed}");
+    }
+    assert!(because >= 5, "{because}");
+}
+
+#[test]
+fn a_memory_is_said_once_and_never_to_a_heavy_heart() {
+    let mut mind = Mind::new(1);
+    let mut a = around(CALM);
+    let will = mind.force(REMEMBER, &a).unwrap();
+    assert!(will.why.ends_with("を思い出したから") && will.words != "……なんか思い出しかけた", "{will:?}");
+    assert!(!mind.allowed(super::super::kinds::find(REMEMBER).unwrap(), &a));
+    mind.finished(will.id, End::Stopped, a.now);
+    assert!(mind.unfinished.is_none());
+    a.heavy = true;
+    for seed in 0..20 {
+        assert_eq!(count(&live(&mut Mind::new(seed), &mut a.clone(), 60), REMEMBER), 0);
+    }
+}
+
+#[test]
 fn every_kind_is_complete_and_kind_to_the_user() {
     // 引き止め・責める言葉・命令は、どの意思にも書かない（決定 071 の「外側の決まり」）
     const NEVER: [&str; 9] = ["！", "さみしい", "寂しい", "行かないで", "閉じないで", "無視", "なんで来ない", "しろ", "ですか"];
@@ -268,8 +302,12 @@ fn print_an_evening() {
     for seed in 1..=2 {
         println!("---- {seed}");
         let mut a = around([0.45, 0.5, 0.6, 0.45, 0.35, 0.5]);
-        for w in live(&mut Mind::new(seed), &mut a, 180) {
+        let mut mind = Mind::new(seed);
+        let day = |hours: i64, text: &str| (a.now - Duration::hours(hours), text.to_string());
+        mind.past.learn(&[day(50, "ネルカが肉じゃがを作ってくれた"), day(26, "ドリームリンクの 10 連で爆死"), day(4, "すやすやタイマーのバグを 1 つ直したら別のバグが 2 つ増えた")], a.now);
+        for w in live(&mut mind, &mut a, 180) {
             println!("{} {}{}（{:?}・{}）", w.at.format("%H:%M"), if w.say { "" } else { "（思っただけ）" }, w.words, w.outcome, w.why);
         }
+        println!("浮かんだ記憶：{:?}", mind.past.shown(a.now));
     }
 }
