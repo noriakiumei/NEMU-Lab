@@ -154,7 +154,7 @@ const SUITS: Record<SongFeel, (s: Style) => boolean> = {
   bouncy: (s) => s.part?.feels.includes("bouncy") || s.sway >= 0.9 || s.twist + s.swing + s.march + s.clap + s.jump > 0,
   gentle: (s) => s.part?.feels.includes("gentle") || s.drift + s.lull + s.heart > 0 || (s.sway >= 0.6 && s.bounce <= 0.2),
   sad: (s) => s.part?.feels.includes("sad") || s.lull + s.drift + s.heart > 0,
-  intense: (s) => s.part?.feels.includes("intense") || s.nod >= 0.85 || s.march + s.jump + s.rock > 0,
+  intense: (s) => s.part?.feels.includes("intense") || (s.nod >= 0.85 && s.akimbo === 0) || s.march + s.jump + s.rock > 0,
   cool: (s) => s.part?.feels.includes("cool") || s.nod >= 0.85 || s.march + s.rock + s.snap + s.akimbo > 0,
 };
 /** 雰囲気に合う乗り方の、いちばん小さい選ばれやすさ */

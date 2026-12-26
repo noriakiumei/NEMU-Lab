@@ -154,7 +154,7 @@ test("場面の雰囲気が変わったら、8 拍の区切りまでに乗り方
 });
 
 test("話しているあいだは、手を大きく使う乗り方をやめて、軽くうなずく", () => {
-  for (const kind of ["clap", "jump", "lull", "snap", "heart", PARTS[0]]) {
+  for (const kind of ["clap", "jump", "lull", "snap", "akimbo", "heart", PARTS[0]]) {
     const amount = (g) => (kind.dance ? g.dance?.k ?? 0 : g[kind]);
     const c = new GrooveClock();
     c.only = kind;
@@ -230,6 +230,31 @@ for (const kind of ["sway", "drift", ...KINDS, ...PARTS]) {
     assert.ok(uneven < 0.002, "両足がいっしょに床を離れて、いっしょに着く");
     assert.ok(jump < 0.12, `1 コマで ${jump.toFixed(3)} m 飛んだ`);
     actor.dispose?.();
+  });
+}
+
+for (const [from, to] of [["akimbo", "march"], ["akimbo", "sway"], ["akimbo", "snap"], ["snap", "akimbo"], ["lull", "march"], ["heart", "clap"]]) {
+  test(`乗り方が替わるとき（${from} → ${to}）、かかとが一瞬で飛ばない`, () => {
+    let most = 0;
+    for (const start of [6, 7.1, 8.2]) {
+      const actor = stand();
+      const rig = actor.body.rig;
+      actor.sampleGroove(from, 100, 40);
+      let last = null;
+      for (let t = 0; t < 18; t += DT) {
+        if (t >= start && actor.grooveClock.only === from) {
+          actor.grooveClock.only = to;
+          actor.grooveClock.left = 0;
+        }
+        actor.update(DT);
+        actor.root.updateWorldMatrix(true, true);
+        const heels = soles(rig).map((f) => f[1].y);
+        if (last && t > start) most = Math.max(most, ...heels.map((y, i) => Math.abs(y - last[i])));
+        last = heels;
+      }
+      actor.dispose?.();
+    }
+    assert.ok(most < 0.011, `1 コマで ${(most * 1000).toFixed(1)} mm`);
   });
 }
 

@@ -361,8 +361,10 @@ export function poseGroove(pose: Pose, rig: Rig, m: Motion, hip: HipSize): Groov
       (KNEE.base + SNAP.knee * snapSink) * snap + (KNEE.base + AKIMBO.knee * sink) * akimbo + HEART.knee * heart;
     const x = (SWAY_X * side + DRIFT.x * drift + (SWING.x * swing + MARCH.x * march + CLAP.x * clapBody + SNAP.x * snap) * turn + LULL.x * lull * slow(0) + HEART.x * heart * held(0) + AKIMBO.x * akimbo * leaning(0)) * leg * legs;
     // 足踏みは、拍で片方の足に乗りきり、反対の足のかかとがいちばん上がる。乗せかえは拍と拍のあいだ
-    const free = SWAY_HEEL * Math.abs(side) + DRIFT.heel * Math.abs(drift) + (SWING.heel * swing + MARCH.heel * march + CLAP.heel * clapBody + SNAP.heel * snap) * Math.abs(turn) + LULL.heel * lull * Math.abs(slow(0)) +
-      HEART.heel * heart * Math.abs(slow(0)) + AKIMBO.tap * akimbo * Math.max(0, 1 - sink) * smooth(Math.abs(leaning(0)) * 1.5 - 0.5);
+    // 符号が、浮かす側（プラスで体の右のかかと）。乗り方が混ざっているときに、浮かす側が急に替わらないよう、符号を付けたまま足す
+    const free =
+      SWAY_HEEL * side + DRIFT.heel * drift + (SWING.heel * swing + MARCH.heel * march + CLAP.heel * clapBody + SNAP.heel * snap) * turn + (LULL.heel * lull + HEART.heel * heart) * slow(0) +
+      AKIMBO.tap * akimbo * Math.max(0, 1 - sink) * smooth(Math.abs(leaning(0)) * 1.5 - 0.5) * Math.sign(leaning(0));
     const both = ROCK.heel * rock * Math.max(0, 1 - sink);
     // 沈む深さは bendLegs と同じ。上半身を少し前へかがめるのも同じ
     const depth = knee * legs;
@@ -378,7 +380,7 @@ export function poseGroove(pose: Pose, rig: Rig, m: Motion, hip: HipSize): Groov
       x: out.shift,
       z: out.slide,
       yaw: (SWAY_TWIST * side + DRIFT.twist * drift + LULL.twist * lull * slow(0) + AKIMBO.twist * akimbo * leaning(0) + hipTurn) * legs + part.yaw,
-      heel: { left: ((x < 0 ? free : 0) + both) * leg * legs, right: ((x > 0 ? free : 0) + both) * leg * legs },
+      heel: { left: (Math.max(0, -free) + both) * leg * legs, right: (Math.max(0, free) + both) * leg * legs },
       tall: both * leg * legs * 0.6,
       tuck: JUMP.tuck * leg * flying,
       toe: JUMP.toe * flying,
