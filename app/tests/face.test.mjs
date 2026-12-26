@@ -75,6 +75,36 @@ test("つかまれると驚き、離してもらえないとふくれる", () =>
   assert.deepEqual(run(new FaceClock(), 7, { held: 1 }).seen, ["surprised", null, "pout"]);
 });
 
+test("とくに強いことばの文だけ、大げさな顔をする。1 つの返事に 1 回まで、沈んだ話では出さない", () => {
+  const bursts = (text, mood) => readFeelings(text, mood).map((line) => line.burst ?? null);
+  assert.deepEqual(bursts("やったー！ 明日は晴れだよ。"), ["hyper", null]);
+  assert.deepEqual(bursts("プリン、大好き。"), ["heart"]);
+  assert.deepEqual(bursts("え……？"), ["blank"]);
+  assert.deepEqual(bursts("やったー！ プリン、大好き！"), ["hyper", null]);
+  for (const plain of ["うれしい！", "やったことあるよ！", "べつに、大好きじゃないけど。", "……。", "えっ、ほんと？"]) {
+    assert.ok(bursts(plain).every((b) => b === null), plain);
+  }
+  assert.deepEqual(bursts("やったー！", "sad"), [null]);
+  // 大げさな顔は、続く同じ気持ちの文まで伸びない
+  assert.equal(readFeelings("最高！うれしいな。").length, 2);
+});
+
+test("大げさな顔は、話している気持ちの顔の代わりに出す。曲に乗っているあいだは出さない", () => {
+  const show = (m) => run(new FaceClock(), 0.1, m).name;
+  const joy = { feeling: "joy", emotion: "happy" };
+  assert.deepEqual(["hyper", "heart", "blank"].map((burst) => show({ ...joy, burst })), ["hyper", "heart", "blank"]);
+  const groove = { notice: 0, face: null, dance: null };
+  assert.equal(show({ ...joy, burst: "hyper", groove }), "happy");
+  const pat = { k: 1, t: 5, sway: 0, stroke: 0, ruffle: 0, melt: 0.5, mood: "melty", after: 0, hand: null };
+  assert.equal(show({ pat }), "heart");
+  assert.equal(show({ pat, groove }), "relaxed");
+});
+
+test("居眠りから、はっと起きたあと、少しだけぽかんとする", () => {
+  const seen = run(new FaceClock(), 9, (t) => ({ sit: { alert: 0 }, idle: { act: "nodOff", t, time: 9.6, w: 1, side: 1 } })).seen;
+  assert.deepEqual(seen, ["drowsy", null, "surprised", "blank", null]);
+});
+
 test("何度も回される・左右に振り回されると目が回り、しばらくすると戻る。ゆっくり 1 周では回らない", () => {
   const spun = new FaceClock();
   assert.ok(run(spun, 2, (t) => ({ spin: t * 9 })).seen.includes("dizzy"));

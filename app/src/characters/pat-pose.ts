@@ -136,10 +136,13 @@ export function posePat(pose: Pose, rig: Rig, m: Motion): PatResult {
 export function patFace(m: Motion): { expression: string; fallback: string; closed: number; blush: number } | null {
   const p = m.pat;
   if (!p || Math.max(p.k, p.after) < 0.3) return null;
-  const [expression, fallback, closed] = FACES[p.mood];
+  // 曲に乗っているあいだは、ハートの目にしない
+  const [expression, fallback, closed] = p.mood === "melty" && !m.groove ? ADORING : FACES[p.mood];
   return { expression, fallback, closed, blush: Math.max(p.k, p.after) };
 }
 
+/** 撫でられつづけて、とろけはじめたとき。このあと眠くなる（sleepy） */
+const ADORING: [string, string, number] = ["heart", "relaxed", 0.6];
 const FACES: Record<PatMood, [string, string, number]> = {
   startled: ["surprised", "surprised", 0],
   smile: ["happy", "happy", 1],
