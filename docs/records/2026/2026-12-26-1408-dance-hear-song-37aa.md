@@ -13,11 +13,11 @@
 - 変えた共通の境目：Tauri の IPC
 - 領域の仕様：docs/voice.md、DESIGN.md、docs/ui.md、docs/decisions/037-ai-consent-and-copilot-key.md
 - 試験（`dev.mjs test` が残したもの。動かしていないものは通ったことにしない）：
-  - 軽いチェック：通った（`b4c118b`、2026-12-26 14:46 JST）
-  - フロントエンド：落ちた（`b4c118b`、2026-12-26 14:46 JST）
+  - 軽いチェック：通った（`a5126dc`、2026-12-26 14:58 JST）
+  - フロントエンド：通った（`a5126dc`、2026-12-26 14:58 JST）
   - 選ばれたが動かしていない：アプリ全体（Windows・インストーラー）
-- 状態：作業中（最終保存 2026-12-26 14:46 JST）
-<!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"b4c118bfd972fa5765adad259e14e9e6d7f90aee","result":"passed","dirty":false},{"job":"frontend","name":"フロントエンド","sha":"b4c118bfd972fa5765adad259e14e9e6d7f90aee","result":"failed","dirty":false}] -->
+- 状態：作業中（最終保存 2026-12-26 14:58 JST）
+<!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"a5126dc46b72ad5e4268089435f48f7741047fa3","result":"passed","dirty":false},{"job":"frontend","name":"フロントエンド","sha":"a5126dc46b72ad5e4268089435f48f7741047fa3","result":"passed","dirty":false}] -->
 <!-- 自動：ここまで -->
 
 ## 目的
