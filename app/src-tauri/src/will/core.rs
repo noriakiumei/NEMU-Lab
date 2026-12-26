@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, VecDeque};
 use chrono::{Duration, NaiveDateTime, Timelike};
 use serde::{Deserialize, Serialize};
 
+use super::grow::Grow;
 use super::hidden::{self, Habits};
 use super::kinds::{Act, Kind, Pose, KINDS, REMEMBER};
 use super::mood::{Feeling, Happening, Mood, Tone};
@@ -114,6 +115,9 @@ const LONG_TIME: i64 = 40;
 const CROWDED: f64 = 0.8;
 /// だれかといたい気持ちがこれ以上なら、となりにいる人のそばにいたくなる
 const NEAR: f64 = 0.4;
+/// したことの楽しさ：足りなさの何割か。言った理由を自分でも信じて、増える分
+const JOY: f64 = 0.6;
+const BELIEVED: f64 = 0.05;
 /// チャットだけで、かまわれた分がたまる上限
 const TALKED: f64 = 0.6;
 /// 気分のときの言い方を使う割合
@@ -310,6 +314,8 @@ pub struct Mind {
     back: Option<NaiveDateTime>,
     /// くり返しでついた習慣
     pub habits: Habits,
+    /// 好みと、このごろの自分
+    pub grow: Grow,
     /// 最近の勝ち負け（いつ, 勝ったか）
     news: Option<(NaiveDateTime, bool)>,
 }
@@ -360,6 +366,7 @@ impl Mind {
         let minutes = seconds / 60.0;
         self.mood.pass(minutes);
         self.habits.fade(minutes);
+        self.grow.sleep_on(&self.habits, now);
         fade(&mut self.eased, |id| NEED.iter().find(|n| n.id == id).map_or(30.0, |n| n.back), minutes);
         fade(&mut self.bored, |_| BORED_FOR, minutes);
         fade(&mut self.pondered, |_| PONDERED_FOR, minutes);
@@ -462,6 +469,7 @@ impl Mind {
             };
             let how = if new.bad { "だめだった" } else { "よかった" };
             let why = format!("{}が{how}から", new.name);
+            self.grow.felt(new.kind, 1.5 * good, false, now);
             self.mood.feel(Happening { id: new.topic, good, stir, why, dated: true, at: new.at }, now);
             if new.contest && self.news.is_none_or(|n| n.0 <= new.at) {
                 self.news = Some((new.at.min(now), !new.bad));
@@ -564,14 +572,15 @@ impl Mind {
     /// 記憶・人柄・習慣が、したさを何倍にするか。`hidden` でなければ、ネムが自分で気づいている分だけ
     fn leaning(&self, kind: &Kind, moment: &Moment, inner: &Inner, hidden: bool) -> f64 {
         let past = self.past.tilt(kind.id, moment.now);
+        // 自分で気づいた好みと習慣は、見えているものに入る
+        let taste = if hidden || self.grow.knows_taste(kind.id) { self.grow.pull(kind.id) } else { 0.0 };
+        let (cue, habit) = self.habits.strongest(kind.id, inner.before.as_deref(), moment.now);
+        let habit = if hidden || self.grow.knows_habit(&cue, kind.id) { habit } else { 0.0 };
+        let own = (1.0 + taste) * (1.0 + habit);
         if !hidden {
-            return (1.0 + past.clamp(-TILT_MAX, TILT_MAX)) * (1.0 + ways::aware(kind.id, &inner.whens));
+            return own * (1.0 + past.clamp(-TILT_MAX, TILT_MAX)) * (1.0 + ways::aware(kind.id, &inner.whens));
         }
-        (1.0 + (past + hunch(kind.id, moment)).clamp(-TILT_MAX, TILT_MAX)) * (1.0 + ways::tilt(kind.id, &inner.whens)) * (1.0 + self.habit(kind, inner, moment.now))
-    }
-
-    fn habit(&self, kind: &Kind, inner: &Inner, now: NaiveDateTime) -> f64 {
-        self.habits.pull(kind.id, inner.before.as_deref(), now)
+        own * (1.0 + (past + hunch(kind.id, moment)).clamp(-TILT_MAX, TILT_MAX)) * (1.0 + ways::tilt(kind.id, &inner.whens))
     }
 
     /// 少し前に、し終えたこと
@@ -680,8 +689,10 @@ impl Mind {
         let hidden = 1.0 - self.leaning(kind, moment, inner, false) / self.leaning(kind, moment, inner, true);
         if hidden >= hidden::DECIDES {
             let hunch = hunch(kind.id, moment);
-            let habit = self.habit(kind, inner, moment.now);
-            let causes = [ways::unaware(kind.id, &inner.whens), Some((hidden::LOST_PAST.to_string(), hunch)), Some((hidden::HABIT.to_string(), habit))];
+            let (cue, habit) = self.habits.strongest(kind.id, inner.before.as_deref(), moment.now);
+            let habit = if self.grow.knows_habit(&cue, kind.id) { 0.0 } else { habit };
+            let taste = if self.grow.knows_taste(kind.id) { 0.0 } else { self.grow.pull(kind.id) };
+            let causes = [ways::unaware(kind.id, &inner.whens), Some((hidden::LOST_PAST.to_string(), hunch)), Some((hidden::HABIT.to_string(), habit)), Some((hidden::TASTE.to_string(), taste))];
             if let Some((cause, _)) = causes.into_iter().flatten().filter(|c| c.1 > 0.0).max_by(|a, b| a.1.total_cmp(&b.1)) {
                 let why = if lacks[need as usize] < hidden::NO_IDEA { hidden::SOMEHOW.to_string() } else { why };
                 return (why, cause);
@@ -698,10 +709,20 @@ impl Mind {
         // 記憶に傾けられてしたくなったなら、それが理由
         let because = kind.id == REMEMBER || self.past.tilt(kind.id, now) >= BECAUSE;
         let need = NEED[need as usize].why;
-        match (self.past.about(now).filter(|_| because), ways::because(kind.id, &inner.whens)) {
+        match (self.past.about(now).filter(|_| because), ways::because(kind.id, &inner.whens).or_else(|| self.own(kind, inner, now))) {
             (Some(about), _) => format!("{about}{REMINDED}"),
             (None, Some(more)) => format!("{need}。{more}"),
             (None, None) => need.to_string(),
+        }
+    }
+
+    /// 自分で気づいている好み・習慣でしたくなったときに、理由に足すことば
+    fn own(&self, kind: &Kind, inner: &Inner, now: NaiveDateTime) -> Option<&'static str> {
+        let (cue, habit) = self.habits.strongest(kind.id, inner.before.as_deref(), now);
+        if self.grow.knows_liking(kind.id) {
+            Some("最近、好きだし")
+        } else {
+            (habit >= hidden::NAMED && self.grow.knows_habit(&cue, kind.id)).then_some("いつものことだし")
         }
     }
 
@@ -834,12 +855,22 @@ impl Mind {
             self.past.did(&will.kind, how == End::Stopped, now);
         }
         let Some(kind) = super::kinds::find(&will.kind) else { return };
+        // ほしかった分だけ、満たされるとうれしい。本当の原因とちがっても、はっきり言った理由は、自分でも少し信じる
+        let believed = if will.cause.is_empty() || will.why == hidden::SOMEHOW { 0.0 } else { BELIEVED };
+        let joy = match how {
+            End::Done => Some(JOY * will.need.1 + believed),
+            End::Stopped => Some(-0.2),
+            End::Never => None,
+        };
         // 声をかけたことは、応えてもらえたときに軽くなる（`cared`）。続きをせがまない
         if kind.act == Act::Call {
             return;
         }
         if how == End::Done && kind.id != REMEMBER {
             self.habits.did(kind.id, before.as_deref(), now);
+        }
+        if let Some(joy) = joy {
+            self.grow.felt(kind.id, joy, how == End::Done, now);
         }
         self.felt_doing(kind, how, now);
         match how {
@@ -891,6 +922,9 @@ impl Mind {
     pub fn cared(&mut self, much: f64, talk: bool, now: NaiveDateTime) {
         self.pass(now);
         self.touched = if talk { self.touched.max((self.touched + much).min(TALKED)) } else { (self.touched + much).min(2.0) };
+        if !talk {
+            self.grow.welcomed(much, now);
+        }
         self.met(now);
         let answered = self.calls.ignored > 0 && !self.calls.noted;
         let (id, good, stir, why) = if answered {

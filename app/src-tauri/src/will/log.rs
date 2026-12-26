@@ -27,6 +27,7 @@ const SUMMARY_EVERY: Duration = Duration::from_secs(30 * 60);
 /// 書けないあいだ、持っておく意思の数
 const WAITING: usize = 5000;
 const SUMMARY: &str = "まとめ.md";
+const STORY: &str = "このごろのネム.md";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Line {
@@ -158,6 +159,8 @@ fn scrub(dir: &Path, gone: &Gone) -> std::io::Result<()> {
 enum Job {
     Add(Vec<Will>),
     Scrub(Gone),
+    /// 「このごろのネム.md」の、新しい中身
+    Story(String),
     /// まとめを書き直して、うまくいったかを返す
     Summarize(Sender<Result<(), String>>),
 }
@@ -170,7 +173,7 @@ impl Writer {
     pub fn start(dir: PathBuf) -> Self {
         let (tx, jobs) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let mut desk = Desk { dir, waiting: Vec::new(), gone: Vec::new(), unsummed: true, summed: None };
+            let mut desk = Desk { dir, waiting: Vec::new(), gone: Vec::new(), story: None, unsummed: true, summed: None };
             loop {
                 match jobs.recv_timeout(EVERY) {
                     Ok(job) => desk.take(job),
@@ -190,6 +193,10 @@ impl Writer {
         let _ = self.0.send(Job::Scrub(Gone { words, topics }));
     }
 
+    pub fn story(&self, page: String) {
+        let _ = self.0.send(Job::Story(page));
+    }
+
     /// まとめを書き直して待つ
     pub fn summarize(&self) -> Result<(), String> {
         let (tx, done) = std::sync::mpsc::channel();
@@ -203,6 +210,7 @@ struct Desk {
     dir: PathBuf,
     waiting: Vec<Will>,
     gone: Vec<Gone>,
+    story: Option<String>,
     unsummed: bool,
     summed: Option<Instant>,
 }
@@ -221,6 +229,10 @@ impl Desk {
                 self.gone.push(gone);
                 self.work();
             }
+            Job::Story(page) => {
+                self.story = Some(page);
+                self.work();
+            }
             Job::Summarize(done) => {
                 let _ = done.send(self.write().and_then(|()| self.summarize()).map_err(|e| format!("記録を書けなかった: {e}")));
             }
@@ -236,6 +248,11 @@ impl Desk {
         if !self.waiting.is_empty() {
             append(&self.dir, &mut self.waiting)?;
             self.unsummed = true;
+        }
+        if let Some(page) = &self.story {
+            std::fs::create_dir_all(&self.dir)?;
+            crate::folder::write_atomic(&self.dir.join(STORY), page.as_bytes())?;
+            self.story = None;
         }
         Ok(())
     }
@@ -401,7 +418,7 @@ pub mod tests {
         summarize(&dir).unwrap();
         // 読めないものがあっても、ほかの月は消し、失敗は伝える
         std::fs::create_dir(dir.join("2026-01.jsonl")).unwrap();
-        let mut desk = Desk { dir: dir.clone(), waiting: Vec::new(), gone: Vec::new(), unsummed: false, summed: None };
+        let mut desk = Desk { dir: dir.clone(), waiting: Vec::new(), gone: Vec::new(), story: None, unsummed: false, summed: None };
         desk.take(Job::Scrub(Gone { words: Vec::new(), topics: vec!["ガチャ"] }));
         assert_eq!(lines(&dir.join("2026-12.jsonl")).unwrap().iter().map(|l| l.will.id).collect::<Vec<_>>(), [2, 4]);
         assert_eq!(desk.gone.len(), 1);
@@ -418,7 +435,7 @@ pub mod tests {
     fn what_could_not_be_written_is_written_later_once() {
         let dir = folder("later");
         std::fs::write(&dir, "じゃま").unwrap();
-        let mut desk = Desk { dir: dir.clone(), waiting: Vec::new(), gone: Vec::new(), unsummed: false, summed: None };
+        let mut desk = Desk { dir: dir.clone(), waiting: Vec::new(), gone: Vec::new(), story: None, unsummed: false, summed: None };
         desk.take(Job::Add(vec![will(1, 11, "eat", Outcome::NotYet, 0.3), will(2, 12, "eat", Outcome::NotYet, 0.3)]));
         assert_eq!(desk.waiting.len(), 2);
         std::fs::remove_file(&dir).unwrap();

@@ -20,7 +20,7 @@ const USUAL_SHARE: f64 = 0.12;
 const PULL: f64 = 1.5;
 const MAX: f64 = 0.3;
 /// 習慣と呼ぶ強さ
-const NAMED: f64 = 0.1;
+pub const NAMED: f64 = 0.1;
 /// しないでいると、半分に薄れるまで（日）
 const FADES: f64 = 30.0;
 /// 気づいていないものが、したさのこれ以上を占めていたら、それが本当の原因
@@ -59,31 +59,45 @@ impl Habits {
         }
     }
 
-    fn strength(&self, cue: &str, kind: &str) -> f64 {
+    pub fn strength(&self, cue: &str, kind: &str) -> f64 {
         let share = self.0.get(cue).and_then(|all| all.get(kind)).copied().unwrap_or(0.0);
         (PULL * (share - USUAL_SHARE)).clamp(0.0, MAX)
     }
 
     /// いまの場面で、`kind` のしたさを何割増しにするか
     pub fn pull(&self, kind: &str, before: Option<&str>, now: NaiveDateTime) -> f64 {
-        cues(now, before).iter().map(|cue| self.strength(cue, kind)).fold(0.0, f64::max)
+        self.strongest(kind, before, now).1
     }
 
-    /// ついている習慣（「こういうときは」「こうする」。強い順）
-    pub fn named(&self) -> Vec<(String, String)> {
+    /// いまの場面のうち、`kind` の習慣がいちばん強いもの（場面, 強さ）
+    pub fn strongest(&self, kind: &str, before: Option<&str>, now: NaiveDateTime) -> (String, f64) {
+        cues(now, before).into_iter().map(|cue| (self.strength(&cue, kind), cue)).max_by(|a, b| a.0.total_cmp(&b.0)).map_or((String::new(), 0.0), |(x, cue)| (cue, x))
+    }
+
+    /// ついている習慣（場面, 意思の種類。強い順）
+    pub fn strong(&self) -> Vec<(String, String)> {
         let mut all: Vec<_> = self.0.iter().flat_map(|(cue, kinds)| kinds.keys().map(move |kind| (self.strength(cue, kind), cue, kind))).filter(|h| h.0 >= NAMED).collect();
         all.sort_by(|a, b| b.0.total_cmp(&a.0));
-        let name = |id: &str| kinds::find(id).map(|k| k.name.to_string());
-        all.into_iter()
-            .filter_map(|(_, cue, kind)| {
-                let when = match cue.strip_prefix("after:") {
-                    Some(before) => format!("「{}」のあとは", name(before)?),
-                    None => TIMES.iter().find(|t| t.0 == cue)?.1.to_string(),
-                };
-                Some((when, name(kind)?))
-            })
-            .collect()
+        all.into_iter().map(|(_, cue, kind)| (cue.clone(), kind.clone())).collect()
     }
+
+    /// 「こういうときは」「こうする」
+    #[cfg(test)]
+    pub fn named(&self) -> Vec<(String, String)> {
+        self.strong().iter().filter_map(|(cue, kind)| name(cue, kind)).collect()
+    }
+}
+
+/// 場面の言い方（「夜は」「「のびをする」のあとは」）
+pub fn when(cue: &str) -> Option<String> {
+    match cue.strip_prefix("after:") {
+        Some(before) => Some(format!("「{}」のあとは", kinds::find(before)?.name)),
+        None => TIMES.iter().find(|t| t.0 == cue).map(|t| t.1.to_string()),
+    }
+}
+
+pub fn name(cue: &str, kind: &str) -> Option<(String, String)> {
+    Some((when(cue)?, kinds::find(kind)?.name.to_string()))
 }
 
 /// 本人が認めたくない気持ちの、かわりに言う理由（キャラ設定：素直に言わない）
@@ -103,6 +117,7 @@ pub const SOMEHOW: &str = "なんとなく";
 /// 忘れた昔の話で決まったときの、本当の原因
 pub const LOST_PAST: &str = "思い出せない昔のこと";
 pub const HABIT: &str = "いつもの癖";
+pub const TASTE: &str = "まだ気づいていない好み";
 
 #[cfg(test)]
 mod tests {

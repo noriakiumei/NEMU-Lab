@@ -694,3 +694,53 @@ fn habits_grow_over_weeks_but_do_not_take_over() {
     let idle = live(&mut mind, &mut a, 3);
     assert!(idle.iter().all(|w| w.kind == REMEMBER), "{idle:?}");
 }
+
+/// `days` 日、夜に 3 時間ずつ暮らす。`luck` は、箱庭の出来事のうち、よいことの割合
+fn years(seed: u64, days: i64, luck: f64) -> Mind {
+    let (mut mind, mut dice) = (Mind::new(seed), seed + 100);
+    for day in 0..days {
+        let mut a = around([0.0; 6].map(|_: f64| 0.2 + 0.6 * next(&mut dice)));
+        a.now = at(20) + Duration::days(day);
+        a.scene = if next(&mut dice) < 0.5 { Scene::Beside } else { Scene::Alone };
+        if next(&mut dice) < 0.5 {
+            let good = next(&mut dice) < luck;
+            let text = match (next(&mut dice) < 0.5, good) {
+                (true, true) => "10 連で限定が来た",
+                (true, false) => "ドリームリンクの 10 連で爆死",
+                (false, true) => "1 時間レスバして論破した",
+                (false, false) => "深夜のレスバを晒された",
+            };
+            mind.learn(&[(a.now, text.into())], a.now);
+        }
+        for _ in 0..180 * 6 {
+            a.now += Duration::seconds(10);
+            if let Some(will) = mind.think(&a) {
+                mind.finished(will.id, if next(&mut dice) < 0.1 { End::Stopped } else { End::Done }, a.now);
+                if will.kind == "dance" && next(&mut dice) < 0.6 {
+                    mind.cared(0.6, false, a.now + Duration::seconds(30));
+                }
+            }
+        }
+    }
+    mind
+}
+
+#[test]
+fn half_a_year_makes_her_a_little_different_but_still_nemu() {
+    let (lucky, unlucky) = (years(1, 180, 0.8), years(1, 180, 0.2));
+    for mind in [&lucky, &unlucky] {
+        // 撫でられた踊りは、好きなほうへ動く
+        assert!(mind.grow.pull("dance") > 0.03, "{}", mind.grow.page());
+        assert!((2..=20).contains(&mind.grow.story(true).len()), "{}", mind.grow.page());
+        assert!(KINDS.iter().all(|k| mind.grow.pull(k.id).abs() <= 0.25));
+    }
+    // 運のちがいが、好みのちがいになる
+    assert!(lucky.grow.pull("gacha") > unlucky.grow.pull("gacha") + 0.05);
+    // 好みがついても、ひとつのことばかりにはならない
+    let mut mind = lucky.clone();
+    let mut a = around([0.45, 0.5, 0.6, 0.45, 0.5, 0.5]);
+    a.now = at(20) + Duration::days(181);
+    let wills = live(&mut mind, &mut a, 600);
+    let most = KINDS.iter().map(|k| count(&wills, k.id)).max().unwrap();
+    assert!(most * 4 <= wills.len(), "{most} / {}", wills.len());
+}
