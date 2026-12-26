@@ -307,7 +307,7 @@ mod tests {
                 self.beat.attack(t, a);
             }
             self.n += 1;
-            if self.n % (SAMPLE_RATE as usize / 10) == 0 {
+            if self.n.is_multiple_of(SAMPLE_RATE as usize / 10) {
                 let beat = self.beat.estimate(t);
                 let said = self.gate.music(true, song, track, beat, t);
                 self.said.push(said);

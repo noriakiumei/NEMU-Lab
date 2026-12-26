@@ -18,7 +18,7 @@ export const COAT_POINTS = N;
 const K = {
   SUB: 3, DAMP: 60, THICK: 0.006, ARM: 0.024, UPPER: 0.03, HAND: 0.022,
   HZ_TOP: 9, HZ_HEM: 5, SHZ_TOP: 9, SHZ_END: 7, STRETCH: 1.05, SQUASH: 0.35, SHEAR: 1.12, BOUNCE: 0.1,
-  THIGH_FRONT: 0, THIGH_BACK: 0, SPEED: 9, ARMPUSH: 1, GRAV: 9.8, BEND: 0.6, PASS: 2, DRAPE: 0.92, ROW1: 0.02, SREACH: 0.012, SIDE: 0.03, MIX: 0.5, OWN: 1, SR0: 0.012, SR1: 0.25, SRP: 1, W0: 0.14, W1: 0.25, TUBE: 1, MITER: 1, EASE: 0.05, MORE: 0, LIM: 1.12, CHAIN: 1.1, SIDES: 5, SHELL: 1, FALL: 0.5, PBEND: 0.6, PSQUASH: 0.7, OVER: 0, SSHELL: 1, SB: 1, RING: 2, EDGE_ALL: 0, FADE: 0.7, TRI: 0, CULL: 0.05, EDGE: 3, FINAL: 0, PUSH_ARM: 0, PUSH: 1, PUSH_IT: 4, PUSH_MAX: 0.3, PUSH_GAP: 0.012, FREE: 1, AIR: 3, FRIC: 0.6, SBQ: 3, FLEX: 1,
+  THIGH_FRONT: 0, THIGH_BACK: 0, SPEED: 9, ARMPUSH: 1, GRAV: 9.8, BEND: 0.6, PASS: 2, DRAPE: 0.92, ROW1: 0.02, SREACH: 0.012, SIDE: 0.03, MIX: 0.5, OWN: 1, SR0: 0.012, SR1: 0.25, SRP: 1, W0: 0.14, W1: 0.25, TUBE: 1, MITER: 1, EASE: 0.05, MORE: 0, LIM: 1.12, CHAIN: 1.1, SIDES: 5, SHELL: 1, FALL: 0.5, PBEND: 0.6, PSQUASH: 0.7, OVER: 0, SSHELL: 1, SB: 1, RING: 2, EDGE_ALL: 0, FADE: 0.7, TRI: 0, CULL: 0.05, EDGE: 3, FINAL: 0, PUSH_ARM: 0, PUSH: 1, PUSH_IT: 4, PUSH_MAX: 0.3, PUSH_GAP: 0.012, FREE: 1, AIR: 3, FRIC: 0.6, SBQ: 3, FLEX: 1, SLIDE: 0.6,
 };
 type Knobs = typeof K;
 const smooth = THREE.MathUtils.smoothstep, lerp = THREE.MathUtils.lerp;
@@ -76,7 +76,8 @@ export class CoatCloth {
   private readonly m = new THREE.Matrix4(); private readonly v = new THREE.Vector3(); private readonly n = new THREE.Vector3();
   private readonly normals: THREE.BufferAttribute; private readonly positions: THREE.BufferAttribute;
 
-  constructor(private readonly vrm: VRM, private readonly ground: CoatGround[]) {
+  /** shoulders は、身ごろの肩にかぶさる所を肩の骨に付けるか（関節の動きの試作を使うとき。shoulder-rhythm.ts） */
+  constructor(private readonly vrm: VRM, private readonly ground: CoatGround[], shoulders = false) {
     const scene = vrm.scene, raw = (n: string) => vrm.humanoid.getRawBoneNode(n as never)!;
     scene.updateWorldMatrix(true, true);
     const inv = scene.matrixWorld.clone().invert();
@@ -87,7 +88,7 @@ export class CoatCloth {
     if (real) this.shapeFromBones(inv); else this.shape(coat);
 
     // ---- 体の骨に付ける
-    const names = ["hips", "spine", "chest", "upperChest", "leftUpperLeg", "rightUpperLeg", "leftUpperArm", "leftLowerArm", "rightUpperArm", "rightLowerArm"];
+    const names = ["hips", "spine", "chest", "upperChest", "leftUpperLeg", "rightUpperLeg", "leftUpperArm", "leftLowerArm", "rightUpperArm", "rightLowerArm", "leftShoulder", "rightShoulder"];
     this.bones = names.map(raw);
     this.toBone = this.bones.map((b) => b.matrixWorld.clone().invert().multiply(scene.matrixWorld));
     this.mats = new Float32Array(names.length * 12);
@@ -97,8 +98,8 @@ export class CoatCloth {
       const i = r * COLS + c, X = this.rest[i * 3]!, y = this.rest[i * 3 + 1]!, u = Math.abs(c / (COLS - 1) - 0.5) * 2, d = r / (ROWS - 1);
       const t = [smooth(y, 0.62, 0.7), smooth(y, 0.69, 0.76), smooth(y, 0.75, 0.83)];
       const leg = smooth(-y, -0.62, -0.42) * lerp(k.THIGH_BACK, k.THIGH_FRONT, smooth(u, 0.2, 0.7));
-      const left = smooth(X, -0.06, 0.06);
-      set(i, ([[0, (1 - t[0]!) * (1 - leg)], [4, (1 - t[0]!) * leg * left], [5, (1 - t[0]!) * leg * (1 - left)], [1, t[0]! * (1 - t[1]!)], [2, t[0]! * t[1]! * (1 - t[2]!)], [3, t[0]! * t[1]! * t[2]!]] as [number, number][]).sort((p, q) => q[1] - p[1]));
+      const left = smooth(X, -0.06, 0.06), cap = shoulders ? smooth(Math.abs(X), 0.02, 0.075) * smooth(y, 0.8, 0.87) : 0;
+      set(i, ([[0, (1 - t[0]!) * (1 - leg)], [4, (1 - t[0]!) * leg * left], [5, (1 - t[0]!) * leg * (1 - left)], [1, t[0]! * (1 - t[1]!)], [2, t[0]! * t[1]! * (1 - t[2]!)], [3, t[0]! * t[1]! * t[2]! * (1 - cap)], [X > 0 ? 10 : 11, t[0]! * t[1]! * t[2]! * cap]] as [number, number][]).sort((p, q) => q[1] - p[1]));
       const side = smooth(Math.abs(X), 0.07, 0.115) * (1 - smooth(d, 0.2, 0.5));
       this.free[i] = r > 0 || side > 0.3 ? 1 : 0;
       this.slack[i] = smooth(d, 0.3, 0.6);
@@ -649,10 +650,17 @@ export class CoatCloth {
   }
   /** 袖の輪は腕を通している：輪の中心が、腕の芯から（輪の半径−腕の太さ）より離れたら、輪ごと腕のほうへ戻す。腕が袖の外へ抜けないことを、形のうえで守る */
   private ringPass() {
-    const { x, old, cap, free } = this;
+    const { x, old, cap, free, goal } = this, slide = this.k.SLIDE;
     for (let s = 0; s < 2; s++) for (let q = 1; q < 7; q++) {
       const base = (PANEL + s * SLEEVE + q * 8) * 3; let cx = 0, cy = 0, cz = 0, rad = 0;
       for (let i = 0; i < 24; i += 3) { cx += x[base + i]!; cy += x[base + i + 1]!; cz += x[base + i + 2]!; } cx /= 8; cy /= 8; cz /= 8;
+      // 袖は肩のほうへ、たたまれる分までしか上がれない：輪が、いつもの場所の SLIDE 倍より肩に近づいたら、腕に沿って戻す（肩の先へ抜けて、戻らなくなるのを防ぐ）
+      if (slide) { let gx = 0, gy = 0, gz = 0; for (let i = 0; i < 24; i += 3) { gx += goal[base + i]!; gy += goal[base + i + 1]!; gz += goal[base + i + 2]!; }
+        const U = (7 + s * 3) * 8, F = U + 8, lu = 1 / Math.sqrt(cap[U + 6]!), lf = 1 / Math.sqrt(cap[F + 6]!);
+        const along = (px: number, py: number, pz: number) => { const tf = ((px - cap[F]!) * cap[F + 3]! + (py - cap[F + 1]!) * cap[F + 4]! + (pz - cap[F + 2]!) * cap[F + 5]!) * cap[F + 6]!; return tf > 0 ? lu + tf * lf : ((px - cap[U]!) * cap[U + 3]! + (py - cap[U + 1]!) * cap[U + 4]! + (pz - cap[U + 2]!) * cap[U + 5]!) * cap[U + 6]! * lu; };
+        const now = along(cx, cy, cz), need = along(gx / 8, gy / 8, gz / 8) * slide - now;
+        if (need > 0) { const c = now + need > lu ? F : U, m = need * (c === F ? 1 / lf : 1 / lu), mx = cap[c + 3]! * m, my = cap[c + 4]! * m, mz = cap[c + 5]! * m; cx += mx; cy += my; cz += mz;
+          for (let i = 0; i < 8; i++) { if (!free[PANEL + s * SLEEVE + q * 8 + i]) continue; const a = base + i * 3; x[a]! += mx; x[a + 1]! += my; x[a + 2]! += mz; old[a]! += mx; old[a + 1]! += my; old[a + 2]! += mz; } } }
       for (let i = 0; i < 24; i += 3) rad += Math.hypot(x[base + i]! - cx, x[base + i + 1]! - cy, x[base + i + 2]! - cz); rad /= 8;
       // 腕の芯（上腕・前腕・手）のいちばん近い所。手の先より外へはみ出た輪は、そのまま垂れてよい
       let best = Infinity, bx = 0, by = 0, bz = 0, bR = 0, end = false;
