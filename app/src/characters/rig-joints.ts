@@ -34,6 +34,9 @@ this.scene = vrm.scene;
       const tw = (name: string, bone: string, child: string, k: number, own: boolean) => { const helper = by(name), b = raw(bone), c = raw(child); if (helper && b && c) this.twists.push({ helper, bone: own ? b : c, rest: (own ? b : c).quaternion.clone(), axis: c.position.clone().normalize(), k, own }); };
       // 上腕と太もも：自分のねじりを半分戻す。前腕：手のねじりを半分受ける
       tw(`J_rig_twist_upperArm_${S}`, `${s}UpperArm`, `${s}LowerArm`, -0.5, true); tw(`J_rig_twist_upperLeg_${S}`, `${s}UpperLeg`, `${s}LowerLeg`, -0.5, true); tw(`J_rig_twist_lowerArm_${S}`, `${s}LowerArm`, `${s}Hand`, 0.5, false);
+      // 上腕と前腕は 3 本に分ける（ねじりの 25・50・75 %）。150 度をこえるねじりでも、腕が細くつぶれにくい
+      tw(`J_rig_twist_upperArm_25_${S}`, `${s}UpperArm`, `${s}LowerArm`, -0.75, true); tw(`J_rig_twist_upperArm_75_${S}`, `${s}UpperArm`, `${s}LowerArm`, -0.25, true);
+      tw(`J_rig_twist_lowerArm_25_${S}`, `${s}LowerArm`, `${s}Hand`, 0.25, false); tw(`J_rig_twist_lowerArm_75_${S}`, `${s}LowerArm`, `${s}Hand`, 0.75, false); tw(`J_rig_twist_lowerLeg_${S}`, `${s}LowerLeg`, `${s}Foot`, 0.5, false);
       { const [u, l, h] = [raw(`${s}UpperArm`), raw(`${s}LowerArm`), raw(`${s}Hand`)]; if (u && l && h) this.arms.push([u, l, h]); }
       const bend = (name: string, bone: string) => { const mid = by(name), b = raw(bone); if (mid && b) this.bends.push({ mid, bone: b, rest: b.quaternion.clone() }); };
       bend(`J_rig_elbow_${S}`, `${s}LowerArm`); bend(`J_rig_knee_${S}`, `${s}LowerLeg`);
