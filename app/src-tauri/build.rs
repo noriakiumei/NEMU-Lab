@@ -130,6 +130,8 @@ fn main() {
             "dance_practice_done",
             "dance_hearing",
             "dance_hearing_set",
+            "dance_notes_next",
+            "dance_notes_done",
             "dance_watching",
             "dance_watching_set",
             "dance_watch_start",
