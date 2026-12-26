@@ -183,6 +183,11 @@ impl BeatTracker {
     }
 
     /// 測った値を全部捨てる（曲が止まったとき）
+    /// いまの音の大きさ（対数）。出ていなければ None
+    pub fn loudness(&self) -> Option<f64> {
+        (self.loud > 1e-4).then(|| self.loud.ln())
+    }
+
     pub fn reset(&mut self) {
         *self = Self { fine: self.fine, hint: self.hint, ..Self::default() };
     }
