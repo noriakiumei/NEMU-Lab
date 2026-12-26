@@ -15,6 +15,7 @@ const vite = await createServer({
 after(() => vite.close());
 
 const { clips, previewActor } = await vite.ssrLoadModule("/src/inspector/clips.ts");
+const { MIXES } = await vite.ssrLoadModule("/src/actor/groove.ts");
 const { createPlaceholderBody } = await vite.ssrLoadModule("/src/characters/placeholder.ts");
 
 const DT = 1 / 60;
@@ -92,3 +93,10 @@ for (const [kind, bpm, limit] of [
     assert.ok(value < limit, `${bone} changed its turn by ${value.toFixed(1)} deg/frame² at frame ${frame}`);
   });
 }
+
+test("groove mixes: no joint snaps on the beat", () => {
+  for (const mix of MIXES) {
+    const { value, bone, frame } = worst((actor) => actor.sampleGroove(mix, 120, 40), 16, 1);
+    assert.ok(value < 13, `${mix.name}: ${bone} changed its turn by ${value.toFixed(1)} deg/frame² at frame ${frame}`);
+  }
+});
