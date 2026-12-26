@@ -9,14 +9,14 @@
 <!-- 自動：ここから（dev.mjs record が書き直す。手で直さない） -->
 - ブランチ：`feature/joint-shoulder-switch`
 - 基準：`6baebcf`（origin/main との分かれ目）
-- 変わった場所：app（2）、app/src（8）、app/tests（1）（コミットしていないもの 11 件）
+- 変わった場所：app（2）、app/src（8）、app/tests（1）、docs/records（1）（コミットしていないもの 1 件）
 - 領域の仕様：docs/motions.md、app/src/behavior-record/README.md、DESIGN.md、docs/ui.md
 - 試験（`dev.mjs test` が残したもの。動かしていないものは通ったことにしない）：
-  - 軽いチェック：落ちた（`6baebcf`＋コミットしていない変更、2026-12-26 12:38 JST）
-  - フロントエンド：通った（`6baebcf`＋コミットしていない変更、2026-12-26 12:38 JST）
-  - アプリ全体（Windows・インストーラー）：落ちた（`6baebcf`＋コミットしていない変更、2026-12-26 12:38 JST）
-- 状態：作業中（最終保存 2026-12-26 12:38 JST）
-<!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"6baebcf28a4e5dcedc485d578cbe10edb67e61e3","result":"failed","dirty":true},{"job":"frontend","name":"フロントエンド","sha":"6baebcf28a4e5dcedc485d578cbe10edb67e61e3","result":"passed","dirty":true},{"job":"windows","name":"アプリ全体（Windows・インストーラー）","sha":"6baebcf28a4e5dcedc485d578cbe10edb67e61e3","result":"failed","dirty":true}] -->
+  - 軽いチェック：通った（`14dc841`、2026-12-26 12:44 JST）
+  - フロントエンド：通った（`14dc841`、2026-12-26 12:44 JST）
+  - アプリ全体（Windows・インストーラー）：通った（`14dc841`、2026-12-26 12:44 JST）
+- 状態：作業中（最終保存 2026-12-26 12:44 JST）
+<!-- nemu-tests: [{"job":"light","name":"軽いチェック","sha":"14dc8417d40a72211405d374930e1d993cd6f06a","result":"passed","dirty":false},{"job":"frontend","name":"フロントエンド","sha":"14dc8417d40a72211405d374930e1d993cd6f06a","result":"passed","dirty":false},{"job":"windows","name":"アプリ全体（Windows・インストーラー）","sha":"14dc8417d40a72211405d374930e1d993cd6f06a","result":"passed","dirty":false}] -->
 <!-- 自動：ここまで -->
 
 ## 目的
@@ -42,7 +42,7 @@
 
 ## 確かめたこと
 
-- 手元（Windows）：`npx tsc --noEmit`、`npm test`（505 件と、足した 3 件）
+- 手元（Windows）：`node tools/dev/dev.mjs test`（軽いチェック、`npm test`、`npm run build`、`cargo test`、`cargo clippy`）がすべて通った。1 回目は作業用の HTML を app/ に置いたままで Rust のテストが 1 件落ち、どけて回し直した
 - 模擬（画面なしで動きを再生して測る道具、リポジトリの外の試しコピー）：肩だけなら、手の場所のずれは 0 mm（10 個の動き）。曲がる範囲も入れると、しゃがむ・しゃがんで押すで、腰が上がる分の 6〜7 cm
 - 模擬（同じ試しコピー、66 個の動き。手の場所の直しより前の版）：腕どうしの重なりが 5% 以上の動きが 2 個から 0 個、腕の合格が 53 個から 56 個
 - 模擬（このブランチのコードをブラウザで再生して録画）：ふだんの動き 4 つ、歩く、すわる、しゃがむ、曲にノル 4 つ、踊りを、新しいモデルで前と後に並べた。抜き出したコマでは、袖は腕についてきた
@@ -55,7 +55,6 @@
 - 肩甲骨の向きが、計算の上限（45 度）に当たる動きがある
 - 背骨と骨盤は、まだもとのまま（背骨 3 個）。もとのコードは背骨 8 個にねじりを配っている
 - いままでのモデルには効かない
-- Rust のテストは、手元では作業用の HTML を置いたまま回して 1 件落ちた（`ui::tests::every_page_has_a_kind`。置いたファイルが原因）。どけたあとは回し直していない。Rust の変更はない
 
 ## 次の再開地点
 
