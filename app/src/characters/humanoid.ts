@@ -81,6 +81,8 @@ const TWIST_RATE = 7;
 /** 腕の振りがいっぱいになる速さ（メートル/秒）と、歩き出す 1 歩めの腕の振りの度合い */
 const STEP_ARMS = 1.2;
 const FIRST_ARMS = 0.35;
+/** gait で歩くあいだ、上半身をこれだけのせたら、その腰の傾きや揺れを、床の足に一切伝えない（のせる度合いのまま弱めると、途中で支えの足が 1cm ほどずれる） */
+const UPPER_HOLD = 0.12;
 /** 歩き出すときに変える向きがこれより大きければ、向き終わるころまで腕を振らない（ラジアン） */
 const ABOUT_ARMS = 2;
 /** 足の進みが 1 コマでこれより飛んだら（ラジアン）、上半身はなめらかに追いつかせる。そのばねの時間と、上半身をのせる度合いのばねの時間（秒） */
@@ -1110,7 +1112,7 @@ export class HumanoidBody implements CharacterBody {
         const slide = this.tapLean.slide + this.walkLean.slide;
         const c = Math.cos(this.yaw);
         const sn = Math.sin(this.yaw);
-        this.drop += this.gait.solve(this.object.parent, feetYaw, dt, this.stepUpper, 0,
+        this.drop += this.gait.solve(this.object.parent, feetYaw, dt, THREE.MathUtils.smoothstep(this.stepUpper, 0, UPPER_HOLD), 0,
           { x: shift * c + slide * sn, z: slide * c - shift * sn });
       }
       const up = m.lift + this.rise - this.drop;

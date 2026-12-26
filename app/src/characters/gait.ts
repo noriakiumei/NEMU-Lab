@@ -32,7 +32,9 @@ const V_MIN = 0.08;
 const DOUBLE_MIN = 0.03;
 /** 振り出した足首を上げる高さ：BASE ＋ 歩幅に合わせて PER_STEP まで（メートル） */
 const LIFT_BASE = 0.035;
-const LIFT_PER_STEP = 0.07;
+const LIFT_PER_STEP = 0.02;
+/** 足の向きを変えながら置くときに、さらに上げる高さ（メートル。足先が床をこすらないように） */
+const LIFT_TURN = 0.04;
 /** 離れる前に、つま先を床に残して上げるかかとの角度（いちばん大きいとき）と、遅れがこの範囲で上がりきる（メートル） */
 const HEEL_OFF = 0.62;
 /** 歩いているあいだは、床を蹴って体を前へ送るぶん、かかとをさらにこれだけ高く上げる */
@@ -679,7 +681,7 @@ export class Gait {
     const length = Math.hypot(x - sw.fromX, z - sw.fromZ);
     const turn = Math.abs(sw.toYaw - sw.fromYaw);
     // 小さく置き直すだけなら、少ししか上げない
-    sw.lift = (LIFT_BASE + LIFT_PER_STEP * Math.min(1, length / 0.8) + 0.02 * Math.min(1, turn / 1.2)) * Math.min(1, 0.25 + length / 0.08 + turn / 0.6);
+    sw.lift = (LIFT_BASE + LIFT_PER_STEP * Math.min(1, length / 0.8) + LIFT_TURN * Math.min(1, turn / 1.2)) * Math.min(1, 0.25 + length / 0.08 + turn / 0.6);
     // かかとから着くのは、前へ踏み出すときだけ（その場でそろえる・向きを変える 1 歩は、足の裏全体で置く）
     const forward = (x - sw.fromX) * Math.sin(sw.toYaw) + (z - sw.fromZ) * Math.cos(sw.toYaw);
     sw.strike = final ? 0 : HEEL_STRIKE * Math.min(1, Math.max(0, forward) / (2 * STRIKE_STEP));
