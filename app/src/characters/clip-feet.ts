@@ -23,7 +23,7 @@ const EASE_RATE = 12;
 /** つま先がこれより上がっていたら（ラジアン）、かかとで立っているとみなす */
 const ON_HEEL = 0.02;
 /** ひざを伸ばしきらないために残す、脚の長さの割合 */
-const KNEE_ROOM = 0.006;
+const KNEE_ROOM = 0.014;
 
 /** ほかの足の運び（gait）から引き継いだ足首を、歩きの周期の形へ移す時間（秒） */
 export const TAKE_TIME = 0.32;

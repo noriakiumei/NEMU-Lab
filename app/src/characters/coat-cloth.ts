@@ -76,7 +76,8 @@ export class CoatCloth {
   private readonly m = new THREE.Matrix4(); private readonly v = new THREE.Vector3(); private readonly n = new THREE.Vector3();
   private readonly normals: THREE.BufferAttribute; private readonly positions: THREE.BufferAttribute;
 
-  constructor(private readonly vrm: VRM, private readonly ground: CoatGround[]) {
+  /** shoulders は、身ごろの肩にかぶさる所を肩の骨に付けるか（関節の動きの試作を使うとき。shoulder-rhythm.ts） */
+  constructor(private readonly vrm: VRM, private readonly ground: CoatGround[], shoulders = false) {
     const scene = vrm.scene, raw = (n: string) => vrm.humanoid.getRawBoneNode(n as never)!;
     scene.updateWorldMatrix(true, true);
     const inv = scene.matrixWorld.clone().invert();
@@ -87,7 +88,7 @@ export class CoatCloth {
     if (real) this.shapeFromBones(inv); else this.shape(coat);
 
     // ---- 体の骨に付ける
-    const names = ["hips", "spine", "chest", "upperChest", "leftUpperLeg", "rightUpperLeg", "leftUpperArm", "leftLowerArm", "rightUpperArm", "rightLowerArm"];
+    const names = ["hips", "spine", "chest", "upperChest", "leftUpperLeg", "rightUpperLeg", "leftUpperArm", "leftLowerArm", "rightUpperArm", "rightLowerArm", "leftShoulder", "rightShoulder"];
     this.bones = names.map(raw);
     this.toBone = this.bones.map((b) => b.matrixWorld.clone().invert().multiply(scene.matrixWorld));
     this.mats = new Float32Array(names.length * 12);
@@ -97,8 +98,8 @@ export class CoatCloth {
       const i = r * COLS + c, X = this.rest[i * 3]!, y = this.rest[i * 3 + 1]!, u = Math.abs(c / (COLS - 1) - 0.5) * 2, d = r / (ROWS - 1);
       const t = [smooth(y, 0.62, 0.7), smooth(y, 0.69, 0.76), smooth(y, 0.75, 0.83)];
       const leg = smooth(-y, -0.62, -0.42) * lerp(k.THIGH_BACK, k.THIGH_FRONT, smooth(u, 0.2, 0.7));
-      const left = smooth(X, -0.06, 0.06);
-      set(i, ([[0, (1 - t[0]!) * (1 - leg)], [4, (1 - t[0]!) * leg * left], [5, (1 - t[0]!) * leg * (1 - left)], [1, t[0]! * (1 - t[1]!)], [2, t[0]! * t[1]! * (1 - t[2]!)], [3, t[0]! * t[1]! * t[2]!]] as [number, number][]).sort((p, q) => q[1] - p[1]));
+      const left = smooth(X, -0.06, 0.06), cap = shoulders ? smooth(Math.abs(X), 0.02, 0.075) * smooth(y, 0.8, 0.87) : 0;
+      set(i, ([[0, (1 - t[0]!) * (1 - leg)], [4, (1 - t[0]!) * leg * left], [5, (1 - t[0]!) * leg * (1 - left)], [1, t[0]! * (1 - t[1]!)], [2, t[0]! * t[1]! * (1 - t[2]!)], [3, t[0]! * t[1]! * t[2]! * (1 - cap)], [X > 0 ? 10 : 11, t[0]! * t[1]! * t[2]! * cap]] as [number, number][]).sort((p, q) => q[1] - p[1]));
       const side = smooth(Math.abs(X), 0.07, 0.115) * (1 - smooth(d, 0.2, 0.5));
       this.free[i] = r > 0 || side > 0.3 ? 1 : 0;
       this.slack[i] = smooth(d, 0.3, 0.6);

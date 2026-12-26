@@ -6,6 +6,7 @@ import { setupCueSettings } from "./cue-settings";
 import { chosenBrainId, clearChat, currentRoom, setupChat } from "./chat";
 import { ANTIALIAS_KEY, readAntialias } from "./graphics";
 import { CLOTH_KEY, clothChoice } from "./cloth-choice";
+import { JOINT_KEY, jointChoice } from "./joint-choice";
 import { saveDesktopStatus, watchDesktopStatus } from "./desktop-status";
 import { DYNAMIC_IDLE_KEY, IDLE_FREQUENCY, IDLE_FREQUENCY_KEY, readDynamicIdle, readIdleFrequency } from "./idle";
 import { setupCloudView } from "./cloud-view";
@@ -270,6 +271,16 @@ for (const input of clothChoices) {
     if (!input.checked) return;
     localStorage.setItem(CLOTH_KEY, clothChoice(input.value));
     status.textContent = "3D モデルを変えました。ネムを読みなおすので、少し待ってください";
+  });
+}
+
+// ---- 関節の動き。3D モデルと同じ運び方（joint-choice.ts） ----
+for (const input of document.querySelectorAll<HTMLInputElement>('input[name="joints"]')) {
+  input.checked = input.value === jointChoice();
+  input.addEventListener("change", () => {
+    if (!input.checked) return;
+    localStorage.setItem(JOINT_KEY, jointChoice(input.value));
+    status.textContent = "関節の動きを変えました。ネムを読みなおすので、少し待ってください";
   });
 }
 
