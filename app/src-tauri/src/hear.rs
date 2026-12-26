@@ -396,7 +396,7 @@ fn start_listening(app: &AppHandle) {
     });
 }
 
-/// 先に始めた用意（決定 070）の番号。話が続いたら進める（前の番号の用意は、もう要らない）
+/// 先に始めた用意（決定 071）の番号。話が続いたら進める（前の番号の用意は、もう要らない）
 static EARLY: AtomicU64 = AtomicU64::new(0);
 /// 先に文字にしたことばの受け取り口
 static EARLY_TEXT: Mutex<Option<Receiver<String>>> = Mutex::new(None);
