@@ -92,6 +92,8 @@ export class ClipFeet {
   private took = TAKE_TIME;
   private from: readonly AnklePut[] | null = null;
   private readonly rest = [0, 1].map(() => ({ up: 0, turn: new THREE.Quaternion() }));
+  /** 引き継いだところでの、もも・すねの向き（1 コマめで使う）と、骨のまわりのひねりの差（ラジアン） */
+  private rolls: { was: THREE.Quaternion | null; by: number }[][] = [];
   /** 足の向きを、床に置いた向きに残している量（ラジアン） */
   private readonly yaws = [new Spring(), new Spring()];
   /** 引き継いだ足を、次に上げるまで戻してよい量（左・右） */
@@ -124,6 +126,32 @@ export class ClipFeet {
     this.from = from;
     this.drop = drop;
     this.took = 0;
+    this.rolls = this.legs.map(({ upper, lower }) => [upper, lower].map((node) => ({ was: node.getWorldQuaternion(new THREE.Quaternion()), by: 0 })));
+  }
+
+  /** 引き継いだところから、もも・すねの、骨のまわりのひねりを left（1〜0）に合わせて移す。ひざと足首の場所は動かさない */
+  private easeRoll(i: number, left: number) {
+    const { upper, lower, foot } = this.legs[i];
+    const rolls = this.rolls[i];
+    if (!rolls) return;
+    const nodes = [upper, lower, foot];
+    const turns = nodes.map((node) => node.getWorldQuaternion(new THREE.Quaternion()));
+    const at = nodes.map((node) => node.getWorldPosition(new THREE.Vector3()));
+    nodes.forEach((node, n) => {
+      const roll = rolls[n];
+      if (roll) {
+        const axis = at[n + 1].clone().sub(at[n]).normalize();
+        if (roll.was) {
+          const d = roll.was.multiply(turns[n].clone().invert());
+          roll.by = 2 * Math.atan2(d.x * axis.x + d.y * axis.y + d.z * axis.z, d.w);
+          roll.by = Math.atan2(Math.sin(roll.by), Math.cos(roll.by));
+          roll.was = null;
+        }
+        turns[n].premultiply(new THREE.Quaternion().setFromAxisAngle(axis, roll.by * left));
+      }
+      node.quaternion.copy(node.parent!.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(turns[n]));
+      node.updateMatrixWorld(true);
+    });
   }
 
   /** 足首を戻すのをやめる（腰の高さは、次の apply からなめらかに戻す） */
@@ -255,7 +283,10 @@ export class ClipFeet {
     this.last = targets.map((target) => target.clone());
     this.legs.forEach((leg, i) => {
       if (!step && drop < 1e-5 && this.yaws[i].value === 0 && Math.hypot(feet[i].x.value, feet[i].z.value) < 1e-5 && left === 0) return;
-      leg.solve(root.localToWorld(targets[i].addScaledVector(UP, drop)), now[i].turn, forward, 1);
+      // ひざは、体の向きと足の向きのあいだへ曲げる（gait と同じ）
+      const knee = forward.clone().applyAxisAngle(UP, this.yaws[i].value / 2);
+      leg.solve(root.localToWorld(targets[i].addScaledVector(UP, drop)), now[i].turn, knee, 1);
+      if (left > 0) this.easeRoll(i, left);
     });
     return drop;
   }

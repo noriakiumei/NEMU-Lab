@@ -54,7 +54,7 @@ export class WalkSteps {
   last(foot: number): number {
     if (this.end === null) return 0;
     const land = Math.round(this.end - CLOSE);
-    const k = Math.min(1, Math.max(0, (this.at - (land - 0.75)) / 0.7));
+    const k = Math.min(1, Math.max(0, (this.at - (land - 0.6)) / 0.55));
     return land % 2 === foot ? k ** 3 * (k * (6 * k - 15) + 10) : 0;
   }
 
