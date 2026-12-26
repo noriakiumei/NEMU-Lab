@@ -279,6 +279,14 @@ export function toChannels({ fps, frames, faced, heels, hands: shown, sink, toes
   }
   // 細かいふるえを消す
   for (const c of NAMES) average(raw.map((p) => p[c]!), Math.round(fps * 0.025)).forEach((v, i) => (raw[i]![c] = v));
+  // 低いほうの足は、床につけたままにする。左右の足の高さを別々にならすと、乗る足が入れかわる所で、両足が少し浮く。
+  // 浮くと、踊るときに「跳んでいる」とみなされて腰が止まり、ついているはずの足がすべる。跳んだ高さ（両足が離れたぶん）は残す
+  const base = Math.min(floor.left, floor.right);
+  const leap = average(low.map((y) => (y - base) / leg), Math.round(fps * 0.025));
+  raw.forEach((p, i) => {
+    const over = Math.min(p.leftFootY, p.rightFootY) - Math.max(0, leap[i]!);
+    if (over > 0) [p.leftFootY, p.rightFootY] = [p.leftFootY - over, p.rightFootY - over];
+  });
   return raw;
 }
 

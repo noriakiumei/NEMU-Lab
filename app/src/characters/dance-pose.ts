@@ -568,6 +568,19 @@ function legsOf(d: DancePose, rig: Rig, body: DanceBody, at: number, fix?: reado
     for (const f of feet) f.on = 1 - THREE.MathUtils.smoothstep((low - f.deep - f.up) / leg, ON_FLOOR[0], ON_FLOOR[1]);
   };
   let low = measure();
+  // 足の高さは、覚えた高さに合わせる。脚の向きとかかとの角度から出した高さは、左右で少しずれて、止まっている足のほうが浮くことがある
+  // （そうなると、腰が、動かしている足について行って、止まっている足がすべる）。
+  // 足のいちばん下の高さ：覚えた足首の高さから、かかとを上げて下がるぶんを引く。0 より下なら、床についている。
+  // 脚は伸ばせないので、低すぎる側の脚を縮めて（ひざを少し曲げて）合わせる
+  const rest = sole.toe * Math.sin(TIPTOE) - sole.ankle * (1 - Math.cos(TIPTOE));
+  const above = feet.map((f) => Math.max(0, Math.max(0, d[`${f.side}FootY`]) * leg - (f.up - rest)));
+  const least = Math.min(above[0]!, above[1]!);
+  const floors = feet.map((f, k) => f.deep + f.up + above[k]! - least);
+  const hip = Math.min(floors[0]!, floors[1]!);
+  feet.forEach((f, k) => {
+    if (floors[k]! - hip > 1e-6) moveAnkle(f, rig, 0, 0, -(rig.thigh * f.thigh.y + rig.shin * f.shin.y) - (floors[k]! - hip));
+  });
+  low = measure();
   touch(low);
   // 腰の沈み：覚えた腰の高さまで、ひざを曲げる。上げている足も同じだけ縮めて、床からの高さを変えない
   const lift = Math.max(0, Math.min(d.leftFootY, d.rightFootY));

@@ -8,7 +8,7 @@ import { type Found, seenSkeleton } from "./video";
 // 解き方（下の SOLVER）が新しくなったら、前に見た動画を見直さずに、踊りを作り直せる。
 
 /** 点から踊りを作る解き方の版。解き方を良くしたら 1 つ上げる。前の版で作った踊りは、使っていない時に解き直される */
-export const SOLVER = 1;
+export const SOLVER = 2;
 /** 1 つの踊りに残す動画の数と、1 本の動画のコマの数の上限 */
 const MAX_TAKES = 8;
 const MAX_SHOTS = 4000;
