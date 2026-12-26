@@ -315,6 +315,8 @@ pub struct News {
     /// 「ガチャ」など
     pub name: &'static str,
     pub bad: bool,
+    /// それをしたい、意思の種類
+    pub kind: &'static str,
     /// 勝ち負け・うまくいったかどうかのあることか
     pub contest: bool,
 }
@@ -393,7 +395,7 @@ impl Past {
             if self.keep(*at, text) {
                 news.extend(self.days.back().and_then(|e| {
                     let topic = e.topic()?;
-                    Some(News { at: e.at, topic: topic.id, name: topic.name, bad: e.bad, contest: ["gacha", "argue", "code"].contains(&topic.id) })
+                    Some(News { at: e.at, topic: topic.id, name: topic.name, kind: topic.kind, bad: e.bad, contest: ["gacha", "argue", "code"].contains(&topic.id) })
                 }));
             }
         }

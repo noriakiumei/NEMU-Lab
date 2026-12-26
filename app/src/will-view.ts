@@ -7,7 +7,7 @@ import { readWillLevel, WILL_KEY, WILL_TRY_KEY } from "./will";
 
 type Past = { at: string; words: string; why: string; cause?: string; outcome: "doing" | "done" | "stopped" | "never" | "dropped" | "notYet" | "thought" };
 type Memory = { at: string; text: string; when: string };
-type View = { mood: [string, string | null]; ways: [string, string][]; unaware: [string, string][]; needs: [string, number][]; recent: Past[]; thoughts: Past[]; memories: Memory[]; notYet: [string, number][]; kinds: [string, string][] };
+type View = { mood: [string, string | null]; ways: [string, string][]; unaware: [string, string][]; grown: [string, string][]; needs: [string, number][]; recent: Past[]; thoughts: Past[]; memories: Memory[]; notYet: [string, number][]; kinds: [string, string][] };
 
 const OUTCOMES: Record<Past["outcome"], string> = {
   doing: "しているところ",
@@ -27,6 +27,7 @@ const MOCK: View = {
   mood: ["機嫌がいい", "今日のガチャがよかったから"],
   ways: [["夜がふけるほど", "作りたくなる"], ["機嫌がいいと", "体が先に動く"]],
   unaware: [["負けたあとは", "そのことから目をそらす"], ["夜は", "ショートを見る"], ["「のびをする」のあとは", "歩いて見てまわる"]],
+  grown: [["2026-12-20T04:10:00", "踊るのが、好きになってきた"], ["2026-12-08T04:05:00", "夜は、ついショートを見る"], ["2026-11-30T04:20:00", "前は、レスバするのが好きだった"]],
   needs: [["体を動かしたい", 0.7], ["刺激がほしい", 0.55], ["眠い", 0.4], ["おなかがすいた", 0.35]],
   recent: [
     { at: "2026-12-26T21:21:00", words: "踊ろうかな。だれも見てないし", why: "刺激がほしかったから", outcome: "done" },
@@ -78,6 +79,7 @@ export function setupWillView() {
   const recent = document.querySelector<HTMLElement>("#will-recent")!;
   const memories = document.querySelector<HTMLElement>("#will-memories")!;
   const mood = document.querySelector<HTMLElement>("#will-mood")!;
+  const grown = document.querySelector<HTMLElement>("#will-grown")!;
   const state = document.querySelector<HTMLElement>("#will-state")!;
   const slipList = document.querySelector<HTMLElement>("#will-slips")!;
   const hidden = document.querySelector<HTMLElement>("#will-hidden")!;
@@ -106,6 +108,7 @@ export function setupWillView() {
     thoughts.replaceChildren(list(view.thoughts.map((w) => [w.words, `${time(w.at)}・${w.why}`]), "もうすぐ何か思います。"));
     recent.replaceChildren(list(view.recent.map((w) => [w.words, `${time(w.at)}・${OUTCOMES[w.outcome]}・${w.why}`]), "まだありません。ネムがデスクトップにいるあいだに、少しずつ増えます。"));
     memories.replaceChildren(list(view.memories.map((m) => [m.text, `${time(m.at)}・${m.when}`]), "まだありません。きっかけがあると、昔のことや最近のことを思い出します。"));
+    grown.replaceChildren(list(view.grown.map(([at, text]) => [text, `${new Date(at).getMonth() + 1} 月 ${new Date(at).getDate()} 日に気づいた`]), "まだありません。何週間か続いた好みや習慣に、ネムが自分で気づくと増えます。"));
     state.replaceChildren(
       facts("いまの気持ち", view.needs.map(([name, lack]) => [name, needWord(lack)])),
       facts("こういうときは、こうする", view.ways.length ? view.ways : [["いまはありません", ""]]),

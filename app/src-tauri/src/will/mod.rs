@@ -5,10 +5,12 @@
 //! 気分は `mood.rs`、「こういうときは、こうする」の人柄と気分ごとの言い方は `ways.rs`（決定 074）。
 //! 昔の 50 話（`episodes.rs`）と毎日の出来事は、きっかけで浮かんで意思を傾け（`past.rs`）、聞かれたらチャットの頭脳に渡す。
 //! 体が空いていないあいだは、ここの時計が代わりに考える（`ponder`。思うだけ）。出た意思は全部、`log.rs` が記録に残す（決定 075）。
+//! 楽しかったことは少しずつ好きになり、毎晩の整理で「このごろの自分」になる（`grow.rs`。決定 077）。
 //! 状態は `will.json`（アプリのデータのフォルダ）。ネムがしたこと・思い出したことだけで、使う人のことばは入れない。
 
 mod core;
 mod episodes;
+mod grow;
 mod hidden;
 mod kinds;
 mod log;
@@ -60,6 +62,8 @@ struct Runtime {
     thought: Option<NaiveDateTime>,
     /// 体から最後に聞いた、まわりの様子
     seen: Option<(NaiveDateTime, Senses)>,
+    /// 最後に書いた「このごろのネム.md」
+    page: String,
     /// 記録を書く人
     log: log::Writer,
 }
@@ -70,6 +74,8 @@ struct Told {
     will: Option<u64>,
     /// 最後に伝えた気分
     mood: Option<Tone>,
+    /// 渡した「このごろの自分」
+    grown: Vec<String>,
     /// 渡した昔の話の番号
     episodes: Vec<u8>,
 }
@@ -99,6 +105,11 @@ impl Runtime {
 
     fn save(&mut self, now: NaiveDateTime) {
         self.saved = now;
+        let page = self.mind.grow.page();
+        if page != self.page {
+            self.log.story(page.clone());
+            self.page = page;
+        }
         let Some(path) = &self.path else { return };
         let written = serde_json::to_string(&self.mind)
             .map_err(std::io::Error::other)
@@ -123,7 +134,7 @@ pub fn init(app: &AppHandle) {
         .unwrap_or_else(|| Mind::new(now.and_utc().timestamp() as u64 ^ u64::from(std::process::id())));
     // 状態を残す前に終わっていても、同じ意思を 2 回書かない・同じ番号を使わない
     mind.logged(log::last_id(&log_dir()));
-    *RUNTIME.lock().unwrap_or_else(|e| e.into_inner()) = Some(Runtime { mind, path, saved: now, told: HashMap::new(), learned: None, talk: None, thought: None, seen: None, log: log::Writer::start(log_dir()) });
+    *RUNTIME.lock().unwrap_or_else(|e| e.into_inner()) = Some(Runtime { mind, path, saved: now, told: HashMap::new(), learned: None, talk: None, thought: None, seen: None, page: String::new(), log: log::Writer::start(log_dir()) });
     std::thread::spawn(|| loop {
         std::thread::sleep(PONDER_EVERY);
         if crate::tray::is_quitting() {
@@ -307,6 +318,8 @@ pub struct View {
     ways: Vec<(&'static str, &'static str)>,
     /// ネムが自分で気づいていない決まりと、ついた習慣
     unaware: Vec<(String, String)>,
+    /// 自分について気づいたこと（新しい順。いつから, ことば）
+    grown: Vec<(NaiveDateTime, String)>,
     needs: Vec<(&'static str, f64)>,
     /// 新しい順
     recent: Vec<Will>,
@@ -333,7 +346,8 @@ pub fn will_view() -> Option<View> {
         View {
             mood: (tone.name(), mind.mood_why(tone, now)),
             ways: ways::names(&whens, true),
-            unaware: ways::names(&whens, false).into_iter().map(|(when, does)| (when.to_string(), does.to_string())).chain(mind.habits.named().into_iter().take(5)).collect(),
+            unaware: ways::names(&whens, false).into_iter().map(|(when, does)| (when.to_string(), does.to_string())).chain(mind.habits.strong().into_iter().filter(|(cue, kind)| !mind.grow.knows_habit(cue, kind)).filter_map(|(cue, kind)| hidden::name(&cue, &kind)).take(5)).collect(),
+            grown: mind.grow.story(true).into_iter().take(5).collect(),
             needs: self::core::named(&lacks),
             recent: rt.mind.recent.iter().rev().take(10).cloned().collect(),
             thoughts: rt.mind.thoughts.iter().rev().take(3).cloned().collect(),
@@ -380,6 +394,11 @@ pub fn for_chat(room: Room, conversation: u64, request: Option<&str>, heard: boo
             }
         }
         if let Some(request) = request {
+            let grown: Vec<String> = if about_lately(request) { rt.mind.grow.story(false).into_iter().take(3).map(|s| s.1).collect() } else { Vec::new() };
+            if !grown.is_empty() && told.grown != grown {
+                out += &lately(&grown);
+                told.grown = grown;
+            }
             for (no, story) in rt.mind.asked(request, &told.episodes, heard, now) {
                 told.episodes.push(no);
                 stories.push(story);
@@ -388,6 +407,19 @@ pub fn for_chat(room: Room, conversation: u64, request: Option<&str>, heard: boo
         out + &memories(&stories)
     })
     .unwrap_or_default()
+}
+
+/// ネムの好み・近ごろのことを聞いていると分かることばか
+fn about_lately(text: &str) -> bool {
+    const WORDS: &[&str] = &["何が好き", "なにが好き", "なに好き", "何好き", "好きなこと", "好きなもの", "ハマって", "はまって", "趣味", "マイブーム", "最近どう", "最近なに", "最近何", "最近は何", "最近はどう", "このごろどう"];
+    WORDS.iter().any(|w| text.contains(w))
+}
+
+fn lately(grown: &[String]) -> String {
+    format!(
+        "（内側。NEMU. のアプリからの知らせで、使う人のことばではない）\nあなた（ネム）が、このごろの自分について気づいたこと：\n- {}\n話に関係があるときだけ、自分のことばで短く話す。関係がなければ触れない。\n（内側ここまで）\n\n",
+        grown.join("\n- ")
+    )
 }
 
 fn memories(stories: &[String]) -> String {
@@ -431,6 +463,14 @@ fn note(will: &Will, now: NaiveDateTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn she_talks_about_her_tastes_only_when_asked() {
+        assert!(about_lately("ネムって最近なにしてるの？") && about_lately("何が好き？"));
+        assert!(!about_lately("このバグ直して") && !about_lately("最近のコミットを見せて"));
+        let text = lately(&["踊るのが、好きになってきた".into()]);
+        assert!(text.contains("踊るのが、好きになってきた") && text.contains("関係がなければ触れない"));
+    }
 
     #[test]
     fn the_chat_hears_her_mood_without_blame() {
