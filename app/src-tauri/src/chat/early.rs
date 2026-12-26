@@ -26,6 +26,35 @@ pub(super) enum Step {
     Drop,
 }
 
+/// 手がかり（`persona::context`・`talk::for_chat`）を、どのことばについて作るか
+#[derive(Debug, Clone, Copy)]
+pub enum When<'a> {
+    /// もう聞いた（`heard` した）ことば
+    Now,
+    /// まだ言い終わったと決まっていないことば。それを聞いたものとして作り、何も覚えない
+    Ahead(&'a str),
+    /// 先の用意のあと、もう聞いたことば。`told` は、先の用意に手がかりを付けたか
+    After { told: bool },
+}
+
+impl<'a> When<'a> {
+    pub fn ahead(self) -> Option<&'a str> {
+        match self {
+            When::Ahead(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// 先に渡した手がかりが、言い終えたことばでは要らなくなった（`text` が空）とき、それを伝える文。前に渡した文 `sent` も空にする
+    pub fn gone(self, text: &str, conversation: u64, sent: &mut (u64, String)) -> Option<String> {
+        if !text.is_empty() || !matches!(self, When::After { told: true }) {
+            return None;
+        }
+        *sent = (conversation, String::new());
+        Some("（NEMU. のアプリから：すぐ前に渡した「内側」「いまの会話」の知らせのうち、ここで渡し直さないものは、もう当てはまらない）\n\n".into())
+    }
+}
+
 /// 先に頭脳へ渡したことば
 #[derive(Debug, PartialEq)]
 pub(super) struct Early {
@@ -33,6 +62,8 @@ pub(super) struct Early {
     pub(super) text: String,
     /// 会話の最初のひとことだったか
     pub(super) fresh: bool,
+    /// 付けた手がかり（`cues_for` の順）
+    pub(super) told: [bool; 2],
 }
 
 /// いま先に用意していることば（部屋・ことば）と、その扱い。用意していなければ None
@@ -65,6 +96,11 @@ pub fn may_change() -> bool {
         std::thread::sleep(Duration::from_millis(20));
     }
     drops == DROPS.load(Ordering::SeqCst)
+}
+
+/// 先に渡したことばの返事が、まだ引き継がれていないか
+pub fn preparing() -> bool {
+    CLOSED.load(Ordering::SeqCst)
 }
 
 /// 先の用意が引き継がれた・終わった
@@ -116,10 +152,11 @@ pub fn start(app: &AppHandle, text: &str, still: impl Fn() -> bool) {
         return;
     }
     let Some(agent) = slot.as_mut().filter(|a| a.brain == Brain::Claude) else { return };
-    let early = Early { room, text: text.to_string(), fresh: agent.fresh };
+    let fresh = agent.fresh;
     // 前の先の用意が残っていれば、先に片づける
     let result = agent.drop_early().and_then(|_| {
-        let sent = compose(app, agent, room, &voice_prompt(text), Some(text), true);
+        let (sent, told) = compose(app, agent, room, &voice_prompt(text), Some(text), When::Ahead(text));
+        let early = Early { room, text: text.to_string(), fresh, told };
         agent.ask_early(early, &sent, step)
     });
     if result.is_err() {
@@ -168,32 +205,31 @@ impl Agent {
     }
 
     /// 使う人のことばが `request` に決まった。先に渡したのが同じことばなら、次の `turn` はその続きを受け取る。違えば捨てる。
+    /// 引き継いでも、何かを変える道具は、頼みを登録する（`memory::set_chat`）まで閉じておく（`speak` が開ける）。
     /// 同じことばでも、聞いてから分かった手がかり（気分・思い出したこと・話したくない話題など）が先に渡したものと違えば、頼み直す（`cues` は、まだ渡していない手がかり。`cues_for`）
-    pub(super) fn take_early(&mut self, room: Room, request: Option<&str>, cues: impl FnOnce(&Agent, bool) -> String) -> Result<(), String> {
-        let Some(fresh) = self.early.as_ref().filter(|e| e.room == room && Some(e.text.as_str()) == request).map(|e| e.fresh) else {
+    pub(super) fn take_early(&mut self, room: Room, request: Option<&str>, cues: impl FnOnce(&Agent, &Early) -> String) -> Result<(), String> {
+        let Some(early) = self.early.as_ref().filter(|e| e.room == room && Some(e.text.as_str()) == request) else {
             return self.drop_early();
         };
-        self.cues = cues(self, fresh);
+        self.cues = cues(self, early);
         if !self.cues.is_empty() {
             return self.drop_early();
         }
         self.early = None;
         self.asked = true;
-        open();
         Ok(())
     }
 
     /// 頭脳に渡す手がかり：いまの気分・関係・思い出したこと（V2）と、会話の短期記憶（V2.1。気持ちの推測・言い直し・話したくない話題・
-    /// 通知で見せたひとこと。ルーティンは頼みの文に入れてある）。前に渡したのと同じなら空。`ahead` なら `request` はまだ決まっていないことば
-    pub(super) fn cues_for(&self, room: Room, request: Option<&str>, fresh: bool, ahead: bool) -> String {
-        let ahead = request.filter(|_| ahead);
-        let inner = crate::persona::context(self.owner, room, self.conversation, fresh, ahead);
+    /// 通知で見せたひとこと。ルーティンは頼みの文に入れてある）。前に渡したのと同じなら空。`when` も V2・V2.1 の順
+    pub(super) fn cues_for(&self, room: Room, request: Option<&str>, fresh: bool, when: [When; 2]) -> [String; 2] {
+        let inner = crate::persona::context(self.owner, room, self.conversation, fresh, when[0]);
         if self.light {
-            return inner;
+            return [inner, String::new()];
         }
         let toast = request.and_then(|_| crate::tasks::toasted(room)).map(|(c, text)| (c.keys, text));
         let toast = toast.as_ref().map(|(keys, text)| (keys.as_slice(), text.as_str()));
-        inner + &crate::talk::for_chat(self.owner, room, self.conversation, fresh, toast, ahead)
+        [inner, crate::talk::for_chat(self.owner, room, self.conversation, fresh, toast, when[1])]
     }
 
     /// 先に渡したことばの返事をやめさせ、出しかけの行を捨てる。次に話しかけるときに、届いていないことを伝える

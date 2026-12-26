@@ -231,7 +231,7 @@ mod tests {
     use std::io::Write;
     use std::sync::atomic::Ordering;
 
-    use crate::chat::early::{may_change, Early, Step};
+    use crate::chat::early::{may_change, open, preparing, Early, Step};
     use crate::chat::Room;
     use std::time::Duration;
     use crate::chat::STOP;
@@ -374,7 +374,7 @@ mod tests {
     }
 
     fn early(text: &str) -> Early {
-        Early { room: Room::Nemu, text: text.into(), fresh: false }
+        Early { room: Room::Nemu, text: text.into(), fresh: false, told: [false; 2] }
     }
 
     /// 先に渡したことばで話し終わったら、同じ返事を受け取る（もう一度は渡さない）
@@ -387,7 +387,9 @@ mod tests {
             assert!(!agent.replay.is_empty(), "待っているあいだに届いた行をためている");
             assert!(!may_change(), "引き継ぐまで、何かを変える道具は使えない");
             agent.take_early(Room::Nemu, Some(said), |_, _| String::new()).unwrap();
-            assert!(agent.asked && may_change());
+            assert!(agent.asked && preparing(), "頼みを登録するまで開けない");
+            open();
+            assert!(may_change());
             let reply = agent.claude_turn(None, "").unwrap();
             assert_eq!(reply.text, if said == "思い出す" { "思い出した".to_string() } else { format!("聞いた：{said}") });
             assert!(!agent.unheard && agent.replay.is_empty() && !agent.asked);

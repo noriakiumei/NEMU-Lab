@@ -543,7 +543,10 @@ fn memory_search(owner: Owner, query: &str, max: usize) -> String {
         }
         let hits = search::search(&chunks, query, max, improvements::on(improvements::MEMORY_FUZZY));
         // 日記の行が思い出されたことを数える（Dreaming が長期記憶に移すかを決めるのに使う）
-        recall::record(s, query, &hits, recall::Signal::Recall, false, now())?;
+        // 先に用意している返事は捨てるかもしれないので、数えない
+        if !crate::chat::early::preparing() {
+            recall::record(s, query, &hits, recall::Signal::Recall, false, now())?;
+        }
         Ok(hits)
     });
     // 使う人が自分で言った好み・覚えてと言ったこと（`persona/`）も一緒に返す

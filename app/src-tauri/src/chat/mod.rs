@@ -47,6 +47,7 @@ pub use antigravity::{last_result as agy_last_result, result_ok as agy_result_ok
 mod claude;
 mod codex;
 pub mod early;
+use early::When;
 pub mod history;
 #[cfg(test)]
 pub(crate) mod eval;
@@ -605,7 +606,7 @@ fn answer(
         }
     };
     // 先の用意を止められなければ、起動し直して、はじめから話しかける
-    if agent.take_early(room, request, |a, fresh| a.cues_for(room, request, fresh, false)).is_err() {
+    if agent.take_early(room, request, |a, e| a.cues_for(room, request, e.fresh, [When::After { told: e.told[0] }, When::After { told: e.told[1] }]).concat()).is_err() {
         *slot = None;
         prepare(slot, owner, brain, exe, setup, light, crate::confirm::full_access(app))?;
     }
@@ -1097,6 +1098,8 @@ pub fn chat_forget(app: AppHandle) -> Result<(), String> {
     if BUSY.load(Ordering::SeqCst) {
         return Err("いま考えているところだよ。終わってからにしてね".into());
     }
+    // 先の用意が終わるまで、画面を待たせない
+    early::cancel();
     voice::send(&app, VoiceRequest::Forget);
     // 消すので、いまの会話を日記に残さない
     for table in [&AGENTS, &ROUTINE_AGENTS] {
@@ -1174,6 +1177,7 @@ fn settle_forgotten(app: &AppHandle) {
     let Some(words) = FORGOT.lock().ok().and_then(|mut f| f.take()) else {
         return;
     };
+    early::cancel();
     let has = |text: &str| words.iter().any(|w| text.contains(w.as_str()));
     // 会話を日記に残すときに、忘れたことばの入ったやりとりは残さない
     for table in [&AGENTS, &ROUTINE_AGENTS] {
@@ -1232,8 +1236,8 @@ fn pick(brain: Option<Brain>) -> Result<(Brain, PathBuf), String> {
 const UNHEARD: &str = "（NEMU. のアプリから：すぐ前のことばは、使う人が言い終わる前に届いたもの。それへのあなたの返事は、使う人に届いていない。次が、言い終えたことば）\n\n";
 
 /// 頭脳に渡す文：使う人のことば `prompt` の前に、日記・知らせ・いまの気分などを付ける。渡した分は、次から付けない。
-/// `ahead` なら、まだ言い終わったと決まっていないことば（`early.rs`）
-fn compose(app: &AppHandle, agent: &mut Agent, room: Room, prompt: &str, request: Option<&str>, ahead: bool) -> String {
+/// `when` は、どのことばについて手がかりを作るか。2 つ目に返すのは、付けた手がかり（`cues_for` の順）
+fn compose(app: &AppHandle, agent: &mut Agent, room: Room, prompt: &str, request: Option<&str>, when: When) -> (String, [bool; 2]) {
     let owner = agent.owner;
     // 会話の最初のひとことの前に、今日と昨日の日記を入れる（OpenClaw の startup context）
     // 前に話してから箱庭であったことも入れる（新しい会話のはじめは、日記ごと入るので入れない）
@@ -1246,7 +1250,9 @@ fn compose(app: &AppHandle, agent: &mut Agent, room: Room, prompt: &str, request
     let note = if switched { room::switch_note(owner, room) } else { String::new() };
     // ルーティン（別の軽い頭脳）で使う人に話しかけたことを、チャットの頭脳にも伝える
     let told = if agent.light { String::new() } else { take_notes(owner) };
-    let inner = std::mem::take(&mut agent.cues) + &agent.cues_for(room, request, agent.fresh, ahead);
+    let cues = agent.cues_for(room, request, agent.fresh, [when; 2]);
+    let told_cues = [!cues[0].is_empty(), !cues[1].is_empty()];
+    let inner = std::mem::take(&mut agent.cues) + &cues.concat();
     // 使う人が聞いている曲・最近聞いた曲（決定 050）。曲の話についていけるように
     let inner = if agent.light { inner } else { inner + &crate::music::for_chat(owner, agent.conversation) };
     // 性格のつまみ（設定）：ネムだけ。ふだんのまま・前に渡したのと同じなら空
@@ -1258,7 +1264,7 @@ fn compose(app: &AppHandle, agent: &mut Agent, room: Room, prompt: &str, request
     };
     agent.fresh = false;
     agent.room = Some(room);
-    sent
+    (sent, told_cues)
 }
 
 /// 起動している頭脳に、部屋 `room` で 1 回話しかける。`said` は日記に残す「聞いたこと」（使う人のことば、グループならだれが何を言ったか）。
@@ -1267,13 +1273,17 @@ fn speak(app: &AppHandle, slot: &mut Option<Agent>, room: Room, prompt: &str, sa
     let agent = slot.as_mut().ok_or("依頼元の会話が終了した")?;
     let origin = Origin { conversation: agent.conversation, room };
     memory::set_chat(app, agent.brain, agent.setup.clone(), origin, request);
+    // 頼みを登録したので、引き継いだ返事に、何かを変える道具を使わせる
+    if agent.asked {
+        early::open();
+    }
     // 先の用意が残っていたら捨てる（使うものは、もう `answer` が受け取った）
     if let Err(e) = agent.drop_early() {
         memory::end_turn();
         *slot = None;
         return Err(e);
     }
-    let sent = if agent.asked { String::new() } else { compose(app, agent, room, prompt, request, false) };
+    let sent = if agent.asked { String::new() } else { compose(app, agent, room, prompt, request, When::Now).0 };
     // 返事の頭のリアクション（［👍］）は、本文から外して別に持つ
     let result = agent.turn(Some(app), &sent).map(|r| match room::split_reaction(&r.text) {
         (Some(emoji), rest) => Reply { text: rest.to_string(), reaction: Some(emoji), ..r },
@@ -1394,7 +1404,7 @@ struct Agent {
 
 impl Drop for Agent {
     fn drop(&mut self) {
-        if self.early.is_some() {
+        if self.early.is_some() || self.asked {
             early::open();
         }
         // CLI が起動したシェルなども残さない

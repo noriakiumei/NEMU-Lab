@@ -29,6 +29,7 @@ use nemu_experience::{
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Listener, Manager};
 
+use crate::chat::early::When;
 use crate::chat::Room;
 use crate::memory::Owner;
 
@@ -394,13 +395,13 @@ fn hint(view: &View) -> Option<String> {
 }
 
 /// `owner` の頭脳に、部屋 `room` で話しかける前に渡す文。伝えることがないか、同じ会話（`conversation`）で前に渡したのと同じなら空。
-/// `ahead` は、まだ `heard` していない（言い終わったと決まっていない）ことば。あれば、それを聞いたものとして作る
-pub fn context(owner: Owner, room: Room, conversation: u64, fresh: bool, ahead: Option<&str>) -> String {
+/// `when` は、どのことばについて作るか
+pub fn context(owner: Owner, room: Room, conversation: u64, fresh: bool, when: When) -> String {
     attempt(|e, db| {
         let place = place(room);
         let key = db.switch(place)?;
         let standing = if fresh { db.standing(&key, NOTES)? } else { Vec::new() };
-        let ahead = ahead.map(|text| foresee(db, place, text)).transpose()?;
+        let ahead = when.ahead().map(|text| foresee(db, place, text)).transpose()?;
         let turn = ahead.as_ref().or(e.turn.as_ref()).filter(|t| t.place == place);
         let mut notes: Vec<&Note> = turn.map(|t| t.notes.iter().collect()).unwrap_or_default();
         for n in &standing {
@@ -412,6 +413,9 @@ pub fn context(owner: Owner, room: Room, conversation: u64, fresh: bool, ahead: 
         let intent = e.intent.as_ref().filter(|i| i.trigger == "conversation" && i.current(place, db.epoch().unwrap_or(-1), i.revision, now));
         let text = inner_text(&db.person(place)?, &notes, turn.and_then(|t| t.hint.as_deref()), intent, now);
         let sent = &mut e.sent[owner as usize];
+        if let Some(gone) = when.gone(&text, conversation, sent) {
+            return Ok(gone);
+        }
         if text.is_empty() || *sent == (conversation, text.clone()) {
             return Ok(String::new());
         }
