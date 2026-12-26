@@ -842,9 +842,12 @@ pub fn watch(window: tauri::WebviewWindow) {
                 // 聞き分けて分かったサビの始まり。踊り終わってから・曲が替わってから、その曲に書き足す（次からは、サビの頭から踊れる）
                 let mut kept: Vec<print::Found> = Vec::new();
                 let mut danced = false;
+                // NEMU. がテンポだけで付けた踊りの曲。音で、ほかの踊りの曲だと分かったら、そちらへ移す
+                let mut guessed_dance = false;
                 if let Some((title, artist)) = noted.as_ref().filter(|_| payload.playing) {
                     if let Some((id, song)) = crate::dances::for_song(title, artist) {
                         danced = true;
+                        guessed_dance = song.guessed();
                         // サビだけ踊る曲で、踊りにサビの音の特徴があれば、聞き分ける
                         let hype = song.part.as_deref() == Some("hype");
                         kept.extend(chorus.tune(payload.song, hype.then_some(id.as_str()), title, artist, crate::dances::sound_for));
@@ -876,7 +879,7 @@ pub fn watch(window: tauri::WebviewWindow) {
                     kept.extend(chorus.tune(payload.song, None, "", "", |_| None));
                 }
                 // 曲名に踊りのない曲は、置いてある音の特徴のどれかと合うかを聞く。「見て覚える」で見ている最中は、聞かない（見終えてから、踊りに結びつける）
-                let unknown = noted.as_ref().filter(|_| payload.playing && !danced && !crate::dances::watch::busy());
+                let unknown = noted.as_ref().filter(|_| payload.playing && (!danced || guessed_dance) && !crate::dances::watch::busy());
                 guess.tune(unknown.map(|(title, artist)| (payload.song, title.as_str(), artist.as_str())), || {
                     unknown.map_or_else(Vec::new, |(title, artist)| crate::dances::sounds_to_guess(window.app_handle(), title, artist))
                 });

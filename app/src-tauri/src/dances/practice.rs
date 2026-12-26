@@ -211,9 +211,12 @@ fn choose(stock: &[Dance], learned: &[Dance], bpm: f64) -> Option<Dance> {
     let near = |d: &Dance| [1.0, 0.5, 2.0].iter().any(|rate| (bpm * rate / bpm_of(d)).log2().abs() <= FAR);
     // テンポがはっきり読めなかったもの（と、前の版で「どの曲でも」をオフにしたもの）は、使う人が曲を選ぶまで使わない
     let usable = |d: &&Dance| !d.songs.is_empty() || (d.rest.get("unsure") != Some(&true.into()) && d.rest.get("any") != Some(&false.into()));
+    // 音の特徴のある踊り（動画から覚えた、その曲の振り付け）は、ほかの曲には付けない。その曲のサビの振り付けを、違う曲でフルで踊ることになる
+    let general = |d: &&Dance| d.rest.get("sound").is_none();
     learned
         .iter()
         .filter(usable)
+        .filter(general)
         .chain(stock.iter().filter(|s| !learned.iter().any(|l| l.id == s.id)))
         .filter(|d| bpm_of(d) > 0.0 && near(d))
         .min_by(|a, b| {
@@ -501,6 +504,14 @@ mod tests {
         let mut busy = choose(&all, &[], 99.0).unwrap();
         busy.songs = (0..6).map(|i| Song { title: i.to_string(), artist: String::new(), own: true, part: None, at: vec![], each: vec![] }).collect();
         assert_ne!(choose(&all, std::slice::from_ref(&busy), 99.0).unwrap().id, busy.id);
+        // その曲の振り付けとして覚えた踊り（音の特徴がある）は、テンポがぴったりでも、ほかの曲には付けない
+        let mut chorus = all[0].clone();
+        chorus.id = "watch-a".into();
+        chorus.rest.insert("bpm".into(), 137.0.into());
+        chorus.rest.insert("sound".into(), serde_json::json!({ "version": 1 }));
+        assert_ne!(choose(&all, std::slice::from_ref(&chorus), 137.0).map(|d| d.id), Some("watch-a".to_string()));
+        chorus.rest.remove("sound");
+        assert_eq!(choose(&all, std::slice::from_ref(&chorus), 137.0).map(|d| d.id), Some("watch-a".to_string()));
     }
 
     #[test]
