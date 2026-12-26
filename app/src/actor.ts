@@ -57,7 +57,7 @@ import { FollowActor } from "./actor/follow";
 import type { WalkPace } from "./actor/base";
 import { CursorWatch } from "./actor/watch";
 import type { GroovePart } from "./actor/groove-parts";
-import { GrooveClock, type GrooveKind } from "./actor/groove";
+import { GrooveClock, type GrooveKind, type GrooveMix } from "./actor/groove";
 import { Links } from "./actor/links";
 import { linkNumber, SETTINGS } from "./behavior-record";
 import type { DeskWindow } from "./desk";
@@ -1030,7 +1030,7 @@ export class Actor extends FollowActor {
   private sampleSong = -1000;
   private grooveSample: { t: number; song: number; time: number; bpm: number; part?: "hype" | "some" } | null = null;
   /** 乗り方 1 つの見本：曲が流れているふりをして、その乗り方だけをする（「動きを見る」・検証画面） */
-  sampleGroove(kind: GrooveKind | GroovePart | "parts", bpm = 120, time = 14) {
+  sampleGroove(kind: GrooveKind | GroovePart | GrooveMix | "parts" | "mixes", bpm = 120, time = 14) {
     this.startGrooveSample({ time, bpm }, kind);
   }
   /** 覚えた踊りの見本：元のテンポの曲が流れているふりをして、1 回り踊る（設定の「踊ってみる」・検証画面） */
