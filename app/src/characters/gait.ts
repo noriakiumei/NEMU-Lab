@@ -32,7 +32,9 @@ const V_MIN = 0.08;
 const DOUBLE_MIN = 0.03;
 /** 振り出した足首を上げる高さ：BASE ＋ 歩幅に合わせて PER_STEP まで（メートル） */
 const LIFT_BASE = 0.035;
-const LIFT_PER_STEP = 0.07;
+const LIFT_PER_STEP = 0.02;
+/** 足の向きを変えながら置くときに、さらに上げる高さ（メートル。足先が床をこすらないように） */
+const LIFT_TURN = 0.04;
 /** 離れる前に、つま先を床に残して上げるかかとの角度（いちばん大きいとき）と、遅れがこの範囲で上がりきる（メートル） */
 const HEEL_OFF = 0.62;
 /** 歩いているあいだは、床を蹴って体を前へ送るぶん、かかとをさらにこれだけ高く上げる */
@@ -63,10 +65,19 @@ const TURN_START = 0.05;
  */
 const TURN_OPEN = 1.6;
 const TURN_AHEAD = 1.3;
+/** 歩き出す前に、進む側の足を踏みかえたあと、残りの向きがこれより大きければ、もう片方も踏みかえる */
+const TURN_AGAIN = 1.2;
 const TURN_LAG = 0.3;
 const TURN_DONE = 0.25;
 /** 歩き出す 1 歩めを、足もとが動き出す前に踏み出す長さ（メートル） */
 const FIRST_STEP = 0.14;
+/** 歩き出す前に踏みかえた足は、これだけのあいだ、もう一度は踏み直さない（秒） */
+const OPENED = 0.6;
+/** 歩き出すとき、体重をかける足のほうへ体を寄せる割合と上限（メートル）、寄せるばねの時間（秒）、これより速くなったら寄せない速さ（メートル/秒） */
+const BEAR = 0.45;
+const BEAR_MAX = 0.05;
+const BEAR_TIME = 0.09;
+const BEAR_SPEED = 0.7;
 /** 脚が伸びきって、腰をこれより下げないと届かなくなった足は、早めに上げる（メートル） */
 const STRETCH = 0.03;
 /** 足がそろった（ずれがない）とみなす大きさ */
@@ -175,6 +186,8 @@ export class Gait {
   private dirX = 1;
   private dirZ = 0;
   private stillT = 0;
+  private readonly bearX = new Spring();
+  private readonly bearZ = new Spring();
   private readonly dropSoft = new Spring();
   private dropHard = 0;
   /** 前のコマで、その足に届かせるために腰を下げる必要があった量 */
@@ -221,10 +234,30 @@ export class Gait {
     return this.active ? this.weight : 0;
   }
 
-  /** 進む向きへ踏み出した足が、いま床に着いたところ（両足が床についている）なら、その足（0 が左、1 が右）。ほかのときは -1 */
+  /** 上げた足が、いま床に着いたところ（両足が床についている）なら、その足（0 が左、1 が右）。ほかのときは -1 */
   get landed(): number {
-    if (!this.active || this.speed < V_MIN || this.feet.some((foot) => foot.swing || foot.final)) return -1;
+    if (!this.active || this.lifted) return -1;
     return this.feet.findIndex((foot) => foot.age < 0.02);
+  }
+
+  /** 歩き出すとき、体重をかける足のほうへ体を寄せている量（足もとから見た値） */
+  get bear(): { x: number; z: number } {
+    return { x: this.bearX.value, z: this.bearZ.value };
+  }
+
+  /** 床についている足の向き（足の運びに任せていないとき・両足とも浮いているときは空） */
+  get plantedYaws(): number[] {
+    return this.active ? this.feet.filter((foot) => !foot.swing).map((foot) => foot.yaw) : [];
+  }
+
+  /** 足を上げているか */
+  get lifted(): boolean {
+    return this.feet.some((foot) => foot.swing);
+  }
+
+  /** 歩き出すとき、体重をかけて残す足（0 = 左、1 = 右） */
+  standing(yaw: number): number {
+    return 1 - this.leading(yaw);
   }
 
   /** 足のずれを消して、もとのポーズに戻す（動きを途中で作り直すとき） */
@@ -235,6 +268,8 @@ export class Gait {
     this.velX = this.velZ = 0;
     this.speed = this.accel = this.stride = this.stepping = this.dropHard = this.swinging = 0;
     this.dropSoft.reset();
+    this.bearX.reset();
+    this.bearZ.reset();
     this.input = null;
   }
 
@@ -253,6 +288,14 @@ export class Gait {
     this.engaged = true;
     this.weight = 1;
     this.stillT = 0;
+  }
+
+  /** 立っているときの左右の足首の場所（体の向きが yaw のとき。足もとから見た値） */
+  homes(yaw: number): THREE.Vector3[] {
+    return this.legs.map((leg, index) => {
+      const { x, z } = this.home(index, yaw, tmp_);
+      return new THREE.Vector3(x, leg.rest.y, z);
+    });
   }
 
   /** 立っているときの足首の場所（体の向きが yaw のとき） */
@@ -396,6 +439,8 @@ export class Gait {
       }
     }
 
+    this.shiftWeight(f, moving, leaving);
+
     // 腕の振りに使う：左足が右足よりどれだけ前にあるか
     // （進む向きではなく、体の向きで測る。向きを変えながら歩き出すとき、進む向きで測ると左右が入れ替わる）
     const frontX = Math.sin(f.yaw);
@@ -409,6 +454,30 @@ export class Gait {
     this.swinging += (busy - this.swinging) * Math.min(1, dt * 12);
     this.stride = this.swinging * Math.min(1, Math.max(-1, (ahead[0] - ahead[1]) / Math.max(step, 0.3)));
     this.stepping += (busy - this.stepping) * Math.min(1, dt * 10);
+  }
+
+  /** 歩き出すとき、体重を移す：残る足へ寄ってから進む側の足を上げ、その足が着いたら、そちらへ乗りかえて進む */
+  private shiftWeight(f: GaitInput, moving: boolean, leaving: boolean) {
+    let x = 0;
+    let z = 0;
+    if (f.enabled && leaving && this.speed < BEAR_SPEED) {
+      const swinging = this.feet.findIndex((foot) => foot.swing);
+      const leading = this.leading(f.yaw);
+      const on = swinging >= 0 ? 1 - swinging : moving || this.feet[leading].age < OPENED ? leading : 1 - leading;
+      const foot = this.feet[on];
+      const fade = BEAR * (1 - smooth(this.speed / BEAR_SPEED));
+      const over = Math.min(1, BEAR_MAX / Math.max(1e-6, Math.hypot(foot.x, foot.z) * BEAR));
+      x = foot.x * fade * over;
+      z = foot.z * fade * over;
+    }
+    this.bearX.update(x, BEAR_TIME, 1, f.dt);
+    this.bearZ.update(z, BEAR_TIME, 1, f.dt);
+  }
+
+  /** 進む側の足（歩き出すとき、こちらから出す。反対の足から出すと、脚が交差する） */
+  private leading(yaw: number): number {
+    const ahead = this.feet.map((_, index) => this.homeX(index, yaw) * this.dirX + this.homeZ(index, yaw) * this.dirZ);
+    return ahead[0] >= ahead[1] ? 0 : 1;
   }
 
   private homeX(index: number, yaw: number) {
@@ -446,9 +515,7 @@ export class Gait {
   private pick(step: number, moving: boolean, leaving: boolean, f: GaitInput): number {
     const feet = this.feet;
     if (feet.some((foot) => foot.age < DOUBLE_MIN)) return -1;
-    // 進む側の足（歩き出すとき、こちらから出す。反対の足から出すと、脚が交差する）
-    const ahead = feet.map((_, index) => this.homeX(index, f.yaw) * this.dirX + this.homeZ(index, f.yaw) * this.dirZ);
-    const leading = ahead[0] >= ahead[1] ? 0 : 1;
+    const leading = this.leading(f.yaw);
     if (moving) {
       // 体から遅れている長さ（進む向きにそって）
       const lag = feet.map((foot, index) => {
@@ -457,6 +524,9 @@ export class Gait {
       });
       // 歩き出し（両足とも、まだ体の下にある）：進む側の足から、すぐに出す
       if (Math.abs(lag[0]) < 0.06 && Math.abs(lag[1]) < 0.06 && lag[leading] > -0.02) return leading;
+      // 踏みかえた足に体重が乗ったら、残っていた足を、すぐ前へ出す（向きを変えて歩き出す 1 歩め。待つと、体だけが先へ流れる）
+      const other = 1 - leading;
+      if (leaving && feet[leading].age < OPENED && feet[other].age >= OPENED && feet[other].final && lag[other] > -0.02) return other;
       const index = lag[0] >= lag[1] ? 0 : 1;
       if (lag[index] >= LIFT * step) return index;
       // 前の足が体の下へ戻ってきたら、後ろの足を上げる（速くなっていく途中は、歩幅が伸びる前に次の 1 歩を出す）
@@ -485,7 +555,9 @@ export class Gait {
         return way * this.legs[0].rest.x >= way * this.legs[1].rest.x ? 0 : 1;
       }
       // これから歩き出すときは、進む側の足だけ先に向ける（もう片方は、歩き出す 1 歩で前へ出す）
-      if (leaving && !need[leading]) return -1;
+      // 後ろへ向き直るときは、まだ大きく回るので、もう片方も続けて踏みかえる
+      if (leaving && feet[leading].age < OPENED && Math.abs(turnBy(f.turnTo! - f.yaw)) > TURN_AGAIN && need[1 - leading]) return 1 - leading;
+      if (leaving && (!need[leading] || feet[leading].age < OPENED)) return -1;
       const index = !need[1] || (need[0] && Math.abs(off[0].yaw) + off[0].pos * 4 >= Math.abs(off[1].yaw) + off[1].pos * 4) ? 0 : 1;
       if (!leaving) {
         // 2 歩め から：体がその足より先へ回ってから上げる（足だけ先に回りきらない）。体がほぼ向き終わったら、残りをそろえる
@@ -574,8 +646,8 @@ export class Gait {
     } else {
       // その場で踏み直す：立つ形（向きを変えているなら、向き終わった形）の場所へ
       yaw = f.turnTo ?? f.yaw;
-      if (f.turnTo !== null && !(f.stop && Math.hypot(f.stop.x, f.stop.z) > 0.01)) {
-        // 立ったまま大きく回るときは、1 歩で開きすぎない（床に残っている足と、いまの体の向きから測る）
+      if (f.turnTo !== null) {
+        // 大きく回るときは、1 歩で開きすぎない（床に残っている足と、いまの体の向きから測る）
         const other = this.feet[1 - index];
         yaw = other.yaw + clamp(turnBy(yaw - other.yaw), -TURN_OPEN, TURN_OPEN);
         yaw = f.yaw + clamp(turnBy(yaw - f.yaw), -TURN_AHEAD, TURN_AHEAD);
@@ -609,7 +681,7 @@ export class Gait {
     const length = Math.hypot(x - sw.fromX, z - sw.fromZ);
     const turn = Math.abs(sw.toYaw - sw.fromYaw);
     // 小さく置き直すだけなら、少ししか上げない
-    sw.lift = (LIFT_BASE + LIFT_PER_STEP * Math.min(1, length / 0.8) + 0.02 * Math.min(1, turn / 1.2)) * Math.min(1, 0.25 + length / 0.08 + turn / 0.6);
+    sw.lift = (LIFT_BASE + LIFT_PER_STEP * Math.min(1, length / 0.8) + LIFT_TURN * Math.min(1, turn / 1.2)) * Math.min(1, 0.25 + length / 0.08 + turn / 0.6);
     // かかとから着くのは、前へ踏み出すときだけ（その場でそろえる・向きを変える 1 歩は、足の裏全体で置く）
     const forward = (x - sw.fromX) * Math.sin(sw.toYaw) + (z - sw.fromZ) * Math.cos(sw.toYaw);
     sw.strike = final ? 0 : HEEL_STRIKE * Math.min(1, Math.max(0, forward) / (2 * STRIKE_STEP));

@@ -5,7 +5,7 @@ import { IdleClock } from "../idle";
 import { LipSync } from "../lip-sync";
 import type { AgentState, Emotion, PressStyle } from "../messages";
 import { clamp, PX_PER_METER, Stage } from "../stage";
-import { EDGE, GRAVITY, TRANSITION_RISE, TRANSITION_TIME, WALK_ACCEL, WALK_DECEL, WALK_LEAD, WALK_SPEED } from "./timing";
+import { EDGE, GRAVITY, TRANSITION_RISE, TRANSITION_TIME, WALK_ACCEL, WALK_DECEL, WALK_LEAD, WALK_SPEED, stepLead } from "./timing";
 import { type LowPress, type WalkPlan, castShadow, planWalk } from "./curves";
 import { PatClock } from "./pat";
 import { type Ledge, SitClock } from "./sit";
@@ -464,7 +464,11 @@ export class ActorBase {
     const rise = this.transition ? Math.max(0, this.transition.heightTime - TRANSITION_TIME) : 0;
     // 立っているところから歩き出すときは、先に行き先を見て、体を向けはじめる
     const link = own ? null : this.commandLink(to);
-    const lead = going > 0 ? 0 : own ? own.lead : linkNumber(link, "lead", WALK_LEAD);
+    // 進む向きへ向いて歩くときは、残る足へ体重を移して、進む側の足を踏みかえるまで、足もとを動かさない（体だけが先にすべって見えないように）
+    const wanted = own ? own.lead : linkNumber(link, "lead", WALK_LEAD);
+    const facing = this.body.facing;
+    const off = facing === undefined || link?.id === "side-step" ? null : Math.sign(to - this.x) * (Math.PI / 2) - facing;
+    const lead = going > 0 ? 0 : off === null ? wanted : Math.max(wanted, stepLead(Math.abs(Math.atan2(Math.sin(off), Math.cos(off)))));
     this.walk = { from: this.x, to, t: -rise - lead, time: plan.time, plan, onArrive, own: !!own, autonomous: pace === "free", link,
       face: link?.id === "side-step" ? false : link?.id === "turn-walk" ? true : undefined };
   }
