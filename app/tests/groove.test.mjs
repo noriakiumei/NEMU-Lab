@@ -21,7 +21,7 @@ const { soleOf } = await vite.ssrLoadModule("/src/characters/motion.ts");
 const { PX_PER_METER } = await vite.ssrLoadModule("/src/stage.ts");
 const DT = 1 / 60;
 /** 1 度に 1 つだけ出る乗り方（人の動きから取ったものと、手で作ったもの） */
-const KINDS = ["twist", "swing", "march", "clap", "jump", "point", "rock"];
+const KINDS = ["twist", "swing", "march", "clap", "jump", "rock", "lull"];
 /** 乗り方の名前（踊りから切り出した乗り方は、踊りの名前） */
 const nameOf = (kind) => kind.dance?.name ?? kind;
 
@@ -79,9 +79,9 @@ test("曲が静かになっても、うなずきは続く（止まらない）�
   assert.ok(yielded);
 });
 
-test("腰をひねる・両腕を振る・足踏み・手拍子・ジャンプ・人差し指・体全体で、も出る。1 度に出るのは 1 つ", () => {
+test("どの乗り方も出る。1 度に出るのは 1 つ", () => {
   const seen = new Set();
-  listen(7200, { energy: heardAs((t) => songLoud(t % 220)) }, (_t, g) => {
+  for (const bpm of [120, 76]) listen(7200, { bpm, energy: heardAs((t) => songLoud(t % 220)) }, (_t, g) => {
     if (!g) return;
     const on = KINDS.filter((k) => g[k] > 0.7);
     assert.ok(on.length <= 1);
@@ -103,8 +103,10 @@ test("拍が分からないときは、拍に合わせる乗り方をせず、�
 
 /** 雰囲気ごとの、合う乗り方（actor/groove.ts の SUITS）が出ているか */
 const SUITING = {
-  gentle: (g, part) => g.drift > 0.4 || part?.feels.includes("gentle"),
-  bouncy: (g, part) => ["twist", "swing", "march", "clap", "jump", "point"].some((k) => g[k] > 0.4) || g.sway > 0.9 || part?.feels.includes("bouncy"),
+  gentle: (g, part) => g.drift > 0.4 || g.lull > 0.4 || (g.sway > 0.4 && g.bounce < 0.3 && g.nod < 0.6) || part?.feels.includes("gentle"),
+  bouncy: (g, part) => ["twist", "swing", "march", "clap", "jump"].some((k) => g[k] > 0.4) || g.sway > 0.9 || part?.feels.includes("bouncy"),
+  sad: (g) => g.lull > 0.4 || g.drift > 0.4,
+  cool: (g) => g.nod > 0.8 || g.march > 0.4 || g.rock > 0.4,
   intense: (g, part) => ["march", "jump", "rock"].some((k) => g[k] > 0.4) || g.nod > 0.8 || part?.feels.includes("intense"),
 };
 /** J-POP のような曲を流して、盛り上がりが level のあいだに、雰囲気 kind に合う乗り方が出ていた長さの割合。feel は曲に付いている雰囲気 */
@@ -125,7 +127,7 @@ function share(kind, level, feel) {
 
 // 乗り方の候補は盛り上がりで変わるので、合うものと合わないものの両方がある段階で比べる（そこそこの段階は、はじめからほとんどが「はねる」に合う）
 test("雰囲気が分かっている曲では、合う乗り方が多くなる", () => {
-  for (const [kind, level] of [["gentle", 0], ["bouncy", 2], ["intense", 2]]) {
+  for (const [kind, level] of [["gentle", 0], ["gentle", 2], ["sad", 1], ["sad", 2], ["bouncy", 2], ["intense", 2], ["cool", 1]]) {
     const usual = share(kind, level, null);
     const known = share(kind, level, kind);
     assert.ok(known.on > usual.on * 1.15, `${kind}：分かっている ${known.on.toFixed(2)}・ふだん ${usual.on.toFixed(2)}`);
@@ -137,22 +139,22 @@ test("場面の雰囲気が変わったら、8 拍の区切りまでに乗り方
   let changed = 0;
   for (let n = 0; n < 40; n++) {
     const c = new GrooveClock();
-    let drifting = false;
+    let gentle = false;
     for (let t = 0, sent = -1; t < 60; t += DT) {
       if (t - sent >= 0.1) {
         sent = t;
         c.setMusic({ playing: true, song: 1, bpm: 120, phase: t * 2, confidence: 0.6, energy: 1, feel: t < 40 ? "intense" : "gentle" });
       }
       const g = c.update(DT, true);
-      if (t > 40 && t < 48) drifting ||= g.drift > 0.4 || (g.dance?.k > 0.4 && PARTS.some((p) => p.dance === g.dance.dance && p.feels.includes("gentle")));
+      if (t > 40 && t < 48) gentle ||= SUITING.gentle(g, g.dance?.k > 0.4 ? PARTS.find((p) => p.dance === g.dance.dance) : null);
     }
-    changed += drifting ? 1 : 0;
+    changed += gentle ? 1 : 0;
   }
-  assert.ok(changed > 20, `40 回のうち ${changed} 回`);
+  assert.ok(changed > 36, `40 回のうち ${changed} 回`);
 });
 
 test("話しているあいだは、手を大きく使う乗り方をやめて、軽くうなずく", () => {
-  for (const kind of ["clap", "jump", "point", PARTS[0]]) {
+  for (const kind of ["clap", "jump", "lull", PARTS[0]]) {
     const amount = (g) => (kind.dance ? g.dance?.k ?? 0 : g[kind]);
     const c = new GrooveClock();
     c.only = kind;

@@ -13,9 +13,11 @@ interface Song {
   artist: string;
   bpm: number | null;
   notes: Note[];
+  /** 音から読んだ雰囲気（はっきり分けられなければ 2 つ） */
+  sound?: SongFeel[];
 }
 
-const FEELS: Record<SongFeel, string> = { bouncy: "はねる", gentle: "ゆったり", intense: "激しい" };
+const FEELS: Record<SongFeel, string> = { bouncy: "はねる", gentle: "ゆったり", sad: "しっとり", intense: "激しい", cool: "かっこいい" };
 const SAMPLE: { lookUp: boolean; songs: Song[] } = {
   lookUp: false,
   songs: [{ title: "見本の曲", artist: "見本", bpm: 120, notes: [{ at: null, feel: "gentle", count: 2 }, { at: 72, feel: "bouncy", count: 3 }] }],
@@ -24,7 +26,7 @@ const SAMPLE: { lookUp: boolean; songs: Song[] } = {
 const clock = (at: number) => `${Math.floor(at / 60)}:${String(at % 60).padStart(2, "0")}`;
 const describe = (song: Song) => {
   const notes = song.notes.map((n) => `${n.at === null ? "曲全体" : clock(n.at)} ${FEELS[n.feel]}（${n.count}）`);
-  return [song.bpm ? `調べたテンポ：${Math.round(song.bpm)} BPM` : "", notes.length > 0 ? `雰囲気：${notes.join("、")}` : "雰囲気はまだ読んでいません"].filter(Boolean).join("。");
+  return [song.bpm ? `調べたテンポ：${Math.round(song.bpm)} BPM` : "", song.sound?.length ? `音から読んだ雰囲気：${song.sound.map((f) => FEELS[f]).join("・")}` : "", notes.length > 0 ? `コメントから読んだ雰囲気：${notes.join("、")}` : song.sound?.length ? "" : "雰囲気はまだ読んでいません"].filter(Boolean).join("。");
 };
 
 export async function setupSongFeel() {

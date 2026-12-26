@@ -294,12 +294,13 @@ export interface Groove {
   swing: number;
   march: number;
   /**
-   * 手拍子・拍ごとのジャンプ・両手の人差し指を立てて縮んでは横へ開く・体全体で前後と上下に乗る度合い（0〜1）
+   * 手拍子・拍ごとのジャンプ・体全体で前後と上下に乗る・
+   * 体の前で手を重ねて静かに左右へ揺れる度合い（0〜1）
    */
   clap: number;
   jump: number;
-  point: number;
   rock: number;
+  lull: number;
   /** 覚えた踊りを踊っている様子：踊り・度合い（0〜1）・踊りの何拍めか。踊っていなければ null。stay は、足を床の上で動かさない（踊りから切り出した乗り方）。upper は、上半身だけで踊る（踊りの upper を使う） */
   dance: { dance: Dance; k: number; at: number; stay?: boolean; upper?: boolean } | null;
   /** 曲の鳴り始めに「お？」と気づく度合い（0〜1。0.7 秒くらいで上がって下がる） */
@@ -310,6 +311,8 @@ export interface Groove {
   big: number;
   /** 手拍子を何拍に 1 回打つか */
   clapEvery: 1 | 2;
+  /** 静かに揺れる動きの、1 往復の拍 */
+  long: 4 | 8;
   /** 脚も使って揺れる度合い（0〜1）。座っているときは 0 にして、上半身だけで揺れる */
   legs: number;
 }

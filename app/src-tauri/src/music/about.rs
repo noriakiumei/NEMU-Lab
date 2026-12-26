@@ -1,7 +1,7 @@
-//! 曲ごとに覚えておくこと（決定 053）：ネットで調べたテンポと、使う人が貼ったコメントから読んだ雰囲気。
+//! 曲ごとに覚えておくこと（決定 053・063）：ネットで調べたテンポと、使う人が貼ったコメントから読んだ雰囲気、音から読んだ雰囲気。
 //!
 //! - ドキュメント\NEMU\music\about.json に残す。別の PC へは送らない
-//! - 雰囲気は 3 つ（はねる・ゆったり・激しい）。曲全体のものと、「1:12」のように時刻の付いた、その場面だけのものがある
+//! - 雰囲気は 5 つ（はねる・ゆったり・しっとり・激しい・かっこいい）。曲全体のものと、「1:12」のように時刻の付いた、その場面だけのものがある
 //! - コメントの文は残さない（書いた人のものなので）。残すのは、時刻・雰囲気・そう書いてあった数だけ
 //!
 //! ここは、ネットにもファイルにも触らない（テストできる）。読み書きは `mod.rs`、調べるのは `search.rs`。
@@ -28,12 +28,16 @@ pub enum Feel {
     Bouncy,
     /// ゆったり・しっとり
     Gentle,
+    /// しっとり・切ない
+    Sad,
     /// 激しい・盛り上がる
     Intense,
+    /// かっこいい・暗めのノリ
+    Cool,
 }
 
 /// 雰囲気を表すことば。上から順に見て、使ったことばは消す（「縦ノリ」を「ノリ」と二重に数えない）
-const WORDS: [(Feel, &[&str]); 3] = [
+const WORDS: [(Feel, &[&str]); 5] = [
     (
         Feel::Intense,
         &[
@@ -41,10 +45,12 @@ const WORDS: [(Feel, &[&str]); 3] = [
             "banger",
         ],
     ),
+    (Feel::Sad, &["しっとり", "切な", "せつな", "悲し", "哀愁", "エモい", "泣け", "泣い", "melanchol", "heartbreak"]),
+    (Feel::Cool, &["かっこい", "かっこよ", "カッコい", "カッコよ", "格好い", "格好よ", "クール", "おしゃれ", "オシャレ", "stylish"]),
     (
         Feel::Gentle,
         &[
-            "ゆったり", "しっとり", "優しい", "やさしい", "切ない", "せつない", "落ち着", "癒", "静か", "エモい", "泣け", "チル", "心地", "穏やか", "chill", "calm", "relax", "gentle", "sooth", "mellow",
+            "ゆったり", "優しい", "やさしい", "落ち着", "癒", "静か", "チル", "心地", "穏やか", "chill", "calm", "relax", "gentle", "sooth", "mellow",
         ],
     ),
     (
@@ -84,6 +90,20 @@ pub struct Song {
     pub bpm: Option<f64>,
     #[serde(default)]
     pub notes: Vec<Note>,
+    /// 音から読んだ雰囲気（`mood.rs`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound: Option<Sound>,
+}
+
+/// 音から読んだ雰囲気と、そのもとになった特徴（10 個の数。音には戻せない。読み違いを、あとから調べて直すため）
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Sound {
+    pub feel: Feel,
+    /// はっきり分けられないときの、もう 1 つの雰囲気
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub near: Option<Feel>,
+    #[serde(default)]
+    pub traits: Vec<f64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -131,12 +151,21 @@ impl About {
         found.iter().map(|n| n.count as usize).sum()
     }
 
+    /// 音から読んだ雰囲気を残す。前と同じ雰囲気なら、何もせず false
+    pub fn heard(&mut self, title: &str, artist: &str, sound: Sound) -> bool {
+        if self.get(title, artist).and_then(|s| s.sound.as_ref()).is_some_and(|s| (s.feel, s.near) == (sound.feel, sound.near)) {
+            return false;
+        }
+        self.entry(title, artist).sound = Some(sound);
+        true
+    }
+
     /// 貼ったコメントの分を忘れる
     pub fn clear_notes(&mut self, title: &str, artist: &str) {
         if let Some(song) = self.songs.iter_mut().find(|s| s.title == title && s.artist == artist) {
             song.notes.clear();
         }
-        self.songs.retain(|s| s.looked || !s.notes.is_empty());
+        self.songs.retain(|s| s.looked || s.sound.is_some() || !s.notes.is_empty());
     }
 
     /// `words` をふくむ曲を忘れる。変わったら true
@@ -278,7 +307,7 @@ mod tests {
     #[test]
     fn comments_become_feels_with_and_without_times() {
         let notes = read("ここのリズム好きなんだよね\n1:12 からのリズムが好き\n２：０５ しっとりしてて泣ける\n@dance_fan\n2 年前\n最高");
-        assert_eq!(notes, [note(None, Feel::Bouncy, 1), note(Some(72), Feel::Bouncy, 1), note(Some(125), Feel::Gentle, 1)]);
+        assert_eq!(notes, [note(None, Feel::Bouncy, 1), note(Some(72), Feel::Bouncy, 1), note(Some(125), Feel::Sad, 1)]);
         assert_eq!(read("1:02:03 heavy!"), [note(Some(3723), Feel::Intense, 1)]);
         assert!(read("12:345 リズ\n1:75\n").is_empty());
     }
@@ -321,6 +350,27 @@ mod tests {
         assert_eq!(about.get("曲", "").unwrap().feel(None), None);
         about.add("曲", "", "激しい");
         assert_eq!(about.get("曲", "").unwrap().feel(None), Some(Feel::Intense));
+    }
+
+    #[test]
+    fn the_feel_read_from_the_sound_is_kept_until_it_changes() {
+        let mut about = About::default();
+        let sound = |feel| Sound { feel, near: None, traits: vec![1.0, 2.0] };
+        assert!(about.heard("曲", "人", sound(Feel::Sad)));
+        assert!(!about.heard("曲", "人", sound(Feel::Sad)), "同じなら書かない");
+        assert!(about.heard("曲", "人", sound(Feel::Cool)));
+        about.add("曲", "人", "激しい");
+        about.clear_notes("曲", "人");
+        let song = about.get("曲", "人").expect("コメントを消しても、音から読んだものは残る");
+        assert_eq!((song.feel(None), song.sound.as_ref().map(|s| s.feel)), (None, Some(Feel::Cool)));
+        let old: Song = serde_json::from_str(r#"{"title":"前の版の記録","notes":[{"at":null,"feel":"gentle","count":1}]}"#).unwrap();
+        assert_eq!(old.sound, None);
+    }
+
+    #[test]
+    fn sad_and_cool_words_are_read() {
+        assert_eq!(read("切ない曲"), [note(None, Feel::Sad, 1)]);
+        assert_eq!(read("かっこよすぎる"), [note(None, Feel::Cool, 1)]);
     }
 
     #[test]
