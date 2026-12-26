@@ -9,6 +9,7 @@ import { JUMP_AIR, JUMP_CROUCH, JUMP_LAND, SPIN_PER_PX } from "./actor/timing";
 import { connectBackend } from "./backend";
 import { readAntialias } from "./graphics";
 import { CLOTH_KEY, clothChoice } from "./cloth-choice";
+import { JOINT_KEY, jointChoice } from "./joint-choice";
 import { DYNAMIC_IDLE_KEY, IDLE_FREQUENCY_KEY, readDynamicIdle, readIdleFrequency } from "./idle";
 import { StateMark } from "./agent-state";
 import { TaskChip } from "./task-chip";
@@ -438,9 +439,12 @@ function switchCharacter(id: string, again = false) {
   });
 }
 
-// ---- 3D モデル（cloth-choice.ts）。設定で選びなおしたら、体を読みなおす。ネムのほかには関係ない ----
+// ---- 3D モデル（cloth-choice.ts）と関節の動き（joint-choice.ts）。設定で選びなおしたら、体を読みなおす。ネムのほかには関係ない ----
 window.addEventListener("storage", (event) => {
-  if (event.key !== CLOTH_KEY || clothChoice(event.oldValue) === clothChoice(event.newValue)) return;
+  const changed =
+    (event.key === CLOTH_KEY && clothChoice(event.oldValue) !== clothChoice(event.newValue)) ||
+    (event.key === JOINT_KEY && jointChoice(event.oldValue) !== jointChoice(event.newValue));
+  if (!changed) return;
   if (activeCharacter?.id === DEFAULT_CHARACTER) switchCharacter(DEFAULT_CHARACTER, true);
 });
 
