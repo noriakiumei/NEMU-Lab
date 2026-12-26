@@ -19,8 +19,8 @@ use std::collections::{BTreeMap, VecDeque};
 use chrono::{Duration, NaiveDateTime, Timelike};
 use serde::{Deserialize, Serialize};
 
-use super::kinds::{Act, Kind, Pose, KINDS, REMEMBER};
 use super::hidden::{self, Habits};
+use super::kinds::{Act, Kind, Pose, KINDS, REMEMBER};
 use super::mood::{Feeling, Happening, Mood, Tone};
 use super::past::{hunch, Moment, Past};
 use super::ways::{self, When};

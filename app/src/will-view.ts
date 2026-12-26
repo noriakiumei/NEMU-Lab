@@ -79,6 +79,7 @@ export function setupWillView() {
   const memories = document.querySelector<HTMLElement>("#will-memories")!;
   const mood = document.querySelector<HTMLElement>("#will-mood")!;
   const state = document.querySelector<HTMLElement>("#will-state")!;
+  const slipList = document.querySelector<HTMLElement>("#will-slips")!;
   const hidden = document.querySelector<HTMLElement>("#will-hidden")!;
   const tries = document.querySelector<HTMLElement>("#will-tries")!;
 
@@ -111,8 +112,8 @@ export function setupWillView() {
       facts("したいのに、まだできないこと", view.notYet.length ? view.notYet.map(([name, n]) => [name, `${n} 回`]) : [["いまはありません", ""]]),
     );
     const slips = [...view.recent, ...view.thoughts].filter((w) => w.cause).sort((a, b) => b.at.localeCompare(a.at)).slice(0, SLIPS);
-    hidden.replaceChildren(
-      facts("こういうときは、ついこうする", view.unaware.length ? view.unaware : [["いまはありません", ""]]),
+    hidden.replaceChildren(facts("こういうときは、ついこうする", view.unaware.length ? view.unaware : [["いまはありません", ""]]));
+    slipList.replaceChildren(
       list(slips.map((w) => [w.words, `${time(w.at)}・ネムが言う理由：${w.why}・本当は：${w.cause}`]), "最近は、言ったとおりの理由で動いています。"),
     );
     if (tries.childElementCount !== view.kinds.length) {

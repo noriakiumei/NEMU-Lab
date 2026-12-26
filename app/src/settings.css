@@ -148,6 +148,8 @@ html,
 .memory-notes li + li { border-top: 1px solid var(--color-outline-variant); }
 .memory-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .memory-notes small { color: var(--color-on-surface-variant); font: var(--type-body-sm); white-space: nowrap; }
+#will-slips li { flex-wrap: wrap; }
+#will-slips small { white-space: normal; }
 
 /* ---- 記憶・人格 ---- */
 .persona-edit { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: var(--space-sm); }
@@ -156,8 +158,8 @@ html,
 .persona-facts dl { margin: 0; }
 /* せまいときは、文の下に日付とボタンを並べる */
 @media (max-width: 759px) {
-  :is(#persona-list, #persona-events, #will-mood, #will-thoughts, #will-recent, #will-memories) .memory-notes li { flex-wrap: wrap; }
-  :is(#persona-list, #persona-events, #will-mood, #will-thoughts, #will-recent, #will-memories) .memory-text { flex-basis: 100%; }
+  :is(#persona-list, #persona-events, #will-mood, #will-thoughts, #will-recent, #will-memories, #will-slips) .memory-notes li { flex-wrap: wrap; }
+  :is(#persona-list, #persona-events, #will-mood, #will-thoughts, #will-recent, #will-memories, #will-slips) .memory-text { flex-basis: 100%; }
 }
 .persona-facts dl > div { display: flex; justify-content: space-between; gap: var(--space-md); padding: 2px 0; }
 .persona-facts dd { margin: 0; color: var(--color-on-surface); text-align: right; }
