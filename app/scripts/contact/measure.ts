@@ -16,23 +16,29 @@ const CELL = 0.01;
 /** 片手で見る頂点の数の目安。細かいモデルは、間を飛ばして見る */
 const SEEN = 180;
 
+/** 手と手・手と体・手と服・前腕と前腕 */
+const KEYS = ["hands", "body", "coat", "arms"] as const;
+
 export interface Result {
   id: string;
   label: string;
-  /** 測ったコマの数と、重なりが目につくコマの数（手と手 8 mm・手と体 15 mm・前腕と前腕 10 mm をこえる） */
+  /** 測ったコマの数と、重なりが目につくコマの数（LIMIT をこえる） */
   frames: number;
-  bad: { hands: number; body: number; arms: number };
+  bad: Record<(typeof KEYS)[number], number>;
   /** いちばん深い重なり（ミリ）と、その時刻（秒） */
   hands: number;
   handsAt: number;
   body: number;
   bodyAt: number;
+  /** 羽織った服（コート）の外側の面から、どれだけ中か。服と体のすき間に袖が少し入るのは、見えないので許す */
+  coat: number;
+  coatAt: number;
   arms: number;
   armsAt: number;
   /** 手首と指先の、1 コマの速さの変わり方のいちばん大きいところ（ミリ/コマ²）。直したことでカクついていないかを見る */
   jerk: number;
 }
-const LIMIT = { hands: 8, body: 15, arms: 10 };
+const LIMIT = { hands: 8, body: 15, coat: 35, arms: 10 };
 
 export function seeded(seed: number) {
   return () => {
@@ -42,6 +48,12 @@ export function seeded(seed: number) {
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
+}
+
+/** 骨と頂点の場所を、いまの姿勢にそろえる。updateWorldMatrix では、SkinnedMesh の頂点の場所の基準が古いまま残る */
+function sceneNow(vrm: VRM) {
+  vrm.scene.updateWorldMatrix(true, false);
+  vrm.scene.updateMatrixWorld(true);
 }
 
 /** 頂点と三角を、いちばん強くついている VRM の骨の名前ごとに分ける */
@@ -81,11 +93,14 @@ function parts(vrm: VRM) {
 
 /** 手のメッシュ（手首から先）。頂点と三角 */
 function handMesh(meshes: ReturnType<typeof parts>, side: Side) {
-  const mine = new RegExp(`^${side}(Hand|Thumb|Index|Middle|Ring|Little)`);
+  return pick(meshes, new RegExp(`^${side}(Hand|Thumb|Index|Middle|Ring|Little)`), /Skin/);
+}
+/** 骨の名前が mine に合う頂点と、そのあいだの三角 */
+function pick(meshes: ReturnType<typeof parts>, mine: RegExp, material: RegExp) {
   const verts: { mesh: THREE.SkinnedMesh; i: number }[] = [];
   const tris: number[] = [];
   for (const { mesh, of, index } of meshes) {
-    if (!/Skin/.test([mesh.material].flat()[0]!.name)) continue;
+    if (!material.test([mesh.material].flat()[0]!.name)) continue;
     const id = new Map<number, number>();
     const at = (i: number) => {
       let n = id.get(i);
@@ -246,15 +261,18 @@ export async function stage(model: string, play: Play) {
 /** 動きを 1 つ通して測る。raw なら、手を離すしくみ（contact.ts）を切って、動きが決めた形のまま測る。every は、何コマ（1/60 秒）おきに重なりを見るか */
 export async function measure(model: string, play: Play, raw = false, every = 4): Promise<Result> {
   const { body, vrm, actor, begin, end } = await stage(model, play);
-  vrm.scene.updateWorldMatrix(true, true);
+  sceneNow(vrm);
   const meshes = parts(vrm);
   const hands = { left: handMesh(meshes, "left"), right: handMesh(meshes, "right") };
   const bone = (name: string) => vrm.humanoid.getRawBoneNode(name as never)!;
   const y = (name: string) => v.setFromMatrixPosition(bone(name).matrixWorld).y;
   // 肩の高さから、脚のつけ根の少し下まで。すそは布なので見ない
   const torso = torsoGrid(vrm, meshes, y("leftUpperLeg") - 0.02, y("neck"));
+  // 服と体のすき間は、メッシュの巻き数では外になる。体は巻き数で、羽織った服は升目で見る
+  const shell = pick(meshes, /^(hips|spine|chest|upperChest)$/, /./);
+  const shellBox = new THREE.Box3();
   const boxes = { left: new THREE.Box3(), right: new THREE.Box3() };
-  const out: Result = { id: play.id, label: play.label, frames: 0, bad: { hands: 0, body: 0, arms: 0 }, hands: 0, handsAt: 0, body: 0, bodyAt: 0, arms: 0, armsAt: 0, jerk: 0 };
+  const out: Result = { id: play.id, label: play.label, frames: 0, bad: { hands: 0, body: 0, coat: 0, arms: 0 }, hands: 0, handsAt: 0, body: 0, bodyAt: 0, coat: 0, coatAt: 0, arms: 0, armsAt: 0, jerk: 0 };
   /** 前腕の太さの目安：腕の骨から皮膚まで。袖は布なので数えない */
   const flesh = 0.02;
   const pos = (name: string) => new THREE.Vector3().setFromMatrixPosition(bone(name).matrixWorld);
@@ -263,7 +281,7 @@ export async function measure(model: string, play: Play, raw = false, every = 4)
   const trail: THREE.Vector3[][] = [];
   for (let n = 0; n < play.seconds * 60; n++) {
     actor.update(1 / 60);
-    vrm.scene.updateWorldMatrix(true, true);
+    sceneNow(vrm);
     trail.push(SIDES.flatMap((s) => [pos(`${s}Hand`), pos(`${s}MiddleDistal`)]));
     if (trail.length > 2) {
       const [a, b, c] = trail.slice(-3) as [THREE.Vector3[], THREE.Vector3[], THREE.Vector3[]];
@@ -273,7 +291,7 @@ export async function measure(model: string, play: Play, raw = false, every = 4)
     if (n % every) continue;
     out.frames++;
     for (const s of SIDES) posed(hands[s], boxes[s]);
-    const now = { hands: 0, body: 0, arms: 0 };
+    const now = { hands: 0, body: 0, coat: 0, arms: 0 };
     if (boxes.left.intersectsBox(boxes.right)) for (const [s, o] of [["left", "right"], ["right", "left"]] as const) {
       const p = hands[s].points;
       for (let i = 0; i < p.length; i += hands[s].skip) {
@@ -281,17 +299,26 @@ export async function measure(model: string, play: Play, raw = false, every = 4)
       }
     }
     torso.prepare();
+    let fresh = false;
+    const inBody = (x: number, y: number, z: number) => {
+      const coat = torso.depth(x, y, z);
+      now.coat = Math.max(now.coat, coat);
+      if (coat <= now.body) return;
+      if (!fresh) posed(shell, shellBox);
+      fresh = true;
+      now.body = Math.max(now.body, depthIn(shell, x, y, z));
+    };
     for (const s of SIDES) {
       const p = hands[s].points;
-      for (let i = 0; i < p.length; i += hands[s].skip) now.body = Math.max(now.body, torso.depth(p[i]!, p[i + 1]!, p[i + 2]!));
+      for (let i = 0; i < p.length; i += hands[s].skip * 4) inBody(p[i]!, p[i + 1]!, p[i + 2]!);
     }
     // 前腕は、ひじ寄りを除いた骨の上の点で見る（袖は布なので数えない）
     for (const s of SIDES) for (const k of [0.4, 0.6, 0.8]) {
       const p = pos(`${s}LowerArm`).lerp(pos(`${s}Hand`), k);
-      now.body = Math.max(now.body, torso.depth(p.x, p.y, p.z));
+      inBody(p.x, p.y, p.z);
     }
     now.arms = Math.max(0, 2 * flesh - segments(pos("leftLowerArm"), pos("leftHand"), pos("rightLowerArm"), pos("rightHand")));
-    for (const key of ["hands", "body", "arms"] as const) {
+    for (const key of KEYS) {
       const mm = now[key] * 1000;
       if (mm > LIMIT[key]) out.bad[key]++;
       if (mm > out[key]) {

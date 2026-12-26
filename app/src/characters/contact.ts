@@ -2,11 +2,13 @@ import * as THREE from "three";
 import type { VRM } from "@pixiv/three-vrm";
 import { follow } from "./joint-spring";
 import { FINGER_CHAINS, type BoneName, type Rig } from "./motion";
+import { TorsoSurface } from "./torso";
 
 // 手と手・前腕と前腕が重なったら、表面で止まるところまで離す。
 // 動きは関節の角度で作るので、手を合わせる・重ねる・腕を交差させる形では、手の厚みの分だけ相手の中に入る。
 // 動きごとに角度を直すと、体つきの違うモデルやこれから足す動きで、また重なる。そこで、角度を決めきった最後に 1 回だけ、
 // 手の太さ（モデルの頂点から測ったカプセル）どうしの重なりを調べ、手首を動かして腕を解き直す。手の向きと指の形は変えない。
+// その前に、手と前腕が体（服も含む。torso.ts）の中に入っていれば、肩から腕ごと外へ開く。
 //
 // 場所と長さは、両肩のつく骨（base）から見たもの。体が回っても・動いても、離す向きが変わらない。
 // 骨の決まりは motion.ts。重なりの答え合わせは scripts/contact/measure.mjs。
@@ -42,6 +44,22 @@ const RATE = 28;
 const GAP = 0.2;
 /** 離す長さの上限（腕の長さとの比）。これより深い重なりは、形そのものがおかしいので、動きのほうを直す */
 const MOST = 0.3;
+
+/** 体に入っていないかを見る、前腕の上の所（ひじ 0・手首 1）。ひじ寄りは、袖が体に触れていてよい */
+const FOREARM_AT = [0.35, 0.5, 0.65, 0.8, 0.95];
+/** 骨が体の表面から入るのを許す深さ（前腕の長さとの比）。下ろした腕の袖や、胸に当てた手が、体から浮かないように */
+const SINK = { arm: 0.03, hand: 0 };
+/** 体の外へ開く角度の、探す刻みと上限（ラジアン） */
+const OPEN = 0.05;
+const OPEN_MOST = 0.5;
+/** 両手がこれより近いとき（腕の長さとの比）と、手そのものはこれより浅いとき（前腕の長さとの比）は、
+ * 腕を開いても手首をもとの場所に残し、ひじだけを逃がす（組んだ手・手拍子・胸に当てた手が離れないように） */
+const TOGETHER = [0.95, 0.6] as const;
+const HAND_OUT = [0.08, 0] as const;
+/** 腕が、これより伸びていたら（腕の長さとの比）、残さない */
+const STRAIGHT = [0.85, 0.96] as const;
+/** その度合いを追いかける速さ（1/秒） */
+const STAY_RATE = 14;
 
 /** 頂点 1 つの場所（T ポーズ）と、いちばん強くついている骨の名前 */
 type Point = { at: THREE.Vector3; bone: BoneName };
@@ -141,6 +159,13 @@ interface Arm {
   push: THREE.Vector3;
   speed: THREE.Vector3;
   want: THREE.Vector3;
+  /** いま体の外へ開いている向きと角度（回す軸 × ラジアン）と、その速さ */
+  open: THREE.Vector3;
+  opening: THREE.Vector3;
+  wantOpen: THREE.Vector3;
+  /** 開くときに、手首をもとの場所に残す度合いと、その途中の値 */
+  stay: number;
+  staying: number;
 }
 
 const NONE = new THREE.Vector3();
@@ -188,24 +213,27 @@ export class HandContact {
       return {
         side, upper, lower, hand,
         bars: [bar(hand.position.length() * FOREARM, null), ...shape.map((c) => bar(c.r, c))],
-        face: v(), shoulder: v(), elbow: v(), wrist: v(), push: v(), speed: v(), want: v(),
+        face: v(), shoulder: v(), elbow: v(), wrist: v(), push: v(), speed: v(), want: v(), open: v(), opening: v(), wantOpen: v(), stay: 0, staying: 0,
       };
     };
     const [left, right] = [arm("left"), arm("right")];
     this.base = (rig.bones.leftShoulder ?? rig.bones.leftUpperArm)?.parent ?? null;
     this.arms = left && right && this.base ? [left, right] : null;
+    this.torso = this.arms && rig.torso ? new TorsoSurface(rig.torso, rig.bones) : null;
     this.length = left ? left.lower.position.length() + left.hand.position.length() : 0;
     this.nodes = new Map((left && right ? [...rig.hands!.left, ...rig.hands!.right] : []).map((c) => [c.bone, rig.bones[c.bone]!]));
   }
+  private readonly torso: TorsoSurface | null;
   /** false なら、離さない（直す前と見比べる・測るとき） */
   enabled = true;
   private readonly nodes: Map<BoneName, THREE.Object3D>;
 
-  /** 骨の角度を決めきったあとに呼ぶ。on が false なら、離していた分をゆっくり戻すだけ */
-  apply(dt: number, on = true) {
+  /** 骨の角度を決めきったあとに呼ぶ。on（手と手）・body（手と体）が false なら、離していた分をゆっくり戻すだけ */
+  apply(dt: number, on = true, body = on) {
     if (!this.arms || dt <= 0) return;
     const [left, right] = this.arms;
     this.read();
+    if (this.clearBody(dt, body && this.enabled)) this.read();
     const reach = left.wrist.distanceTo(right.wrist);
     left.want.set(0, 0, 0);
     right.want.set(0, 0, 0);
@@ -223,6 +251,96 @@ export class HandContact {
       }
       if (arm.push.length() > this.length * 1e-4) this.moveWrist(arm);
     }
+  }
+
+  /** 手と前腕を、体の外へ出す。腕を動かしたら true */
+  private clearBody(dt: number, on: boolean): boolean {
+    if (!this.torso) return false;
+    this.torso.read(inverse);
+    const [left, right] = this.arms!;
+    const near = 1 - THREE.MathUtils.smoothstep(left.wrist.distanceTo(right.wrist) / this.length, TOGETHER[1], TOGETHER[0]);
+    let changed = false;
+    for (const arm of this.arms!) {
+      arm.wantOpen.set(0, 0, 0);
+      const stay = on ? Math.max(near, this.findOpen(arm)) : arm.stay;
+      // 2 回に分けて追いかける（1 回だと、向かう先が急に変わったところで、手の動きが折れる）
+      const lag = dt > GAP ? 0 : Math.exp(-STAY_RATE * dt);
+      arm.staying = stay + (arm.staying - stay) * lag;
+      arm.stay = arm.staying + (arm.stay - arm.staying) * lag;
+      if (dt > GAP) {
+        arm.open.copy(arm.wantOpen);
+        arm.opening.set(0, 0, 0);
+      } else {
+        gap.copy(arm.open).sub(arm.wantOpen);
+        follow(gap, arm.opening, RATE, dt);
+        arm.open.copy(arm.wantOpen).add(gap);
+      }
+      const angle = arm.open.length();
+      if (angle < 1e-4) continue;
+      changed = true;
+      // base から見た回し方を、上腕の親から見た回し方に直して当てる
+      turn.setFromAxisAngle(d1.copy(arm.open).divideScalar(angle), angle);
+      arm.upper.parent!.getWorldQuaternion(above).invert().multiply(this.base!.getWorldQuaternion(held));
+      arm.upper.quaternion.premultiply(turn.premultiply(above).multiply(above.invert())).normalize();
+      if (arm.stay <= 0) continue;
+      const back = arm.wrist.clone();
+      this.read();
+      const push = arm.push.clone();
+      arm.push.copy(back).sub(arm.wrist).multiplyScalar(arm.stay);
+      this.moveWrist(arm);
+      arm.push.copy(push);
+    }
+    return changed;
+  }
+
+  /** 腕が体の中に入っていれば、肩からどちらへ何ラジアン開けば外に出るか（wantOpen）を決める。手そのものが外にある度合いを返す */
+  private findOpen(arm: Arm): number {
+    const torso = this.torso!;
+    const fore = arm.hand.position.length();
+    /** 腕を q だけ回したときの、いちばん深い所の深さ。sum があれば、入っている所ごとの、外へ出る回し方を足す */
+    const deepest = (q: THREE.Quaternion | null, sum?: THREE.Vector3) => {
+      let most = 0;
+      const look = (p: THREE.Vector3, sink: number) => {
+        if (q) p.sub(arm.shoulder).applyQuaternion(q).add(arm.shoulder);
+        const deep = torso.depth(p, sum && normal) - sink;
+        if (deep <= 0) return;
+        most = Math.max(most, deep);
+        if (sum) sum.addScaledVector(d1.copy(p).sub(arm.shoulder).cross(normal), deep);
+      };
+      for (const k of FOREARM_AT) look(d2.copy(arm.elbow).lerp(arm.wrist, k), fore * SINK.arm);
+      for (const bar of arm.bars) if (bar.shape) for (const k of [0, 1]) look(d2.copy(bar.a).lerp(bar.b, k), fore * SINK.hand);
+      return most;
+    };
+    let hand = -Infinity;
+    for (const bar of arm.bars) if (bar.shape) hand = Math.max(hand, torso.depth(bar.a), torso.depth(bar.b));
+    // 伸びた腕は、手首を残すとひじも動けないので、腕ごと開く
+    const reach = arm.wrist.distanceTo(arm.shoulder) / (arm.lower.position.length() + fore);
+    const stay = (1 - THREE.MathUtils.smoothstep(hand / fore, HAND_OUT[1], HAND_OUT[0])) * (1 - THREE.MathUtils.smoothstep(reach, STRAIGHT[0], STRAIGHT[1]));
+    const axis = arm.wantOpen;
+    const now = deepest(null, axis);
+    if (now <= 0 || axis.lengthSq() < 1e-14) {
+      axis.set(0, 0, 0);
+      return stay;
+    }
+    axis.normalize();
+    const at = (angle: number) => deepest(turn.setFromAxisAngle(axis, angle));
+    // 外に出るまで開いてから、境目を半分ずつせばめて探す。出きらなければ、いちばん浅くなる所まで
+    let [best, least] = [0, now];
+    for (let angle = OPEN; angle <= OPEN_MOST; angle += OPEN) {
+      const deep = at(angle);
+      if (deep < least) [best, least] = [angle, deep];
+      if (deep <= 0) break;
+    }
+    if (least <= 0) {
+      let near = best - OPEN;
+      for (let n = 0; n < 5; n++) {
+        const mid = (near + best) / 2;
+        if (at(mid) > 0) near = mid;
+        else best = mid;
+      }
+    }
+    axis.multiplyScalar(best);
+    return stay;
   }
 
   /** base から見た、腕と棒の場所を読む */
