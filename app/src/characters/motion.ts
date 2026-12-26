@@ -139,14 +139,19 @@ export function soleOf(rig: Rig): NonNullable<Rig["sole"]> {
 /**
  * 片方の足首を、立っているときの場所から前へ forward・上へ up メートル動かし、足の裏を pitch ラジアン傾ける
  * （プラスでつま先が下がる。0 なら床と平行）。もも・すねの角度は、足首がその場所に来るように決める
+。
+ * soft は、脚が伸びきる手前からなめらかに頭打ちにする長さ（脚の長さとの比。0 なら伸びきるまでそのまま）
  */
-export function moveFoot(pose: Pose, rig: Rig, side: "left" | "right", forward: number, up: number, pitch: number) {
+export function moveFoot(pose: Pose, rig: Rig, side: "left" | "right", forward: number, up: number, pitch: number, soft = 0) {
   const front = rig.thighFront ?? 0;
   const back = rig.shinBack ?? 0;
   // 脚のつけ根から見た足首の場所（z は前、y は下がプラス）
   const z = forward + rig.thigh * Math.sin(front) - rig.shin * Math.sin(back);
   const y = rig.thigh * Math.cos(front) + rig.shin * Math.cos(back) - up;
-  const d = Math.min(Math.hypot(z, y), rig.thigh + rig.shin);
+  const leg = rig.thigh + rig.shin;
+  const room = leg * soft;
+  const reach = Math.hypot(z, y);
+  const d = room > 0 && reach > leg - room ? leg - room * Math.exp((leg - room - reach) / room) : Math.min(reach, leg);
   const cos = (rig.thigh * rig.thigh + d * d - rig.shin * rig.shin) / (2 * rig.thigh * d);
   // lean：ももが、真下から前へ傾く角度。a：ももを、立っているときより前へ上げる角度。b：すねが、立っているときより後ろへ傾く角度
   const lean = Math.atan2(z, y) + Math.acos(Math.min(1, Math.max(-1, cos)));

@@ -97,7 +97,8 @@ export function tapping(t: number, rate: number, salt: number): number {
   const u = phase - n;
   if (chance(n, salt) > 0.45) return 0;
   const height = 0.82 + 0.18 * chance(n, salt + 1);
-  return height * (u < 0.6 ? smooth(u / 0.6) : 1 - ((u - 0.6) / 0.4) ** 2);
+  // 上げはじめと着くところを、ひざの角度で見てもなめらかにする（ひざの角度は、上げた高さの平方根くらいで変わる）
+  return height * (u < 0.6 ? smooth(u / 0.6) ** 1.5 : (1 - ((u - 0.6) / 0.4) ** 2) ** 2.5);
 }
 
 /** まばたき：閉じる・閉じている・開くのにかける時間（秒） */

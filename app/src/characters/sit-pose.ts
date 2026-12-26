@@ -117,7 +117,9 @@ export function poseSit(pose: Pose, rig: Rig, m: Motion, seatHeight: number, bef
   }
   const tuck: Pose = {};
   const squat = squatLegs(tuck, rig, TUCK.thigh, TUCK.shin);
-  const k = Math.max(s.k, s.tuck);
+  // 大きいほうを取ると、入れかわるところで腰の動きが折れる
+  const tuckIn = Math.min(1, Math.max(0, s.tuck));
+  const k = s.k + tuckIn - s.k * tuckIn;
   for (const bone of LEGS) {
     const now = pose[bone] ?? (pose[bone] = new THREE.Vector3());
     const a = seat[bone]!;

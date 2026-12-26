@@ -153,6 +153,8 @@ export class ActorBase {
     hand: number;
     /** 最後に文字を打った時刻（秒） */
     lastKey: number;
+    /** もう片方の手で、最後にキーを打った時刻 */
+    otherKey: number;
     onKey?: (typed: string) => void;
     onDone?: (interrupted: boolean) => void;
   } | null = null;
