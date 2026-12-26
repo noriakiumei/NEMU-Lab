@@ -4,6 +4,7 @@
 
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { onDelete } from "./ask-twice";
+import { foldList } from "./fold";
 import type { ActionIntent, IntentKind } from "./action-intent";
 
 type Room = "nemu" | "nelka" | "group";
@@ -198,6 +199,7 @@ export async function setupPersonaView(status: HTMLElement) {
     const rows = element("ul", "memory-notes");
     rows.append(...notes.map(noteRow));
     container.replaceChildren(rows);
+    foldList(rows, `${container.id}-${room()}`);
   }
 
   function stateRows({ state, intent }: View) {

@@ -45,6 +45,8 @@ struct State {
     files: Vec<String>,
     /// 最後にしたこと（設定に出す）
     last: String,
+    /// 見て覚える（`watch.rs`）。はじめはしない
+    watch: bool,
 }
 
 /// 画面側で読んでいる最中のファイル
@@ -123,6 +125,26 @@ fn print(parts: &[&str]) -> String {
         h = (h ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
     }
     format!("{h:016x}")
+}
+
+/// 「見て覚える」をするか
+pub(super) fn watching(app: &AppHandle) -> bool {
+    with(app, |s| s.watch)
+}
+
+pub(super) fn set_watching(app: &AppHandle, on: bool) {
+    with(app, |s| s.watch = on);
+}
+
+/// この曲は、使う人が踊りを外したか
+pub(super) fn is_declined(app: &AppHandle, title: &str, artist: &str) -> bool {
+    let mark = print(&[title, artist]);
+    with(app, |s| s.songs.contains(&mark))
+}
+
+/// 最後にしたことを残す（設定に出す。曲名は入れない）
+pub(super) fn note(app: &AppHandle, what: &str) {
+    with(app, |s| s.last = format!("{} {what}", chrono::Local::now().format("%m/%d %H:%M")));
 }
 
 /// 使う人が踊りを外した曲を覚えておく（曲名は残さない）

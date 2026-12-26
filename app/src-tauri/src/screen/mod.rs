@@ -134,6 +134,8 @@ pub use stub::{click_anywhere, find_frames, find_grounds, fullscreen_app_running
 
 #[cfg(windows)]
 mod windows_impl;
+#[cfg(windows)]
+pub(crate) use windows_impl::song_window;
 
 #[cfg(not(windows))]
 pub(crate) fn hide_current_cursor() -> Option<()> {

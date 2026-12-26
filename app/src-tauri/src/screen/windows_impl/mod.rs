@@ -9,6 +9,7 @@ mod input;
 mod open;
 mod parts;
 mod read;
+pub(crate) mod song_window;
 mod system;
 
 use uiautomation::core::UICondition;

@@ -18,6 +18,20 @@ export function setupSettingsSearch(panels: HTMLElement[]) {
   none.hidden = true;
   document.querySelector(".settings-content")!.prepend(none);
 
+  /** 探すために開いた「くわしく」など。探すのをやめたら閉じる */
+  const opened = new Set<HTMLDetailsElement>();
+  /** 合う言葉が畳んだ中（details）にあれば、開いて見せる */
+  function openMatches(query: string) {
+    for (const details of opened) details.open = false;
+    opened.clear();
+    if (query === "") return;
+    for (const details of view.querySelectorAll<HTMLDetailsElement>("section[data-ui]:not(.is-miss) details:not([open])")) {
+      if (!matches(details.textContent ?? "", query)) continue;
+      details.open = true;
+      opened.add(details);
+    }
+  }
+
   function show() {
     const query = improved("settings-search") ? input.value.trim() : "";
     view.classList.toggle("is-searching", query !== "");
@@ -34,6 +48,7 @@ export function setupSettingsSearch(panels: HTMLElement[]) {
       panel.classList.toggle("is-miss", here === 0);
       found += here;
     }
+    openMatches(query);
     none.hidden = query === "" || found > 0;
   }
   function clear() {

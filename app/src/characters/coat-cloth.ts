@@ -1,5 +1,6 @@
 import type { VRM } from "@pixiv/three-vrm";
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { BAKED_DANCES } from "../cloth-choice";
 import * as THREE from "three";
 import { DancePlayer, DanceWrinkles, readTrack } from "./coat-dance";
 
@@ -335,9 +336,10 @@ export class CoatCloth {
   reset() { this.started = false; this.play = null; this.playK = 0; this.wrinkles?.set(null, 0); }
 
   // ---- 踊りの布：前もって計算した動きを当てはめる
-  /** 計算した布の読みこみ。なければ null（いつもの布のまま） */
+  /** 計算した布の読みこみ。使わない設定（BAKED_DANCES）か、なければ null（いつもの布のまま） */
   /** アプリに入っている踊りの布。なければ、ドキュメントの踊りのフォルダに置いたもの（src-tauri/src/dances.rs の dance_cloth） */
   load: (id: string) => Promise<ArrayBuffer | null> = async (id) => {
+    if (!BAKED_DANCES) return null;
     const r = await fetch(`${import.meta.env.BASE_URL}dance-cloth/${encodeURIComponent(id)}.cloth.bin`).catch(() => null);
     if (r?.ok && !/html/.test(r.headers.get("content-type") ?? "")) return r.arrayBuffer();
     if (!isTauri()) return null;
