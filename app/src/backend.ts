@@ -62,6 +62,19 @@ export interface Music {
   feel?: SongFeel | null;
   /** 音から読んだ雰囲気がはっきり分けられないときの、もう 1 つの雰囲気 */
   near?: SongFeel | null;
+  /** 前に通して聞いて覚えた、曲の区切り（いまの区切りと、次の区切り。決定 070）。覚えていない曲・何秒目か分からないときは null */
+  plan?: SongPlan | null;
+}
+
+/** 覚えている曲の、いまの区切り。height は盛り上がりの高さ（0〜1）、chorus は何番めのサビか（サビでなければ 0）、sudden は始まりで一気に変わるか */
+export interface SongPlan {
+  height: number;
+  chorus: number;
+  /** いまの区切りに入ってからの長さ（秒） */
+  since: number;
+  sudden: boolean;
+  /** 次の区切り。wait は、そこまでの長さ（秒） */
+  next: { height: number; chorus: number; wait: number; sudden: boolean } | null;
 }
 
 /**

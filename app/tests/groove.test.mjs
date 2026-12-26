@@ -45,13 +45,13 @@ const SONG = [[0, 0.5], [15, 0.36], [40, 0.5], [60, 0.68], [90, 0.5], [100, 0.36
 const songLoud = (t) => SONG.findLast(([from]) => t >= from)[1] * (1 + 0.04 * Math.sin(t * 5.1));
 
 /** 曲を流し続けて、コマごとの揺れを渡す。energy は時刻（秒）から決める */
-function listen(seconds, { bpm = 120, confidence = 0.6, energy = () => 1, feel = null, near = null, wide = () => null, claps = () => null, left = () => null, song = () => 1 } = {}, each) {
+function listen(seconds, { bpm = 120, confidence = 0.6, energy = () => 1, feel = null, near = null, wide = () => null, claps = () => null, left = () => null, song = () => 1, plan = () => null } = {}, each) {
   const c = new GrooveClock();
   let sent = 0;
   for (let t = 0; t < seconds; t += DT) {
     if (t - sent >= 0.1 || t === 0) {
       sent = t;
-      c.setMusic({ playing: true, song: song(t), bpm, phase: (t * bpm) / 60, confidence, energy: energy(t), feel, near, wide: wide(t), claps: claps(t), left: left(t) });
+      c.setMusic({ playing: true, song: song(t), bpm, phase: (t * bpm) / 60, confidence, energy: energy(t), feel, near, wide: wide(t), claps: claps(t), left: left(t), plan: plan(t) });
     }
     each(t, c.update(DT, true), c);
   }
@@ -571,6 +571,38 @@ test("ラスサビの終わりのほうは、だんだん盛り下がる。サ�
   const end = [180, 184, 188, 192, 196].map(at);
   end.slice(1).forEach((h, i) => assert.ok(h < end[i] - 0.03 && h > end[i] - 0.25, `だんだん：${end.map((v) => v.toFixed(2))}`));
   assert.ok(nods[2] > nods[1] + 0.01, JSON.stringify(nods));
+});
+
+/** 覚えている曲の区切り（始まり・高さ・何番めのサビか・一気に変わるか）と、それを Rust と同じ形で渡すもの */
+const PARTS_KNOWN = [[0, 0.3, 0, false], [20, 0.5, 0, false], [40, 0.3, 0, true], [47, 0.8, 1, true], [70, 0.35, 0, true], [90, 0.88, 2, true], [115, 0.3, 0, true], [130, 0.96, 3, true]];
+const knownAt = (t) => {
+  const i = PARTS_KNOWN.findLastIndex(([at]) => t >= at);
+  const [at, height, chorus, sudden] = PARTS_KNOWN[i];
+  const next = PARTS_KNOWN[i + 1];
+  return { height, chorus, since: t - at, sudden, next: next ? { height: next[1], chorus: next[2], wait: next[0] - t, sudden: next[3] } : null };
+};
+
+test("覚えている曲では、サビの手前で間違えず、サビちょうどで大きい乗り方に替わる", () => {
+  const seen = [];
+  // 音は、サビのほかの所（20〜40 秒）がいちばん強い
+  for (let n = 0; n < 5; n++) listen(150, { wide: (t) => (t > 20 && t < 40 ? -3.5 : -4.5), plan: knownAt, left: (t) => 200 - t }, (t, g, c) => seen.push([t, c.level, c.songLevel.height, c.phase === "groove" ? c.style.tension : null, c.songLevel.chorus]));
+  const between = (from, to) => seen.filter(([t]) => t > from && t < to);
+  assert.ok(between(20, 46.5).every(([, level]) => level < 2), "サビの手前");
+  for (const [from, to, k] of [[48, 69, 1], [91, 114, 2], [131, 150, 3]]) {
+    assert.ok(between(from, to).every(([, level, , , chorus]) => level === 2 && chorus === k), `${k} 番めのサビ`);
+    // 区切りから 1 拍（0.5 秒）あとには、サビに合う乗り方になっている
+    const height = PARTS_KNOWN.find((p) => p[2] === k)[1] * 100;
+    assert.ok(between(from - 0.3, to).every(([, , , tension]) => tension && tension[0] - 4 <= height && tension[1] + 4 >= height), `${k} 番めのサビの乗り方`);
+  }
+  const mid = (t) => between(t - 0.1, t + 0.1)[0][2];
+  assert.ok(mid(17) > 0.3 && mid(17) < 0.45, `だんだん変わる所は、手前から ${mid(17)}`);
+  assert.ok(mid(60) < mid(110) && mid(110) < mid(148));
+});
+
+test("覚えていた区切りが届かなくなったら、聞きながら見分けるのに戻る", () => {
+  let end = null;
+  listen(150, { wide: wideAt, plan: (t) => (t < 50 ? knownAt(t) : null) }, (t, _g, c) => (end = [c.songLevel.turn, c.level]));
+  assert.deepEqual(end, [false, 2]);
 });
 
 test("サビの途中で止まって戻っても、波形を読めなくなっても、サビを数え違えない", () => {

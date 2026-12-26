@@ -789,7 +789,8 @@ export class GrooveClock {
     this.level = this.songLevel.update(dt, energy, this.feel, this.music ?? {});
     if (this.only || this.style.dance || this.waitBeat) return;
     if ((this.phase === "groove" && !fitsTension(this.style, this.songLevel.aim, TENSION_SLACK)) || (this.level !== before && this.phase === "intro" && this.into >= BAR)) {
-      const grid = this.songLevel.sudden || this.level > before ? HALF_BAR : BAR;
+      // 覚えている曲の区切りでは、区切りにいちばん近い拍で替える
+      const grid = this.songLevel.turn ? 1 : this.songLevel.sudden || this.level > before ? HALF_BAR : BAR;
       if (this.phase === "groove") this.uncut ??= this.beat + this.left;
       this.left = Math.min(this.left, grid - (((this.beat % grid) + grid) % grid));
     } else if (this.uncut !== null) {

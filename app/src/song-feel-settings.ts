@@ -15,18 +15,20 @@ interface Song {
   notes: Note[];
   /** 音から読んだ雰囲気（はっきり分けられなければ 2 つ） */
   sound?: SongFeel[];
+  /** 覚えている、サビの始まり（秒）。区切りを覚えていなければ null */
+  choruses?: number[] | null;
 }
 
 const FEELS: Record<SongFeel, string> = { bouncy: "はねる", gentle: "ゆったり", sad: "しっとり", intense: "激しい", cool: "かっこいい" };
 const SAMPLE: { lookUp: boolean; songs: Song[] } = {
   lookUp: false,
-  songs: [{ title: "見本の曲", artist: "見本", bpm: 120, notes: [{ at: null, feel: "gentle", count: 2 }, { at: 72, feel: "bouncy", count: 3 }] }],
+  songs: [{ title: "見本の曲", artist: "見本", bpm: 120, notes: [{ at: null, feel: "gentle", count: 2 }, { at: 72, feel: "bouncy", count: 3 }], choruses: [48, 112, 171.5] }],
 };
 
 const clock = (at: number) => `${Math.floor(at / 60)}:${String(at % 60).padStart(2, "0")}`;
 const describe = (song: Song) => {
   const notes = song.notes.map((n) => `${n.at === null ? "曲全体" : clock(n.at)} ${FEELS[n.feel]}（${n.count}）`);
-  return [song.bpm ? `調べたテンポ：${Math.round(song.bpm)} BPM` : "", song.sound?.length ? `音から読んだ雰囲気：${song.sound.map((f) => FEELS[f]).join("・")}` : "", notes.length > 0 ? `コメントから読んだ雰囲気：${notes.join("、")}` : song.sound?.length ? "" : "雰囲気はまだ読んでいません"].filter(Boolean).join("。");
+  return [song.bpm ? `調べたテンポ：${Math.round(song.bpm)} BPM` : "", song.sound?.length ? `音から読んだ雰囲気：${song.sound.map((f) => FEELS[f]).join("・")}` : "", notes.length > 0 ? `コメントから読んだ雰囲気：${notes.join("、")}` : song.sound?.length ? "" : "雰囲気はまだ読んでいません", song.choruses ? `覚えたサビ：${song.choruses.map((at) => clock(Math.round(at))).join("・")}` : ""].filter(Boolean).join("。");
 };
 
 export async function setupSongFeel() {
@@ -34,6 +36,7 @@ export async function setupSongFeel() {
   const text = document.querySelector<HTMLTextAreaElement>("#song-feel-text")!;
   const add = document.querySelector<HTMLButtonElement>("#song-feel-add")!;
   const clear = document.querySelector<HTMLButtonElement>("#song-feel-clear")!;
+  const forget = document.querySelector<HTMLButtonElement>("#song-plan-clear")!;
   const now = document.querySelector<HTMLElement>("#song-feel-now")!;
   const status = document.querySelector<HTMLElement>("#song-feel-status")!;
   const lookUp = document.querySelector<HTMLInputElement>("#song-look-up")!;
@@ -45,6 +48,7 @@ export async function setupSongFeel() {
     now.textContent = song ? describe(song) : "45 秒以上聞いた曲が、ここに出ます";
     add.disabled = !song;
     clear.disabled = !song || song.notes.length === 0;
+    forget.disabled = !song?.choruses;
   };
   const load = async () => {
     try {
@@ -90,6 +94,10 @@ export async function setupSongFeel() {
   clear.addEventListener("click", () => {
     const song = chosen();
     if (song && isTauri()) void run(async () => (await invoke("song_feel_clear", { title: song.title, artist: song.artist }), "消しました"), "雰囲気を消せませんでした");
+  });
+  forget.addEventListener("click", () => {
+    const song = chosen();
+    if (song && isTauri()) void run(async () => (await invoke("song_plan_clear", { title: song.title, artist: song.artist }), "区切りを忘れました。次に通して聞くと、また覚えます"), "区切りを忘れられませんでした");
   });
   lookUp.addEventListener("change", () => {
     const on = lookUp.checked;
