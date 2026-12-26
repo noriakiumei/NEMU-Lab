@@ -1480,9 +1480,6 @@ function playSample(motion: SampleMotion) {
     case "grooveHeart":
       nemu.sampleGroove("heart", 80, 18);
       break;
-    case "grooveClasp":
-      nemu.sampleGroove("clasp", 80, 18);
-      break;
     case "grooveRock":
       nemu.sampleGroove("rock", 116);
       break;

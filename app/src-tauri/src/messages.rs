@@ -334,7 +334,7 @@ pub enum SampleMotion {
     GrooveTwist,
     GrooveSwing,
     GrooveMarch,
-    /// 手拍子・ジャンプ・体全体で・手を重ねて静かに・指を鳴らす・腰に手を当てて・片手を胸に・手を組んで
+    /// 手拍子・ジャンプ・体全体で・手を重ねて静かに・指を鳴らす・腰に手を当てて・片手を胸に
     GrooveClap,
     GrooveJump,
     GrooveRock,
@@ -342,7 +342,6 @@ pub enum SampleMotion {
     GrooveSnap,
     GrooveAkimbo,
     GrooveHeart,
-    GrooveClasp,
     /// 踊りの振り付けから切り出した乗り方を、順に全部
     GrooveParts,
     /// はじめから入っている踊りを 1 回り踊る

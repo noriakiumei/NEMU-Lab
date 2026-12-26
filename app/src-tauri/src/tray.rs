@@ -571,7 +571,6 @@ pub fn play_motion(app: &AppHandle, id: &str) -> bool {
         "groove-snap" => sample(app, SampleMotion::GrooveSnap),
         "groove-akimbo" => sample(app, SampleMotion::GrooveAkimbo),
         "groove-heart" => sample(app, SampleMotion::GrooveHeart),
-        "groove-clasp" => sample(app, SampleMotion::GrooveClasp),
         "groove-parts" => sample(app, SampleMotion::GrooveParts),
         "groove-dance" => sample(app, SampleMotion::Dance),
         "groove-dance-hype" => sample(app, SampleMotion::DanceHype),
