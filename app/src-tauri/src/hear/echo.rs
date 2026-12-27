@@ -86,6 +86,13 @@ pub struct Cleaned {
     pub played: [f32; FRAME],
 }
 
+impl Cleaned {
+    /// PC から音が出ていたか
+    pub fn playing(&self) -> bool {
+        power(&self.played) > AUDIBLE
+    }
+}
+
 pub struct Cleaner {
     strong: AudioProcessing,
     gentle: AudioProcessing,
@@ -202,11 +209,6 @@ impl Tape {
         (power(played) > AUDIBLE && found < mic * NO_ECHO).then(|| played.to_vec())
     }
 
-    /// そのあいだに、PC から音が出ていたか
-    pub fn playing(&self, from: usize, to: usize) -> bool {
-        self.played[self.range(from, to)].chunks(FRAME).any(|part| power(part) > AUDIBLE)
-    }
-
     /// PC の音を消したあとにも、マイクの音の十分な分が残っているか（使う人の声が重なっているかもしれない）
     pub fn left_over(&self, from: usize, to: usize) -> bool {
         let (found, mic) = self.frames(&self.range(from, to)).iter().fold((0.0, 0.0), |sum, frame| (sum.0 + frame.0, sum.1 + frame.1));
@@ -261,6 +263,12 @@ pub fn other_words(heard: &str, played: &str) -> bool {
     }
     let window = (heard.len() + (heard.len() / 4).max(1)).min(played.len()).max(1);
     !played.windows(window).any(|part| overlap(&heard, part) * 2 >= heard.len())
+}
+
+/// NEMU. に止めてと頼むことばか。NEMU. が同じことばを言っていれば、消し残りとみる
+pub fn asks_to_stop(heard: &str, played: &str) -> bool {
+    const STOPS: [&str; 12] = ["待って", "まって", "ストップ", "止まって", "とまって", "止めて", "とめて", "やめて", "黙って", "だまって", "静かに", "しずかに"];
+    STOPS.iter().any(|word| heard.contains(word)) && !STOPS.iter().any(|word| played.contains(word))
 }
 
 /// 順番どおりに重なる字の数
@@ -323,7 +331,6 @@ mod tests {
         played[5 * S..].fill(0.0);
         let rest = (5 * S + S * 45 / 100, 5 * S + S * 95 / 100);
         let alone = run(&played, &echo(&played));
-        assert!(alone.playing(3 * S, 4 * S) && !alone.playing(rest.0, rest.1));
         assert!(!alone.steady((4 * S, 5 * S), rest));
 
         let mut both = echo(&played);
@@ -334,10 +341,11 @@ mod tests {
 
     #[test]
     fn words_over_nemus_are_told_apart() {
-        let played = "今日はね、朝からずっと窓のそばで雲を見ていたよ";
+        let played = "今日はね、朝からずっとベランダのそばで雲を見ていたよ";
         assert!(!other_words("朝からずっと待ってる", played), "半分が同じなら、消し残りの聞き間違い");
-        assert!(!other_words("窓の", played) && !other_words("うん", played));
+        assert!(!other_words("ベランダの", played) && !other_words("うん", played));
         assert!(other_words("ちょっと待って", played) && other_words("音楽止めて", ""));
+        assert!(asks_to_stop("ちょっと待って。", played) && !asks_to_stop("待って", "ねえ、待ってよ") && !asks_to_stop("うん", played));
     }
 
     #[test]

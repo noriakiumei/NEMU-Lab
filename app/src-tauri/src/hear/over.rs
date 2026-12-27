@@ -34,8 +34,17 @@ pub struct Now {
     pub voice: Option<usize>,
     /// 直近の 1 秒に、消したあとの音が十分に残っている
     pub loud: bool,
-    /// 比べたことば（`Ask`）が、NEMU. のことばと違った
-    pub differs: bool,
+    /// 比べたことば（`Ask`）が、NEMU. のことばと違った・止めてと頼むことばだった
+    pub answer: Option<Answer>,
+    /// 使う人が話している途中なら、その話しはじめ。NEMU. の声が鳴りはじめたときにだけ見る
+    pub talking: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Answer {
+    Differs,
+    /// 「待って」「ストップ」など。短く言い終えるので、休めて確かめずに止める
+    Stop,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -73,6 +82,11 @@ impl Over {
         self.unsure
     }
 
+    /// NEMU. の声が鳴っているとみているか
+    pub fn own(&self) -> bool {
+        self.own
+    }
+
     /// 声を休めているか
     pub fn resting(&self) -> bool {
         self.rested.is_some()
@@ -95,6 +109,11 @@ impl Over {
         self.own = now.own;
         if began {
             *self = Self { unsure: true, own: true, next: now.at, heard: std::mem::take(&mut self.heard), ..Self::default() };
+            // 話している途中に鳴りはじめたのなら、いまの声は使う人のもの。NEMU. のほうが黙る
+            if let Some(from) = now.talking {
+                self.unsure = false;
+                return Some(Act::Taken(from));
+            }
         }
         if !self.unsure {
             return None;
@@ -107,6 +126,11 @@ impl Over {
             let goes_on = now.voice.is_some() && self.share(quiet.0, quiet.1) >= GOES_ON && steady(before, quiet);
             let from = self.rested.take().map_or(now.at.saturating_sub(long(BACK)), |(_, from)| from);
             return Some(if goes_on { Act::Taken(from) } else { Act::Forget });
+        }
+        if now.answer == Some(Answer::Stop) {
+            self.unsure = false;
+            self.rested = None;
+            return Some(Act::Taken(self.from));
         }
         if let Some((at, from)) = self.rested {
             if now.at < at + long(REST.1) {
@@ -121,7 +145,7 @@ impl Over {
             self.next = now.at + long(AGAIN);
             return Some(Act::GoOn);
         }
-        if now.differs {
+        if now.answer.is_some() {
             self.rested = Some((now.at, self.from));
             return Some(Act::Rest);
         }
@@ -147,7 +171,7 @@ mod tests {
     }
 
     fn quiet(at: usize) -> Now {
-        Now { at, own: true, near: false, voice: None, loud: false, differs: false }
+        Now { at, own: true, near: false, voice: None, loud: false, answer: None, talking: None }
     }
     fn voice(at: usize, from: usize) -> Now {
         Now { near: true, voice: Some(from), loud: true, ..quiet(at) }
@@ -160,7 +184,7 @@ mod tests {
         assert_eq!(over.step(voice(390, 300), RATE, yes), None, "まだ短い");
         assert_eq!(over.step(voice(400, 300), RATE, yes), Some(Ask(300)));
         assert_eq!(over.step(voice(430, 300), RATE, yes), None);
-        assert_eq!(over.step(Now { differs: true, ..voice(440, 300) }, RATE, yes), Some(Rest));
+        assert_eq!(over.step(Now { answer: Some(Answer::Differs), ..voice(440, 300) }, RATE, yes), Some(Rest));
         assert!(over.resting());
         over
     }
@@ -208,9 +232,26 @@ mod tests {
     }
 
     #[test]
+    fn asking_to_stop_is_enough() {
+        let mut over = Over::default();
+        over.step(quiet(0), RATE, yes);
+        assert_eq!(over.step(voice(400, 300), RATE, yes), Some(Ask(300)));
+        assert_eq!(over.step(Now { answer: Some(Answer::Stop), ..quiet(420) }, RATE, yes), Some(Taken(300)));
+        assert!(!over.unsure());
+    }
+
+    #[test]
+    fn a_user_who_was_already_talking_keeps_the_turn() {
+        let mut over = Over::default();
+        assert_eq!(over.step(Now { talking: Some(20), ..voice(500, 20) }, RATE, yes), Some(Taken(20)));
+        assert!(!over.unsure());
+        assert_eq!(over.step(voice(700, 20), RATE, yes), None);
+    }
+
+    #[test]
     fn a_late_answer_is_not_used_for_the_next_voice() {
         let mut over = Over::default();
-        assert_eq!(over.step(Now { own: false, differs: true, ..quiet(5) }, RATE, yes), None);
+        assert_eq!(over.step(Now { own: false, answer: Some(Answer::Differs), ..quiet(5) }, RATE, yes), None);
         assert!(!over.unsure());
     }
 }

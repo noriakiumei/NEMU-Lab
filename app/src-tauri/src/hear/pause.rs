@@ -73,6 +73,8 @@ pub struct Talk {
     quiet: bool,
     /// 黙っている長さを、ここから数える
     since: usize,
+    /// これより前は、使う人の声ではない（`start_at`）
+    floor: usize,
 }
 
 impl Talk {
@@ -86,8 +88,9 @@ impl Talk {
         self.quiet
     }
 
-    /// ここより前に聞いたものは、使う人の声ではなかった（NEMU. の声の消し残り）
+    /// ここより前に聞いたものは、使う人の声ではなかった（NEMU. の声の消し残り）。まだ区切れていない声も、ここから数える
     pub fn start_at(&mut self, at: usize) {
+        self.floor = at;
         self.began = self.began.max(at);
         self.said = self.said.filter(|said| said.1 > at).map(|(start, end)| (start.max(at), end));
         self.gaps.retain(|gap| gap.0 >= at);
@@ -106,6 +109,7 @@ impl Talk {
     }
 
     fn add(&mut self, (from, to): Span) {
+        let from = from.max(self.floor);
         self.said = Some(match self.said {
             Some((start, end)) => {
                 if from > end {
@@ -132,8 +136,9 @@ impl Talk {
         }
         let mut more = false;
         // 始まって終わるまでが 1 回で届くこともある（文字にしているあいだは、音を取り出せない）
-        for piece in found.pieces {
-            begin(self, piece.0);
+        let floor = self.floor;
+        for piece in found.pieces.into_iter().filter(|piece| piece.1 > floor) {
+            begin(self, piece.0.max(floor));
             self.add(piece);
             self.clear = piece.1;
             more = true;
@@ -287,6 +292,12 @@ mod tests {
         assert_eq!(talk.began(), 30);
         talk.start_at(75);
         assert!(talk.said().is_none() && !talk.quiet());
+        // 消し残りから続いている声が、あとで区切れたとき
+        let mut talk = Talk::default();
+        talk.step(4, RATE, voiced(), WAIT);
+        talk.start_at(30);
+        assert_eq!(talk.step(79, RATE, piece(0, 70), WAIT), [Paused]);
+        assert_eq!(talk.said().unwrap().0, (30, 70));
     }
 
     #[test]
