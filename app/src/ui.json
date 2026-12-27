@@ -33,6 +33,7 @@
     {"id": "voice-pattern", "kind": "user", "label": "声を選ぶ"},
     {"id": "voice-engine", "kind": "user", "label": "この PC で声を作るところ"},
     {"id": "hear", "kind": "user", "label": "声で話しかける"},
+    {"id": "hear-who", "kind": "user", "label": "声の聞き分け（記録だけ）"},
     {"id": "voice-cloud", "kind": "user", "label": "ElevenLabs ですぐ話す"},
     {"id": "notify", "kind": "user", "label": "デスクトップ通知"},
     {"id": "care-processes", "kind": "user", "label": "バックグラウンドプロセス"},

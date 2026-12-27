@@ -1,0 +1,755 @@
+//! 聞こえた声が、登録した声とどれだけ似ているかを点数にして、この PC の中に記録する（NEMU-Lab #285。決定 082）。
+//! いまは記録するだけ。点数で、返事・割り込みの判断を変えない。
+//! 音声と、聞き取ったことばは残さない。声の特徴と点数は、外へ送らない
+
+use super::over::{self, Act};
+use super::pause::Span;
+use super::{engine, home};
+use crate::download::{self, Trouble};
+use serde::{Deserialize, Serialize};
+use std::{
+    io::{Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{sync_channel, SyncSender},
+        Arc, Mutex, MutexGuard,
+    },
+    time::{Duration, Instant},
+};
+use tauri::{AppHandle, Emitter};
+
+#[cfg(windows)]
+pub mod voiceprint;
+
+/// 声を見分けるモデル（WeSpeaker の ResNet34-LM。VoxCeleb で学習。CC BY 4.0 なので、画面に作者を出す）
+const MODEL: &str = "wespeaker_en_voxceleb_resnet34_LM.onnx";
+/// 配布元のつづり（recongition）のまま
+const MODEL_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_resnet34_LM.onnx";
+const MODEL_SIZE: u64 = 26_530_589;
+const MODEL_HASH: &str = "ce2c5db3fb2c438f1d58de35577c951bc27ea0d41ef74968de4a480a1a59e39b";
+
+/// 音の速さ（echo.rs の RATE）
+const RATE: usize = 16_000;
+/// 登録で話す長さの上限
+const LONGEST: Duration = Duration::from_secs(30);
+/// 登録に要る、声のあるところの長さ（秒）
+const ENOUGH: usize = 8;
+/// 登録した声は、この長さ（秒）ずつ特徴を出して平均する
+const PIECE: usize = 5;
+/// 記録がこの大きさ（バイト）を超えたら、古いほうの半分を捨てる
+const LOG_LIMIT: u64 = 2_000_000;
+/// 画面に出す、新しい記録の数
+const RECENT: usize = 20;
+
+/// 登録した声
+#[derive(Serialize, Deserialize)]
+struct Profile {
+    /// 登録した日時。登録し直す前の点数とは比べられないので、記録にも書く
+    at: String,
+    model: String,
+    voice: Vec<f32>,
+}
+
+static PROFILE: Mutex<Option<Arc<Profile>>> = Mutex::new(None);
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn folder(app: &AppHandle) -> Result<PathBuf, String> {
+    home(app).map(|home| home.join("who")).ok_or("アプリのデータのフォルダがない".into())
+}
+
+fn profile_file(dir: &Path) -> PathBuf {
+    dir.join("voice.json")
+}
+
+fn log_file(dir: &Path) -> PathBuf {
+    dir.join("log.jsonl")
+}
+
+fn read_profile(dir: &Path) -> Option<Profile> {
+    let profile: Profile = serde_json::from_slice(&std::fs::read(profile_file(dir)).ok()?).ok()?;
+    (profile.model == MODEL && !profile.voice.is_empty()).then_some(profile)
+}
+
+/// 起動したとき：登録した声を読む
+pub fn setup(app: &AppHandle) {
+    *lock(&PROFILE) = folder(app).ok().and_then(|dir| read_profile(&dir)).map(Arc::new);
+}
+
+/// 声を登録してあるか。なければ、記録のための音を取り分けない
+pub fn watching() -> bool {
+    lock(&PROFILE).is_some()
+}
+
+/// 点数を出す音
+pub struct Clip {
+    /// PC の音を弱く消したもの（文字にするのと同じ）
+    pub voice: Vec<f32>,
+    /// マイクの音そのまま
+    pub mic: Vec<f32>,
+    /// PC の音がマイクに入っていたか
+    pub pc: bool,
+    /// NEMU. の読み上げに重なって聞こえた声か
+    pub reading: bool,
+}
+
+/// from から to までの、間（gaps）を除いたところ
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn without(from: usize, to: usize, gaps: &[Span]) -> Vec<Span> {
+    let mut at = from;
+    let mut spans = Vec::new();
+    for &(start, end) in gaps {
+        spans.push((at, start.min(to)));
+        at = at.max(end);
+    }
+    spans.push((at, to));
+    spans.retain(|(from, to)| from < to);
+    spans
+}
+
+/// 読み上げに重なった声の、点数を出すところ（位置は、マイクの音の初めから数えたサンプル）
+#[derive(Debug, PartialEq)]
+pub struct Judged {
+    pub before: Span,
+    /// 「待って」などで、声を休めずに止めたら None
+    pub after: Option<Span>,
+    pub stopped: bool,
+}
+
+/// 割り込みの見分け（over.rs）が決めたことから、点数を出すところを拾う
+#[derive(Default)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub struct Cuts {
+    /// 最後に比べたことばの始まり
+    asked: Option<usize>,
+    /// 声を休めているときの、そのことばの始まりと、休めた位置
+    rest: Option<Span>,
+    /// いまの話は、NEMU. の読み上げに割り込んだものか
+    pub cut_in: bool,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl Cuts {
+    /// `own` は、NEMU. の声が鳴っているか
+    pub fn step(&mut self, act: Option<Act>, now: usize, own: bool, rate: usize) -> Option<Judged> {
+        let stopped = matches!(act, Some(Act::Taken(_)));
+        let judged = match act {
+            Some(Act::GoOn | Act::Taken(_) | Act::Forget) => match self.rest.take() {
+                Some(before) => Some(Judged { before, after: Some((before.1 + over::settled(rate), now)), stopped }),
+                None => self.asked.filter(|_| stopped && own).map(|from| Judged { before: (from, now), after: None, stopped }),
+            },
+            _ => None,
+        };
+        match act {
+            Some(Act::Ask(from)) => self.asked = Some(from),
+            Some(Act::Rest) => self.rest = self.asked.map(|from| (from, now)),
+            Some(Act::Taken(_)) => self.cut_in = true,
+            _ => {}
+        }
+        if !own {
+            self.asked = None;
+        }
+        judged
+    }
+}
+
+/// どこの声か
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Part {
+    /// 話の区切りごと
+    Talk,
+    /// 読み上げに重なって、NEMU. の声を休める前
+    Before,
+    /// 休めたあと
+    After,
+}
+
+/// そのとき NEMU. がどうしたか（点数は使っていない）
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Did {
+    /// チャットに送った
+    Sent,
+    /// ことばがなく、捨てた
+    Dropped,
+    /// 読み上げを止めた
+    Stopped,
+    /// 読み上げを続けた
+    WentOn,
+}
+
+/// 試すあいだ、使う人が選ぶ「いま話しているのは」
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Label {
+    Me,
+    Tv,
+    /// スマホなど、別の機器で流した動画
+    Phone,
+    Other,
+    None,
+}
+
+/// 閉じたら印なしに戻す（選んだまま忘れて、違う印の記録をためない）
+static LABEL: Mutex<Label> = Mutex::new(Label::None);
+
+/// 記録 1 つ
+#[derive(Clone, Serialize, Deserialize)]
+struct Row {
+    at: String,
+    /// どの登録と比べたか（`Profile::at`）
+    registered: String,
+    part: Part,
+    label: Label,
+    /// 点数（コサイン類似度。-1〜1）。短すぎて出せなければ None
+    voice: Option<f32>,
+    mic: Option<f32>,
+    seconds: f32,
+    pc: bool,
+    reading: bool,
+    did: Did,
+    /// 点数 1 つを出すのにかかった時間（ミリ秒）
+    ms: u64,
+}
+
+struct Job {
+    app: AppHandle,
+    clip: Clip,
+    part: Part,
+    did: Did,
+    label: Label,
+    at: String,
+}
+
+/// 点数を出すスレッドへ。声を消すと閉じる
+static QUEUE: Mutex<Option<SyncSender<Job>>> = Mutex::new(None);
+
+/// 点数を出して記録するように頼む。待たない。追いつかないときは、記録しない
+pub fn note(app: &AppHandle, clip: Option<Clip>, part: Part, did: Did) {
+    let Some(clip) = clip.filter(|_| watching()) else { return };
+    let job = Job { app: app.clone(), clip, part, did, label: *lock(&LABEL), at: now() };
+    let queue = lock(&QUEUE)
+        .get_or_insert_with(|| {
+            let (queue, jobs) = sync_channel::<Job>(8);
+            std::thread::spawn(move || {
+                let mut matcher = None;
+                for job in jobs {
+                    // 読み込めなくても、聞き取りは続ける
+                    if let Err(e) = score(&mut matcher, job) {
+                        eprintln!("声の点数を記録できなかった: {e}");
+                    }
+                }
+            });
+            queue
+        })
+        .clone();
+    if queue.try_send(job).is_err() {
+        eprintln!("声の点数が追いつかないので、1 つ飛ばした");
+    }
+}
+
+fn score(matcher: &mut Option<engine::Matcher>, job: Job) -> Result<(), String> {
+    let Some(profile) = lock(&PROFILE).clone() else { return Ok(()) };
+    let dir = folder(&job.app)?;
+    if matcher.is_none() {
+        *matcher = Some(open(&job.app, &dir)?);
+    }
+    let Some(matcher) = matcher else { return Ok(()) };
+    let compare = |sound: &[f32]| matcher.of(sound).and_then(|voice| cosine(&profile.voice, &voice));
+    let since = Instant::now();
+    let voice = compare(&job.clip.voice);
+    let ms = since.elapsed().as_millis() as u64;
+    let row = Row {
+        at: job.at,
+        registered: profile.at.clone(),
+        part: job.part,
+        label: job.label,
+        voice,
+        mic: compare(&job.clip.mic),
+        seconds: job.clip.mic.len() as f32 / RATE as f32,
+        pc: job.clip.pc,
+        reading: job.clip.reading,
+        did: job.did,
+        ms,
+    };
+    write_row(&dir, &row).map_err(|e| e.to_string())?;
+    changed(&job.app);
+    Ok(())
+}
+
+/// 中身を確かめてから、モデルを読み込む
+fn open(app: &AppHandle, dir: &Path) -> Result<engine::Matcher, String> {
+    let model = dir.join(MODEL);
+    match download::sha256(&model, &AtomicBool::new(false)) {
+        Ok(hash) if hash == MODEL_HASH => engine::Matcher::open(app, &model),
+        Ok(_) => {
+            // 次に登録するときに、取り直せるように
+            let _ = std::fs::remove_file(&model);
+            Err("声を見分けるモデルの中身が合わない".into())
+        }
+        Err(e) => Err(why(e)),
+    }
+}
+
+fn why(trouble: Trouble) -> String {
+    match trouble {
+        Trouble::Failed(why) => why,
+        Trouble::Stopped => "やめた".into(),
+    }
+}
+
+fn now() -> String {
+    chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, false)
+}
+
+fn cosine(a: &[f32], b: &[f32]) -> Option<f32> {
+    let size = |v: &[f32]| v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    let both = size(a) * size(b);
+    let score = a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>() / both;
+    (a.len() == b.len() && score.is_finite()).then_some(score)
+}
+
+/// 長さをそろえてから平均する（大きさの違う特徴が、強く効かないように）
+fn average(voices: &[Vec<f32>]) -> Vec<f32> {
+    let mut sum = vec![0.0; voices.first().map_or(0, Vec::len)];
+    for voice in voices {
+        let size = voice.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-6);
+        sum.iter_mut().zip(voice).for_each(|(sum, x)| *sum += x / size / voices.len() as f32);
+    }
+    sum
+}
+
+/// 登録の声を分ける。はんぱな終わりは、短すぎれば使わない
+fn pieces(voice: &[f32]) -> impl Iterator<Item = &[f32]> {
+    voice.chunks(PIECE * RATE).filter(|piece| piece.len() * 2 >= PIECE * RATE)
+}
+
+/// 書き終えてから置きかえる（途中で落ちても、前のものが残る）
+fn save(path: &Path, text: &str) -> std::io::Result<()> {
+    let part = download::part_of(path);
+    std::fs::write(&part, text)?;
+    download::move_to(&part, path).map_err(|e| std::io::Error::other(why(e)))
+}
+
+fn write_row(dir: &Path, row: &Row) -> std::io::Result<()> {
+    let _turn = lock(&LOG);
+    std::fs::create_dir_all(dir)?;
+    let path = log_file(dir);
+    if std::fs::metadata(&path).is_ok_and(|file| file.len() > LOG_LIMIT) {
+        let text = std::fs::read_to_string(&path)?;
+        let lines: Vec<&str> = text.lines().collect();
+        save(&path, &(lines[lines.len() / 2..].join("\n") + "\n"))?;
+    }
+    // 前に行の途中で落ちていたら、その行にはつなげない
+    let mut file = std::fs::File::options().read(true).append(true).create(true).open(path)?;
+    let mut last = *b"\n";
+    if file.seek(SeekFrom::End(-1)).is_ok() {
+        file.read_exact(&mut last)?;
+    }
+    let start = if last == *b"\n" { "" } else { "\n" };
+    file.write_all(format!("{start}{}\n", serde_json::to_string(row)?).as_bytes())
+}
+
+/// 記録のファイルを、1 か所ずつ触る
+static LOG: Mutex<()> = Mutex::new(());
+
+fn rows(dir: &Path) -> Vec<Row> {
+    let _turn = lock(&LOG);
+    let text = std::fs::read_to_string(log_file(dir)).unwrap_or_default();
+    // 途中で落ちて切れた行は、とばす
+    text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect()
+}
+
+/// 点数の散らばり：いちばん低い・真ん中・いちばん高い
+#[derive(Debug, PartialEq, Serialize)]
+struct Spread(f32, f32, f32);
+
+fn spread(scores: impl Iterator<Item = Option<f32>>) -> Option<Spread> {
+    let mut scores: Vec<f32> = scores.flatten().collect();
+    scores.sort_by(f32::total_cmp);
+    Some(Spread(*scores.first()?, scores[scores.len() / 2], *scores.last()?))
+}
+
+/// 同じ印・同じところの記録のまとめ
+#[derive(Serialize)]
+struct Group {
+    label: Label,
+    part: Part,
+    count: usize,
+    voice: Option<Spread>,
+    mic: Option<Spread>,
+}
+
+fn groups(rows: &[Row]) -> Vec<Group> {
+    let mut by: std::collections::BTreeMap<(Label, Part), Vec<&Row>> = Default::default();
+    for row in rows {
+        by.entry((row.label, row.part)).or_default().push(row);
+    }
+    by.into_iter().map(|((label, part), rows)| Group { label, part, count: rows.len(), voice: spread(rows.iter().map(|row| row.voice)), mic: spread(rows.iter().map(|row| row.mic)) }).collect()
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Phase {
+    Idle,
+    /// モデルを取っている
+    Fetching,
+    /// 登録の声を聞いている
+    Recording,
+    /// 特徴を出している
+    Making,
+}
+
+struct Run {
+    phase: Phase,
+    /// 音を取りはじめた時刻
+    since: Option<Instant>,
+    error: Option<String>,
+}
+
+static RUN: Mutex<Run> = Mutex::new(Run { phase: Phase::Idle, since: None, error: None });
+/// 取るのをやめる・聞くのを終える
+static STOP: AtomicBool = AtomicBool::new(false);
+/// 聞いた声を使わずに終える
+static CANCEL: AtomicBool = AtomicBool::new(false);
+
+/// 登録の声を聞いているか。そのあいだは、キーで聞かず、NEMU. も自分からは話さない
+pub fn enrolling() -> bool {
+    lock(&RUN).phase == Phase::Recording
+}
+
+/// 登録の声を聞き終えた時刻
+static ENDED: Mutex<Option<Instant>> = Mutex::new(None);
+/// 聞き終えても、このあいだは待ち受けで聞かない（30 秒で終わったあとに話した続きを、チャットに送らない）
+const REST: Duration = Duration::from_secs(5);
+
+/// 待ち受けの耳を閉じておくか
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn closed() -> bool {
+    enrolling() || lock(&ENDED).is_some_and(|ended| ended.elapsed() < REST)
+}
+
+fn changed(app: &AppHandle) {
+    let _ = app.emit_to("settings", "hear-who", ());
+}
+
+/// 設定の画面に返す状態
+#[derive(Serialize)]
+pub struct State {
+    /// モデルがあるか・大きさ・取り終えた大きさ
+    ready: bool,
+    size: u64,
+    got: u64,
+    phase: Phase,
+    /// 登録の声を聞きはじめてからの長さ（秒）
+    seconds: Option<f32>,
+    /// 登録した日時
+    registered: Option<String>,
+    error: Option<String>,
+    label: Label,
+    /// 前の登録のものも合わせて、消せる記録があるか
+    kept: bool,
+    groups: Vec<Group>,
+    /// 新しいものから
+    recent: Vec<Row>,
+    /// 点数 1 つにかかった時間の、真ん中（ミリ秒）
+    ms: Option<u64>,
+}
+
+/// いまの登録と比べた記録だけにする。登録を消したあとは、最後の登録のもの
+fn current(mut rows: Vec<Row>, registered: Option<&str>) -> Vec<Row> {
+    let Some(at) = registered.map(String::from).or_else(|| rows.last().map(|row| row.registered.clone())) else { return rows };
+    rows.retain(|row| row.registered == at);
+    rows
+}
+
+/// いまの状態。Windows でなければ None
+#[tauri::command(async)]
+pub fn hear_who(app: AppHandle) -> Option<State> {
+    let dir = cfg!(windows).then(|| folder(&app).ok()).flatten()?;
+    let registered = lock(&PROFILE).as_ref().map(|profile| profile.at.clone());
+    let rows = current(rows(&dir), registered.as_deref());
+    let length = |path: &Path| std::fs::metadata(path).map_or(0, |file| file.len());
+    let model = dir.join(MODEL);
+    let mut times: Vec<u64> = rows.iter().map(|row| row.ms).collect();
+    times.sort_unstable();
+    let run = lock(&RUN);
+    Some(State {
+        ready: model.is_file(),
+        size: MODEL_SIZE,
+        got: length(&model).max(length(&download::part_of(&model))).min(MODEL_SIZE),
+        phase: run.phase,
+        seconds: run.since.map(|since| since.elapsed().as_secs_f32()),
+        registered,
+        error: run.error.clone(),
+        label: *lock(&LABEL),
+        kept: length(&log_file(&dir)) > 0,
+        groups: groups(&rows),
+        recent: rows.iter().rev().take(RECENT).cloned().collect(),
+        ms: times.get(times.len() / 2).copied(),
+    })
+}
+
+/// モデルがなければ取る。あれば、登録の声を聞きはじめる
+#[tauri::command]
+pub fn hear_who_start(app: AppHandle) -> Result<(), String> {
+    let dir = folder(&app)?;
+    let ready = dir.join(MODEL).is_file();
+    if ready && engine::recording() {
+        return Err("いま、キーを押して話しているところです".into());
+    }
+    {
+        let mut run = lock(&RUN);
+        if run.phase != Phase::Idle {
+            return Err("いま、登録しているところです".into());
+        }
+        STOP.store(false, Ordering::SeqCst);
+        CANCEL.store(false, Ordering::SeqCst);
+        *run = Run { phase: if ready { Phase::Recording } else { Phase::Fetching }, since: None, error: None };
+    }
+    if ready {
+        // NEMU. の声が、登録に入らないように
+        crate::voice::send(&app, crate::voice::VoiceRequest::Stop);
+    }
+    std::thread::spawn(move || {
+        // 途中で落ちても、待ち受けを止めたままにしない
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| if ready { enroll(&app, &dir) } else { fetch(&app, &dir) }));
+        let error = done.unwrap_or_else(|_| Err("登録の途中で止まった".into())).err().filter(|_| !CANCEL.load(Ordering::SeqCst));
+        *lock(&RUN) = Run { phase: Phase::Idle, since: None, error };
+        changed(&app);
+    });
+    Ok(())
+}
+
+/// 声の区切りのモデルも、待ち受けを使ったことがなければ、まだない
+fn fetch(app: &AppHandle, dir: &Path) -> Result<(), String> {
+    engine::fetch_vad(app, &STOP)?;
+    download::fetch(MODEL_URL, &dir.join(MODEL), MODEL_HASH, &STOP).map_err(why)
+}
+
+fn enroll(app: &AppHandle, dir: &Path) -> Result<(), String> {
+    let heard = engine::record_voice(app, &STOP, LONGEST, || {
+        lock(&RUN).since = Some(Instant::now());
+        changed(app);
+    });
+    *lock(&ENDED) = Some(Instant::now());
+    let heard = heard?;
+    if CANCEL.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    *lock(&RUN) = Run { phase: Phase::Making, since: None, error: None };
+    changed(app);
+    if heard.pc {
+        return Err("PC の音がマイクに入っていました。止めてから、もう一度登録してください".into());
+    }
+    let matcher = open(app, dir)?;
+    engine::fetch_vad(app, &STOP_NEVER)?;
+    let voice = engine::spoken(app, &heard.mic)?;
+    if voice.len() < ENOUGH * RATE {
+        return Err(format!("声が {} 秒しか聞き取れませんでした。15 秒以上、続けて話してください", voice.len() / RATE));
+    }
+    let voices: Vec<Vec<f32>> = pieces(&voice).filter_map(|piece| matcher.of(piece)).collect();
+    let profile = Profile { at: now(), model: MODEL.into(), voice: average(&voices) };
+    if profile.voice.is_empty() || CANCEL.load(Ordering::SeqCst) {
+        return Err("声の特徴を出せませんでした".into());
+    }
+    let mut current = lock(&PROFILE);
+    let text = serde_json::to_string(&profile).map_err(|e| e.to_string())?;
+    save(&profile_file(dir), &text).map_err(|e| format!("登録を保存できなかった: {e}"))?;
+    *current = Some(Arc::new(profile));
+    Ok(())
+}
+
+/// 登録の終わりには、やめる合図（`STOP`）が立っている
+static STOP_NEVER: AtomicBool = AtomicBool::new(false);
+
+/// 登録の声を聞き終える。cancel なら、使わずに捨てる（取っているモデルも、やめる）
+#[tauri::command]
+pub fn hear_who_finish(cancel: bool) {
+    if cancel {
+        CANCEL.store(true, Ordering::SeqCst);
+    }
+    STOP.store(true, Ordering::SeqCst);
+}
+
+fn remove(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("消せなかった: {e}")),
+        _ => Ok(()),
+    }
+}
+
+/// 登録した声を消す。点数を出すのもやめる
+#[tauri::command]
+pub fn hear_who_forget(app: AppHandle) -> Result<(), String> {
+    let mut current = lock(&PROFILE);
+    remove(&profile_file(&folder(&app)?))?;
+    *current = None;
+    *lock(&QUEUE) = None;
+    Ok(())
+}
+
+/// 点数の記録を消す
+#[tauri::command]
+pub fn hear_who_clear(app: AppHandle) -> Result<(), String> {
+    let _turn = lock(&LOG);
+    remove(&log_file(&folder(&app)?))
+}
+
+/// これからの記録に付ける印
+#[tauri::command]
+pub fn hear_who_label(label: Label) {
+    *lock(&LABEL) = label;
+}
+
+/// もう残した記録の印を付け直す（返事が来てから、動画の声だったと気づいたとき）
+#[tauri::command(async)]
+pub fn hear_who_relabel(app: AppHandle, at: String, part: Part, label: Label) -> Result<(), String> {
+    relabel(&folder(&app)?, &at, part, label).map_err(|e| format!("印を付け直せなかった: {e}"))
+}
+
+fn relabel(dir: &Path, at: &str, part: Part, label: Label) -> std::io::Result<()> {
+    let _turn = lock(&LOG);
+    let text = std::fs::read_to_string(log_file(dir))?;
+    let mut lines = String::with_capacity(text.len());
+    for line in text.lines() {
+        match serde_json::from_str::<Row>(line) {
+            Ok(row) if row.at == at && row.part == part => lines += &serde_json::to_string(&Row { label, ..row })?,
+            _ => lines += line,
+        }
+        lines.push('\n');
+    }
+    save(&log_file(dir), &lines)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("nemu-hear-who-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn row(label: Label, part: Part, voice: Option<f32>) -> Row {
+        Row { at: "2026-12-27T18:00:00+09:00".into(), registered: "a".into(), part, label, voice, mic: voice.map(|v| v + 0.1), seconds: 2.0, pc: false, reading: false, did: Did::Sent, ms: 60 }
+    }
+
+    #[test]
+    fn the_same_voice_scores_one_and_a_broken_one_scores_nothing() {
+        assert!((cosine(&[1.0, 2.0], &[2.0, 4.0]).unwrap() - 1.0).abs() < 1e-6);
+        assert!(cosine(&[1.0, 0.0], &[0.0, 3.0]).unwrap().abs() < 1e-6);
+        assert_eq!(cosine(&[1.0], &[1.0, 2.0]), None);
+        assert_eq!(cosine(&[0.0, 0.0], &[1.0, 2.0]), None);
+    }
+
+    #[test]
+    fn a_registered_voice_is_the_average_of_its_pieces() {
+        assert_eq!(average(&[vec![10.0, 0.0], vec![0.0, 1.0]]), [0.5, 0.5], "大きさの違いは効かない");
+        assert!(average(&[]).is_empty());
+        let lengths = |seconds: f32| pieces(&vec![0.0; (seconds * RATE as f32) as usize]).map(|piece| piece.len() as f32 / RATE as f32).collect::<Vec<_>>();
+        assert_eq!(lengths(12.0), [5.0, 5.0]);
+        assert_eq!(lengths(13.0), [5.0, 5.0, 3.0]);
+    }
+
+    #[test]
+    fn gaps_are_left_out() {
+        assert_eq!(without(10, 50, &[]), [(10, 50)]);
+        assert_eq!(without(10, 50, &[(20, 25), (30, 40)]), [(10, 20), (25, 30), (40, 50)]);
+        assert_eq!(without(10, 10, &[]), []);
+    }
+
+    #[test]
+    fn the_log_keeps_scores_only_and_is_grouped_by_label() {
+        let dir = dir("log");
+        for (label, part, voice) in [(Label::Me, Part::Talk, Some(0.7)), (Label::Tv, Part::Talk, Some(0.1)), (Label::Me, Part::Talk, Some(0.5)), (Label::Me, Part::After, None), (Label::Me, Part::Talk, Some(0.6))] {
+            write_row(&dir, &row(label, part, voice)).unwrap();
+        }
+        let text = std::fs::read_to_string(log_file(&dir)).unwrap();
+        assert!(text.starts_with(r#"{"at":"2026-12-27T18:00:00+09:00","registered":"a","part":"talk","label":"me","voice":0.7,"#), "{text}");
+        // 切れた行があっても、ほかは読める
+        std::fs::write(log_file(&dir), text + "{\"at\":\"20").unwrap();
+        let rows = rows(&dir);
+        let groups: Vec<_> = groups(&rows).into_iter().map(|g| (g.label, g.part, g.count, g.voice)).collect();
+        assert_eq!(groups, [(Label::Me, Part::Talk, 3, Some(Spread(0.5, 0.6, 0.7))), (Label::Me, Part::After, 1, None), (Label::Tv, Part::Talk, 1, Some(Spread(0.1, 0.1, 0.1)))]);
+        relabel(&dir, &rows[0].at, Part::After, Label::Phone).unwrap();
+        let labels: Vec<_> = super::rows(&dir).into_iter().map(|row| row.label).collect();
+        assert_eq!(labels, [Label::Me, Label::Tv, Label::Me, Label::Phone, Label::Me]);
+        write_row(&dir, &row(Label::Other, Part::Talk, None)).unwrap();
+        // 切れた行のすぐあとでも、次の記録は残る
+        std::fs::write(log_file(&dir), "{\"at\":\"20").unwrap();
+        write_row(&dir, &row(Label::Other, Part::Talk, None)).unwrap();
+        assert_eq!(super::rows(&dir).len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_overlap_is_scored_before_and_after_nemu_rests() {
+        let rate = 100;
+        let mut cuts = Cuts::default();
+        assert_eq!(cuts.step(Some(Act::Ask(300)), 400, true, rate), None);
+        assert_eq!(cuts.step(Some(Act::Rest), 440, true, rate), None);
+        assert_eq!(cuts.step(None, 500, true, rate), None);
+        assert_eq!(cuts.step(Some(Act::GoOn), 535, true, rate), Some(Judged { before: (300, 440), after: Some((485, 535)), stopped: false }));
+        assert!(!cuts.cut_in);
+        // 「待って」：休めずに止めた
+        cuts.step(Some(Act::Ask(600)), 700, true, rate);
+        assert_eq!(cuts.step(Some(Act::Taken(600)), 720, true, rate), Some(Judged { before: (600, 720), after: None, stopped: true }));
+        assert!(cuts.cut_in);
+        // 鳴り終わったら、前に比べたことばは使わない
+        cuts.step(None, 800, false, rate);
+        assert_eq!(cuts.step(Some(Act::Taken(850)), 900, true, rate), None);
+        // 休めているあいだに鳴り終わった
+        cuts.step(Some(Act::Ask(1000)), 1100, true, rate);
+        cuts.step(Some(Act::Rest), 1120, true, rate);
+        assert_eq!(cuts.step(Some(Act::Forget), 1180, false, rate), Some(Judged { before: (1000, 1120), after: Some((1165, 1180)), stopped: false }));
+        // 休めていなければ、鳴り終わりは数えない
+        cuts.step(Some(Act::Ask(1300)), 1400, true, rate);
+        assert_eq!(cuts.step(Some(Act::Taken(1300)), 1500, false, rate), None);
+    }
+
+    #[test]
+    fn a_long_log_drops_its_older_half() {
+        let dir = dir("limit");
+        let line = serde_json::to_string(&row(Label::Me, Part::Talk, Some(0.5))).unwrap();
+        let many = LOG_LIMIT as usize / line.len() + 10;
+        std::fs::write(log_file(&dir), (line + "\n").repeat(many)).unwrap();
+        write_row(&dir, &row(Label::Tv, Part::Talk, None)).unwrap();
+        let rows = rows(&dir);
+        assert_eq!(rows.len(), many - many / 2 + 1);
+        assert_eq!(rows.last().unwrap().label, Label::Tv);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn scores_of_another_registration_are_not_mixed() {
+        let other = Row { registered: "b".into(), ..row(Label::Me, Part::Talk, None) };
+        let rows = || vec![row(Label::Me, Part::Talk, None), other.clone()];
+        assert_eq!(current(rows(), Some("a")).len(), 1);
+        assert_eq!(current(rows(), None)[0].registered, "b");
+        assert!(current(rows(), Some("new")).is_empty());
+    }
+
+    #[test]
+    fn a_registration_that_cannot_be_read_is_not_used() {
+        let dir = dir("profile");
+        assert!(read_profile(&dir).is_none());
+        let save = |model: &str| std::fs::write(profile_file(&dir), serde_json::to_string(&Profile { at: "a".into(), model: model.into(), voice: vec![1.0] }).unwrap()).unwrap();
+        save(MODEL);
+        assert!(read_profile(&dir).is_some());
+        save("other");
+        assert!(read_profile(&dir).is_none(), "ほかのモデルの特徴とは比べられない");
+        std::fs::write(profile_file(&dir), "{").unwrap();
+        assert!(read_profile(&dir).is_none());
+        remove(&profile_file(&dir)).unwrap();
+        assert!(!profile_file(&dir).exists());
+        remove(&profile_file(&dir)).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

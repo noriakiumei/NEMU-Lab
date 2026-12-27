@@ -158,6 +158,8 @@ pub struct Tape {
     /// 少なくとも、これだけは残す（サンプル数）
     keep: usize,
     voice: Vec<f32>,
+    /// マイクの音そのまま（声の点数で、消したあとの音と比べる。who.rs）
+    mic: Vec<f32>,
     played: Vec<f32>,
     /// こまごとの大きさ（二乗平均）：強く消したもの・マイク
     left: Vec<(f32, f32)>,
@@ -168,16 +170,18 @@ pub struct Tape {
 impl Tape {
     /// 直近の keep サンプルは、いつも残す
     pub fn new(keep: usize) -> Self {
-        Self { keep, voice: Vec::new(), played: Vec::new(), left: Vec::new(), past: 0 }
+        Self { keep, voice: Vec::new(), mic: Vec::new(), played: Vec::new(), left: Vec::new(), past: 0 }
     }
 
     pub fn push(&mut self, cleaned: &Cleaned) {
         self.voice.extend(cleaned.voice);
+        self.mic.extend(cleaned.mic);
         self.played.extend(cleaned.played);
         self.left.push((power(&cleaned.found), power(&cleaned.mic)));
         // 毎回ずらさないように、倍までためてから捨てる
         if self.voice.len() >= self.keep * 2 {
             self.voice.drain(..self.keep);
+            self.mic.drain(..self.keep);
             self.played.drain(..self.keep);
             self.left.drain(..self.keep / FRAME);
             self.past += self.keep;
@@ -195,6 +199,10 @@ impl Tape {
 
     pub fn voice(&self, from: usize, to: usize) -> &[f32] {
         &self.voice[self.range(from, to)]
+    }
+
+    pub fn mic(&self, from: usize, to: usize) -> &[f32] {
+        &self.mic[self.range(from, to)]
     }
 
     fn frames(&self, range: &std::ops::Range<usize>) -> &[(f32, f32)] {
