@@ -301,7 +301,7 @@ class NelkaTests(unittest.TestCase):
 class SoundingTests(unittest.TestCase):
     """While a clip sounds, the app does not listen (hear.rs): the start and the end are always told as a pair."""
 
-    def play(self, output):
+    def play(self, output, during=lambda reader: None):
         assets = TemporaryDirectory()
         self.addCleanup(assets.cleanup)
         root = Path(assets.name)
@@ -316,10 +316,39 @@ class SoundingTests(unittest.TestCase):
                 job = mock.Mock(turn=reader.turn, expiry=None, key=("あ", "neutral"), queued=time.monotonic())
                 reader.clips.append((job, (Path(voice.__file__).parent / "happy-2.wav").read_bytes(), "preset"))
             Thread(target=reader.play_loop, daemon=True).start()
+            during(reader)
             until = time.monotonic() + 5
             while told[-1:] != [False] and time.monotonic() < until:
                 time.sleep(0.01)
         return told
+
+    def test_a_hushed_clip_rests_and_goes_on(self):
+        # by the app, and by itself when the app says nothing more
+        for told in (True, False):
+            with self.subTest(told=told):
+                output = mock.Mock()
+                device = output.return_value
+                device.header.flags = 0
+                device.seconds.return_value = 0.1
+                device.volume, device.rate = 1.0, 48000
+                device.app_volume.return_value = 1.0
+                device.resume.side_effect = lambda: setattr(device.header, "flags", 1)
+
+                def during(reader):
+                    until = time.monotonic() + 5
+                    while not device.start.called and time.monotonic() < until:
+                        time.sleep(0.01)
+                    reader.handle({"type": "hush", "on": True})
+                    while not device.pause.called and time.monotonic() < until:
+                        time.sleep(0.01)
+                    device.resume.assert_not_called()
+                    if told:
+                        reader.handle({"type": "hush", "on": False})
+
+                with mock.patch.object(voice, "HUSH_SECONDS", 5 if told else 0.2):
+                    self.assertEqual(self.play(output, during), [True, False])
+                device.pause.assert_called_once()
+                device.resume.assert_called_once()
 
     def test_the_end_is_told_after_a_clip(self):
         output = mock.Mock()
