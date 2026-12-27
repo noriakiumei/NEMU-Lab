@@ -43,6 +43,19 @@
             <button id="confirm-cancel" class="button is-text" type="button">やめる</button>
           </div>
         </div>
+        <div id="login" class="confirm card is-attention" role="group" aria-labelledby="login-text" hidden>
+          <p id="login-text"></p>
+          <small id="login-note" class="login-note" role="status"></small>
+          <form id="login-form" class="confirm-buttons" hidden>
+            <input id="login-code" class="input" type="text" autocomplete="off" spellcheck="false" aria-label="ログインのコード" />
+            <button class="button is-attention" type="submit">コードを送る</button>
+          </form>
+          <div class="confirm-buttons">
+            <button id="login-start" class="button is-attention" type="button">ログインし直す</button>
+            <button id="login-open" class="button is-text" type="button">ブラウザが開かないとき</button>
+            <button id="login-cancel" class="button is-text" type="button">やめる</button>
+          </div>
+        </div>
         <p id="chat-heard" class="chat-heard" role="status" hidden></p>
         <form id="composer" class="composer">
           <div id="attachment" class="attachment" hidden></div>

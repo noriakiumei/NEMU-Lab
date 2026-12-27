@@ -195,7 +195,11 @@ pub(super) fn answer(brain: Brain, task: &str, work: &Path, success: bool) -> Re
     if success && !text.is_empty() {
         return Ok(text.to_string());
     }
-    if logged_out(task, work) {
+    // Claude Code は、CLI に確かめて、切れていればチャットからログインし直せるように知らせる
+    if let Some(text) = (brain == Brain::Claude).then(|| crate::login::expired("")).flatten() {
+        return Err(text.into());
+    }
+    if brain != Brain::Claude && logged_out(task, work) {
         return Err(format!("{}にログインし直してね", brain.label()));
     }
     Err(format!("{}が途中で止まっちゃった。ログはドキュメント\\NEMU\\logs の nemu-ai-…log", brain.label()))
@@ -234,6 +238,9 @@ fn claude_result(out: &str) -> Result<String, String> {
     let text = result["result"].as_str().unwrap_or("").trim();
     if crate::cli::claude_result_is_error(&result) {
         let detail = if text.is_empty() { result["subtype"].as_str().unwrap_or("error") } else { text };
+        if let Some(text) = crate::login::expired(detail) {
+            return Err(text.into());
+        }
         return Err(format!("Claude Code が作業を終えられなかった（{}）", detail.chars().take(180).collect::<String>()));
     }
     Ok(text.to_string())
