@@ -748,11 +748,16 @@ pub fn is_busy() -> bool {
     BUSY.load(Ordering::SeqCst)
 }
 
+/// 使う人への返事を考えているあいだ true（ルーティンのひとことは数えない）
+pub fn is_answering() -> bool {
+    is_busy() && !QUIET.load(Ordering::SeqCst)
+}
+
 /// 声で話しかけられたことばを、チャットで打ったのと同じように送る（#569）。
 /// 部屋は、いまデスクトップにいる子との個チャ。頭脳は、チャットの画面で最後に使ったもの（まだなら入っているものの最初）
 pub async fn send_heard(app: AppHandle, text: String) -> Result<(), String> {
     // ルーティンを考えているだけなら、`chat_send` が終わるのを待つ
-    if is_busy() && !QUIET.load(Ordering::SeqCst) {
+    if is_answering() {
         return Err("いま考えているところだよ。ちょっと待ってね".into());
     }
     let room = Room::with(memory::active());
