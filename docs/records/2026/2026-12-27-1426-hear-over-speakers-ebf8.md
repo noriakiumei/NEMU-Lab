@@ -9,12 +9,12 @@
 <!-- 自動：ここから（dev.mjs record が書き直す。手で直さない） -->
 - ブランチ：`feature/hear-quiet-youtube`
 - 基準：`0be37f5`（origin/main との分かれ目）
-- 変わった場所：app（2）、app/src-tauri（7）、app/src（6）、app/tests（1）、docs/decisions（2）、docs（1）
+- 変わった場所：app（2）、app/src-tauri（7）、app/src（6）、app/tests（1）、docs/decisions（2）、docs/records（1）、docs（1）
 - 変えた共通の境目：音声の入出力
 - 領域の仕様：docs/voice.md、docs/evals.md、docs/decisions/012-chat-with-cli.md、DESIGN.md、docs/ui.md
 - 試験（`dev.mjs test` が残したもの。動かしていないものは通ったことにしない）：
   - 選ばれたが動かしていない：軽いチェック、フロントエンド、アプリ全体（Windows・インストーラー）
-- 状態：作業中（最終保存 2026-12-27 14:26 JST）
+- 状態：作業中（最終保存 2026-12-27 14:32 JST）
 <!-- nemu-tests: [] -->
 <!-- 自動：ここまで -->
 
