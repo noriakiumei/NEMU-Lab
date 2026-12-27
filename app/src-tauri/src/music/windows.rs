@@ -12,6 +12,7 @@ use windows::Win32::Media::Audio::{
     eMultimedia, eRender, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_SHAREMODE_SHARED,
     AUDCLNT_STREAMFLAGS_LOOPBACK, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
 };
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED};
 
 use super::Media;
@@ -60,6 +61,19 @@ const FORMAT_EXTENSIBLE: u16 = 0xFFFE;
 const BUFFER: i64 = 2_000_000;
 /// バッファーの中身は無音、の印
 const SILENT: u32 = 2;
+/// 時刻が正しくない、の印
+const NO_TIME: u32 = 4;
+
+/// Windows の細かい時計（秒）。WASAPI が音に付ける時刻と同じ数え方
+pub fn clock() -> f64 {
+    let (mut now, mut each) = (0i64, 0i64);
+    // SAFETY: 渡した場所に値を書くだけ。Windows XP から後は失敗しない
+    unsafe {
+        let _ = QueryPerformanceCounter(&mut now);
+        let _ = QueryPerformanceFrequency(&mut each);
+    }
+    now as f64 / each.max(1) as f64
+}
 
 /// サンプルの入れ方
 #[derive(Clone, Copy, PartialEq)]
@@ -82,7 +96,8 @@ pub struct Loopback {
 impl Loopback {
     /// 開けなければ None（出力先がない・知らない形式）
     pub fn open() -> Option<Self> {
-        // SAFETY: COM はこのスレッドで初期化してある。`format` は GetMixFormat が確保したもので、読んだあと CoTaskMemFree で返す。
+        init_com();
+        // SAFETY: COM は、すぐ上で初期化した。`format` は GetMixFormat が確保したもので、読んだあと CoTaskMemFree で返す。
         // 形式が EXTENSIBLE のとき、後ろに続く分（cbSize）があることを確かめてから、その形で読む
         unsafe {
             let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
@@ -121,6 +136,11 @@ impl Loopback {
 
     /// 前に読んでから貯まった波形を、1 サンプルずつ `each` に渡す（左右を混ぜたもの・左・右。左右に分かれていなければ、3 つとも同じ）。読めなくなったら false（出力先が替わったなど）
     pub fn read(&mut self, mut each: impl FnMut(f64, f64, f64)) -> bool {
+        self.read_timed(|_, sum, left, right| each(sum, left, right))
+    }
+
+    /// `read` と同じ。`each` の 1 つ目は、そのサンプルが出力に渡った時刻（`clock` と同じ数え方）
+    pub fn read_timed(&mut self, mut each: impl FnMut(f64, f64, f64, f64)) -> bool {
         loop {
             // SAFETY: GetBuffer が返した `data` は、ReleaseBuffer まで `frames` フレーム分（フレームは channels 個のサンプル）読める
             unsafe {
@@ -132,10 +152,13 @@ impl Loopback {
                 let mut data = std::ptr::null_mut::<u8>();
                 let mut frames = 0u32;
                 let mut flags = 0u32;
-                if self.capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None).is_err() {
+                let mut at = 0u64;
+                if self.capture.GetBuffer(&mut data, &mut frames, &mut flags, None, Some(&mut at)).is_err() {
                     return false;
                 }
                 let silent = flags & SILENT != 0 || data.is_null();
+                // 時刻が分からない印が付いていたら、いま届いたものとみる
+                let since = if flags & NO_TIME != 0 { clock() - f64::from(frames) / self.rate } else { at as f64 / TICKS };
                 for frame in 0..frames as usize {
                     let mut sum = 0.0;
                     let mut sides = [0.0; 2];
@@ -155,7 +178,7 @@ impl Loopback {
                             }
                         }
                     }
-                    each(sum / self.channels as f64, sides[0], sides[1]);
+                    each(since + frame as f64 / self.rate, sum / self.channels as f64, sides[0], sides[1]);
                 }
                 if self.capture.ReleaseBuffer(frames).is_err() {
                     return false;

@@ -39,3 +39,8 @@ export function placeVoiceLabel(x: number, top: number) {
   element.style.left = `${x}px`;
   element.style.top = `${top}px`;
 }
+
+/** 札の下の端。出していなければ null */
+export function voiceLabelBottom(): number | null {
+  return element.hidden ? null : element.offsetTop + element.offsetHeight + 2;
+}

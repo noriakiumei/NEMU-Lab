@@ -38,7 +38,7 @@ mod section;
 pub(crate) mod print;
 pub(crate) mod search;
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 
 use std::sync::Mutex;
 
