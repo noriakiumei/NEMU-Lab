@@ -2,7 +2,7 @@
 //! フルアクセスモードでも、これだけは使う人に見せて聞く（`policy.rs`）。
 //!
 //! 見分けるのは、シェルのコマンド（gh・git push・GitHub の API）と、コネクタの道具の名前。
-//! スクリプトのファイルに書いて動かしたものや、画面のボタンは見分けられない（頼み方の文で止めている）。
+//! スクリプト（Python の requests など）の中の書き込みや、画面のボタンは見分けられない（頼み方の文で止めている）。
 
 use std::path::Path;
 use std::process::Command;
@@ -54,6 +54,13 @@ pub fn tool(name: &str) -> bool {
     if words.last().is_some_and(|w| looks_read_only(w)) {
         return false;
     }
+    // サービスの名前が頭に付く道具（notion-get-comments・jira_get_issue）
+    if let [first, second, ..] = words.as_slice() {
+        let known = |w: &str| WORDS.contains(&w) || MAKES.contains(&w) || ["update", "delete", "edit", "remove", "close"].contains(&w);
+        if !known(first) && looks_read_only(second) {
+            return false;
+        }
+    }
     let has = |list: &[&str]| words.iter().any(|w| list.contains(&w.as_str()) || list.contains(&w.strip_suffix('s').unwrap_or(w)));
     server.to_lowercase().contains("github") || has(&WORDS) || (has(&THINGS) && has(&MAKES))
 }
@@ -77,32 +84,91 @@ fn words(name: &str) -> Vec<String> {
 
 /// シェルのコマンドが、外に書き込むものか
 pub fn command(text: &str) -> bool {
-    let (commands, clean) = split(text);
+    !places(text).is_empty()
+}
+
+/// 外に書き込むコマンドごとの置き場所（はっきりしなければ None）。書き込まないなら空
+fn places(text: &str) -> Vec<Option<String>> {
+    let (rest, bodies) = without_heredocs(&join_lines(text));
+    let (commands, clean) = split(&rest);
+    let mut found: Vec<_> = commands.iter().flat_map(|c| writes(c, text)).collect();
     // 引用符が閉じていないと、後ろのコマンドを文字とまちがえるかもしれない。引用符を見ないで分けたものでも調べる
-    commands.iter().any(|c| writes(c, text)) || (!clean && loose(text))
+    if !clean {
+        found.extend(loose(&rest, text));
+    }
+    found.extend(loose(&bodies, text));
+    found.extend(web(&commands.concat(), text));
+    found
 }
 
 /// 引用符の中も、全部コマンドとして見る（`bash -c '…'` の中など、区切りの分からないもの）
-fn loose(text: &str) -> bool {
-    let bare: String = join_lines(text).chars().map(|c| if "\"'`(){},[]".contains(c) { ' ' } else { c }).collect();
-    split(&bare).0.iter().any(|c| writes(c, text))
+fn loose(text: &str, whole: &str) -> Vec<Option<String>> {
+    let bare: String = text.chars().map(|c| if "\"'`(){},[]".contains(c) { ' ' } else { c }).collect();
+    split(&bare).0.iter().flat_map(|c| writes(c, whole)).collect()
 }
 
-/// 1 つのコマンドが、外に書き込むものか。`whole` はもとの全体
-fn writes(tokens: &[String], whole: &str) -> bool {
+/// 1 つのコマンドの、外への書き込み。`whole` はもとの全体
+fn writes(tokens: &[String], whole: &str) -> Vec<Option<String>> {
     let list: Vec<&str> = tokens.iter().map(String::as_str).collect();
     let programs: Vec<String> = list.iter().map(|t| program(t)).collect();
     let runs_text = programs.iter().any(|p| RUNNERS.contains(&p.as_str()));
-    list.iter().enumerate().any(|(i, token)| {
-        let nested = token.contains(char::is_whitespace) && (runs_text || token.contains("$(") || token.contains('`'));
-        (nested && loose(token))
-            || match programs[i].as_str() {
-                "gh" => gh(&list[i + 1..], whole),
-                "git" => git(&list[i + 1..]),
-                "curl" | "invoke-restmethod" | "invoke-webrequest" | "irm" | "iwr" | "wget" => web(&list[i + 1..]),
-                _ => false,
+    let mut found = Vec::new();
+    for (i, token) in list.iter().enumerate() {
+        if token.contains(char::is_whitespace) && (runs_text || token.contains("$(") || token.contains('`')) {
+            found.extend(loose(token, whole));
+        }
+        let rest = &list[i + 1..];
+        match programs[i].as_str() {
+            "gh" if gh(rest, whole) => found.push(repo(rest)),
+            "git" if git(rest) => found.push(None),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// `gh` の後ろに書いてある置き場所。2 つ以上あって決められなければ None
+fn repo(rest: &[&str]) -> Option<String> {
+    let mut found: Vec<&str> = rest
+        .iter()
+        .enumerate()
+        .filter_map(|(i, t)| match *t {
+            "-R" | "--repo" => rest.get(i + 1).copied(),
+            t => t.strip_prefix("--repo=").or_else(|| t.trim_start_matches('/').strip_prefix("repos/")),
+        })
+        .collect();
+    found.dedup();
+    match found.as_slice() {
+        [one] => Some(one.to_string()),
+        _ => None,
+    }
+}
+
+/// ヒアドキュメントの中身を除いたものと、中身のうちシェルなどに渡して動かすもの
+fn without_heredocs(text: &str) -> (String, String) {
+    let (mut rest, mut bodies) = (String::new(), String::new());
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        rest.push_str(line);
+        rest.push('\n');
+        let Some(end) = heredoc_end(line).filter(|end| lines.clone().any(|l| l.trim() == end)) else { continue };
+        let runs = line.split(|c: char| c.is_whitespace() || "|;&(".contains(c)).any(|t| RUNNERS.contains(&program(t).as_str()));
+        for body in lines.by_ref().take_while(|l| l.trim() != end) {
+            if runs {
+                bodies.push_str(body);
+                bodies.push('\n');
             }
-    })
+        }
+    }
+    (rest, bodies)
+}
+
+/// `<<EOF`・`<<-'EOF'` の終わりの印（`<<<` は違う）
+fn heredoc_end(line: &str) -> Option<String> {
+    let (_, after) = line.split_once("<<")?;
+    let word = after.trim_start_matches(['-', ' ', '\'', '"', '\\']);
+    let end: String = word.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+    (!end.is_empty() && !after.starts_with('<')).then_some(end)
 }
 
 /// 行の続き（bash の \・PowerShell の `）をつなぐ
@@ -116,7 +182,6 @@ fn split(text: &str) -> (Vec<Vec<String>>, bool) {
     let mut commands = vec![Vec::new()];
     let mut token: Option<String> = None;
     let mut quote: Option<char> = None;
-    let text = join_lines(text);
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         match quote {
@@ -138,8 +203,7 @@ fn split(text: &str) -> (Vec<Vec<String>>, bool) {
     }
     commands.last_mut().unwrap().extend(token);
     commands.retain(|c| !c.is_empty());
-    // ヒアドキュメントの中の ' は引用符ではないので、分け方を信じない
-    (commands, quote.is_none() && !text.contains("<<"))
+    (commands, quote.is_none())
 }
 
 /// コマンドの名前（フォルダと .exe を除く）
@@ -205,11 +269,15 @@ fn git(rest: &[&str]) -> bool {
     false
 }
 
-/// curl・Invoke-RestMethod などの後ろが、`HOSTS` に書き込むか
-fn web(rest: &[&str]) -> bool {
-    if !rest.iter().any(|t| HOSTS.iter().any(|h| t.to_lowercase().contains(h))) {
-        return false;
-    }
+/// curl・Invoke-RestMethod などで、`HOSTS` に書き込むか。URL を変数に入れたり `@{…}` をはさんだりするので、全体で見る
+fn web(tokens: &[String], whole: &str) -> Option<Option<String>> {
+    let host = HOSTS.iter().find(|h| whole.to_lowercase().contains(*h))?;
+    let at = tokens.iter().position(|t| ["curl", "invoke-restmethod", "invoke-webrequest", "irm", "iwr", "wget"].contains(&program(t).as_str()))?;
+    let url = tokens.iter().find(|t| t.to_lowercase().contains(host)).map(|t| t.rsplit_once('=').filter(|(k, _)| k.starts_with('$')).map_or(t.as_str(), |(_, v)| v).to_string());
+    web_writes(&tokens[at + 1..]).then(|| url.or(Some(host.to_string())))
+}
+
+fn web_writes(rest: &[String]) -> bool {
     rest.iter().any(|t| {
         let lower = t.to_lowercase();
         if ["post", "put", "patch", "delete", "-body", "-infile"].contains(&lower.as_str()) {
@@ -229,7 +297,7 @@ fn web(rest: &[&str]) -> bool {
 
 /// GitHub を読むだけのコマンド 1 つか（gh issue list など。つなげたもの・ファイルに書くものは違う）
 pub fn only_reads_github(text: &str) -> bool {
-    let (commands, clean) = split(text);
+    let (commands, clean) = split(&join_lines(text));
     let [tokens] = commands.as_slice() else { return false };
     let args: Vec<&str> = tokens.iter().map(String::as_str).collect();
     clean
@@ -240,16 +308,10 @@ pub fn only_reads_github(text: &str) -> bool {
 
 /// カードに出すコマンド。置き場所と、本文が見えていないことを、先に書く
 pub fn shown(command: &str) -> String {
-    let (commands, _) = split(&command.replace(['"', '\''], " "));
-    let tokens: Vec<&str> = commands.iter().flatten().map(String::as_str).collect();
-    let place = tokens.iter().enumerate().find_map(|(i, t)| match *t {
-        "-R" | "--repo" => tokens.get(i + 1).copied(),
-        t => t.strip_prefix("--repo=").or_else(|| t.trim_start_matches("https://api.github.com").trim_start_matches('/').strip_prefix("repos/")),
-    });
-    let mut lines = vec![match place {
-        Some(place) => format!("置き場所：{place}"),
-        None => "置き場所：コマンドに書いていない（分からなければ、やめてね）".into(),
-    }];
+    let mut places: Vec<String> =
+        places(command).into_iter().map(|p| p.unwrap_or_else(|| "コマンドからは分からない（心当たりがなければ、やめてね）".into())).collect();
+    places.dedup();
+    let mut lines = vec![format!("置き場所：{}", places.join("、"))];
     let file = |w: &str| command.contains(w);
     let inline = file("<<");
     if file("--body-file") || file("--notes-file") || file("--input") || file("=@") || file("Get-Content") || file("$(<") || (file("$(cat") && !inline) || (file(" -F ") && !file(" api ")) {
@@ -345,6 +407,10 @@ mod tests {
             "cat <<EOF > x.md\ndon't\nEOF\ngh issue create --title 'it is' --body-file x.md",
             "python -c \"import os; os.system('gh issue create --title t')\"",
             "gh api graphql -f query=\"$(cat q.graphql)\"",
+            "irm -Uri https://api.github.com/repos/a/b/issues -Headers @{ A = 'x' } -Method Post -Body $b",
+            "URL=https://hooks.slack.com/x\ncurl -d '{}' \"$URL\"",
+            "bash <<'EOF'\ngh issue create --title t\nEOF",
+            "gh issue create -R a/b --body \"$(cat <<'EOF'\ndon't\nEOF\n)\"",
             "curl -sXPOST https://api.github.com/repos/a/b/issues",
             "curl -s -d '{}' https://hooks.slack.com/services/x",
             "curl --json '{}' https://discord.com/api/webhooks/x",
@@ -384,6 +450,8 @@ mod tests {
             "git push --dry-run",
             "curl https://api.github.com/repos/a/b",
             "npm run issue",
+            "cat <<'EOF' > memo.md\ngit push\ngh issue create\nEOF",
+            "git commit -m \"$(cat <<'EOF'\ngit push の前に聞く\nEOF\n)\"",
             "git commit -m 'git push の前に聞く'",
             "grep -rn 'gh issue create' .",
             "gh search prs label bug",
@@ -418,6 +486,8 @@ mod tests {
             "mcp__github__actions_get",
             "mcp__github__projects_list",
             "mcp__docker__pull_image",
+            "mcp__notion__notion-get-comments",
+            "mcp__atlassian__jira_get_issue",
             "mcp__claude_ai_Gmail__create_draft",
             "mcp__calendar__create_event",
             "mcp__nemu__type_text",
@@ -445,7 +515,10 @@ mod tests {
         let text = shown(&format!("gh issue create --title 題 --body '{long}' -R a/b"));
         assert!(text.starts_with("置き場所：a/b\n") && text.contains("題") && text.contains("省いた"));
         assert!(shown("gh api repos/a/b/issues -f title=t").starts_with("置き場所：a/b/issues\n"));
-        assert!(shown("gh issue create --title t").starts_with("置き場所：コマンドに書いていない"));
+        assert!(shown("gh issue create --title t").starts_with("置き場所：コマンドからは分からない"));
+        assert!(shown("gh issue list -R a/b; gh issue create -R c/d --body 'use -R x/y'").starts_with("置き場所：c/d\n"));
+        assert!(shown("grep -R foo . && git push").starts_with("置き場所：コマンドからは"));
+        assert!(shown("$u='https://discord.com/api/x'\nirm -Uri $u -Method Post").starts_with("置き場所：https://discord.com/api/x\n"));
         assert!(fields(&json!({ "body": long, "repo": "study-plan", "title": "題" })).starts_with("title：題\nrepo：study-plan\nbody："));
     }
 
