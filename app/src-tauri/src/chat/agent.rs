@@ -134,6 +134,7 @@ impl Agent {
             flushed: false,
             trace: None,
             full: false,
+            login: crate::login::generation(),
             agy_step: None,
             early: None,
             cues: String::new(),
@@ -199,10 +200,14 @@ impl Agent {
                 Ok(Some(v))
             }
             Err(RecvTimeoutError::Timeout) => Ok(None),
-            Err(RecvTimeoutError::Disconnected) => Err(format!(
-                "{} が途中で終わっちゃった。ログインし直してみてね",
-                self.brain.label()
-            )),
+            Err(RecvTimeoutError::Disconnected) => Err(match self.brain {
+                // わけを言わずに終わったので、本当にログインが切れているときだけ、そう言う
+                Brain::Claude => match crate::login::expired("") {
+                    Some(text) => text.into(),
+                    None => "Claude Code が途中で終わっちゃった。もう一度話しかけてみてね".into(),
+                },
+                _ => format!("{} が途中で終わっちゃった。ログインし直してみてね", self.brain.label()),
+            }),
         }
     }
 

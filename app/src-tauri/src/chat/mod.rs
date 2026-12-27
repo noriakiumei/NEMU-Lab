@@ -478,9 +478,9 @@ pub async fn chat_send(
                     said: outline(&r.text).trim().chars().take(BUBBLE_CHARS).collect(),
                     mood: face_mood(room, *o),
                 }),
-            Err((o, _)) if *o == here => Some(BodyCommand::Say {
+            Err((o, e)) if *o == here => Some(BodyCommand::Say {
                 id: None,
-                text: "うーん、うまく考えられなかった…".to_string(),
+                text: if e == crate::login::EXPIRED { "ログインが切れちゃったみたい。チャットを見てね" } else { "うーん、うまく考えられなかった…" }.to_string(),
                 emotion: Some(Emotion::Sad),
             }),
             Err(_) => None,
@@ -622,7 +622,10 @@ fn answer(
         end_speech(app, owner, &result);
     }
     match &result {
-        Ok(_) => crate::consent::connected(app, brain.label()),
+        Ok(_) => {
+            crate::consent::connected(app, brain.label());
+            crate::login::answered(brain, light);
+        }
         Err(e) => crate::consent::connection_failed(app, brain.label(), e),
     }
     let reply = result?;
@@ -686,6 +689,10 @@ fn burst_pause(text: &str) -> std::time::Duration {
 /// `full` はフルアクセスモード。Antigravity と Claude Code は起動のときにしか決められないので、替わったら起動し直す
 fn prepare(slot: &mut Option<Agent>, owner: Owner, brain: Brain, exe: &std::path::Path, setup: &Setup, light: bool, full: bool) -> Result<(), String> {
     if slot.as_mut().is_some_and(|a| a.brain != brain || !a.alive()) {
+        *slot = None;
+    }
+    // ログインし直す前に起動した Claude Code は、前のログインを持っているので起動し直す
+    if slot.as_ref().is_some_and(|a| a.brain == Brain::Claude && a.login != crate::login::generation()) {
         *slot = None;
     }
     if slot.as_ref().is_some_and(|a| a.brain != Brain::Codex && a.full != full) {
@@ -1404,6 +1411,8 @@ struct Agent {
     trace: Option<std::fs::File>,
     /// フルアクセスモードで起動した（Antigravity と Claude Code は起動のときにしか決められないので、替わったら起動し直す）
     full: bool,
+    /// 何回目のログインで起動したか（`login::generation`）
+    login: u64,
     /// Antigravity：最後に返事の文が来た手順の番号（道具のあとの文と区切るため）
     agy_step: Option<u64>,
     /// 先に渡して、返事を用意させていることば（`early.rs`）
@@ -1511,6 +1520,12 @@ fn emit_speech_delta(app: Option<&AppHandle>, text: &str) {
 
 /// CLI のエラーを、使う人に分かることばにする
 fn explain(brain: Brain, detail: &str) -> String {
+    if brain == Brain::Claude {
+        if let Some(text) = crate::login::expired(detail) {
+            return text.into();
+        }
+        return format!("{} がうまく答えられなかった（{}）", brain.label(), clip(detail, 80));
+    }
     let lower = detail.to_lowercase();
     if ["login", "log in", "ログイン", "unauthorized", "401", "auth"].iter().any(|w| lower.contains(w)) {
         return format!("{} にログインし直してね", brain.label());

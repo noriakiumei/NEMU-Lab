@@ -23,6 +23,7 @@ import { Unspoken, type Skipped } from "./chat-unspoken";
 import { fileCards } from "./file-cards";
 import { icon, type IconName } from "./icons";
 import { improved, watchImprovements } from "./improvements";
+import { afterLogin, setupLogin } from "./login";
 import { renderMarkdown } from "./markdown";
 import { setupTasks } from "./tasks";
 import { CHAT_TYPING_KEY } from "./will";
@@ -163,6 +164,8 @@ const search = setupChatSearch(list);
 type Sent = { to: Room; text: string; photo: string | null; files: FileCard[]; filed: boolean };
 /** まだ返事が届いていない、最後に送ったもの。filed は、記録に出し終えたか */
 let lastSent: Sent | null = null;
+/** 声で話しかけた、最後のことば */
+let lastHeard: Sent | null = null;
 /** もう一度頼める、失敗した返事の id と、頼むもの（retry。開いているあいだだけ） */
 let retryable: { id: string; sent: Sent } | null = null;
 /** いま届いている返事の発言 */
@@ -1166,6 +1169,15 @@ function queuedBubble(item: { to: Room; text: string }): HTMLLIElement {
   return li;
 }
 
+/** ログインし直せた：ログイン切れで答えられなかった、最後の文を送り直す */
+function resendAfterLogin() {
+  const last = retryable;
+  const text = last ? turns(last.sent.to).find((turn) => turn.id === last.id)?.text : undefined;
+  const next = afterLogin(waiting || submitting, text);
+  if (next === "wait") window.setTimeout(resendAfterLogin, 300);
+  else if (next === "send" && last) void send(last.sent.to, last.sent.text, last.sent.photo, last.sent.files, last.sent.filed);
+}
+
 /** 部屋 to の返事が失敗した。id はその発言。最後に送ったものへの返事なら、もう一度頼めるようにする */
 function failed(to: Room, id: string) {
   if (lastSent?.to === to) retryable = { id, sent: lastSent };
@@ -1183,7 +1195,11 @@ async function collect() {
   if (status.forgot.length > 0) forgetTurns(status.forgot);
   // 声で話しかけられたことばは、返事より先に出す
   for (const heard of status.heard ?? []) {
-    push(ROOMS.includes(heard.room) ? heard.room : "nemu", { from: "user", text: heard.text });
+    const to = ROOMS.includes(heard.room) ? heard.room : "nemu";
+    push(to, { from: "user", text: heard.text });
+    // 声で話しかけたことばも、失敗したらもう一度頼める（前に失敗した文と取り違えない）
+    retryable = null;
+    lastSent = lastHeard = { to, text: heard.text, photo: null, files: [], filed: true };
   }
   for (const answer of status.done) {
     const to = ROOMS.includes(answer.room) ? answer.room : "nemu";
@@ -1201,7 +1217,7 @@ async function collect() {
       });
       if (answer.failed) failed(to, id);
       // グループで 1 人でも答えていたら、もう一度は頼まない（同じことに 2 回答えるため）
-      else if (to === "group" && lastSent?.to === to) lastSent = null;
+      else if (lastSent?.to === to && (to === "group" || lastSent === lastHeard)) lastSent = null;
       if (answer.files?.length) push(to, { from, text: "", files: answer.files });
       if (answer.speech && !answer.failed && !answer.stopped) unspoken.answered(id, answer.speech);
     }
@@ -1552,6 +1568,7 @@ export async function setupChat() {
     await loadFromFile();
     await showConfirm();
     await setupTasks();
+    await setupLogin(resendAfterLogin);
     // 閉じているあいだに届いた返事と、考えている途中なら、その続き
     await collect();
   } else {
