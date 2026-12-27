@@ -90,7 +90,10 @@ impl Agent {
             "mcpServer/elicitation/request" if params["_meta"]["codex_approval_kind"] == "mcp_tool_call" => {
                 let meta = &params["_meta"];
                 let name = format!("mcp__{}__{}", params["serverName"].as_str().unwrap_or(""), meta["tool_name"].as_str().unwrap_or(""));
-                if allowed(crate::policy::Action::Tool { name: &name, input: &meta["tool_params"].to_string() }) {
+                let input = meta["tool_params"].to_string();
+                let tool = crate::policy::Action::Tool { name: &name, input: &input };
+                // 外への書き込みなら、中身も見せて聞く。ほかは、下のふつうの問い合わせと同じ
+                if if crate::policy::is_outward(&tool) { allowed(tool) } else { ask(&elicitation_question(params)) } {
                     json!({ "action": "accept", "content": {} })
                 } else {
                     json!({ "action": "decline", "content": null })

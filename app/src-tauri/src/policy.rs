@@ -50,7 +50,9 @@ pub fn decide(full: bool, action: &Action) -> Decision {
     }
     match action {
         Action::Tool { name, input } => {
-            if outward::own_tool(name) || confirm::looks_read_only(name) {
+            let json: serde_json::Value = serde_json::from_str(input).unwrap_or_default();
+            let reads_github = !name.starts_with("mcp__") && json["command"].as_str().is_some_and(outward::only_reads_github);
+            if reads_github || outward::own_tool(name) || confirm::looks_read_only(name) {
                 return Decision::Allow;
             }
             let mut parts = name.splitn(3, "__");
@@ -92,13 +94,23 @@ fn outward_question(action: &Action) -> Option<String> {
             }
             outward::tool(name).then(|| format!("{HEAD}\n{}\n{}", name.trim_start_matches("mcp__").replace("__", " の "), outward::fields(&json)))
         }
+        // Codex は、コネクタの道具を使う前に「… run tool "create_issue"?」と聞いてくることがある
+        Action::Request(question) => {
+            let name = question.split_once("tool \"").and_then(|(_, rest)| rest.split('"').next())?;
+            outward::tool(&format!("mcp__x__{name}")).then(|| format!("{HEAD}\n{question}"))
+        }
         _ => None,
     }
 }
 
+/// フルアクセスモードでも聞く、外への書き込みか
+pub fn is_outward(action: &Action) -> bool {
+    outward_question(action).is_some()
+}
+
 /// 使う人の OK が出なかったときに、AI に返すことば
 pub fn declined(action: &Action) -> &'static str {
-    if outward_question(action).is_some() {
+    if is_outward(action) {
         "使う人の OK が出なかったので、外には書き込んでいない。ほかの道具や画面の操作で、代わりに書き込まない。書き込もうとした置き場所・題名・中身を答えに書いて、ここでやめる。"
     } else {
         "使う人の OK が出なかった。この道具を使わずにできることがなければ、ここでやめて、そう答える。"
@@ -173,6 +185,13 @@ mod tests {
             }
             assert!(declined(&action).contains("代わりに書き込まない"));
         }
+    }
+
+    #[test]
+    fn full_access_asks_before_codex_connector_writes() {
+        let ask = |tool: &str| decide(true, &Action::Request(&format!("Allow the github MCP server to run tool \"{tool}\"?")));
+        assert!(matches!(ask("create_issue"), Decision::Ask(_)));
+        assert_eq!(ask("list_issues"), Decision::Allow);
     }
 
     #[test]

@@ -88,7 +88,8 @@ pub(super) fn outcome(answer: &str) -> (Outcome, String) {
 }
 
 /// AI を起動する。頼み方は標準入力で渡す（引数で渡すと、日本語や記号の扱いが Windows で崩れやすいため）
-/// `full` はフルアクセスモード：Claude Code は、道具を使う前に NEMU. に聞いてくるので、オンでもオフでも `policy.rs` が決める。
+/// `full` はフルアクセスモード：オンなら、どの道具も使わせる。ただし Claude Code は、外への書き込みになりうるものを NEMU. に聞いてくる。
+/// オフなら、nemu の道具と読むだけの道具のほかは、Claude Code が NEMU. に聞いてくる。
 /// `codex exec` と `agy` は途中で聞けないので、ここで決める（オンなら、外への書き込みは頼み方の文でだけ止めている）
 pub(super) fn launch(brain: Brain, setup: &Setup, url: &str, input: &str, work: &Path, full: bool) -> Result<Child, String> {
     let out = File::create(work.join("out.txt")).map_err(|e| e.to_string())?;
@@ -107,15 +108,19 @@ pub(super) fn launch(brain: Brain, setup: &Setup, url: &str, input: &str, work: 
             command.args(["-p", "--output-format", "stream-json", "--verbose", "--mcp-config"]);
             command.arg(&config);
             setup.apply_cli_args(&mut command, brain);
-            // フルアクセスモードでも、外への書き込みだけは使う人に聞くので、bypassPermissions にしない（ほかは `policy.rs` がその場で許す）
-            crate::outward::always_ask(&mut command, work)?;
-            // nemu の道具と読むだけの組みこみの道具は、前もって許可しておくので、操作のたびに聞かれない。
-            // それ以外（シェル・ファイルの書きこみ・コネクタ）は、黙って断られずに NEMU. の approve を通して、共通の権限判定で決める（`policy.rs`）
+            // どちらのモードでも、許していない道具は黙って断られずに NEMU. の approve を通して、共通の権限判定で決める（`policy.rs`）。
+            // フルアクセスモードで聞いてくるのは、外への書き込みになりうるもの（`outward.rs`）だけ
             command.args(["--permission-prompt-tool", "mcp__nemu__approve"]);
-            command.args([
-                "--allowedTools",
-                "mcp__nemu__task_checkpoint,mcp__nemu__list_windows,mcp__nemu__click_start,mcp__nemu__open_app,mcp__nemu__read_screen,mcp__nemu__click,mcp__nemu__type_text,mcp__nemu__press_key,mcp__nemu__scroll,mcp__nemu__find_files,mcp__nemu__open_files,mcp__nemu__download,mcp__nemu__close_tab,mcp__nemu__see,mcp__nemu__click_at,mcp__nemu__type_here,mcp__nemu__list_idle_processes,mcp__nemu__close_processes,Read,Glob,Grep,WebSearch,WebFetch",
-            ]);
+            crate::outward::always_ask(&mut command, work, full)?;
+            if full {
+                command.args(["--permission-mode", "bypassPermissions"]);
+            } else {
+                // nemu の道具と読むだけの組みこみの道具は、前もって許可しておくので、操作のたびに聞かれない
+                command.args([
+                    "--allowedTools",
+                    "mcp__nemu__task_checkpoint,mcp__nemu__list_windows,mcp__nemu__click_start,mcp__nemu__open_app,mcp__nemu__read_screen,mcp__nemu__click,mcp__nemu__type_text,mcp__nemu__press_key,mcp__nemu__scroll,mcp__nemu__find_files,mcp__nemu__open_files,mcp__nemu__download,mcp__nemu__close_tab,mcp__nemu__see,mcp__nemu__click_at,mcp__nemu__type_here,mcp__nemu__list_idle_processes,mcp__nemu__close_processes,Read,Glob,Grep,WebSearch,WebFetch",
+                ]);
+            }
             command
         }
         Brain::Codex => {

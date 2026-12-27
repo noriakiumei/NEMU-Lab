@@ -683,12 +683,12 @@ fn burst_pause(text: &str) -> std::time::Duration {
 /// 頭脳が替わったか、前の CLI が終わっていたら、起動し直す（記憶は NEMU. 側にあるので消えない）。
 /// モデルやエフォートが替わったら、会話を続けたまま替える。替えられなければ起動し直す。
 /// `light`（ルーティン用の軽い頭脳）は、会話が `ROUTINE_CONTEXT_LIMIT` を越えていても起動し直す。
-/// `full` はフルアクセスモード。Antigravity は起動のときにしか決められないので、替わったら起動し直す
+/// `full` はフルアクセスモード。Antigravity と Claude Code は起動のときにしか決められないので、替わったら起動し直す
 fn prepare(slot: &mut Option<Agent>, owner: Owner, brain: Brain, exe: &std::path::Path, setup: &Setup, light: bool, full: bool) -> Result<(), String> {
     if slot.as_mut().is_some_and(|a| a.brain != brain || !a.alive()) {
         *slot = None;
     }
-    if slot.as_ref().is_some_and(|a| a.brain == Brain::Antigravity && a.full != full) {
+    if slot.as_ref().is_some_and(|a| a.brain != Brain::Codex && a.full != full) {
         *slot = None;
     }
     if light && slot.as_ref().is_some_and(|a| a.context_tokens > ROUTINE_CONTEXT_LIMIT) {
@@ -1402,7 +1402,7 @@ struct Agent {
     flushed: bool,
     /// CLI が出した行の記録（eval のときだけ。`chat/eval.rs`）
     trace: Option<std::fs::File>,
-    /// フルアクセスモードで起動した（Antigravity は起動のときにしか決められないので、替わったら起動し直す）
+    /// フルアクセスモードで起動した（Antigravity と Claude Code は起動のときにしか決められないので、替わったら起動し直す）
     full: bool,
     /// Antigravity：最後に返事の文が来た手順の番号（道具のあとの文と区切るため）
     agy_step: Option<u64>,
