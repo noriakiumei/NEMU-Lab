@@ -106,6 +106,11 @@ pub struct Task {
 }
 
 impl Task {
+    /// 使う人のフォルダの中で進める作業か
+    pub fn in_folder(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| s.folder.is_some())
+    }
+
     pub fn session_prompt(&self, delivered: usize) -> String {
         self.session.as_ref().map_or_else(|| self.ask.clone(), |s| s.prompt(&self.ask, delivered))
     }
@@ -248,10 +253,11 @@ impl Book {
     }
 
     fn revise(&mut self, id: u64, instruction: &str) -> Result<(), String> {
-        if !self.accepting_updates || instruction.trim().is_empty() {
+        let open = self.accepting_updates;
+        let task = self.active_task_mut(id)?;
+        if !open || instruction.trim().is_empty() {
             return Err("追加指示を受け付けられない".into());
         }
-        let task = self.active_task_mut(id)?;
         let session = task.session.as_mut().ok_or("この作業は追加指示を受け付けない")?;
         if session.send.is_some() {
             return Err("プロジェクトに送る文は、確認のあとで変えられない。止めてから、もう一度送る".into());
@@ -520,7 +526,8 @@ pub fn forget(app: &AppHandle, words: &[String]) {
 fn forget_in(book: &mut Book, words: &[String]) -> (bool, usize) {
     let has = |text: &str| words.iter().any(|w| !w.is_empty() && text.contains(w.as_str()));
     let matches = |task: &Task| has(&task.ask) || has(&task.last_step) || has(&task.result)
-        || task.session.as_ref().is_some_and(|s| has(&s.brief) || s.folder.as_ref().is_some_and(|f| has(&f.to_string_lossy())) || s.updates.iter().any(|u| has(u)));
+        || task.session.as_ref().is_some_and(|s| has(&s.brief) || s.folder.as_ref().is_some_and(|f| has(&f.to_string_lossy())) || s.updates.iter().any(|u| has(u))
+            || s.send.as_ref().is_some_and(|m| has(&m.name) || has(&m.text)));
     let current = book.current;
     if let Some(task) = book.tasks.iter().find(|t| Some(t.id) == current) {
         if matches(task) {
@@ -638,6 +645,10 @@ fn answered(task: &Task, text: &str, folder: Option<std::path::PathBuf>) -> Resu
         return Err("答えを書いてね".into());
     }
     let mut session = task.session.clone().unwrap_or_default();
+    // 質問は、続きの作業が答えを残せずに止まっても（フォルダの確認で断ったなど）、次に渡せるように条件に入れておく
+    if !task.result.trim().is_empty() {
+        session.updates.push(format!("前回の答え（あなたが書いたもの）：\n{}\n（前回の答えここまで）", clip(&task.result, SAID)));
+    }
     session.updates.push(format!("前回の答えで確かめたかったことへの、使う人の答え：「{text}」。答えの出たことは聞き直さず、続きを進める。"));
     // フォルダを使ってよいかは、続きでも始める前にまた聞く（決定 081）
     if folder.is_some() {
@@ -650,7 +661,9 @@ fn answered(task: &Task, text: &str, folder: Option<std::path::PathBuf>) -> Resu
 pub fn answer(app: &AppHandle, id: u64, text: &str, folder: Option<std::path::PathBuf>, report: crate::ai::Report) -> Result<u64, String> {
     let task = get(id).ok_or("その作業は見つからない")?;
     let session = answered(&task, text, folder)?;
-    go_on(app, &task, &resume_prompt(&task), report, Some(session))
+    // 前回の答えは、条件のほうに入れた
+    let ask = resume_prompt(&Task { result: String::new(), ..task.clone() });
+    go_on(app, &task, &ask, report, Some(session))
 }
 
 /// チャットの画面の一覧で書いた答え
@@ -660,7 +673,11 @@ pub fn task_answer(app: AppHandle, id: u64, text: String) -> Result<(), String> 
 }
 
 /// 前の作業を閉じて、続きを新しい作業として始める
-fn go_on(app: &AppHandle, task: &Task, ask: &str, report: crate::ai::Report, session: Option<Session>) -> Result<u64, String> {
+fn go_on(app: &AppHandle, task: &Task, ask: &str, report: crate::ai::Report, mut session: Option<Session>) -> Result<u64, String> {
+    // 何か操作したあとで止まっていれば、もう届いているかもしれない。カードと頼みの両方で伝える
+    if let Some(send) = session.as_mut().and_then(|s| s.send.as_mut()) {
+        send.again |= !task.last_step.is_empty();
+    }
     const BUSY: &str = "いまほかの操作をしているところだよ。終わってからもう一度押してね";
     if crate::ai::is_running() {
         return Err(BUSY.into());
@@ -787,7 +804,7 @@ mod tests {
         t.session = Some(Session { brief: "条件".into(), folder: Some("D:/maps".into()), ..Session::default() });
         let same = answered(&t, " いいよ ", None).unwrap();
         assert!(same.folder.as_deref() == Some(std::path::Path::new("D:/maps")));
-        let prompt = same.prompt(&resume_prompt(&t), same.updates.len());
+        let prompt = same.prompt(&t.ask, same.updates.len());
         assert!(prompt.contains("地図のリポジトリでいい？") && prompt.contains("「いいよ」") && prompt.contains("条件"), "{prompt}");
         let moved = answered(&t, "そっちで", Some("D:/new".into())).unwrap();
         assert!(moved.folder.as_deref() == Some(std::path::Path::new("D:/new")));
@@ -800,14 +817,24 @@ mod tests {
     /// 確かめた文だけを送る。あとから足せない
     #[test]
     fn a_message_to_a_project_cannot_change_after_the_card() {
-        let send = crate::projects::Message { name: "地図".into(), url: "u".into(), text: "直して".into() };
+        let send = crate::projects::Message { name: "地図".into(), url: "u".into(), text: "直して".into(), again: false };
         let mut t = task(1, TaskState::Working);
         t.session = Some(Session { send: Some(send.clone()), ..Session::default() });
         assert_eq!(t.session_prompt(0), send.prompt());
         let mut book = Book { tasks: vec![t], current: Some(1), accepting_updates: true, ..Book::default() };
         assert!(book.revise(1, "これも足して").is_err());
-        let mut book = Book { tasks: vec![task(2, TaskState::NeedsAnswer)], accepting_updates: true, ..Book::default() };
+        let mut book = Book { tasks: vec![task(2, TaskState::NeedsAnswer)], ..Book::default() };
         assert!(book.revise(2, "いいよ").unwrap_err().contains("answer"));
+    }
+
+    /// 忘れてと言われたことばが、送った文にだけあっても消す
+    #[test]
+    fn forgets_what_was_sent_to_a_project() {
+        let mut t = task(1, TaskState::Done);
+        t.session = Some(Session { send: Some(crate::projects::Message { name: "地図".into(), url: "u".into(), text: "ひみつの道".into(), again: false }), ..Session::default() });
+        let mut book = Book { tasks: vec![t, task(2, TaskState::Done)], ..Book::default() };
+        forget_in(&mut book, &["ひみつ".to_string()]);
+        assert_eq!(book.tasks.iter().map(|t| t.id).collect::<Vec<_>>(), vec![2]);
     }
 
     /// 閉じた「確認待ち」や、ほかの状態の作業では、「？」を残さない（#495）

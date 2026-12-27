@@ -741,7 +741,7 @@ fn manage_task(args: ManageTaskArgs) -> Result<String, String> {
             let origin = CHAT_SETUP.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|c| c.origin).ok_or("使う人との会話中だけ作業を管理できる")?;
             let app = APP.get().ok_or("アプリを利用できない")?;
             let folder = args.folder.as_deref().filter(|f| !f.trim().is_empty()).map(crate::folder::chosen).transpose()?;
-            let place = if folder.is_some() || crate::tasks::get(id).and_then(|t| t.session).is_some_and(|s| s.folder.is_some()) { "いま、フォルダを使っていいかをカードで使う人に聞いている。OK なら始まる、とも伝える。" } else { "" };
+            let place = if folder.is_some() || crate::tasks::get(id).is_some_and(|t| t.in_folder()) { "いま、フォルダを使っていいかをカードで使う人に聞いている。OK なら始まる、とも伝える。" } else { "" };
             let new = crate::tasks::answer(app, id, args.instruction.as_deref().unwrap_or(""), folder, crate::ai::Report::Session(origin))?;
             Ok(format!("答えを渡して、作業 #{id} の続きを #{new} として始めた。{place}"))
         }

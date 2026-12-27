@@ -206,6 +206,7 @@ pub fn start_work(app: &AppHandle, brain: Brain, setup: Setup, task: &str, title
     std::thread::spawn(move || {
         let mut asked = false;
         // プロジェクトに送る文は、使う人が見て OK したときだけ送る
+        let sending = send.is_some();
         let unsent = send.is_some_and(|message| !ask_send(&app, &message));
         // AI の答えの最後の「結果：できた／できなかった」を読む（#373。答えが返ってきても、頼みができたとはかぎらない）
         let mut prompt = task.clone();
@@ -226,7 +227,13 @@ pub fn start_work(app: &AppHandle, brain: Brain, setup: Setup, task: &str, title
                     prompt = format!("{}\n直前の実行結果：{previous}\n済んだ操作は繰り返さず、現状を確かめて追加指示を反映する。", saved.session_prompt(seen.unwrap_or_default()));
                 }
                 (Err(error), Some(update)) => break Err(format!("{error}\n反映できなかった追加指示：{update}")),
-                (result, _) => break result.map(|answer| launch::outcome(&answer)),
+                (result, _) => {
+                    break result.map(|answer| match launch::outcome(&answer) {
+                        // 送る文は変えられないので、答えを待っても続けられない。送り直すかは、カードで聞く
+                        (Outcome::Ask, answer) if sending => (Outcome::NotDone, answer),
+                        other => other,
+                    })
+                }
             }
         };
         hand::disconnect();
@@ -277,7 +284,7 @@ pub fn start_work(app: &AppHandle, brain: Brain, setup: Setup, task: &str, title
             Report::Chat(origin) => {
                 // チャットの頭脳が任せた作業：結果を頭脳に渡し、使う人への報告と頼みの続きを考えてもらう（#373）
                 drop(performer);
-                crate::chat::follow_up(&app, origin, brain, setup, &task, outcome, &line);
+                crate::chat::follow_up(&app, origin, brain, setup, (id, &task), outcome, &line);
             }
             Report::Session(origin) => {
                 let label = match state {
@@ -329,7 +336,7 @@ fn ask_folder(app: &AppHandle, brain: Brain, folder: &str) -> bool {
 
 /// プロジェクトに送ってよいかを、送り先と文を見せて聞く。OK なら、次から名前で送れるように場所を残す
 fn ask_send(app: &AppHandle, message: &crate::projects::Message) -> bool {
-    let ok = ask_first(app, &crate::policy::Action::SendTo { name: &message.name, url: &message.url, text: &message.text });
+    let ok = ask_first(app, &crate::policy::Action::SendTo { name: &message.name, url: &message.url, text: &message.text, again: message.again });
     if ok {
         crate::projects::remember(message);
     }

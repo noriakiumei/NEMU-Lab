@@ -57,6 +57,8 @@ function alertLine(text: string) {
 const drafts = new Map<number, string>();
 /** 答えの欄で変換しているあいだは、一覧を作り直さない（変換が途切れる） */
 let composing = false;
+/** 変換しているあいだに、作り直しを見送った */
+let skipped = false;
 
 /** 「確認待ち」の質問に答える欄。答えを渡さずにやり直すと、また同じことを聞いて止まる（決定 085） */
 function answerForm(task: Task): HTMLElement {
@@ -81,7 +83,8 @@ function answerForm(task: Task): HTMLElement {
   input.addEventListener("compositionstart", () => (composing = true));
   input.addEventListener("compositionend", () => {
     composing = false;
-    void showTasks();
+    // すぐ作り直すと、変換中に押したボタンが、指を離す前に入れかわる
+    if (skipped) setTimeout(() => void showTasks(), 300);
   });
   form.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -173,6 +176,7 @@ function closeLater(id: number, wait: number) {
 /** 作業の一覧を出し直す（閉じていないものだけ。なければ隠す） */
 export async function showTasks() {
   const tasks = desktop ? await invoke<Task[]>("tasks_list").catch(() => []) : [];
+  skipped = composing;
   if (composing) return;
   const active = document.activeElement;
   const typing = active instanceof HTMLInputElement && box.contains(active) ? active : null;

@@ -32,11 +32,19 @@ pub struct Message {
     pub name: String,
     pub url: String,
     pub text: String,
+    /// 前にも送ろうとして途中で止まった。もう届いているかもしれない
+    #[serde(default)]
+    pub again: bool,
 }
 
 impl Message {
     /// 送る作業を任せる AI への頼み。頼みの中身を、その AI が自分で進めないようにする
     pub fn prompt(&self) -> String {
+        let again = if self.again {
+            "\n- 前にも送ろうとして、途中で止まっている。もう届いているかもしれないので、会話をさかのぼって先に確かめる。届いていないとはっきり分かるときだけ送り、分からなければ送らずに「できなかった」で終える。"
+        } else {
+            ""
+        };
         format!(
             "Claude のプロジェクト「{name}」に、下の文を 1 回だけ送る。文は、使う人がカードで確かめて、送っていいと答えたもの。\n\
              プロジェクトの場所：{url}\n\
@@ -48,7 +56,7 @@ impl Message {
              - 入力欄に書きかけの文字があるとき・ログインの画面が出たとき・開いた場所が「{name}」でないときは、何も消さず、送らずに、そのことを答えに書いて「できなかった」で終える。\n\
              - 文は type_text で submit を付けずに入れ、入力欄を読み直して同じ文か確かめてから、送信を 1 回だけ押す（irreversible は true）。\n\
              - 送ったあと、会話にその文が出たかを確かめる。出たのを確かめられなければ、もう一度は送らず、「できなかった」で終える。\n\
-             - /send-to-project や、ほかの道具では送らない。",
+             - /send-to-project や、ほかの道具では送らない。{again}",
             name = self.name, url = self.url, text = self.text
         )
     }
@@ -80,10 +88,12 @@ fn message_in(known: &[Project], name: &str, url: Option<&str>, text: &str) -> R
         return Err(format!("送る文が長すぎる（{MAX} 字まで）。要点だけにして、くわしいことはファイルに書き、その場所を文に入れる"));
     }
     if let Some(found) = known.iter().find(|p| same(&p.name, name) || p.aliases.iter().any(|a| same(a, name))) {
-        return Ok(Message { name: found.name.clone(), url: found.url.clone(), text });
+        // 一覧は手で直せるので、送り先の形はここでも確かめる
+        let url = address(&found.url).ok_or_else(|| format!("一覧の「{}」の URL が、プロジェクトの場所（{HEAD}…）ではない。{FILE} を直してもらう", found.name))?;
+        return Ok(Message { name: found.name.clone(), url, text, again: false });
     }
     match url.and_then(address) {
-        Some(url) => Ok(Message { name: name.into(), url, text }),
+        Some(url) => Ok(Message { name: name.into(), url, text, again: false }),
         None => {
             let names = if known.is_empty() { "まだない".to_string() } else { known.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join("、") };
             Err(format!("「{name}」は一覧にない（いまの一覧：{names}）。使う人に、そのプロジェクトの URL（{HEAD}…）を聞いて、url に入れる"))
@@ -106,10 +116,12 @@ fn remember_in(root: &Path, message: &Message) -> Result<(), String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(e.to_string()),
     };
-    if all.iter().any(|p| p.url == message.url) {
-        return Ok(());
+    match all.iter_mut().find(|p| address(&p.url).as_deref() == Some(&message.url)) {
+        Some(p) if same(&p.name, &message.name) || p.aliases.iter().any(|a| same(a, &message.name)) => return Ok(()),
+        // 同じ場所を別の名前で頼まれた。次からその名前でも送れるようにする
+        Some(p) => p.aliases.push(message.name.clone()),
+        None => all.push(Project { name: message.name.clone(), url: message.url.clone(), aliases: Vec::new(), about: String::new() }),
     }
-    all.push(Project { name: message.name.clone(), url: message.url.clone(), aliases: Vec::new(), about: String::new() });
     let text = serde_json::to_vec_pretty(&all).map_err(|e| e.to_string())?;
     crate::folder::write_atomic(&path, &text).map_err(|e| e.to_string())
 }
@@ -171,6 +183,8 @@ mod tests {
         for url in ["https://example.com/code/project/x", "https://claude.ai/code/project/", "https://claude.ai/code/project/a b", "https://claude.ai/code"] {
             assert!(message_in(&known(), "音", Some(url), "直して").is_err(), "{url}");
         }
+        let elsewhere = [Project { name: "音".into(), url: "https://example.com/".into(), aliases: vec![], about: String::new() }];
+        assert!(message_in(&elsewhere, "音", None, "直して").is_err());
         let m = message_in(&[], "音", Some("https://claude.ai/code/project/chan_b?thread=x"), "直して").unwrap();
         assert_eq!(m.url, "https://claude.ai/code/project/chan_b");
     }
@@ -183,18 +197,22 @@ mod tests {
         assert!(message_in(&known(), "地図", None, " \n ").is_err());
         assert!(message_in(&known(), "地図", None, &"あ".repeat(MAX + 1)).is_err());
         let prompt = m.prompt();
-        assert!(prompt.contains("一つめ - 二つめ") && prompt.contains("chan_a") && prompt.contains("自分で始めない"));
+        assert!(prompt.contains("一つめ - 二つめ") && prompt.contains("chan_a") && prompt.contains("自分で始めない") && !prompt.contains("さかのぼって"));
+        assert!(Message { again: true, ..m }.prompt().contains("さかのぼって"));
     }
 
     #[test]
     fn remembers_once_and_keeps_a_broken_file() {
         let root = std::env::temp_dir().join(format!("nemu-projects-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
-        let m = Message { name: "音".into(), url: format!("{HEAD}chan_b"), text: "直して".into() };
+        let m = Message { name: "音".into(), url: format!("{HEAD}chan_b"), text: "直して".into(), again: false };
         remember_in(&root, &m).unwrap();
         remember_in(&root, &m).unwrap();
         assert_eq!(read(&root).len(), 1);
         assert!(guide_of(&read(&root)).contains("音"));
+        remember_in(&root, &Message { name: "音楽".into(), ..m.clone() }).unwrap();
+        let all = read(&root);
+        assert_eq!((all.len(), all[0].aliases.as_slice()), (1, &["音楽".to_string()][..]));
         std::fs::write(root.join(FILE), "こわれた").unwrap();
         assert!(remember_in(&root, &m).is_err());
         assert_eq!(std::fs::read_to_string(root.join(FILE)).unwrap(), "こわれた");
