@@ -5,7 +5,7 @@ import { createServer } from "vite";
 
 const vite = await createServer({ root: fileURLToPath(new URL("../", import.meta.url)), configFile: false, server: { middlewareMode: true, ws: false }, appType: "custom" });
 after(() => vite.close());
-const { groupRows, labelNote, limitsNote, recentRows, whoNote } = await vite.ssrLoadModule("/src/hear-who.ts");
+const { checkNote, didText, groupRows, labelNote, limitsNote, pressed, rowNote, slipNote, whoNote } = await vite.ssrLoadModule("/src/hear-who.ts");
 
 const MB = 1024 ** 2;
 const state = (over = {}) => ({ ready: true, size: 25 * MB, got: 0, phase: "idle", seconds: null, registered: null, error: null, label: "none", label_left: null, total: 0, kept: false, groups: [], recent: [], ms: null, ...over });
@@ -25,19 +25,46 @@ test("the note says how long the chosen label stays", () => {
   assert.equal(labelNote({ label: "tv", label_left: 0 }), "あと 1 分、「テレビ」の印を付けます。");
 });
 
+const group = (labels, over = {}) => ({ labels, part: "talk", count: 3, voice: null, reacted: 0, right: 0, missed: 0, wrong: 0, slips: 0, letters: 0, ...over });
+
 test("scores are listed by label, and a missing score is not shown as zero", () => {
   assert.deepEqual(groupRows([
-    { label: "me", part: "talk", count: 3, voice: [0.5, 0.612, 0.7], reacted: 2 },
-    { label: "tv", part: "after", count: 1, voice: null, reacted: 0 },
-  ]), [["自分：NEMU. に話した", "話の区切り", "3 回のうち 2 回", "0.61（0.50〜0.70）"], ["テレビ", "声を休めたあと", "1 回のうち 0 回", "—"]]);
-  const [row] = recentRows([{ at: "2026-12-27T18:00:00+09:00", part: "before", label: "other", voice: null, seconds: 2.04, pc: true, reading: true, did: "went-on", call: false }]);
-  assert.deepEqual(row.slice(1), ["ほかの人", "声を休める前", "—", "—", "2.0 秒", "読み上げ中・PC の音あり", "読み上げを続けた"]);
-  const [ignored] = recentRows([{ at: "2026-12-27T18:00:00+09:00", part: "talk", label: "aside", voice: 0.6, points: 0.2, seconds: 2, pc: false, reading: false, did: "ignored", why: "not-for-nemu", call: true }]);
-  assert.deepEqual(ignored.slice(3), ["0.60", "0.20", "2.0 秒", "通話中", "流した（話しかけたことばではなさそう）"]);
+    group(["me"], { voice: [0.5, 0.612, 0.7], reacted: 2, right: 2, missed: 1, slips: 3, letters: 40 }),
+    group(["me", "friend"], { part: "after", count: 1 }),
+  ]), [
+    ["自分：NEMU. に話した", "話の区切り", "3 回のうち 2 回", "3 回のうち 2 回", "8%", "0.61（0.50〜0.70）"],
+    ["自分：NEMU. に話した＋通話の友達", "声を休めたあと", "1 回のうち 0 回", "—", "—", "—"],
+  ]);
+});
+
+test("mixed voices are counted apart from single ones", () => {
+  assert.equal(checkNote([group(["none"])]), "");
+  assert.equal(
+    checkNote([group(["me"], { right: 2, missed: 1 }), group(["friend"], { right: 4, wrong: 1 }), group(["me", "game"], { missed: 1 })]),
+    "声が 1 つ：8 件のうち、合っていた 6・答えそこねた 1・よけいに答えた 1。 混ざっている：1 件のうち、合っていた 0・答えそこねた 1・よけいに答えた 0。",
+  );
+});
+
+test("one record says what NEMU. did and how well she heard", () => {
+  const row = { part: "talk", voice: null, points: 0.2, seconds: 2.04, pc: true, reading: false, call: true, did: "ignored", why: "not-for-nemu" };
+  assert.equal(didText(row), "流した（話しかけたことばではなさそう）");
+  assert.equal(didText({ did: "went-on" }), "読み上げを続けた");
+  assert.equal(rowNote(row), "話の区切り・声の点数 —・ことばの点数 0.20・2.0 秒・PC の音あり・通話中");
+  assert.equal(slipNote({ slips: null }), "");
+  assert.equal(slipNote({ slips: [0, 5] }), "聞き取りは合っています");
+  assert.equal(slipNote({ slips: [1, 8] }), "8 字のうち 1 字違う（13%）");
+});
+
+test("only a mixed record takes two labels", () => {
+  assert.deepEqual(pressed([], "me", false), ["me"]);
+  assert.deepEqual(pressed(["me"], "friend", false), ["friend"]);
+  assert.deepEqual(pressed(["me"], "friend", true), ["me", "friend"]);
+  assert.deepEqual(pressed(["me", "friend"], "me", true), ["friend"]);
+  assert.deepEqual(pressed(["me"], "me", false), []);
 });
 
 test("the note says how voices are told apart now", () => {
-  const limits = { voice_on: true, words_on: true, voice: 0.36, words: 0.5 };
+  const limits = { voice_on: true, words_on: true, voice: 0.36, words: 0.5, keep_words: true };
   assert.match(limitsNote({ limits, registered: null, call: true }), /声を登録するまでは.*通話中とみています/);
   assert.equal(limitsNote({ limits, registered: "2026-12-27T18:00:00+09:00", call: false }), "いまは、通話していないとみています。");
   assert.equal(limitsNote({ limits: { ...limits, voice_on: false, words_on: false }, registered: null, call: true }), "");

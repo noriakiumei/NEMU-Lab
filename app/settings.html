@@ -355,7 +355,7 @@
             </section>
             <section id="hear-who" class="card" data-ui="hear-who" aria-labelledby="hear-who-title" hidden>
               <h3 id="hear-who-title" class="card-title">声の聞き分け</h3>
-              <p class="card-note">待ち受けで聞こえた声のうち、あなたが NEMU. に話しかけたものにだけ答えます。友達との通話・ひとりごと・ゲームや動画の声は、この PC の中で見分けて流し、AI には送りません。キーを押して話すときは、見分けずに送ります。どう見分けたかは、この PC の中に残します。残すのは、日時・点数・声の長さ・そのときの NEMU. の動きとそのわけです。声の録音と話した言葉は残しません。声の特徴も点数も、外へ送りません。</p>
+              <p class="card-note">待ち受けで聞こえた声のうち、あなたが NEMU. に話しかけたものにだけ答えます。友達との通話・ひとりごと・ゲームや動画の声は、この PC の中で見分けて流し、AI には送りません。キーを押して話すときは、見分けずに送ります。どう見分けたかは、この PC の中に残します。残すのは、日時・点数・声の長さ・そのときの NEMU. の動きとそのわけ、下でオンにしていれば聞き取ったセリフです。声の録音は残しません。声の特徴・点数・セリフの記録は、外へ送りません。</p>
               <label class="row">
                 <span class="row-text">
                   <span class="row-title">登録した声だけに答える</span>
@@ -369,6 +369,13 @@
                   <span class="row-note">通話中は、「ネム」と名前を呼ぶか、NEMU. が話してから 30 秒までの会話の続きにだけ答えます。通話していないときは、名前を呼ばない頼み・質問・あいさつにも答えます。</span>
                 </span>
                 <input id="hear-who-words-on" class="switch" type="checkbox" role="switch" />
+              </label>
+              <label class="row">
+                <span class="row-text">
+                  <span class="row-title">聞き取ったセリフを記録に残す</span>
+                  <span class="row-note">合っていたかを、あとで見て確かめるためです。流した声も残すので、通話の友達のことばも入ります。この PC の中だけに置きます。オフにしても、もう残したセリフは消えません。</span>
+                </span>
+                <input id="hear-who-keep-words" class="switch" type="checkbox" role="switch" />
               </label>
               <p id="hear-who-limits-note" class="card-note" role="status"></p>
               <details>
@@ -394,27 +401,25 @@
                   <button id="hear-who-forget" class="button is-text" type="button" hidden>登録を消す</button>
                 </div>
               </div>
-              <label class="field"><span class="field-label">いま話しているのは</span><select id="hear-who-label" class="select"></select><span class="field-note">試すあいだ、だれの声かを選ぶと、これからの記録に印が付きます。付けまちがいを防ぐため、10 分たつか、アプリを閉じると「印なし」に戻ります。選び忘れても、下の「新しい記録」で、あとから印を付けたり、直したりできます。</span><span id="hear-who-label-left" class="field-note" role="status"></span></label>
+              <label class="field"><span class="field-label">いま話しているのは</span><select id="hear-who-label" class="select"></select><span class="field-note">試すあいだ、だれの声かを選ぶと、これからの記録に印が付きます。付けまちがいを防ぐため、10 分たつか、アプリを閉じると「印なし」に戻ります。選び忘れても、下の「新しい記録」で、あとから印を付けたり、直したりできます。声が混ざっていたときの印も、そこで付けます。</span><span id="hear-who-label-left" class="field-note" role="status"></span></label>
               <div class="field">
                 <span class="field-label">点数の記録</span>
                 <span id="hear-who-empty" class="card-note">いまの登録の記録は、まだありません。声を登録してから、「待ち受け」をオンにして話しかけると、ここに出ます。</span>
                 <div id="hear-who-log" hidden>
-                  <p class="card-note">1 に近いほど、登録した声に似ています。真ん中の値と、（いちばん低い〜いちばん高い）です。</p>
+                  <p class="card-note">1 に近いほど、登録した声に似ています。真ん中の値と、（いちばん低い〜いちばん高い）です。聞き取りの誤りは、正しい文の字数のうち、違う・足りない・余分な字の割合です。句読点は数えません。漢字とかなの違いは数えるので、読み方が同じなら「聞き取りは合っている」を押してください。</p>
                   <table id="hear-who-groups" class="consent-table">
-                    <thead><tr><th>だれの声か</th><th>どこの声か</th><th>答えた数</th><th>声の点数</th></tr></thead>
+                    <thead><tr><th>だれの声か</th><th>どこの声か</th><th>答えた数</th><th>合っていた数</th><th>聞き取りの誤り</th><th>声の点数</th></tr></thead>
                     <tbody></tbody>
                   </table>
                   <p id="hear-who-speed" class="card-note"></p>
                   <details open>
-                    <summary>新しい記録</summary>
-                    <table id="hear-who-recent" class="consent-table">
-                      <thead><tr><th>日時</th><th>だれの声か</th><th>どこの声か</th><th>声の点数</th><th>ことばの点数</th><th>長さ</th><th>まわりの音</th><th>NEMU. の動き</th></tr></thead>
-                      <tbody></tbody>
-                    </table>
+                    <summary id="hear-who-recent-title">新しい記録</summary>
+                    <p id="hear-who-checks" class="card-note" role="status"></p>
+                    <ul id="hear-who-recent"></ul>
                     <button id="hear-who-more" class="button is-text" type="button" hidden>もっと前の記録を出す</button>
                   </details>
                 </div>
-                <div class="cue-actions"><button id="hear-who-clear" class="button is-text" type="button" hidden>記録をすべて消す</button></div>
+                <div class="cue-actions"><button id="hear-who-clear-words" class="button is-text" type="button" hidden>セリフと正しい文だけを消す</button><button id="hear-who-clear" class="button is-text" type="button" hidden>記録をすべて消す</button></div>
               </div>
               <p class="card-note">声を見分けるモデル：WeSpeaker の ResNet34-LM（https://github.com/wenet-e2e/wespeaker、VoxCeleb で学習、CC BY 4.0 https://creativecommons.org/licenses/by/4.0/）。sherpa-onnx が配っている形のまま使います。</p>
             </section>

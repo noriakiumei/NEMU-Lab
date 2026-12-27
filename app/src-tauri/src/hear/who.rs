@@ -1,6 +1,7 @@
 //! 聞こえた声が、登録した声とどれだけ似ているかを点数にして、この PC の中に記録する（NEMU-Lab #285。決定 082）。
 //! 点数を使って答えるかを決めるのは gate.rs（決定 083）。
-//! 音声と、聞き取ったことばは残さない。声の特徴と点数は、外へ送らない
+//! 音声は残さない。聞き取ったセリフは、評価のために残す（決定 084。友達のことばも入る。設定でオフにできる）。
+//! セリフ・声の特徴・点数は、外へ送らない。ログにも書かない
 
 use super::over::{self, Act};
 use super::gate::{Limits, Verdict, Why};
@@ -12,7 +13,7 @@ use std::{
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{sync_channel, SyncSender},
         Arc, Mutex, MutexGuard,
     },
@@ -80,6 +81,10 @@ fn read_profile(dir: &Path) -> Option<Profile> {
 
 /// 起動したとき：登録した声を読む
 pub fn setup(app: &AppHandle) {
+    // 前に、記録を書き直す途中で落ちていたら、その写しを消す
+    if let Ok(dir) = folder(app) {
+        let _ = std::fs::remove_file(download::part_of(&log_file(&dir)));
+    }
     let saved = folder(app).ok().and_then(|dir| std::fs::read(limits_file(&dir)).ok()).and_then(|text| serde_json::from_slice::<Limits>(&text).ok());
     *lock(&LIMITS) = saved.map(Limits::kept);
     *lock(&PROFILE) = folder(app).ok().and_then(|dir| read_profile(&dir)).map(Arc::new);
@@ -267,6 +272,9 @@ struct Row {
     registered: String,
     part: Part,
     label: Label,
+    /// 声が混ざっていたとき、`label` のほかに入っていた声
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    also: Vec<Label>,
     /// 点数（コサイン類似度。-1〜1）。短すぎて出せなければ None
     voice: Option<f32>,
     /// マイクの音そのままの点数。1 段目だけ
@@ -292,6 +300,74 @@ struct Row {
     /// 通話していたか
     #[serde(default)]
     call: bool,
+    /// 聞き取ったセリフ。ことばがなければ空。残さない設定のとき・文字にできなかったとき・前の版の記録は None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    said: Option<String>,
+    /// 使う人が入れた、正しい文
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    meant: Option<String>,
+}
+
+/// 印から見て、NEMU. の動きが合っていたか
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Check {
+    Right,
+    /// 話しかけたのに、答えなかった
+    Missed,
+    /// 話しかけていないのに、答えた
+    Wrong,
+}
+
+impl Row {
+    fn labels(&self) -> Vec<Label> {
+        std::iter::once(self.label).chain(self.also.iter().copied()).collect()
+    }
+
+    /// 印を付ける。2 つ以上なら、声が混ざっている。同じ混ざり方は、選んだ順によらず同じにする
+    fn mark(&mut self, mut labels: Vec<Label>) {
+        labels.retain(|label| *label != Label::None);
+        labels.sort_unstable();
+        labels.dedup();
+        let mut labels = labels.into_iter();
+        self.label = labels.next().unwrap_or(Label::None);
+        self.also = labels.collect();
+    }
+
+    /// 答えるかを決めていない記録（割り込みの前後・1 段目）と、印のない記録は None。混ざっていても、NEMU. に話しかけていれば答えるのが正しい
+    fn check(&self) -> Option<Check> {
+        self.why.filter(|_| self.part == Part::Talk && self.label != Label::None)?;
+        Some(match (self.labels().contains(&Label::Me), self.did == Did::Sent) {
+            (true, false) => Check::Missed,
+            (false, true) => Check::Wrong,
+            _ => Check::Right,
+        })
+    }
+
+    /// 聞き取りの誤りの字数と、正しい文の字数。セリフを残していないか、正しい文がなければ None
+    fn slips(&self) -> Option<(usize, usize)> {
+        let (said, meant) = (letters(self.said.as_deref()?), letters(self.meant.as_deref()?));
+        (!meant.is_empty()).then(|| (distance(&said, &meant), meant.len()))
+    }
+}
+
+/// 比べる字だけにする（句読点・空白・全角と半角・大文字と小文字の違いは、誤りに数えない）
+fn letters(text: &str) -> Vec<char> {
+    let half = |c: char| if ('！'..='～').contains(&c) { char::from_u32(c as u32 - 0xFEE0).unwrap_or(c) } else { c };
+    text.chars().map(half).filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// 足りない・余分な・違う字の数（編集距離）
+fn distance(a: &[char], b: &[char]) -> usize {
+    let mut last: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.iter().enumerate() {
+        let mut now = vec![i + 1];
+        for (j, y) in b.iter().enumerate() {
+            now.push((last[j] + usize::from(x != y)).min(last[j + 1] + 1).min(now[j] + 1));
+        }
+        last = now;
+    }
+    last[b.len()]
 }
 
 /// 決めたことと、そのことばの字数
@@ -300,6 +376,19 @@ pub struct Judgement {
     pub verdict: Verdict,
     pub letters: usize,
 }
+
+impl Judgement {
+    /// ことばを聞き取れなかったので、答えない
+    pub const NO_WORDS: Self = Self { verdict: Verdict { pass: false, why: Why::NoWords, points: None }, letters: 0 };
+}
+
+/// 記録に残すセリフ
+fn kept_words(said: Option<&str>, limits: &Limits) -> Option<String> {
+    said.filter(|_| limits.keep_words).map(|said| said.trim().to_string())
+}
+
+/// セリフを消した回数。頼まれてから書くまでのあいだに消されたら、そのセリフは書かない
+static ERASED: AtomicU64 = AtomicU64::new(0);
 
 fn loudness(sound: &[f32]) -> Option<f32> {
     let power = sound.iter().map(|x| x * x).sum::<f32>() / sound.len().max(1) as f32;
@@ -316,15 +405,17 @@ struct Job {
     did: Did,
     label: Label,
     at: String,
+    said: Option<String>,
+    erased: u64,
 }
 
 /// 点数を出すスレッドへ。声を消すと閉じる
 static QUEUE: Mutex<Option<SyncSender<Job>>> = Mutex::new(None);
 
 /// 記録するように頼む。待たない。追いつかないときは、記録しない。`score` がなければ、点数もここで出す
-pub fn note(app: &AppHandle, clip: Option<Clip>, part: Part, did: Did, score: Option<Score>, judged: Option<Judgement>) {
+pub fn note(app: &AppHandle, clip: Option<Clip>, part: Part, did: Did, score: Option<Score>, judged: Option<Judgement>, said: Option<&str>) {
     let Some(clip) = clip.filter(|_| watching()) else { return };
-    let job = Job { app: app.clone(), clip, score, judged, call: call::on(), part, did, label: labeled(*lock(&LABEL), Instant::now()).0, at: now() };
+    let job = Job { app: app.clone(), clip, score, judged, call: call::on(), part, did, label: labeled(*lock(&LABEL), Instant::now()).0, at: now(), said: kept_words(said, &limits()), erased: ERASED.load(Ordering::SeqCst) };
     let queue = lock(&QUEUE)
         .get_or_insert_with(|| {
             let (queue, jobs) = sync_channel::<Job>(8);
@@ -347,11 +438,14 @@ pub fn note(app: &AppHandle, clip: Option<Clip>, part: Part, did: Did, score: Op
 fn record(job: Job) -> Result<(), String> {
     let score = job.score.or_else(|| score(&job.app, &job.clip.voice));
     let Some(profile) = lock(&PROFILE).clone() else { return Ok(()) };
+    let dir = folder(&job.app)?;
+    let turn = lock(&LOG);
     let row = Row {
         at: job.at,
         registered: profile.at.clone(),
         part: job.part,
         label: job.label,
+        also: Vec::new(),
         voice: score.and_then(|score| score.value),
         mic: None,
         seconds: job.clip.seconds,
@@ -364,8 +458,11 @@ fn record(job: Job) -> Result<(), String> {
         loud: loudness(&job.clip.voice),
         pace: job.judged.map(|judged| judged.letters as f32 / job.clip.seconds.max(0.1)),
         call: job.call,
+        said: job.said.filter(|_| ERASED.load(Ordering::SeqCst) == job.erased),
+        meant: None,
     };
-    write_row(&folder(&job.app)?, &row).map_err(|e| e.to_string())?;
+    write_row(&dir, &row).map_err(|e| e.to_string())?;
+    drop(turn);
     changed(&job.app);
     Ok(())
 }
@@ -456,12 +553,16 @@ fn pieces(voice: &[f32]) -> impl Iterator<Item = &[f32]> {
 /// 書き終えてから置きかえる（途中で落ちても、前のものが残る）
 fn save(path: &Path, text: &str) -> std::io::Result<()> {
     let part = download::part_of(path);
-    std::fs::write(&part, text)?;
-    download::move_to(&part, path).map_err(|e| std::io::Error::other(why(e)))
+    let saved = std::fs::write(&part, text).and_then(|_| download::move_to(&part, path).map_err(|e| std::io::Error::other(why(e))));
+    if saved.is_err() {
+        // セリフの写しを残さない
+        let _ = std::fs::remove_file(&part);
+    }
+    saved
 }
 
+/// `LOG` を取ってから呼ぶ
 fn write_row(dir: &Path, row: &Row) -> std::io::Result<()> {
-    let _turn = lock(&LOG);
     std::fs::create_dir_all(dir)?;
     let path = log_file(dir);
     if std::fs::metadata(&path).is_ok_and(|file| file.len() > LOG_LIMIT) {
@@ -499,23 +600,57 @@ fn spread(scores: impl Iterator<Item = Option<f32>>) -> Option<Spread> {
     Some(Spread(*scores.first()?, scores[scores.len() / 2], *scores.last()?))
 }
 
-/// 同じ印・同じところの記録のまとめ
+/// 同じ印・同じところの記録のまとめ。声が混ざった記録は、混ざり方ごとに分ける
 #[derive(Serialize)]
 struct Group {
-    label: Label,
+    labels: Vec<Label>,
     part: Part,
     count: usize,
     voice: Option<Spread>,
     /// NEMU. が答えた・読み上げを止めた数
     reacted: usize,
+    /// 印から見て、合っていた・答えなかった・よけいに答えた数
+    right: usize,
+    missed: usize,
+    wrong: usize,
+    /// 正しい文のある記録の、誤りの字数と、正しい文の字数の合計
+    slips: usize,
+    letters: usize,
 }
 
 fn groups(rows: &[Row]) -> Vec<Group> {
-    let mut by: std::collections::BTreeMap<(Label, Part), Vec<&Row>> = Default::default();
+    let mut by: std::collections::BTreeMap<(Vec<Label>, Part), Vec<&Row>> = Default::default();
     for row in rows {
-        by.entry((row.label, row.part)).or_default().push(row);
+        by.entry((row.labels(), row.part)).or_default().push(row);
     }
-    by.into_iter().map(|((label, part), rows)| Group { label, part, count: rows.len(), voice: spread(rows.iter().map(|row| row.voice)), reacted: rows.iter().filter(|row| matches!(row.did, Did::Sent | Did::Stopped)).count() }).collect()
+    let group = |((labels, part), rows): ((Vec<Label>, Part), Vec<&Row>)| {
+        let checked = |check| rows.iter().filter(|row| row.check() == Some(check)).count();
+        let (slips, letters) = rows.iter().filter_map(|row| row.slips()).fold((0, 0), |sum, row| (sum.0 + row.0, sum.1 + row.1));
+        Group {
+            labels,
+            part,
+            count: rows.len(),
+            voice: spread(rows.iter().map(|row| row.voice)),
+            reacted: rows.iter().filter(|row| matches!(row.did, Did::Sent | Did::Stopped)).count(),
+            right: checked(Check::Right),
+            missed: checked(Check::Missed),
+            wrong: checked(Check::Wrong),
+            slips,
+            letters,
+        }
+    };
+    // 声が 1 つのものを先に出す
+    let (alone, mixed): (Vec<_>, Vec<_>) = by.into_iter().partition(|((labels, _), _)| labels.len() < 2);
+    alone.into_iter().chain(mixed).map(group).collect()
+}
+
+/// 画面に出す記録 1 つ
+#[derive(Serialize)]
+struct Shown {
+    #[serde(flatten)]
+    row: Row,
+    check: Option<Check>,
+    slips: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize)]
@@ -586,7 +721,9 @@ pub struct State {
     kept: bool,
     groups: Vec<Group>,
     /// 新しいものから
-    recent: Vec<Row>,
+    recent: Vec<Shown>,
+    /// 消せるセリフ・正しい文があるか（前の登録のものも合わせて）
+    words_kept: bool,
     /// いまの登録の記録の数（`recent` より多ければ、もっと前がある）
     total: usize,
     /// 点数 1 つにかかった時間の、真ん中（ミリ秒）
@@ -605,7 +742,9 @@ fn current(mut rows: Vec<Row>, registered: Option<&str>) -> Vec<Row> {
 pub fn hear_who(app: AppHandle, limit: usize) -> Option<State> {
     let dir = cfg!(windows).then(|| folder(&app).ok()).flatten()?;
     let registered = lock(&PROFILE).as_ref().map(|profile| profile.at.clone());
-    let rows = current(rows(&dir), registered.as_deref());
+    let rows = rows(&dir);
+    let words_kept = rows.iter().any(|row| row.said.is_some() || row.meant.is_some());
+    let rows = current(rows, registered.as_deref());
     let length = |path: &Path| std::fs::metadata(path).map_or(0, |file| file.len());
     let model = dir.join(MODEL);
     let mut times: Vec<u64> = rows.iter().map(|row| row.ms).collect();
@@ -626,7 +765,8 @@ pub fn hear_who(app: AppHandle, limit: usize) -> Option<State> {
         label_left: left.map(|left| left.as_secs()),
         kept: length(&log_file(&dir)) > 0,
         groups: groups(&rows),
-        recent: rows.iter().rev().take(limit).cloned().collect(),
+        recent: rows.iter().rev().take(limit).map(|row| Shown { check: row.check(), slips: row.slips(), row: row.clone() }).collect(),
+        words_kept,
         total: rows.len(),
         ms: times.get(times.len() / 2).copied(),
     })
@@ -746,11 +886,23 @@ pub fn hear_who_limits(app: AppHandle, limits: Limits) -> Result<(), String> {
     Ok(())
 }
 
-/// 点数の記録を消す
-#[tauri::command]
-pub fn hear_who_clear(app: AppHandle) -> Result<(), String> {
+/// 記録を消す。`words_only` なら、セリフと正しい文だけを消し、点数と印は残す
+#[tauri::command(async)]
+pub fn hear_who_clear(app: AppHandle, words_only: bool) -> Result<(), String> {
+    let dir = folder(&app)?;
     let _turn = lock(&LOG);
-    remove(&log_file(&folder(&app)?))
+    ERASED.fetch_add(1, Ordering::SeqCst);
+    if words_only {
+        return erase_words(&dir).map_err(|e| format!("消せなかった: {e}"));
+    }
+    remove(&download::part_of(&log_file(&dir)))?;
+    remove(&log_file(&dir))
+}
+
+/// セリフと正しい文だけを消す。`LOG` を取ってから呼ぶ
+fn erase_words(dir: &Path) -> std::io::Result<()> {
+    // 途中で切れて読めない行にも、セリフがあるかもしれないので、残さない
+    rewrite(dir, false, |row| (row.said, row.meant) = (None, None))
 }
 
 /// これからの記録に付ける印を選ぶ。`LABELED` たったら、印なしに戻る
@@ -759,20 +911,40 @@ pub fn hear_who_label(label: Label) {
     *lock(&LABEL) = (label != Label::None).then(|| (label, Instant::now()));
 }
 
-/// もう残した記録の印を付け直す（返事が来てから、動画の声だったと気づいたとき）
+/// 使う人が入れる正しい文の、長さの上限（字）
+const MEANT: usize = 1000;
+
+/// もう残した記録に、使う人が書き足す：印（返事が来てから、動画の声だったと気づいたとき）と、正しい文（空なら消す）
 #[tauri::command(async)]
-pub fn hear_who_relabel(app: AppHandle, at: String, part: Part, label: Label) -> Result<(), String> {
-    relabel(&folder(&app)?, &at, part, label).map_err(|e| format!("印を付け直せなかった: {e}"))
+pub fn hear_who_relabel(app: AppHandle, at: String, part: Part, labels: Option<Vec<Label>>, meant: Option<String>) -> Result<(), String> {
+    let meant = meant.map(|meant| meant.trim().chars().take(MEANT).collect::<String>());
+    let dir = folder(&app)?;
+    let _turn = lock(&LOG);
+    rewrite(&dir, true, |row| {
+        if row.at == at && row.part == part {
+            if let Some(labels) = &labels {
+                row.mark(labels.clone());
+            }
+            if let Some(meant) = &meant {
+                row.meant = (!meant.is_empty()).then(|| meant.clone());
+            }
+        }
+    })
+    .map_err(|e| format!("記録を直せなかった: {e}"))
 }
 
-fn relabel(dir: &Path, at: &str, part: Part, label: Label) -> std::io::Result<()> {
-    let _turn = lock(&LOG);
+/// 記録を 1 つずつ直して、書き直す。`keep_broken` なら、読めない行をそのまま残す。`LOG` を取ってから呼ぶ
+fn rewrite(dir: &Path, keep_broken: bool, mut change: impl FnMut(&mut Row)) -> std::io::Result<()> {
     let text = std::fs::read_to_string(log_file(dir))?;
     let mut lines = String::with_capacity(text.len());
     for line in text.lines() {
         match serde_json::from_str::<Row>(line) {
-            Ok(row) if row.at == at && row.part == part => lines += &serde_json::to_string(&Row { label, ..row })?,
-            _ => lines += line,
+            Ok(mut row) => {
+                change(&mut row);
+                lines += &serde_json::to_string(&row)?;
+            }
+            Err(_) if !keep_broken => continue,
+            Err(_) => lines += line,
         }
         lines.push('\n');
     }
@@ -791,7 +963,7 @@ mod tests {
     }
 
     fn row(label: Label, part: Part, voice: Option<f32>) -> Row {
-        Row { at: "2026-12-27T18:00:00+09:00".into(), registered: "a".into(), part, label, voice, mic: None, seconds: 2.0, pc: false, reading: false, did: Did::Sent, ms: 60, why: None, points: None, loud: None, pace: None, call: false }
+        Row { at: "2026-12-27T18:00:00+09:00".into(), registered: "a".into(), part, label, also: Vec::new(), voice, mic: None, seconds: 2.0, pc: false, reading: false, did: Did::Sent, ms: 60, why: None, points: None, loud: None, pace: None, call: false, said: None, meant: None }
     }
 
     #[test]
@@ -844,7 +1016,7 @@ mod tests {
     }
 
     #[test]
-    fn the_log_keeps_scores_only_and_is_grouped_by_label() {
+    fn the_log_is_grouped_by_label() {
         let dir = dir("log");
         for (label, part, voice) in [(Label::Me, Part::Talk, Some(0.7)), (Label::Tv, Part::Talk, Some(0.1)), (Label::Me, Part::Talk, Some(0.5)), (Label::Me, Part::After, None), (Label::Me, Part::Talk, Some(0.6))] {
             write_row(&dir, &row(label, part, voice)).unwrap();
@@ -854,9 +1026,15 @@ mod tests {
         // 切れた行があっても、ほかは読める
         std::fs::write(log_file(&dir), text + "{\"at\":\"20").unwrap();
         let rows = rows(&dir);
-        let groups: Vec<_> = groups(&rows).into_iter().map(|g| (g.label, g.part, g.count, g.voice)).collect();
+        let groups: Vec<_> = groups(&rows).into_iter().map(|g| (g.labels[0], g.part, g.count, g.voice)).collect();
         assert_eq!(groups, [(Label::Me, Part::Talk, 3, Some(Spread(0.5, 0.6, 0.7))), (Label::Me, Part::After, 1, None), (Label::Tv, Part::Talk, 1, Some(Spread(0.1, 0.1, 0.1)))]);
-        relabel(&dir, &rows[0].at, Part::After, Label::Phone).unwrap();
+        rewrite(&dir, true, |row| {
+            if row.part == Part::After {
+                row.mark(vec![Label::Phone]);
+            }
+        })
+        .unwrap();
+        assert!(std::fs::read_to_string(log_file(&dir)).unwrap().ends_with("{\"at\":\"20\n"), "読めない行も、消さずに残す");
         let labels: Vec<_> = super::rows(&dir).into_iter().map(|row| row.label).collect();
         assert_eq!(labels, [Label::Me, Label::Tv, Label::Me, Label::Phone, Label::Me]);
         write_row(&dir, &row(Label::Other, Part::Talk, None)).unwrap();
@@ -865,6 +1043,63 @@ mod tests {
         write_row(&dir, &row(Label::Other, Part::Talk, None)).unwrap();
         assert_eq!(super::rows(&dir).len(), 1);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn answers_are_checked_against_the_labels() {
+        let judged = |labels: &[Label], did| {
+            let mut row = Row { did, why: Some(Why::GoingOn), ..row(Label::None, Part::Talk, None) };
+            row.mark(labels.to_vec());
+            row
+        };
+        assert_eq!(judged(&[Label::Me], Did::Sent).check(), Some(Check::Right));
+        assert_eq!(judged(&[Label::Me], Did::Ignored).check(), Some(Check::Missed));
+        assert_eq!(judged(&[Label::Aside], Did::Sent).check(), Some(Check::Wrong));
+        assert_eq!(judged(&[Label::Game], Did::Ignored).check(), Some(Check::Right));
+        assert_eq!(Row { why: Some(Why::NoWords), ..judged(&[Label::Me], Did::Dropped) }.check(), Some(Check::Missed));
+        assert_eq!(judged(&[], Did::Sent).check(), None);
+        assert_eq!(Row { why: None, ..judged(&[Label::Me], Did::Sent) }.check(), None, "答えるかを決めていなかった 1 段目の記録");
+        // 混ざっていたら、分けて数える
+        let mixed = judged(&[Label::Friend, Label::Me, Label::Friend], Did::Ignored);
+        assert_eq!((mixed.labels(), mixed.check()), (vec![Label::Me, Label::Friend], Some(Check::Missed)));
+        assert_eq!(judged(&[Label::Friend, Label::Game], Did::Ignored).check(), Some(Check::Right));
+        let groups = groups(&[mixed, judged(&[Label::Me], Did::Sent), judged(&[Label::Friend], Did::Sent)]);
+        assert_eq!(groups.iter().map(|g| (g.labels.len(), g.right, g.missed, g.wrong)).collect::<Vec<_>>(), [(1, 1, 0, 0), (1, 0, 0, 1), (2, 0, 1, 0)]);
+    }
+
+    #[test]
+    fn heard_words_are_kept_only_when_asked_and_can_be_erased_alone() {
+        let on: Limits = serde_json::from_str(r#"{"voice_on":true,"words_on":true,"voice":0.32,"words":0.5}"#).unwrap();
+        assert_eq!(kept_words(Some(" ネム。 "), &on).as_deref(), Some("ネム。"), "前の版の設定では、残す");
+        assert_eq!(kept_words(Some(""), &on).as_deref(), Some(""));
+        assert_eq!(kept_words(Some("ネム。"), &Limits { keep_words: false, ..on }), None);
+        let dir = dir("words");
+        let mut told = Row { said: Some("ネム。".into()), meant: Some("眠い".into()), ..row(Label::None, Part::Talk, Some(0.5)) };
+        told.mark(vec![Label::Friend, Label::Me]);
+        write_row(&dir, &told).unwrap();
+        let read = &super::rows(&dir)[0];
+        assert_eq!((read.said.as_deref(), read.meant.as_deref(), read.labels()), (Some("ネム。"), Some("眠い"), vec![Label::Me, Label::Friend]));
+        let text = std::fs::read_to_string(log_file(&dir)).unwrap();
+        std::fs::write(log_file(&dir), text + r#"{"at":"20","said":"切れた"#).unwrap();
+        erase_words(&dir).unwrap();
+        let text = std::fs::read_to_string(log_file(&dir)).unwrap();
+        assert!(!text.contains("ネム") && !text.contains("眠い") && !text.contains("切れた"), "{text}");
+        let left = &super::rows(&dir)[0];
+        assert_eq!((left.voice, left.labels()), (Some(0.5), vec![Label::Me, Label::Friend]));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn what_was_heard_is_compared_with_the_right_words() {
+        let slips = |said: Option<&str>, meant: Option<&str>| Row { said: said.map(String::from), meant: meant.map(String::from), ..row(Label::Me, Part::Talk, None) }.slips();
+        assert_eq!(slips(Some("ネム、今何時？"), Some("ネム 今何時")), Some((0, 5)), "句読点と空白の違いは数えない");
+        assert_eq!(slips(Some("ＡＢＣ見て"), Some("abc見せて")), Some((1, 6)));
+        assert_eq!(slips(Some("ねむい"), Some("ネム、いい？")), Some((3, 4)));
+        assert_eq!(slips(Some(""), Some("ネム")), Some((2, 2)), "何も聞き取れなかった");
+        assert_eq!(slips(None, Some("ネム")), None, "残していないものは、誤りに数えない");
+        assert_eq!(slips(Some("ネム"), None), None);
+        assert_eq!(slips(Some("ネム"), Some("？")), None);
+        assert_eq!((distance(&[], &['a']), distance(&['a'], &[])), (1, 1));
     }
 
     #[test]
