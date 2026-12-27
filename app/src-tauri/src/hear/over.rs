@@ -28,6 +28,12 @@ const TAIL: f32 = 0.5;
 /// 鳴る前から話していた短いことばを、鳴りはじめたあと、ここまで残す（秒）。長くすると、NEMU. の声の消し残りが混ざる
 const KEPT: f32 = 2.5;
 
+/// 声を休めてから、響きがおさまるまでの長さ（サンプル数）
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn settled(rate: usize) -> usize {
+    (REST.0 * rate as f32) as usize
+}
+
 /// 前に見てから、いまの位置までに分かったこと
 pub struct Now {
     pub at: usize,

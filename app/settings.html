@@ -353,6 +353,44 @@
                 </div>
               </div>
             </section>
+            <section id="hear-who" class="card" data-ui="hear-who" aria-labelledby="hear-who-title" hidden>
+              <h3 id="hear-who-title" class="card-title">声の聞き分け（記録だけ）</h3>
+              <p class="card-note">待ち受けで聞こえた声が、登録したあなたの声とどれだけ似ているかを点数にして、この PC の中に残します。いまは記録するだけで、テレビやほかの人の声にも、今までどおり反応します。残すのは、日時・点数・声の長さ・そのときの NEMU. の動きです。声の録音と話した言葉は残しません。声の特徴も点数も、外へ送りません。</p>
+              <div class="field">
+                <span class="field-label">あなたの声</span>
+                <span id="hear-who-note" class="card-note" role="status"></span>
+                <div id="hear-who-bar" class="care-usage-bar" hidden></div>
+                <p id="hear-who-script" class="card-note" hidden>静かな部屋で、いつものマイクに、いつもの声で 15〜30 秒話します。PC の音は止めてください。話すことがなければ、これを読んでください：「おはよう、ネム。今日は朝から少し寒いね。昨日は夜おそくまで作業をしていたから、まだ眠いんだ。お昼になったら、近くの店まで歩いて、温かいものを食べに行こうと思っている。帰ってきたら、昨日の続きをやろう。終わったら、好きな音楽をかけて、ゆっくりしようね。」</p>
+                <div class="cue-actions">
+                  <button id="hear-who-start" class="button is-primary" type="button">声を登録する</button>
+                  <button id="hear-who-finish" class="button is-primary" type="button" hidden>終わる</button>
+                  <button id="hear-who-cancel" class="button is-text" type="button" hidden>やめる</button>
+                  <button id="hear-who-forget" class="button is-text" type="button" hidden>登録を消す</button>
+                </div>
+              </div>
+              <label class="field"><span class="field-label">いま話しているのは</span><select id="hear-who-label" class="select"></select><span class="field-note">試すあいだ、だれの声かを選ぶと、これからの記録に印が付きます。アプリを閉じると「印なし」に戻ります。選び忘れても、下の「新しい記録」で、あとから印を付けられます。</span></label>
+              <div class="field">
+                <span class="field-label">点数の記録</span>
+                <span id="hear-who-empty" class="card-note">いまの登録の記録は、まだありません。声を登録してから、「待ち受け」をオンにして話しかけると、ここに出ます。</span>
+                <div id="hear-who-log" hidden>
+                  <p class="card-note">1 に近いほど、登録した声に似ています。真ん中の値と、（いちばん低い〜いちばん高い）です。</p>
+                  <table id="hear-who-groups" class="consent-table">
+                    <thead><tr><th>だれの声か</th><th>どこの声か</th><th>数</th><th>点数</th><th>マイクそのままの点数</th></tr></thead>
+                    <tbody></tbody>
+                  </table>
+                  <p id="hear-who-speed" class="card-note"></p>
+                  <details open>
+                    <summary>新しい記録（20 件まで）</summary>
+                    <table id="hear-who-recent" class="consent-table">
+                      <thead><tr><th>日時</th><th>だれの声か</th><th>どこの声か</th><th>点数</th><th>マイクそのまま</th><th>長さ</th><th>まわりの音</th><th>NEMU. の動き</th></tr></thead>
+                      <tbody></tbody>
+                    </table>
+                  </details>
+                </div>
+                <div class="cue-actions"><button id="hear-who-clear" class="button is-text" type="button" hidden>記録をすべて消す</button></div>
+              </div>
+              <p class="card-note">声を見分けるモデル：WeSpeaker の ResNet34-LM（https://github.com/wenet-e2e/wespeaker、VoxCeleb で学習、CC BY 4.0 https://creativecommons.org/licenses/by/4.0/）。sherpa-onnx が配っている形のまま使います。</p>
+            </section>
             <section class="card" data-ui="voice-cloud" aria-labelledby="voice-cloud-title">
               <h3 id="voice-cloud-title" class="card-title">ElevenLabs ですぐ話す</h3>
               <p class="card-note">ElevenLabs の API キーと声を入れると、返事の声が 1 秒ほどで出はじめます。読む文は ElevenLabs に送られます。つながらないときや使える量を超えたときは、この PC の声で読みます。</p>
