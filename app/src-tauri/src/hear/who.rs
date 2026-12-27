@@ -106,7 +106,9 @@ pub fn limits() -> Limits {
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn wary() -> bool {
     let limits = limits();
-    limits.voice_on || limits.words_on && call::on()
+    // 通話が始まったのに早く気づくように、いつも見る
+    let call = call::on();
+    limits.voice_on || limits.words_on && call
 }
 
 /// 点数を出す音
@@ -281,16 +283,33 @@ struct Row {
     /// ことばの点数（gate.rs）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     points: Option<f32>,
+    /// 声の大きさ（dB）と、話す速さ（1 秒の字数）。NEMU. に話すときだけ変わるかを見る。まだ使っていない
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    loud: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pace: Option<f32>,
     /// 通話していたか
     #[serde(default)]
     call: bool,
+}
+
+/// 決めたことと、そのことばの字数
+#[derive(Clone, Copy)]
+pub struct Judgement {
+    pub verdict: Verdict,
+    pub letters: usize,
+}
+
+fn loudness(sound: &[f32]) -> Option<f32> {
+    let power = sound.iter().map(|x| x * x).sum::<f32>() / sound.len().max(1) as f32;
+    (power > 0.0).then(|| 10.0 * power.log10())
 }
 
 struct Job {
     app: AppHandle,
     clip: Clip,
     score: Option<Score>,
-    verdict: Option<Verdict>,
+    judged: Option<Judgement>,
     call: bool,
     part: Part,
     did: Did,
@@ -302,9 +321,9 @@ struct Job {
 static QUEUE: Mutex<Option<SyncSender<Job>>> = Mutex::new(None);
 
 /// 記録するように頼む。待たない。追いつかないときは、記録しない。`score` がなければ、点数もここで出す
-pub fn note(app: &AppHandle, clip: Option<Clip>, part: Part, did: Did, score: Option<Score>, verdict: Option<Verdict>) {
+pub fn note(app: &AppHandle, clip: Option<Clip>, part: Part, did: Did, score: Option<Score>, judged: Option<Judgement>) {
     let Some(clip) = clip.filter(|_| watching()) else { return };
-    let job = Job { app: app.clone(), clip, score, verdict, call: call::on(), part, did, label: labeled(*lock(&LABEL), Instant::now()).0, at: now() };
+    let job = Job { app: app.clone(), clip, score, judged, call: call::on(), part, did, label: labeled(*lock(&LABEL), Instant::now()).0, at: now() };
     let queue = lock(&QUEUE)
         .get_or_insert_with(|| {
             let (queue, jobs) = sync_channel::<Job>(8);
@@ -339,8 +358,10 @@ fn record(job: Job) -> Result<(), String> {
         reading: job.clip.reading,
         did: job.did,
         ms: score.map_or(0, |score| score.ms),
-        why: job.verdict.map(|verdict| verdict.why),
-        points: job.verdict.and_then(|verdict| verdict.points),
+        why: job.judged.map(|judged| judged.verdict.why),
+        points: job.judged.and_then(|judged| judged.verdict.points),
+        loud: loudness(&job.clip.voice),
+        pace: job.judged.map(|judged| judged.letters as f32 / job.clip.seconds.max(0.1)),
         call: job.call,
     };
     write_row(&folder(&job.app)?, &row).map_err(|e| e.to_string())?;
@@ -761,7 +782,7 @@ mod tests {
     }
 
     fn row(label: Label, part: Part, voice: Option<f32>) -> Row {
-        Row { at: "2026-12-27T18:00:00+09:00".into(), registered: "a".into(), part, label, voice, mic: None, seconds: 2.0, pc: false, reading: false, did: Did::Sent, ms: 60, why: None, points: None, call: false }
+        Row { at: "2026-12-27T18:00:00+09:00".into(), registered: "a".into(), part, label, voice, mic: None, seconds: 2.0, pc: false, reading: false, did: Did::Sent, ms: 60, why: None, points: None, loud: None, pace: None, call: false }
     }
 
     #[test]

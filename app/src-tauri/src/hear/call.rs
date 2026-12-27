@@ -38,17 +38,17 @@ fn used() -> bool {
         let look = || -> windows::core::Result<bool> {
             let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
             let mics = devices.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)?;
-            for i in 0..mics.GetCount()? {
+            // 調べられないマイクや相手があっても、ほかを見る
+            let others = |i| -> windows::core::Result<bool> {
                 let sessions = mics.Item(i)?.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)?.GetSessionEnumerator()?;
-                for j in 0..sessions.GetCount()? {
+                let active = |j| -> windows::core::Result<bool> {
                     let session = sessions.GetSession(j)?;
                     let pid = session.cast::<IAudioSessionControl2>()?.GetProcessId()?;
-                    if session.GetState()? == AudioSessionStateActive && pid != own && pid != 0 {
-                        return Ok(true);
-                    }
-                }
-            }
-            Ok(false)
+                    Ok(session.GetState()? == AudioSessionStateActive && pid != own && pid != 0)
+                };
+                Ok((0..sessions.GetCount()?).any(|j| active(j).unwrap_or(false)))
+            };
+            Ok((0..mics.GetCount()?).any(|i| others(i).unwrap_or(false)))
         };
         let used = look().unwrap_or(false);
         if ready {

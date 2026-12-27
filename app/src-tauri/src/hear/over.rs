@@ -27,6 +27,8 @@ const ECHO: f32 = 0.8;
 const TAIL: f32 = 0.5;
 /// 鳴る前から話していた短いことばを、鳴りはじめたあと、ここまで残す（秒）。長くすると、NEMU. の声の消し残りが混ざる
 const KEPT: f32 = 2.5;
+/// 話しかけかどうかをことばで確かめるとき（`Now::wary`）は、長めに残し、比べるのも話しはじめから（秒）。NEMU. を呼んだ名前は、はじめにあることが多い
+const KEPT_WARY: f32 = 6.0;
 
 /// 声を休めてから、響きがおさまるまでの長さ（サンプル数）
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -167,7 +169,7 @@ impl Over {
                 // 動画の音の消し残りか、短い物音かもしれない。確かめてから決める
                 Some((from, sure)) => {
                     self.before = Some(from);
-                    self.kept = sure.then_some((from, now.at + long(KEPT)));
+                    self.kept = (sure || now.wary).then_some((from, now.at + long(if now.wary { KEPT_WARY } else { KEPT })));
                 }
                 None => {}
             }
@@ -213,7 +215,11 @@ impl Over {
         }
         self.next = now.at + long(EVERY);
         self.from = self.before.unwrap_or(back.max(voice));
-        Some(Act::Ask(now.at.saturating_sub(long(WORDS)).max(voice)))
+        let words = match self.before {
+            Some(before) if now.wary => return Some(Act::Ask(now.at.saturating_sub(long(KEPT_WARY)).max(before).max(self.floor))),
+            _ => WORDS,
+        };
+        Some(Act::Ask(now.at.saturating_sub(long(words)).max(voice)))
     }
 }
 
@@ -358,10 +364,14 @@ mod tests {
     fn nemu_keeps_talking_while_the_user_talks_to_someone_else() {
         let on_call = |at| Now { talking: Some((20, true)), wary: true, ..voice(at, 20) };
         let mut over = Over::default();
-        assert_eq!(over.step(on_call(500), RATE, yes), Some(Ask(280)));
-        assert_eq!(steps(&mut over, 505..=640, |at| Now { wary: true, ..voice(at, 20) }), [Ask(350), Ask(420)], "黙らずに、比べ続ける");
+        assert_eq!(over.step(on_call(500), RATE, yes), Some(Ask(20)), "話しはじめから比べる");
+        assert_eq!(steps(&mut over, 505..=640, |at| Now { wary: true, ..voice(at, 20) }), [Ask(20), Ask(40)], "黙らずに、比べ続ける");
         over.step(Now { answer: Some(Answer::Differs), wary: true, ..voice(645, 20) }, RATE, yes);
         assert_eq!(steps(&mut over, 650..=745, |at| Now { wary: true, ..voice(at, 20) }), [Taken(20)]);
+        // PC の音が混ざっていても、言い終えたら渡す。答えるかは、ことばで決める
+        let mut over = Over::default();
+        over.step(Now { talking: Some((420, false)), wary: true, ..voice(500, 420) }, RATE, yes);
+        assert_eq!(over.said(900), Some((420, 900)));
     }
 
     #[test]

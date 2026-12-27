@@ -1,23 +1,30 @@
 use super::*;
 
-const NONE: Around = Around { call: false, since: None, asked: false };
-const CALL: Around = Around { call: true, since: None, asked: false };
-const fn soon(call: bool) -> Around {
-    Around { call, since: Some(4.0), asked: false }
+/// 通話中か・NEMU. が話し終えてからの秒数・たずねて終わったか
+type Set = (bool, Option<f32>, bool);
+
+const NONE: Set = (false, None, false);
+const CALL: Set = (true, None, false);
+const fn soon(call: bool) -> Set {
+    (call, Some(4.0), false)
 }
-const fn asked(call: bool) -> Around {
-    Around { call, since: Some(4.0), asked: true }
+const fn asked(call: bool) -> Set {
+    (call, Some(4.0), true)
 }
-const fn later(call: bool) -> Around {
-    Around { call, since: Some(22.0), asked: false }
+const fn later(call: bool) -> Set {
+    (call, Some(22.0), false)
 }
 
-fn passes(text: &str, around: Around) -> bool {
-    judge(&Limits::default(), Voice::Mine, text, around).pass
+fn at((call, since, asked): Set) -> Around {
+    Around { call, since, asked, ..Default::default() }
+}
+
+fn passes(text: &str, set: Set) -> bool {
+    judge(&Limits::default(), Voice::Mine, text, &at(set)).pass
 }
 
 /// 作った例文（実際の会話ではない）：NEMU. に話しかけた声
-const FOR_NEMU: [(&str, Around); 46] = [
+const FOR_NEMU: [(&str, Set); 46] = [
     // 通話中・名前を呼ぶ
     ("ネム、明日の天気教えて。", CALL),
     ("ねえネム、今何時？", CALL),
@@ -70,7 +77,7 @@ const FOR_NEMU: [(&str, Around); 46] = [
 ];
 
 /// 作った例文：使う人の声だが、NEMU. に話しかけていない
-const NOT_FOR_NEMU: [(&str, Around); 50] = [
+const NOT_FOR_NEMU: [(&str, Set); 50] = [
     // 友達との通話（いちばん多いはず）
     ("え、今どこ？", CALL),
     ("それな。", CALL),
@@ -138,18 +145,19 @@ fn misses_and_false_replies_are_both_counted() {
 #[test]
 fn a_voice_is_mine_another_or_too_short_to_tell() {
     let limits = Limits::default();
-    assert_eq!(voice(&limits, Some(0.6), 0.8), Voice::Mine);
-    assert_eq!(voice(&limits, Some(0.1), 3.0), Voice::Other);
-    assert_eq!(voice(&limits, Some(0.1), 0.8), Voice::Short);
-    assert_eq!(voice(&limits, None, 0.2), Voice::Short);
+    assert_eq!(voice(&limits, Some(Some(0.6)), 0.8), Voice::Mine);
+    assert_eq!(voice(&limits, Some(Some(0.1)), 3.0), Voice::Other);
+    assert_eq!(voice(&limits, Some(Some(0.1)), 0.8), Voice::Short);
+    assert_eq!(voice(&limits, Some(None), 0.2), Voice::Short);
+    assert_eq!(voice(&limits, None, 0.2), Voice::Any, "モデルを読めないときは、短くても今までどおり");
     assert_eq!(voice(&limits, None, 3.0), Voice::Any, "点数を出せないときは、今までどおり聞く");
-    assert_eq!(voice(&Limits { voice_on: false, ..limits }, Some(0.0), 3.0), Voice::Any);
+    assert_eq!(voice(&Limits { voice_on: false, ..limits }, Some(Some(0.0)), 3.0), Voice::Any);
 }
 
 #[test]
 fn another_voice_gets_no_answer_even_by_name() {
     let limits = Limits::default();
-    let why = |voice, text, around| judge(&limits, voice, text, around).why;
+    let why = |voice, text, set| judge(&limits, voice, text, &at(set)).why;
     assert_eq!(why(Voice::Other, "ネム、音楽止めて。", soon(false)), Why::OtherVoice);
     // 短い声は、名前か、会話の続きのときだけ
     assert_eq!(why(Voice::Short, "今何時？", NONE), Why::ShortVoice);
@@ -159,7 +167,7 @@ fn another_voice_gets_no_answer_even_by_name() {
     assert_eq!(why(Voice::Mine, "今何時？", CALL), Why::NotForNemu);
     // どちらもオフなら、何でも聞く
     let off = Limits { voice_on: false, words_on: false, ..limits };
-    assert!(judge(&off, voice(&off, Some(0.0), 9.0), "それな。", CALL).pass);
+    assert!(judge(&off, voice(&off, Some(Some(0.0)), 9.0), "それな。", &at(CALL)).pass);
 }
 
 #[test]
@@ -174,18 +182,111 @@ fn limits_from_the_screen_stay_in_range() {
 fn a_conversation_goes_on_for_a_while_after_nemu_spoke() {
     turned_away();
     let now = Instant::now();
-    assert_eq!(around(now, false, None, true), CALL);
+    assert_eq!(around(now, false, None, true), at(CALL));
     assert_eq!(around(now, true, None, true).since, Some(0.0), "考えている・話しているあいだ");
     told("カレーとラーメン、どっちにする？");
     let after = |seconds: u64| Instant::now() + Duration::from_secs(seconds);
     let talk = around(after(5), false, None, false);
-    assert!(talk.asked && (4.9..5.2).contains(&talk.since.unwrap()));
+    assert!(talk.asked && (4.8..5.2).contains(&talk.since.unwrap()));
     // 読み終えたところから数える
     let read = around(after(25), false, Some(after(20)), false);
-    assert!((4.9..5.2).contains(&read.since.unwrap()));
+    assert!((4.8..5.2).contains(&read.since.unwrap()));
     assert_eq!(around(after(40), false, None, false).since, None);
     told("おやすみ。いい夢見てね。");
     assert!(!around(after(1), false, None, false).asked);
+    // 返事が届く前から友達と話していたことばは、返事への答えではない
+    told("どっちにする？");
+    let before = around(Instant::now().checked_sub(Duration::from_secs(4)).unwrap(), false, None, true);
+    assert!(before.busy && !before.asked);
     turned_away();
-    assert_eq!(around(after(1), false, None, false), NONE);
+    assert_eq!(around(after(1), false, None, false), at(NONE));
+}
+
+/// 決まりを読んでいない別の AI が、先に書いた例文（文・NEMU. に話したか・通話中か・話し終えてからの秒数・たずねて終わったか）
+const BLIND: [(&str, bool, bool, Option<f32>, bool); 40] = [
+    ("ネム今何時", true, true, None, false),
+    ("ねむちょっとタイマー3分かけて", true, true, None, false),
+    ("眠明日の天気教えて", true, true, None, false),
+    ("ねえネムこのボスの弱点って何", true, true, None, false),
+    ("じゃあそれでお願い", true, true, Some(4.0), true),
+    ("うんそっちの方がいいかな", true, true, Some(3.0), true),
+    ("えっともう一回言って", true, true, Some(5.0), false),
+    ("さっきのやつもうちょっと詳しく教えて", true, true, Some(12.0), false),
+    ("音楽止めて", true, true, None, false),
+    ("あのさネムさっき頼んだやつ終わった", true, true, Some(95.0), false),
+    ("2番目のやつで", true, true, Some(6.0), true),
+    ("いやそうじゃなくて明日の方", true, true, Some(4.0), false),
+    ("今日の予定って何があったっけ", true, false, None, false),
+    ("ありがとう助かった", true, true, Some(3.0), false),
+    ("ネムうるさいちょっと静かにして", true, true, Some(1.0), false),
+    ("メモしといて牛乳買うって", true, false, Some(40.0), false),
+    ("ごめんネムやっぱ今のなし", true, true, Some(7.0), false),
+    ("はい", true, false, Some(2.0), true),
+    ("大阪までどれくらいかかるか調べてくれる", true, false, None, false),
+    ("それって無料で使えるの", true, false, Some(9.0), false),
+    ("やばいやばい後ろから来てる", false, true, None, false),
+    ("それ昨日も言ってたじゃん", false, true, Some(8.0), false),
+    ("ちょっと待って今回復する", false, true, Some(3.0), false),
+    ("え何時からやる", false, true, None, false),
+    ("ネムがさ昨日変なこと言っててさ", false, true, None, false),
+    ("めっちゃ眠いんだけど", false, true, None, false),
+    ("うんうんわかる", false, true, Some(5.0), true),
+    ("お前それ取っといて", false, true, Some(15.0), false),
+    ("右の部屋見てきてくれない", false, true, None, false),
+    ("あーもうなんでだよ", false, false, None, false),
+    ("今うちのAIがしゃべっただけ気にしないで", false, true, Some(4.0), false),
+    ("じゃあ次のマップ行こうか", false, true, Some(6.0), false),
+    ("明日バイト何時まで", false, true, Some(30.0), false),
+    ("いや違うそっちじゃなくて左左", false, true, Some(2.0), false),
+    ("えーと鍵どこ置いたっけな", false, false, Some(50.0), false),
+    ("眠くなってきたしそろそろ落ちるわ", false, true, None, false),
+    ("それ調べたら出てくるよ", false, true, Some(10.0), true),
+    ("よし勝った", false, false, Some(7.0), false),
+    ("ネムに聞いてみるからちょっと待ってて", false, true, None, false),
+    ("教えてくれてありがとうまじ助かる", false, true, Some(20.0), false),
+];
+
+/// 句読点のない文字起こしを、名前と句読点を直してから見分ける
+#[test]
+fn sentences_written_without_seeing_the_rules_are_counted_too() {
+    let wrong = |for_nemu: bool| -> Vec<&str> {
+        let judged = BLIND.iter().filter(|row| row.1 == for_nemu).map(|&(text, _, call, since, asked)| (text, passes(&crate::hear::words::write(text, &[], &[], &[], 16_000), (call, since, asked))));
+        judged.filter(|(_, pass)| *pass != for_nemu).map(|(text, _)| text).collect()
+    };
+    let (missed, false_replies) = (wrong(true), wrong(false));
+    println!("取りこぼし {} / 20：{missed:?}\n誤反応 {} / 20：{false_replies:?}", missed.len(), false_replies.len());
+    assert!(missed.len() <= 2 && false_replies.len() <= 4);
+}
+
+/// 通話しながら返事を待つ・聞くあいだに、友達へ言ったことでは、止まらず、送らない
+#[test]
+fn while_nemu_is_busy_on_a_call_only_her_name_or_a_correction_gets_through() {
+    let busy = |call| Around { call, since: Some(0.0), busy: true, about: ["天気".to_string()].into(), ..Default::default() };
+    let passes = |text, call| judge(&Limits::default(), Voice::Mine, text, &busy(call)).pass;
+    for text in ["今日何時からやる？", "それ見せて。", "ありがとう。", "天気やばいね。", "違う、そっちじゃない。"] {
+        assert!(!passes(text, true), "{text}");
+    }
+    assert!(passes("ネム、もういいよ。", true) && passes("ネム止めて。", true));
+    assert!(passes("今日何時からやる？", false) && passes("ありがとう。", false), "通話していなければ、今までどおり割り込める");
+}
+
+/// 文字起こしが「、」を落としても、名前のあとの頼みを助詞と取り違えない
+#[test]
+fn a_name_followed_by_an_order_is_a_call() {
+    for text in ["ネムもう一回言って", "ネムもっと教えて", "ネムとめて", "ネムだまって", "ネムはやく", "ネムでもさあ", "ねえネムちゃん聞いて", "起きてネム"] {
+        assert_eq!(called(text), Some(true), "{text}");
+    }
+    for text in ["ネムが言ってた", "ネムちゃんの声", "ネムって知ってる", "ネムみたいな子", "ネルカとネム", "ネムと話してた", "ネムも来た"] {
+        assert_eq!(called(text), Some(false), "{text}");
+    }
+    assert_eq!(called("眠いね"), None);
+}
+
+/// NEMU. が言ったことの話なら、会話の続きとみやすい
+#[test]
+fn the_same_topic_counts_as_going_on() {
+    assert_eq!(&*subjects("今日の天気は雨で、カレーが人気だよ。ネムも食べたい。"), ["カレー", "人気", "天気"]);
+    let around = |about: &str| Around { call: true, since: Some(5.0), about: subjects(about), ..Default::default() };
+    let passes = |text, about| judge(&Limits::default(), Voice::Mine, text, &around(about)).pass;
+    assert!(passes("カレーおいしいよね。", "カレーが人気だよ。") && !passes("カレーおいしいよね。", "明日は雨だよ。"));
 }

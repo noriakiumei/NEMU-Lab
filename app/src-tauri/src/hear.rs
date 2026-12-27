@@ -391,7 +391,7 @@ fn start_listening(app: &AppHandle) {
             let app = app.clone();
             move |audio: engine::Audio| {
                 // 友達と通話しているあいだは、話した途中のことばを出さない。NEMU. への話しかけと分かってから出す
-                let aside = || who::limits().words_on && call::on() && around(&audio).since.is_none();
+                let aside = || who::limits().words_on && call::on() && around(&audio, 0.0).since.is_none();
                 if ALWAYS.load(Ordering::SeqCst) && !crate::voice::speaking() && !aside() {
                     words_so_far(&app, audio);
                 }
@@ -399,7 +399,10 @@ fn start_listening(app: &AppHandle) {
         };
         let on_nothing = {
             let app = app.clone();
-            move || show_words(&app, "")
+            move || {
+                *CUT_IN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                show_words(&app, "");
+            }
         };
         let on_segment = {
             let app = app.clone();
@@ -410,8 +413,11 @@ fn start_listening(app: &AppHandle) {
                     show_words(&app, "");
                     return;
                 }
-                crate::voice::stage(&app, "文字にしている");
-                let around = around(&audio);
+                if !crate::chat::is_answering() && !crate::voice::speaking() {
+                    crate::voice::stage(&app, "文字にしている");
+                }
+                let around = around(&audio, QUIET);
+                let cut_in = CUT_IN.lock().unwrap_or_else(|e| e.into_inner()).take();
                 // 黙ってから先に文字にしてあれば、それを使う
                 let (text, score) = match early_text() {
                     Some(early) => early,
@@ -420,33 +426,56 @@ fn start_listening(app: &AppHandle) {
                         None => return who::note(&app, clip, who::Part::Talk, who::Did::Dropped, None, None),
                     },
                 };
-                let verdict = (!text.trim().is_empty()).then(|| judge(&text, score, clip.as_ref(), &audio, around));
-                if verdict.is_some_and(|verdict| !verdict.pass) {
-                    // 「えっと」のような短いことばだけでは、会話が切れたとみない
-                    if text.chars().count() > SHORT_WORDS && verdict.is_some_and(|verdict| verdict.why == gate::Why::NotForNemu) {
+                let judged = (!text.trim().is_empty()).then(|| {
+                    let around = match cut_in {
+                        // 止めたあとは、NEMU. に話しているところ
+                        Some(_) => gate::Around { busy: false, since: Some(0.0), ..around.clone() },
+                        None => around.clone(),
+                    };
+                    let mut verdict = judge(&text, score, clip.as_ref(), &audio, &around);
+                    // 話しかけとみて声を止めたのに、返事をしないことにはしない
+                    if cut_in == Some(over::Answer::Differs) && verdict.why == gate::Why::NotForNemu {
+                        verdict = gate::Verdict { pass: true, why: gate::Why::GoingOn, ..verdict };
+                    }
+                    who::Judgement { verdict, letters: text.chars().count() }
+                });
+                if let Some(who::Judgement { verdict, letters }) = judged.filter(|judged| !judged.verdict.pass) {
+                    // 友達との話に戻ったら、会話が切れたとみる。短いことば（「えっと」）と、返事が届く前から話していたことばでは決めない
+                    if letters > SHORT_WORDS && verdict.why == gate::Why::NotForNemu && !around.busy && cut_in.is_none() {
                         gate::turned_away();
                     }
                     forget_early();
                     show_words(&app, "");
-                    crate::voice::stage(&app, "待ち受け中");
-                    return who::note(&app, clip, who::Part::Talk, who::Did::Ignored, score, verdict);
+                    if !crate::chat::is_answering() && !crate::voice::speaking() {
+                        crate::voice::stage(&app, "待ち受け中");
+                    }
+                    return who::note(&app, clip, who::Part::Talk, who::Did::Ignored, score, judged);
                 }
                 // 返事の声を作っているあいだの言い足しでは、返事を止めない。ことばは取っておく（heard_text）
                 if !crate::voice::speaking() {
                     crate::voice::send(&app, crate::voice::VoiceRequest::Stop);
                 }
                 let sent = heard_text(&app, text, false);
-                who::note(&app, clip, who::Part::Talk, if sent { who::Did::Sent } else { who::Did::Dropped }, score, verdict);
+                who::note(&app, clip, who::Part::Talk, if sent { who::Did::Sent } else { who::Did::Dropped }, score, judged);
             }
         };
         let on_over = {
             let app = app.clone();
             move |over: Overlap| match over {
                 Overlap::Compare(audio) => compare(&app, audio),
-                Overlap::Hush(on) => crate::voice::send(&app, crate::voice::VoiceRequest::Hush { on }),
-                Overlap::Taken => {
-                    crate::voice::send(&app, crate::voice::VoiceRequest::Stop);
+                Overlap::Hush(on) => {
+                    if !on {
+                        *ACCEPTED.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    }
+                    crate::voice::send(&app, crate::voice::VoiceRequest::Hush { on });
+                }
+                Overlap::Taken { stop } => {
                     TALKING.store(true, Ordering::SeqCst);
+                    *CUT_IN.lock().unwrap_or_else(|e| e.into_inner()) = ACCEPTED.lock().unwrap_or_else(|e| e.into_inner()).take().filter(|_| stop);
+                    if !stop {
+                        return;
+                    }
+                    crate::voice::send(&app, crate::voice::VoiceRequest::Stop);
                     crate::voice::stage(&app, "聞いている");
                 }
                 Overlap::Judged { before, after, stopped } => {
@@ -502,13 +531,17 @@ enum Overlap {
     Compare(engine::Audio),
     /// 声を休める・続ける
     Hush(bool),
-    /// 使う人が割り込んだ。声を止める
-    Taken,
+    /// 使う人の番になった。stop なら、声を止める（鳴り終えたあとも話しているだけなら、NEMU. に話しているとは限らないので、止めない）
+    Taken { stop: bool },
     /// 声を休めて（「待って」などでは、休めずに）決めた。その前とあとの音を、記録に渡す
     Judged { before: Option<who::Clip>, after: Option<who::Clip>, stopped: bool },
 }
 
 static ANSWER: Mutex<Option<over::Answer>> = Mutex::new(None);
+/// 割り込んでよいとした、最後の答え
+static ACCEPTED: Mutex<Option<over::Answer>> = Mutex::new(None);
+/// いま聞いている話が、NEMU. の声を止めた割り込みなら、そのわけ。言い終えたら消す
+static CUT_IN: Mutex<Option<over::Answer>> = Mutex::new(None);
 
 /// 重なって聞こえたことばを文字にして、NEMU. のことばと違うかを見る
 fn compare(app: &AppHandle, audio: engine::Audio) {
@@ -522,6 +555,9 @@ fn compare(app: &AppHandle, audio: engine::Audio) {
         // 比べているあいだに鳴り終わっていれば、次に鳴る声に使わない
         if crate::voice::sounded_since(std::time::Instant::now(), std::time::Duration::ZERO) {
             *ANSWER.lock().unwrap_or_else(|e| e.into_inner()) = answer;
+            if answer.is_some() {
+                *ACCEPTED.lock().unwrap_or_else(|e| e.into_inner()) = answer;
+            }
         }
     });
 }
@@ -529,34 +565,34 @@ fn compare(app: &AppHandle, audio: engine::Audio) {
 /// NEMU. の話に割り込んでよいことばか（決定 083）。だれの声か決められないあいだは、次に比べるまで待つ
 fn may_cut_in(app: &AppHandle, answer: over::Answer, heard: &str, audio: &engine::Audio) -> bool {
     let limits = who::limits();
-    let voice = || gate::voice(&limits, limits.voice_on.then(|| who::score(app, audio.samples())).flatten().and_then(|score| score.value), audio.seconds());
+    let voice = || gate::voice(&limits, limits.voice_on.then(|| who::score(app, audio.samples())).flatten().map(|score| score.value), audio.seconds());
     match answer {
         over::Answer::Stop => voice() != gate::Voice::Other,
         // ことばのほうが、早く決められる
         over::Answer::Differs => {
-            let around = gate::Around { call: call::on(), since: Some(0.0), asked: false };
-            gate::judge(&limits, gate::Voice::Any, heard, around).pass && matches!(voice(), gate::Voice::Mine | gate::Voice::Any)
+            let around = gate::Around { call: call::on(), since: Some(0.0), busy: true, ..Default::default() };
+            gate::judge(&limits, gate::Voice::Any, heard, &around).pass && matches!(voice(), gate::Voice::Mine | gate::Voice::Any)
         }
     }
 }
 
 /// これより長いことばを流したら、会話が切れたとみる（字）
 const SHORT_WORDS: usize = 6;
-/// 話し終わりと決めるまでに黙っていた、おおよその長さ（秒）
+/// 話し終わりと決めるまでに黙っていた、おおよその長さ（秒）。ことばの終わり方で変わる（pause.rs）
 const QUIET: f32 = 1.5;
 
-/// `audio` を話しはじめたときの、まわりのようす
-fn around(audio: &engine::Audio) -> gate::Around {
-    let spoken = std::time::Duration::from_secs_f32(audio.seconds() + QUIET);
+/// `audio` を話しはじめたときの、まわりのようす。`quiet` は、話し終えてからの長さ（秒）
+fn around(audio: &engine::Audio, quiet: f32) -> gate::Around {
+    let spoken = std::time::Duration::from_secs_f32(audio.seconds() + quiet);
     let now = std::time::Instant::now();
     gate::around(now.checked_sub(spoken).unwrap_or(now), crate::chat::is_answering() || crate::voice::speaking(), crate::voice::ended(), call::on())
 }
 
 /// 待ち受けで聞いたことばに、答えるか
-fn judge(text: &str, score: Option<who::Score>, clip: Option<&who::Clip>, audio: &engine::Audio, around: gate::Around) -> gate::Verdict {
+fn judge(text: &str, score: Option<who::Score>, clip: Option<&who::Clip>, audio: &engine::Audio, around: &gate::Around) -> gate::Verdict {
     let limits = who::limits();
     let seconds = clip.map_or(audio.seconds(), |clip| clip.seconds);
-    gate::judge(&limits, gate::voice(&limits, score.and_then(|score| score.value), seconds), text, around)
+    gate::judge(&limits, gate::voice(&limits, score.map(|score| score.value), seconds), text, around)
 }
 
 /// 話している途中の文字の番号。新しい声・話し終わりで進め、遅れてできた前の文字を出さない
@@ -627,7 +663,7 @@ fn prepare_early(app: &AppHandle, audio: engine::Audio, clip: Option<who::Clip>)
     let (tx, rx) = channel();
     *EARLY_TEXT.lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
     // 考えはじめる前の、会話のようすで決める
-    let around = around(&audio);
+    let around = around(&audio, pause::PAUSE);
     // 文字にするのと並べて出す（返事を遅らせない）
     let (scored, score) = channel();
     if let Some(sound) = clip.as_ref().map(|clip| clip.voice.clone()) {
@@ -651,7 +687,7 @@ fn prepare_early(app: &AppHandle, audio: engine::Audio, clip: Option<who::Clip>)
         let _ = tx.send((text.clone(), score));
         // まだ続く形なら、頭脳には渡さない（ほとんどが捨てる返事になる）
         // NEMU. への話しかけでなければ、頭脳に送らない
-        if !text.is_empty() && ending != words::Ending::Open && still() && judge(&text, score, clip.as_ref(), &audio, around).pass {
+        if !text.is_empty() && ending != words::Ending::Open && still() && judge(&text, score, clip.as_ref(), &audio, &around).pass {
             crate::chat::early::start(&app, &text, still);
         }
     });
@@ -1468,6 +1504,7 @@ mod engine {
                 }
                 cuts.cut_in = false;
             }
+            let resting = over.resting();
             let act = over.step(
                 over::Now {
                     at: now,
@@ -1498,7 +1535,8 @@ mod engine {
                     talk.start_at(from);
                     last = words(&tape, &talk, cuts.cut_in);
                     next_words = now;
-                    on_over(super::Overlap::Taken);
+                    // 鳴り終わりで決めたのは、声がまだ続いているというだけ。次の文の声を作っている途中のこともある
+                    on_over(super::Overlap::Taken { stop: own || resting || !who::wary() });
                     if !talk.talking() && !found.voiced {
                         // 比べているあいだに、もう言い終えていた
                         on_voice(false);

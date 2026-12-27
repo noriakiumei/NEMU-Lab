@@ -947,6 +947,7 @@ pub fn follow_up(app: &AppHandle, origin: Origin, brain: Brain, setup: Setup, ta
             inbox.partial.clear();
             inbox.done.push(Answer { speech: Some(speech), ..Answer::new(origin.room, owner, line.clone(), false, failed) });
         }
+        crate::hear::gate::told(&line);
         BUSY.store(false, Ordering::SeqCst);
         let _ = app.emit_to("settings", "chat-done", ());
         settle_forgotten(&app);
@@ -971,6 +972,7 @@ pub fn report_session(app: &AppHandle, origin: Origin, line: &str) {
     let owner = Owner::ALL.into_iter().find(|o| LIVE[*o as usize].load(Ordering::SeqCst) == origin.conversation);
     if let Some(owner) = owner {
         crate::talk::said(origin.room, owner, line, crate::talk::Source::Notice);
+        crate::hear::gate::told(line);
     }
     if let (Some(owner), Ok(mut inbox)) = (owner, INBOX.lock()) {
         inbox.done.push(Answer::new(origin.room, owner, line.to_string(), false, false));
