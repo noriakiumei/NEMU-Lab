@@ -328,7 +328,7 @@
 
 /* ---- 取り消せない操作の前の確認カード（#164）。使う人の返事を待っているので attention ---- */
 .confirm { display: grid; flex: none; gap: var(--space-md); margin: 0 var(--space-md) var(--space-sm); }
-.confirm > p { font: var(--type-title-md); }
+.confirm > p { max-height: 40vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--type-title-md); }
 .confirm-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); }
 .confirm .button.is-text { color: inherit; }
 

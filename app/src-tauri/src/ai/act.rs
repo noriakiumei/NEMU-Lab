@@ -166,7 +166,7 @@ pub(super) fn act(performer: &Performer, screen: &mut Screen, job: Job, log: &mu
                 if ok {
                     serde_json::json!({ "behavior": "allow", "updatedInput": input })
                 } else {
-                    serde_json::json!({ "behavior": "deny", "message": "使う人の OK が出なかった。この道具を使わずにできることがなければ、ここでやめて、そう答える。" })
+                    serde_json::json!({ "behavior": "deny", "message": crate::policy::declined(&action) })
                 }
                 .to_string()
             }),

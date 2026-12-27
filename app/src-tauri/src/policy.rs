@@ -1,6 +1,8 @@
 //! 共通の権限判定（外部監査③・差3）：チャット・ルーティン・AI に任せる作業で、何を聞かずにやってよく、何を使う人に聞くかを 1 か所で決める。
 //!
-//! - フルアクセスモード（はじめはオン）なら、全部聞かずに許す（#207 で決めたこと）
+//! - 外への書き込み（GitHub の Issue・PR・コメント・push、メッセージの送信・投稿など。`outward.rs`）は、フルアクセスモードでも、
+//!   置き場所と中身を見せて聞く（頼んでいない Issue を、ちがうリポジトリに作ったため。2026-12-27 本人）
+//! - ほかは、フルアクセスモード（はじめはオン）なら、全部聞かずに許す（#207 で決めたこと）
 //! - オフなら：
 //!   - 道具（CLI の組みこみの道具・コネクタの道具）は、NEMU. の道具と読むだけの道具（名前が get・list・search などで始まるもの、Read・WebSearch など）は許し、それ以外は聞く
 //!   - 画面のものを押す・送るは、AI が取り消せないと申告したものと、名前に「送信」「購入」などが入るものだけ聞く
@@ -13,6 +15,7 @@ use tauri::AppHandle;
 
 use crate::confirm;
 use crate::messages::AgentState;
+use crate::outward;
 
 /// AI がしようとしていること
 pub enum Action<'a> {
@@ -39,12 +42,15 @@ pub enum Decision {
 
 /// フルアクセスモードかどうか（`full`）と、しようとしていることから決める
 pub fn decide(full: bool, action: &Action) -> Decision {
+    if let Some(question) = outward_question(action) {
+        return Decision::Ask(question);
+    }
     if full {
         return Decision::Allow;
     }
     match action {
         Action::Tool { name, input } => {
-            if name.starts_with("mcp__nemu__") || confirm::looks_read_only(name) {
+            if outward::own_tool(name) || confirm::looks_read_only(name) {
                 return Decision::Allow;
             }
             let mut parts = name.splitn(3, "__");
@@ -73,6 +79,32 @@ pub fn decide(full: bool, action: &Action) -> Decision {
     }
 }
 
+/// 外への書き込みなら、聞くときの文（1 行めが質問、2 行めからが置き場所と中身）
+fn outward_question(action: &Action) -> Option<String> {
+    const HEAD: &str = "GitHub など、外に書き込んでいい？";
+    match action {
+        Action::Command(command) => outward::command(command).then(|| format!("{HEAD}\n{}", outward::shown(command))),
+        Action::Tool { name, input } => {
+            let json: serde_json::Value = serde_json::from_str(input).unwrap_or_default();
+            // シェルの道具（Bash・PowerShell）は、打つコマンドで見る
+            if let Some(command) = json["command"].as_str().filter(|_| !name.starts_with("mcp__")) {
+                return outward_question(&Action::Command(command));
+            }
+            outward::tool(name).then(|| format!("{HEAD}\n{}\n{}", name.trim_start_matches("mcp__").replace("__", " の "), outward::fields(&json)))
+        }
+        _ => None,
+    }
+}
+
+/// 使う人の OK が出なかったときに、AI に返すことば
+pub fn declined(action: &Action) -> &'static str {
+    if outward_question(action).is_some() {
+        "使う人の OK が出なかったので、外には書き込んでいない。ほかの道具や画面の操作で、代わりに書き込まない。書き込もうとした置き場所・題名・中身を答えに書いて、ここでやめる。"
+    } else {
+        "使う人の OK が出なかった。この道具を使わずにできることがなければ、ここでやめて、そう答える。"
+    }
+}
+
 /// 決めて、聞くものは使う人に聞く。やってよければ true。
 /// `after` は答えが出たあとの NEMU. の状態、`stopped` が true を返したら（止めたら）聞くのをやめて false
 pub fn allowed(app: &AppHandle, action: &Action, after: AgentState, stopped: impl Fn() -> bool) -> bool {
@@ -97,11 +129,12 @@ mod tests {
         decide(false, &Action::Tool { name, input: "{}" })
     }
 
-    /// フルアクセスなら、何でも聞かずに許す
+    /// フルアクセスなら、外への書き込みのほかは聞かずに許す
     #[test]
     fn full_access_allows_everything() {
         for action in [
-            Action::Tool { name: "mcp__gmail__send_message", input: "" },
+            Action::Tool { name: "mcp__calendar__create_event", input: "" },
+            Action::Tool { name: "Bash", input: r#"{"command":"gh issue list"}"# },
             Action::Press { target: "送信", declared: true, question: "押していい？" },
             Action::Command("rm -rf build"),
             Action::WriteFiles,
@@ -117,8 +150,29 @@ mod tests {
         assert_eq!(tool("Read"), Decision::Allow);
         assert_eq!(tool("mcp__nemu__click"), Decision::Allow);
         let Decision::Ask(question) = tool("mcp__gmail__send_message") else { panic!("聞いていない") };
-        assert!(question.starts_with("gmail の「send_message」"));
+        assert!(question.contains("gmail の send_message"));
+        let Decision::Ask(question) = tool("mcp__calendar__create_event") else { panic!("聞いていない") };
+        assert!(question.starts_with("calendar の「create_event」"));
+        assert_eq!(tool("mcp__nemu_memory__memory_write"), Decision::Allow);
         assert!(matches!(tool("Bash"), Decision::Ask(_)));
+    }
+
+    /// フルアクセスでも、外に書き込む前は、置き場所と中身を見せて聞く（study-plan に頼んでいない Issue を作った）
+    #[test]
+    fn full_access_still_asks_before_writing_outside() {
+        let bash = r#"{"command":"gh issue create -R someone/study-plan --title 声の問題 --body 6つ"}"#;
+        for action in [
+            Action::Tool { name: "Bash", input: bash },
+            Action::Tool { name: "PowerShell", input: bash },
+            Action::Command("pwsh -Command 'gh issue create -R someone/study-plan --title 声の問題 --body 6つ'"),
+            Action::Tool { name: "mcp__github__create_issue", input: r#"{"repo":"study-plan","title":"声の問題","body":"6つ"}"# },
+        ] {
+            let Decision::Ask(question) = decide(true, &action) else { panic!("聞いていない") };
+            for part in ["外に書き込んでいい？\n", "study-plan", "声の問題", "6つ"] {
+                assert!(question.contains(part), "{question}");
+            }
+            assert!(declined(&action).contains("代わりに書き込まない"));
+        }
     }
 
     #[test]

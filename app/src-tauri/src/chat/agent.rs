@@ -50,6 +50,7 @@ impl Agent {
                     "--permission-prompt-tool",
                     "stdio",
                 ]);
+                crate::outward::always_ask(&mut command, &work)?;
                 // 組みこみの道具の説明だけで 1 回あたり約 17k トークンある（30 個。12/10 にクラウドで測った）。
                 // ひとことを作るルーティンには要らないので、軽い頭脳では Web の 2 つだけにする（MCP の道具は `--tools` の外）
                 if light {

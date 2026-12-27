@@ -36,6 +36,7 @@ mod memory;
 mod messages;
 mod music;
 mod notify;
+mod outward;
 mod perform;
 #[cfg(windows)]
 mod persona;
