@@ -27,6 +27,9 @@ mod echo;
 mod pause;
 /// NEMU. が話しているあいだの割り込みを見分ける（決定 080）
 mod over;
+/// 待ち受けのマイクが止まっていないかを見る
+#[cfg_attr(not(windows), allow(dead_code))]
+mod mic;
 /// 文字起こしのモデルの一覧と、どれを使うか
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) mod model;
@@ -421,7 +424,17 @@ fn start_listening(app: &AppHandle) {
                 }
             }
         };
-        let on = Listened { voice: on_voice, words: on_words, pause: on_pause, segment: on_segment, nothing: on_nothing, patience, over: on_over, answer: || ANSWER.lock().unwrap_or_else(|e| e.into_inner()).take() };
+        let on_mic = {
+            let app = app.clone();
+            move |connected: bool| {
+                if connected {
+                    say(&app, "マイクがつながったよ。また聞いているね", Emotion::Happy);
+                } else {
+                    say(&app, "マイクの音が届かないよ…。つながったら、また聞くね", Emotion::Sad);
+                }
+            }
+        };
+        let on = Listened { voice: on_voice, words: on_words, pause: on_pause, segment: on_segment, nothing: on_nothing, patience, over: on_over, answer: || ANSWER.lock().unwrap_or_else(|e| e.into_inner()).take(), mic: on_mic };
         let listened = engine::listen(&app, |from| crate::voice::sounded_since(from, ECHO_TAIL), on);
         forget_early();
         TALKING.store(false, Ordering::SeqCst);
@@ -435,7 +448,7 @@ fn start_listening(app: &AppHandle) {
 
 /// 待ち受けで起きたことを受け取るところ（`engine::listen`）
 #[cfg_attr(not(windows), allow(dead_code))]
-struct Listened<V, W, P, S, N, T, O, D> {
+struct Listened<V, W, P, S, N, T, O, D, M> {
     voice: V,
     words: W,
     pause: P,
@@ -446,6 +459,8 @@ struct Listened<V, W, P, S, N, T, O, D> {
     over: O,
     /// 前に比べたことば（`Overlap::Compare`）が、NEMU. のことばと違ったか。1 回だけ答える
     answer: D,
+    /// マイクがつながらない（false）・またつながった（true）とき
+    mic: M,
 }
 
 /// NEMU. が話しているあいだに重なった声について、頼むこと（over.rs）
@@ -809,8 +824,9 @@ fn send_text(app: AppHandle, text: String) {
 #[cfg(windows)]
 mod engine {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-    use cpal::{FromSample, SampleFormat, SizedSample};
+    use cpal::{ErrorKind, FromSample, SampleFormat, SizedSample};
     use sherpa_onnx::{LinearResampler, OfflineRecognizer, OfflineRecognizerConfig, OfflineTransducerModelConfig};
+    use super::mic;
     use super::over::{self, Act, Answer, Over};
     use super::pause::{Event, Found, Talk};
     use super::{echo, home};
@@ -899,24 +915,24 @@ mod engine {
     }
 
     /// 既定のマイクを開いて、音を buffer にためはじめる（いくつかのチャンネルは平均して 1 つにする）。Stream を落とすと閉じる
-    fn open_mic(buffer: Arc<Mutex<Fresh>>) -> Result<(cpal::Stream, u32), String> {
+    fn open_mic(buffer: Arc<Mutex<Fresh>>, stopped: Arc<AtomicBool>) -> Result<(cpal::Stream, u32), String> {
         let device = cpal::default_host().default_input_device().ok_or("マイクがない")?;
         let supported = device.default_input_config().map_err(|e| e.to_string())?;
         let channels = supported.channels().max(1) as usize;
         let rate = supported.sample_rate();
         let config = supported.config();
         let stream = match supported.sample_format() {
-            SampleFormat::F32 => open::<f32>(&device, config, channels, buffer),
-            SampleFormat::I16 => open::<i16>(&device, config, channels, buffer),
-            SampleFormat::I32 => open::<i32>(&device, config, channels, buffer),
-            SampleFormat::U16 => open::<u16>(&device, config, channels, buffer),
+            SampleFormat::F32 => open::<f32>(&device, config, channels, buffer, stopped),
+            SampleFormat::I16 => open::<i16>(&device, config, channels, buffer, stopped),
+            SampleFormat::I32 => open::<i32>(&device, config, channels, buffer, stopped),
+            SampleFormat::U16 => open::<u16>(&device, config, channels, buffer, stopped),
             other => return Err(format!("このマイクの形式（{other:?}）は読めない")),
         }?;
         stream.play().map_err(|e| e.to_string())?;
         Ok((stream, rate))
     }
 
-    fn open<T>(device: &cpal::Device, config: cpal::StreamConfig, channels: usize, buffer: Arc<Mutex<Fresh>>) -> Result<cpal::Stream, String>
+    fn open<T>(device: &cpal::Device, config: cpal::StreamConfig, channels: usize, buffer: Arc<Mutex<Fresh>>, stopped: Arc<AtomicBool>) -> Result<cpal::Stream, String>
     where
         T: SizedSample + Send + 'static,
         f32: FromSample<T>,
@@ -932,7 +948,13 @@ mod engine {
                     }
                     buffer.end = clock();
                 },
-                |e| eprintln!("マイクの音を取れなかった: {e}"),
+                move |e| {
+                    eprintln!("マイクの音を取れなかった: {e}");
+                    // 音が少し飛んだだけなら、そのまま続く。ほか（既定のマイクが替わった・抜けた）は、もう音が届かない
+                    if !matches!(e.kind(), ErrorKind::Xrun | ErrorKind::RealtimeDenied) {
+                        stopped.store(true, Ordering::SeqCst);
+                    }
+                },
                 None,
             )
             .map_err(|e| e.to_string())
@@ -1017,7 +1039,11 @@ mod engine {
 
     /// 開いているマイク。PC から出ている音（YouTube など）は消してから渡す
     struct Mic {
-        _stream: cpal::Stream,
+        /// 開き直しているあいだだけ None
+        stream: Option<cpal::Stream>,
+        /// 開いているマイクが止まった（`open` のエラー）
+        stopped: Arc<AtomicBool>,
+        watch: mic::Watch,
         fresh: Arc<Mutex<Fresh>>,
         pace: Pace,
         speakers: Speakers,
@@ -1028,14 +1054,39 @@ mod engine {
         /// ready は、音を取りはじめたとき。app がなければ（テスト）、音声入力の部品は開発用の場所から読む
         fn open(app: Option<&AppHandle>, ready: impl FnOnce()) -> Result<Self, String> {
             let fresh = Arc::new(Mutex::new(Fresh::default()));
-            let (stream, rate) = open_mic(fresh.clone())?;
+            let stopped = Arc::new(AtomicBool::new(false));
+            let (stream, rate) = open_mic(fresh.clone(), stopped.clone())?;
             ready();
             // 音の速さを変えるのに sherpa-onnx を使う。読み込むあいだの音は、fresh にたまる
             match app {
                 Some(app) => prepare_runtime(app)?,
                 None => super::runtime::prepare(None).map(|_| ()).map_err(|e| format!("{}：{e}", super::PARTS))?,
             }
-            Ok(Self { _stream: stream, fresh, pace: Pace::new(rate)?, speakers: Speakers::listen(), cleaner: echo::Cleaner::new() })
+            Ok(Self { stream: Some(stream), stopped, watch: mic::Watch::new(clock()), fresh, pace: Pace::new(rate)?, speakers: Speakers::listen(), cleaner: echo::Cleaner::new() })
+        }
+
+        /// マイクが止まっていたら開き直す。つながらない（false）・またつながった（true）と知らせるときだけ Some
+        fn keep(&mut self) -> Option<bool> {
+            let sound = !self.fresh.lock().unwrap_or_else(|e| e.into_inner()).samples.is_empty();
+            match self.watch.step(clock(), sound, self.stopped.load(Ordering::SeqCst))? {
+                mic::Act::Lost => Some(false),
+                mic::Act::Back => Some(true),
+                mic::Act::Reopen => {
+                    // 前のマイクの音が、あとから混ざらないように、入れ物ごと替える
+                    self.stream = None;
+                    self.fresh = Arc::default();
+                    self.stopped = Arc::default();
+                    let opened = open_mic(self.fresh.clone(), self.stopped.clone()).and_then(|(stream, rate)| Ok((stream, Pace::new(rate)?)));
+                    match opened {
+                        Ok((stream, pace)) => (self.stream, self.pace) = (Some(stream), pace),
+                        Err(e) => {
+                            eprintln!("マイクを開き直せなかった: {e}");
+                            self.stopped.store(true, Ordering::SeqCst);
+                        }
+                    }
+                    None
+                }
+            }
         }
 
         /// 前に呼んでから使えるようになった音を、10 ミリ秒ずつ渡す
@@ -1115,8 +1166,8 @@ mod engine {
     /// on_pause は、話し終わりと決まる前に少し黙ったとき（ここまでの声）と、そこからまた話しはじめた・忘れたとき（None）。
     /// on_segment は、話し終わったとき。渡すのは、最後の on_pause と同じ声。patience は、黙ってから話し終わりとみるまでの長さ（秒）。
     /// on_words は、話している途中の、ここまでの声。on_nothing は、声とみなしたところが、PC の音の消し残りだけだったとき
-    pub fn listen(app: &AppHandle, own_voice: impl Fn(std::time::Instant) -> bool, on: super::Listened<impl Fn(bool), impl Fn(Audio), impl Fn(Option<Audio>), impl Fn(Audio), impl Fn(), impl Fn() -> f32, impl Fn(super::Overlap), impl Fn() -> Option<super::over::Answer>>) -> Result<(), String> {
-        let super::Listened { voice: on_voice, words: on_words, pause: on_pause, segment: on_segment, nothing: on_nothing, patience, over: on_over, answer } = on;
+    pub fn listen(app: &AppHandle, own_voice: impl Fn(std::time::Instant) -> bool, on: super::Listened<impl Fn(bool), impl Fn(Audio), impl Fn(Option<Audio>), impl Fn(Audio), impl Fn(), impl Fn() -> f32, impl Fn(super::Overlap), impl Fn() -> Option<super::over::Answer>, impl Fn(bool)>) -> Result<(), String> {
+        let super::Listened { voice: on_voice, words: on_words, pause: on_pause, segment: on_segment, nothing: on_nothing, patience, over: on_over, answer, mic: on_mic } = on;
         use sherpa_onnx::{SileroVadModelConfig, VadModelConfig, VoiceActivityDetector};
         prepare_runtime(app)?;
         let stop = Arc::new(AtomicBool::new(false));
@@ -1188,6 +1239,11 @@ mod engine {
         let mut taken = std::time::Instant::now();
         while !stop.load(Ordering::SeqCst) && !crate::tray::is_quitting() {
             std::thread::sleep(Duration::from_millis(30));
+            if let Some(connected) = mic.keep() {
+                on_mic(connected);
+                // 話の途中で切れたら、終わりが来ないので忘れる
+                forget |= !connected;
+            }
             let mut fresh = Vec::new();
             mic.read(|cleaned| fresh.push(cleaned));
             let own = own_voice(std::mem::replace(&mut taken, std::time::Instant::now()));
@@ -1243,11 +1299,14 @@ mod engine {
             let going = talk.talking() && !talk.quiet();
             let found = Found { voiced: vad.detected() && (going || mine(STARTED)), pieces: spans(&vad, &tape), near: near.detected() && mine(STARTED / 2), short: spans(&near, &tape) };
             let own = own && !unread;
-            if own && !over.own() && talk.quiet() {
+            if own && !over.own() && (talk.quiet() || talk.talking() && !found.near) {
                 // 言い終えて黙っているところで鳴りはじめた。待つのをやめ、そこまでを渡す
+                let from = talk.began();
+                let said = if talk.quiet() { last.take() } else { (!tape.only_played(from, now)).then(|| cut(&tape, from, now)) };
                 talk = Talk::default();
+                last = None;
                 on_voice(false);
-                if let Some(audio) = last.take() {
+                if let Some(audio) = said {
                     on_segment(audio);
                 }
             }
@@ -1555,7 +1614,7 @@ mod engine {
     pub fn recording() -> bool {
         false
     }
-    pub fn listen(_: &AppHandle, _own_voice: impl Fn(std::time::Instant) -> bool, _on: super::Listened<impl Fn(bool), impl Fn(Audio), impl Fn(Option<Audio>), impl Fn(Audio), impl Fn(), impl Fn() -> f32, impl Fn(super::Overlap), impl Fn() -> Option<super::over::Answer>>) -> Result<(), String> {
+    pub fn listen(_: &AppHandle, _own_voice: impl Fn(std::time::Instant) -> bool, _on: super::Listened<impl Fn(bool), impl Fn(Audio), impl Fn(Option<Audio>), impl Fn(Audio), impl Fn(), impl Fn() -> f32, impl Fn(super::Overlap), impl Fn() -> Option<super::over::Answer>, impl Fn(bool)>) -> Result<(), String> {
         Err("声で話しかけるのは Windows だけ".into())
     }
     pub fn download(_: &AppHandle) -> Result<(), String> {

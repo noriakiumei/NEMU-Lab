@@ -89,8 +89,8 @@ fn marked(tokens: &[String], times: &[f32], pauses: &[(f32, f32)]) -> String {
         let near = |i: &usize| *i > 0 && *i < tokens.len() && times[*i] >= from - NEAR && times[*i] <= to;
         let others = [next.checked_sub(1), Some(next + 1), Some(next + 2), next.checked_sub(2)].into_iter().flatten().filter(near);
         let next = [next].into_iter().chain(others.filter(|i| likeness(*i) >= 2)).min_by_key(|i| std::cmp::Reverse(likeness(*i))).unwrap_or(next);
-        // 切れ目らしくないところの短い途切れは、言葉の途中の息つぎとみる
-        if likeness(next) < if to - from >= LONG { 1 } else { 2 } {
+        // 切れ目らしくないところの途切れは、言葉の途中の息つぎか、小さくなった声とみる（言葉の途中に入れるより、入れないほうが読める）
+        if likeness(next) < 2 {
             continue;
         }
         marks[next] = marks[next].max(Some(if to - from >= LONG { LONG_MARK } else { SHORT_MARK }));
@@ -108,10 +108,14 @@ fn break_likeness(before: &str, after: &str) -> u8 {
         || after.starts_with('て') && !after.starts_with("てん")
         || after.starts_with('ど') && !starts_any(after, &["どう", "どこ", "どれ", "どの", "どん", "どっ", "どち", "どな"]);
     // ひとまとまりの言葉の中では切らない
-    let inside = ["ございます", "ください", "おはよう", "ありがとう", "おやすみ", "きょう", "きのう", "あした", "んだけど", "だけど", "ました", "ません", "でした", "でしょう", "です", "ます", "でも", "だから", "それで", "それから", "新しい", "あたらしい"]
+    let inside = ["ございます", "ください", "おはよう", "ありがとう", "おやすみ", "きょう", "きのう", "あした", "んだけど", "だけど", "ました", "ません", "でした", "でしょう", "です", "ます", "でも", "だから", "それで", "それから", "新しい", "あたらしい",
+        "また", "まだ", "という", "ていう", "あります", "ありました", "ありません", "ある", "あった", "いる", "いた", "います", "いました", "できる", "できた", "できて", "できない", "できます", "できません"]
         .iter()
         .any(|word| word.char_indices().skip(1).any(|(at, _)| before.ends_with(&word[..at]) && after.starts_with(&word[at..])));
-    if hanging || inside {
+    // 漢字のあとの、ひらがなの続き（「勝ち」「思う」「流れ」）。助詞の前でも切らないので、新しいことばが始まるときだけ切れ目とみる
+    let fresh = starts_any(after, &STARTERS) || starts_any(after, &["もう", "きょう", "あした", "どう", "それ", "これ"]);
+    let kana = before.ends_with(is_kanji) && after.starts_with(|c| matches!(c, 'ぁ'..='ん')) && !fresh;
+    if hanging || inside || kana {
         return 0;
     }
     let end = if strong_end(before) || ends_any(before, &["から", "けど", "ので", "のに", "ネム", "ねむ", "ネルカ", "ねるか", "ちゃん", "きょう", "きのう", "あした", "じゃあ", "って", "たら", "でも", "それで"]) {
@@ -125,7 +129,7 @@ fn break_likeness(before: &str, after: &str) -> u8 {
     } else {
         1
     };
-    end + 2 * u8::from(starts_any(after, &STARTERS) || starts_any(after, &["もう", "きょう", "あした", "どう", "それ", "これ"]))
+    end + 2 * u8::from(fresh)
 }
 
 fn is_mark(c: char) -> bool {
@@ -517,6 +521,10 @@ mod tests {
             assert!(!cut(before, after), "{before}/{after}");
         }
         assert!(cut("今日は", "寒い") && cut("でも", "ちゃんと起きた") && cut("ファイル", "もう一度") && cut("悪くない", "かも"));
+        for (before, after) in [("ゲームで勝", "ちたい"), ("いいと思", "う"), ("ま", "た明日"), ("行くってい", "うか"), ("時間があ", "ります"), ("電車で行くことがで", "きます")] {
+            assert!(!cut(before, after), "{before}/{after}");
+        }
+        assert!(cut("今日", "どうする") && cut("明日", "もう一回"));
         assert_eq!(at("消してください", &[0.0, 0.2, 0.4, 0.6, 0.65, 1.1, 1.5]), "消してください");
     }
 

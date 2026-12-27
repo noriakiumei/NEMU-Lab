@@ -119,11 +119,11 @@ impl Over {
             *self = Self { unsure: true, own: true, next: now.at, heard: std::mem::take(&mut self.heard), ..Self::default() };
             // 話している途中に鳴りはじめたのなら、いまの声は使う人のもの。NEMU. のほうが黙る
             match now.talking {
-                Some((from, true)) => {
+                Some((from, true)) if now.near && now.at >= from + long(FIRST) => {
                     self.unsure = false;
                     return Some(Act::Taken(from));
                 }
-                // 動画の音の消し残りかもしれない。確かめてから決める
+                // 動画の音の消し残りか、短い物音かもしれない。確かめてから決める
                 talking => self.before = talking.map(|(from, _)| from),
             }
         }
@@ -258,6 +258,12 @@ mod tests {
         assert_eq!(over.step(Now { talking: Some((20, true)), ..voice(500, 20) }, RATE, yes), Some(Taken(20)));
         assert!(!over.unsure() && over.taken());
         assert_eq!(over.step(voice(700, 20), RATE, yes), None);
+        // 鳴りはじめる直前の短い音だけでは、黙らない
+        for talking in [(420, true), (460, true)] {
+            let mut over = Over::default();
+            assert_eq!(over.step(Now { talking: Some(talking), ..voice(500, talking.0) }, RATE, yes), None);
+            assert!(over.unsure());
+        }
         // 動画の音が混ざっていれば、確かめる。使う人だったら、鳴る前のことばから聞く
         let mut over = Over::default();
         assert_eq!(over.step(Now { talking: Some((20, false)), ..voice(500, 20) }, RATE, yes), Some(Ask(280)));
