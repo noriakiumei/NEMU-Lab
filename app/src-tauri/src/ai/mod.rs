@@ -381,9 +381,9 @@ fn run(performer: &Performer, brain: Brain, setup: &Setup, task: &str, id: u64, 
                 set_phase(performer.app(), true);
                 let started = Instant::now();
                 let (name, result) = act(performer, &mut screen, job, &mut log);
-                // ロボット確認（CAPTCHA）が出ていたら、AI に解かせずに使う人に頼む（#371）
+                // ロボット確認（CAPTCHA）が出ていたら、AI に解かせずに使う人に頼む（#371）。道具の許可の返事は、画面の一覧ではないので見ない
                 let result = match result {
-                    Ok(text) if captcha::found(&hand::without_image(&text)) => {
+                    Ok(text) if name != "approve" && captcha::found(&hand::without_image(&text)) => {
                         log.write("captcha", "使う人に頼む");
                         captcha::ask_user(performer, &mut screen)
                     }

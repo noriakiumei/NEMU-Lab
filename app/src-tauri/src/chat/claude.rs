@@ -90,10 +90,9 @@ impl Agent {
             match j["type"].as_str() {
                 // 道具を使っていいか（コネクタ #183）
                 Some("control_request") if j["request"]["subtype"] == "can_use_tool" => {
-                    let answer = if tool_allowed(app, &j["request"]) {
-                        json!({ "behavior": "allow", "updatedInput": j["request"]["input"] })
-                    } else {
-                        json!({ "behavior": "deny", "message": "使う人が許さなかったので、この道具は使えない" })
+                    let answer = match tool_allowed(app, &j["request"]) {
+                        Ok(()) => json!({ "behavior": "allow", "updatedInput": j["request"]["input"] }),
+                        Err(message) => json!({ "behavior": "deny", "message": message }),
                     };
                     heard = Instant::now();
                     self.write(&json!({

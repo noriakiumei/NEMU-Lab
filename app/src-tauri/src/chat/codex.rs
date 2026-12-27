@@ -7,8 +7,7 @@ use serde_json::{json, Value};
 use tauri::AppHandle;
 
 use crate::cli::Brain;
-use crate::messages::AgentState;
-use super::{choose_option, clip, elicitation_question, emit_delta, emit_speech_delta, explain, instructions, Agent, Reply, QUIET_LIMIT, START_LIMIT, STOP};
+use super::{choose_option, clip, elicitation_question, emit_delta, emit_speech_delta, explain, instructions, permitted, Agent, Reply, QUIET_LIMIT, START_LIMIT, STOP};
 
 impl Agent {
     // ---- Codex（app-server） ----
@@ -61,7 +60,7 @@ impl Agent {
                 return Err("Codex が起動しなかった".into());
             }
             let Some(j) = self.next(Duration::from_millis(200))? else { continue };
-            if self.codex_answer_server(&j, None)? {
+            if self.codex_answer_server(&j, None, false)? {
                 continue;
             }
             if j.get("method").is_none() && j["id"].as_u64() == Some(id) {
@@ -74,19 +73,32 @@ impl Agent {
     }
 
     /// CLI からの問い合わせ（承認など）に答える。問い合わせだったら true。
-    /// フルアクセスモードなら聞かずに OK する。オフなら使う人に聞く（監査③：前はコネクタの問い合わせを、聞かずに OK していた）。
-    /// 起動のとき（`app` がない）は聞けないので断る。形は Codex 0.167 の `codex app-server generate-json-schema` で確かめた
-    fn codex_answer_server(&mut self, j: &Value, app: Option<&AppHandle>) -> Result<bool, String> {
+    /// フルアクセスモードなら、外への書き込みのほかは聞かずに OK する。オフなら使う人に聞く（監査③：前はコネクタの問い合わせを、聞かずに OK していた）。
+    /// 起動のとき（`in_turn` でない）は聞けないので断る。形は Codex 0.167 の `codex app-server generate-json-schema` で確かめた
+    fn codex_answer_server(&mut self, j: &Value, app: Option<&AppHandle>, in_turn: bool) -> Result<bool, String> {
         let (Some(id), Some(method)) = (j.get("id"), j["method"].as_str()) else {
             return Ok(false);
         };
         let params = &j["params"];
         // 何を聞くかは、共通の権限判定で決める（`policy.rs`）
         let allowed = |action: crate::policy::Action| {
-            app.is_some_and(|app| crate::policy::allowed(app, &action, AgentState::Thinking, || STOP.load(Ordering::SeqCst)))
+            in_turn && permitted(app, &action)
         };
         let ask = |what: &str| allowed(crate::policy::Action::Request(what));
         let result = match method {
+            // コネクタの道具を使う前の問い合わせ。道具の名前と中身で決める
+            "mcpServer/elicitation/request" if params["_meta"]["codex_approval_kind"] == "mcp_tool_call" => {
+                let meta = &params["_meta"];
+                let name = format!("mcp__{}__{}", params["serverName"].as_str().unwrap_or(""), meta["tool_name"].as_str().unwrap_or(""));
+                let input = meta["tool_params"].to_string();
+                let tool = crate::policy::Action::Tool { name: &name, input: &input };
+                // 外への書き込みなら、中身も見せて聞く。ほかは、下のふつうの問い合わせと同じ
+                if if crate::policy::is_outward(&tool) { allowed(tool) } else { ask(&elicitation_question(params)) } {
+                    json!({ "action": "accept", "content": {} })
+                } else {
+                    json!({ "action": "decline", "content": null })
+                }
+            }
             // コネクタ（MCP サーバー）が、使う人に聞きたいことがある（フォームか、開いてほしい URL）
             "mcpServer/elicitation/request" => {
                 let ok = ask(&elicitation_question(params));
@@ -152,8 +164,9 @@ impl Agent {
                 "input": input,
                 "model": self.setup.model,
                 "effort": self.setup.effort,
-                // フルアクセスモードなら聞かずに何でもできる。オフなら、作業フォルダの外を書くときやコマンドの前に聞いてくる
-                "approvalPolicy": if full { "never" } else { "on-request" },
+                // フルアクセスモードなら何でもできる。ただし、外への書き込みを見分けるために、どの道具も先に NEMU. に聞いてもらう
+                // （ほとんどは `policy.rs` がその場で許す。"never" だと、頼んでいない Issue も止められない）。オフなら、作業フォルダの外を書くときやコマンドの前に聞いてくる
+                "approvalPolicy": if full { "untrusted" } else { "on-request" },
                 "sandboxPolicy": if full {
                     json!({ "type": "dangerFullAccess" })
                 } else {
@@ -182,7 +195,7 @@ impl Agent {
             }
             let Some(j) = self.next(Duration::from_millis(100))? else { continue };
             heard = Instant::now();
-            if self.codex_answer_server(&j, app)? {
+            if self.codex_answer_server(&j, app, true)? {
                 // 使う人が確認カードを読んでいたあいだは、Codex が黙っていた時間に数えない
                 heard = Instant::now();
                 continue;
