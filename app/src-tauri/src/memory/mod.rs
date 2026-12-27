@@ -895,9 +895,9 @@ pub(crate) fn ask_once_with(brain: crate::cli::Brain, exe: &std::path::Path, pro
         text
     });
     let started = std::time::Instant::now();
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => break status,
             Ok(None) if started.elapsed() > Duration::from_secs(120) => {
                 crate::ai::kill_tree(&mut child);
                 return None;
@@ -905,8 +905,13 @@ pub(crate) fn ask_once_with(brain: crate::cli::Brain, exe: &std::path::Path, pro
             Ok(None) => std::thread::sleep(Duration::from_millis(200)),
             Err(_) => return None,
         }
-    }
+    };
     let printed = reader.join().ok()?;
+    // Claude Code は、失敗のわけ（「Not logged in」など）も標準出力に出す。答えとして日記や箱庭に残さない
+    if brain == crate::cli::Brain::Claude && !status.success() {
+        crate::login::expired_in_background(&printed);
+        return None;
+    }
     let text = match brain {
         crate::cli::Brain::Claude => printed,
         crate::cli::Brain::Antigravity => crate::chat::agy_last_result(&printed)

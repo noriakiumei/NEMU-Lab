@@ -124,6 +124,7 @@ pub fn quit_from_window(app: &AppHandle) {
         let app = app.clone();
         std::thread::spawn(move || {
             crate::chat::shutdown();
+            crate::login::stop();
             app.exit(0);
         });
         return;

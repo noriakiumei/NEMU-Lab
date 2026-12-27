@@ -476,9 +476,9 @@ pub async fn chat_send(
                     said: outline(&r.text).trim().chars().take(BUBBLE_CHARS).collect(),
                     mood: face_mood(room, *o),
                 }),
-            Err((o, _)) if *o == here => Some(BodyCommand::Say {
+            Err((o, e)) if *o == here => Some(BodyCommand::Say {
                 id: None,
-                text: "うーん、うまく考えられなかった…".to_string(),
+                text: if e == crate::login::EXPIRED { "ログインが切れちゃったみたい。チャットを見てね" } else { "うーん、うまく考えられなかった…" }.to_string(),
                 emotion: Some(Emotion::Sad),
             }),
             Err(_) => None,
@@ -620,7 +620,10 @@ fn answer(
         end_speech(app, owner, &result);
     }
     match &result {
-        Ok(_) => crate::consent::connected(app, brain.label()),
+        Ok(_) => {
+            crate::consent::connected(app, brain.label());
+            crate::login::answered(brain);
+        }
         Err(e) => crate::consent::connection_failed(app, brain.label(), e),
     }
     let reply = result?;
@@ -1221,6 +1224,18 @@ pub fn shutdown() {
     }
 }
 
+/// 起動しっぱなしの頭脳のうち、`brain` のものだけを止める（ログインし直したあと。次に話しかけると、新しいログインで起動する）
+pub fn restart(brain: Brain) {
+    early::cancel();
+    for table in [&AGENTS, &ROUTINE_AGENTS] {
+        if let Ok(mut agents) = table.lock() {
+            for slot in agents.iter_mut().filter(|slot| slot.as_ref().is_some_and(|a| a.brain == brain)) {
+                *slot = None;
+            }
+        }
+    }
+}
+
 /// 使う頭脳と、その CLI の場所。選ばれていなければ、入っているものの最初を使う
 fn pick(brain: Option<Brain>) -> Result<(Brain, PathBuf), String> {
     Ok(match brain {
@@ -1501,6 +1516,12 @@ fn emit_speech_delta(app: Option<&AppHandle>, text: &str) {
 
 /// CLI のエラーを、使う人に分かることばにする
 fn explain(brain: Brain, detail: &str) -> String {
+    if brain == Brain::Claude {
+        if let Some(text) = crate::login::expired(detail) {
+            return text.into();
+        }
+        return format!("{} がうまく答えられなかった（{}）", brain.label(), clip(detail, 80));
+    }
     let lower = detail.to_lowercase();
     if ["login", "log in", "ログイン", "unauthorized", "401", "auth"].iter().any(|w| lower.contains(w)) {
         return format!("{} にログインし直してね", brain.label());

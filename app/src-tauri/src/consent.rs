@@ -216,6 +216,7 @@ pub fn consent_set(app: AppHandle, ai: bool, copilot: Option<bool>) -> Result<Co
 /// 取り消したとき：動いている頭脳（チャット・ルーティン）と AI の作業を止める
 fn revoked(app: &AppHandle) {
     crate::chat::shutdown();
+    crate::login::stop();
     crate::ai::stop();
     // 頭脳が止まるので、読みかけの返事の声も止める
     crate::voice::send(app, crate::voice::VoiceRequest::Stop);

@@ -31,6 +31,7 @@ mod improvements;
 mod ledges;
 mod life;
 mod links;
+mod login;
 mod mcp;
 mod memory;
 mod messages;
@@ -176,6 +177,11 @@ pub fn run() {
             hear::model::hear_model_stop,
             consent::consent_get,
             consent::consent_set,
+            login::login_status,
+            login::login_start,
+            login::login_open,
+            login::login_code,
+            login::login_cancel,
             improvements::improvements_set,
             notify::notify_level,
             notify::set_notify_level,
@@ -255,6 +261,8 @@ pub fn run() {
             // AI との接続の同意を読む。同意するまで、頭脳（AI の CLI）も ElevenLabs も使わない（`consent.rs`）
             improvements::init(app.handle());
             consent::init(app.handle());
+            // Claude Code のログインが切れたら知らせて、ログインし直せるようにする
+            login::init(app.handle());
             folder::init(app.handle());
             // 前の形の記憶を引っ越して、Dreaming（毎日 3 時に日記から長期記憶へ）の時計を立てる
             memory::init(app.handle());

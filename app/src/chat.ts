@@ -23,6 +23,7 @@ import { Unspoken, type Skipped } from "./chat-unspoken";
 import { fileCards } from "./file-cards";
 import { icon, type IconName } from "./icons";
 import { improved, watchImprovements } from "./improvements";
+import { EXPIRED, setupLogin } from "./login";
 import { renderMarkdown } from "./markdown";
 import { setupTasks } from "./tasks";
 import { CHAT_TYPING_KEY } from "./will";
@@ -1166,6 +1167,14 @@ function queuedBubble(item: { to: Room; text: string }): HTMLLIElement {
   return li;
 }
 
+/** ログインし直せた：ログイン切れで答えられなかった、最後の文を送り直す（ほかの失敗は、自分で頼み直してもらう） */
+function resendAfterLogin() {
+  if (!retryable || waiting) return;
+  const { id, sent } = retryable;
+  if (turns(sent.to).find((turn) => turn.id === id)?.text !== EXPIRED) return;
+  void send(sent.to, sent.text, sent.photo, sent.files, sent.filed);
+}
+
 /** 部屋 to の返事が失敗した。id はその発言。最後に送ったものへの返事なら、もう一度頼めるようにする */
 function failed(to: Room, id: string) {
   if (lastSent?.to === to) retryable = { id, sent: lastSent };
@@ -1551,6 +1560,7 @@ export async function setupChat() {
     await loadFromFile();
     await showConfirm();
     await setupTasks();
+    await setupLogin(resendAfterLogin);
     // 閉じているあいだに届いた返事と、考えている途中なら、その続き
     await collect();
   } else {

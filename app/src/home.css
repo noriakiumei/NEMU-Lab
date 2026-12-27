@@ -331,6 +331,9 @@
 .confirm > p { font: var(--type-title-md); }
 .confirm-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); }
 .confirm .button.is-text { color: inherit; }
+.login-note { font: var(--type-body-sm); }
+#login { grid-template-columns: minmax(0, 1fr); }
+#login-code { flex: 1 1 10rem; width: auto; min-width: 0; }
 
 /* ---- AI に任せた作業の一覧（tasks.ts） ---- */
 /* 止めた・途中で終わった作業は人が選ぶまで残るので、たまっても発言と入力欄が潰れないように、高さに上限を付けて中でスクロールする（#672） */
