@@ -89,8 +89,10 @@ fn marked(tokens: &[String], times: &[f32], pauses: &[(f32, f32)]) -> String {
         let near = |i: &usize| *i > 0 && *i < tokens.len() && times[*i] >= from - NEAR && times[*i] <= to;
         let others = [next.checked_sub(1), Some(next + 1), Some(next + 2), next.checked_sub(2)].into_iter().flatten().filter(near);
         let next = [next].into_iter().chain(others.filter(|i| likeness(*i) >= 2)).min_by_key(|i| std::cmp::Reverse(likeness(*i))).unwrap_or(next);
-        // 切れ目らしくないところの短い途切れは、言葉の途中の息つぎとみる
-        if likeness(next) < if to - from >= LONG { 1 } else { 2 } {
+        // 切れ目らしくないところの途切れは、言葉の途中の息つぎか、小さくなった声とみる（言葉の途中に入れるより、入れないほうが読める）
+        // 長く途切れていれば、「食べよう」「もう行く」のような、文の終わりにもなる形のあとには入れる
+        let before = tokens[..next].concat();
+        if likeness(next) < if to - from >= LONG && (weak_end(&before) || before.ends_with(['ね', 'よ'])) { 1 } else { 2 } {
             continue;
         }
         marks[next] = marks[next].max(Some(if to - from >= LONG { LONG_MARK } else { SHORT_MARK }));
@@ -108,10 +110,16 @@ fn break_likeness(before: &str, after: &str) -> u8 {
         || after.starts_with('て') && !after.starts_with("てん")
         || after.starts_with('ど') && !starts_any(after, &["どう", "どこ", "どれ", "どの", "どん", "どっ", "どち", "どな"]);
     // ひとまとまりの言葉の中では切らない
-    let inside = ["ございます", "ください", "おはよう", "ありがとう", "おやすみ", "きょう", "きのう", "あした", "んだけど", "だけど", "ました", "ません", "でした", "でしょう", "です", "ます", "でも", "だから", "それで", "それから", "新しい", "あたらしい"]
+    let inside = ["ございます", "ください", "おはよう", "ありがとう", "おやすみ", "きょう", "きのう", "あした", "んだけど", "だけど", "ました", "ません", "でした", "でしょう", "です", "ます", "でも", "だから", "それで", "それから", "新しい", "あたらしい",
+        "また", "まだ", "という", "ていう", "あります", "ありました", "ありません", "ある", "あった", "います", "いました", "できる", "できた", "できて", "できない", "できます", "できません"]
         .iter()
         .any(|word| word.char_indices().skip(1).any(|(at, _)| before.ends_with(&word[..at]) && after.starts_with(&word[at..])));
-    if hanging || inside {
+    // 漢字のあとの、ひらがなの続き（「勝ち」「思う」「流れ」）。助詞の前でも切らないので、新しいことばが始まるときだけ切れ目とみる。
+    // 「眠」は、名前（ネム）の聞き間違いかもしれない。切れ目の印がないと、名前に直せない
+    let fresh = starts_any(after, &STARTERS) || starts_any(after, &["もう", "きょう", "あした", "どう", "それ", "これ"]);
+    let begins = fresh || starts_any(after, &["どこ", "だれ", "なに", "いつも", "ちょっと", "たぶん", "やっぱ", "あの"]);
+    let kana = before.ends_with(is_kanji) && !before.ends_with('眠') && after.starts_with(|c| matches!(c, 'ぁ'..='ん'));
+    if hanging || inside || kana && !begins {
         return 0;
     }
     let end = if strong_end(before) || ends_any(before, &["から", "けど", "ので", "のに", "ネム", "ねむ", "ネルカ", "ねるか", "ちゃん", "きょう", "きのう", "あした", "じゃあ", "って", "たら", "でも", "それで"]) {
@@ -125,7 +133,7 @@ fn break_likeness(before: &str, after: &str) -> u8 {
     } else {
         1
     };
-    end + 2 * u8::from(starts_any(after, &STARTERS) || starts_any(after, &["もう", "きょう", "あした", "どう", "それ", "これ"]))
+    end + 2 * u8::from(fresh)
 }
 
 fn is_mark(c: char) -> bool {
@@ -517,6 +525,16 @@ mod tests {
             assert!(!cut(before, after), "{before}/{after}");
         }
         assert!(cut("今日は", "寒い") && cut("でも", "ちゃんと起きた") && cut("ファイル", "もう一度") && cut("悪くない", "かも"));
+        for (before, after) in [("ゲームで勝", "ちたい"), ("いいと思", "う"), ("ま", "た明日"), ("行くってい", "うか"), ("時間があ", "ります"), ("電車で行くことがで", "きます"), ("映画を見たん", "だけど"), ("それ", "でも行く")] {
+            assert!(!cut(before, after), "{before}/{after}");
+        }
+        for (before, after) in [("今日", "どうする"), ("明日", "もう一回"), ("今", "どこにいる"), ("今日", "ちょっと疲れた"), ("今日は寒い", "たぶん雪"), ("値段が高い", "ただおいしい"), ("今日は寒い", "たくさん着た")] {
+            assert!(cut(before, after), "{before}/{after}");
+        }
+        assert_eq!(at("眠さっき起きた", &[0.0, 1.1, 1.3, 1.5, 1.6, 1.7, 1.8]), "眠/さっき起きた");
+        // 長く途切れたら、文の終わりにもなる形のあとにも入れる
+        let tokens: Vec<String> = "もう行くまたね".chars().map(String::from).collect();
+        assert_eq!(marked(&tokens, &[0.0, 0.3, 0.6, 0.9, 1.1, 1.8, 1.9], &[(1.0, 1.8)]).replace(LONG_MARK, "/"), "もう行く/またね");
         assert_eq!(at("消してください", &[0.0, 0.2, 0.4, 0.6, 0.65, 1.1, 1.5]), "消してください");
     }
 
