@@ -599,6 +599,10 @@ function onLipReport(report: LipReport) {
 }
 if (backend.name === "tauri") {
   void listen<LipReport>("voice-lip", (event) => onLipReport(event.payload));
+  void listen("hear-nod", () => {
+    nemu.nodAlong();
+    keepBusy();
+  });
   void listen<boolean>("voice-making", (event) => {
     voiceMakingUntil = event.payload ? performance.now() + VOICE_MAKING_MAX : 0;
   });
@@ -792,6 +796,9 @@ function handle(command: BodyCommand) {
       hush(HUSH_ASKED);
       // 曲を聞いている途中で話しかけられたら、ヘッドホンを外しながら聞き返す。返事が来たら、その吹き出しに替わる
       if (nemu.askBack()) speak([ASK_BACK_LINE], undefined, () => {});
+      break;
+    case "spokenOver":
+      nemu.stopListening();
       break;
     case "strollNow":
       stroll.startNow();

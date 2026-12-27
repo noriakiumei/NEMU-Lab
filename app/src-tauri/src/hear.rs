@@ -720,9 +720,17 @@ fn prepare_early(app: &AppHandle, audio: engine::Audio, clip: Option<who::Clip>)
         be_patient(number, pause::wait(ending));
         let score = score.recv().ok().flatten();
         let _ = tx.send((text.clone(), score));
+        // NEMU. への話しかけでなければ、頭脳に送らない・うなずかない
+        if text.is_empty() || !still() || !gate::judge(&who::limits(), whose(score, clip.as_ref(), &audio), &text, &around).pass {
+            return;
+        }
+        // 話が続きそうなら、声を出さずにうなずいて、聞いていることを見せる（決定 086）
+        if ending != words::Ending::Done {
+            use tauri::Emitter;
+            let _ = app.emit_to("main", "hear-nod", ());
+        }
         // まだ続く形なら、頭脳には渡さない（ほとんどが捨てる返事になる）
-        // NEMU. への話しかけでなければ、頭脳に送らない
-        if !text.is_empty() && ending != words::Ending::Open && still() && gate::judge(&who::limits(), whose(score, clip.as_ref(), &audio), &text, &around).pass {
+        if ending != words::Ending::Open {
             crate::chat::early::start(&app, &text, still);
         }
     });
