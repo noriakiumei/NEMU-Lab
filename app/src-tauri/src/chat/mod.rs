@@ -1338,7 +1338,7 @@ fn instructions(owner: Owner, desktop: bool) -> String {
         Owner::Nelka => PERSONA_NELKA.to_string(),
     };
     let routing = if desktop {
-        "\n短い質問や雑談はここで答える。複数工程の調査・資料作成・PC 操作は start_task で依頼全体を一度だけ任せ、作業番号を伝えて会話に戻る。use_pc は単発の画面操作に使う。作業への追加指示・進捗確認・停止は manage_task で扱い、別の話題には普通に答える。"
+        "\n短い質問や雑談はここで答える。複数工程の調査・資料作成・PC 操作は start_task で依頼全体を一度だけ任せ、作業番号を伝えて会話に戻る。使う人のフォルダ（プロジェクトなど）の中で進める頼みも start_task で、folder にその場所を入れて任せる。use_pc は単発の画面操作に使う。作業への追加指示・進捗確認・停止は manage_task で扱い、別の話題には普通に答える。"
     } else {
         "\nこの実行では専用の作業セッションを利用できない。依頼はこの会話で進める。"
     };

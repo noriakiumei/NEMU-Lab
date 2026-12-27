@@ -225,6 +225,8 @@ label.row:has(input:disabled) { cursor: default; }
   cursor: pointer;
   transition: background var(--motion-state-change), color var(--motion-state-change);
 }
+/* 出せない選択肢（例：手元にファイルがないモデル）は、しまう */
+.segmented label[hidden] { display: none; }
 .segmented input { position: absolute; opacity: 0; pointer-events: none; }
 .segmented label:hover { color: var(--color-on-surface); }
 .segmented label:has(input:checked) { color: var(--color-on-primary); background: var(--color-primary); }

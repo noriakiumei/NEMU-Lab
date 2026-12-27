@@ -348,18 +348,22 @@ fn clip(text: &str) -> String {
 /// 使う人の Claude Code の設定に「聞かずに許す」（allow の `Bash(gh *)` や bypassPermissions）があっても、
 /// ask の決まりが先に効く（2.1.358 で確かめた）。設定は `work` のファイルで渡す。
 /// `full`（フルアクセスモード）なら、`policy.rs` がその場で許すので、シェルは全部聞かせる。
-/// オフのときは、聞かれる回数が増えないように、外への書き込みになりうるものだけ
-pub fn always_ask(command: &mut Command, work: &Path, full: bool) -> Result<(), String> {
+/// オフのときは、聞かれる回数が増えないように、外への書き込みになりうるものだけ。
+/// ただし `folder`（使う人のフォルダで動く）なら、そのフォルダの設定の「聞かずに許す」で確認が減らないように、変えるもの全部
+pub fn always_ask(command: &mut Command, work: &Path, full: bool, folder: bool) -> Result<(), String> {
     let path = work.join("ask.json");
-    std::fs::write(&path, json!({ "permissions": { "ask": ask_rules(full) } }).to_string()).map_err(|e| e.to_string())?;
+    std::fs::write(&path, json!({ "permissions": { "ask": ask_rules(full, folder) } }).to_string()).map_err(|e| e.to_string())?;
     command.arg("--settings").arg(path);
     Ok(())
 }
 
-fn ask_rules(full: bool) -> Vec<String> {
+fn ask_rules(full: bool, folder: bool) -> Vec<String> {
     let mut rules = Vec::new();
+    if folder && !full {
+        rules.extend(["Edit", "Write", "NotebookEdit", "mcp__*"].map(String::from));
+    }
     for shell in ["Bash", "PowerShell"] {
-        if full {
+        if full || folder {
             rules.push(shell.to_string());
             continue;
         }
@@ -504,7 +508,7 @@ mod tests {
         let own = include_str!("hand.rs").to_string() + include_str!("memory/mod.rs");
         let names: Vec<&str> = own.split("async fn ").skip(1).filter_map(|s| s.split('(').next()).collect();
         assert!(names.contains(&"type_text") && names.contains(&"start_task"), "{names:?}");
-        for word in ask_rules(true).iter().filter_map(|r| r.strip_prefix("mcp__*")).map(|r| r.trim_end_matches('*')) {
+        for word in ask_rules(true, false).iter().filter_map(|r| r.strip_prefix("mcp__*")).map(|r| r.trim_end_matches('*')) {
             assert!(!names.iter().any(|n| n.contains(word)), "{word}");
         }
     }
