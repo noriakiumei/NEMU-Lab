@@ -306,9 +306,10 @@ pub fn turned_away(heard_at: Instant) {
 const LOOSE: Duration = Duration::from_secs(1);
 
 /// 話している途中で、声の相づちを打ってよいか（決定 087）。`known` は、いまの話が NEMU. への話しかけと分かったか。
-/// まだ文字にしていなければ、NEMU. の声のすぐあとの話だけに打つ。通話しているあいだは、友達に聞こえるので打たない
+/// まだ文字にしていなければ、NEMU. の声が終わったすぐあとに始まった話だけに打つ（声の途中から話していたなら、友達との話かもしれない）。
+/// 通話しているあいだは、友達に聞こえるので打たない
 pub fn may_nod(around: &Around, known: Option<bool>) -> bool {
-    !around.call && known.unwrap_or_else(|| around.since.is_some_and(|since| since <= SOON))
+    !around.call && known.unwrap_or_else(|| !around.busy && around.since.is_some_and(|since| since <= SOON))
 }
 
 /// `began` に話しはじめたときの、会話のようす。`busy` は、いま NEMU. が考えているか話しているか。`voiced` は、NEMU. の声が最後に鳴り終えた時刻

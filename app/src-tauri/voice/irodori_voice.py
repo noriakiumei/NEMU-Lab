@@ -365,7 +365,6 @@ SILENT_PEAK = 0.004  # under this (about -48 dB) a clip is taken as silent
 
 # What NEMU. says while the user is still talking (decision 087): only words that fit whatever was said.
 NODS = ("うん。", "うんうん。", "うん……。")
-NOD_LATE = 0.4  # s: later than this after it was asked for, the user already goes on
 NOD_SECONDS = (0.12, 1.2)  # a clip shorter or longer than this did not come out as a nod
 NOD_PEAK = 0.02
 NOD_VOLUME = 0.7  # of her usual voice: it must not sound like taking the turn
@@ -750,6 +749,7 @@ class Reader:
         self.wanted = None  # the voice the engine is being loaded for
         self.nods = {}  # key -> the clip of a nod, or None when it could not be made
         self.nods_wanted = False  # the app asked for a nod: the ones missing are made in the next quiet moment
+        self.nod_making = False  # one is being made: whatever else the voice is asked for stops it
         self.nodded = None  # the key of the last one
         self.stands_in = False  # the first voice speaks in place of the chosen one (which this PC cannot make)
 
@@ -795,7 +795,7 @@ class Reader:
         self.tell_voicing()
         # speech.cpp stops the line it is making; Irodori cannot, and its late result is dropped by its turn.
         engine = self.engine
-        if self.rendering is not None and hasattr(engine, "cancel"):
+        if (self.rendering is not None or self.nod_making) and hasattr(engine, "cancel"):
             engine.cancel()
 
     def add(self, parts, style, expiry=None, direct=False, pattern=None, local=False, aside=False):
@@ -886,11 +886,11 @@ class Reader:
         # late, it would not fit what is on the screen; the lines of one long talk wait for each other
         self.add(parts, style, time.monotonic() + (60 if queue == "more" else 15), direct=True, aside=self.chat)
 
-    def nod(self):
+    def nod(self, within):
         """A short "うん" while the user is still talking. It is only said into the quiet, never waits, and is never
         reported as her voice: the app goes on listening (its echo is taken out like any other sound of this PC).
         The first time there is none yet, and nothing is said."""
-        if self.chat or self.jobs or self.clips or self.rendering or self.output or self.playing:
+        if self.chat or self.jobs or self.clips or self.rendering or self.output or self.playing or self.read_elsewhere():
             return
         self.nods_wanted = True
         ready = [key for key in self.nod_keys() if self.nods.get(key)]
@@ -900,14 +900,18 @@ class Reader:
         self.nodded = key
         self.numbered += 1
         now = time.monotonic()
-        self.clips.append((Job(self.turn, key, now, now + NOD_LATE, f"{self.turn}.{self.numbered}", False, nod=True), self.nods[key], "memory"))
+        self.clips.append((Job(self.turn, key, now, now + within, f"{self.turn}.{self.numbered}", False, nod=True), self.nods[key], "memory"))
+
+    def read_elsewhere(self):
+        """ElevenLabs reads the answers (or did a moment ago): a nod made here would be another voice."""
+        return self.cloud is not None and self.pattern.cloud
 
     def nod_keys(self):
         return [self.key(text, "neutral") for text in NODS]
 
     def nod_due(self):
         """The next nod to make, or None. Only with speech.cpp already loaded, and never beside an answer."""
-        if not self.nods_wanted or not self.speech or self.chat or self.jobs or self.clips or self.playing:
+        if not self.nods_wanted or not self.speech or self.chat or self.jobs or self.clips or self.playing or self.read_elsewhere():
             return None
         engine = self.engine
         if engine is None or getattr(engine, "gone", lambda: False)() or self.pattern.voice not in getattr(engine, "voices", (self.pattern.voice,)):
@@ -915,22 +919,39 @@ class Reader:
         return next((key for key in self.nod_keys() if key not in self.nods), None)
 
     def make_nod(self, engine, key):
-        """Whether the engine is still good afterwards. A nod that fails is not made again."""
-        clip, shared, good = None, getattr(engine, "device", "") == "gpu", True
+        """Whether the engine is still good afterwards. A nod that fails is not made again; a stopped one is, later."""
+        clip, shared, good, stopped = None, getattr(engine, "device", "") == "gpu", True, False
         if shared:
             making(True)
         try:
             clip = nod_clip(engine.render(*key))
+        except Cancelled:
+            stopped = True
         except Exception as error:  # a nod is never worth more than the voice itself
             print(f"nod error: {type(error).__name__}: {str(error)[:120]}", file=sys.stderr, flush=True)
-            good = isinstance(error, (Cancelled, wav.Error, EOFError))
+            good = isinstance(error, (wav.Error, EOFError))
+            if not good:
+                self.gpu_failed(engine, error)
         finally:
             if shared:
                 making(False)
-        note("nod_made", length=wave_seconds(clip) if clip else None, ok="yes" if clip else "no")
+        note("nod_made", length=wave_seconds(clip) if clip else None, ok="yes" if clip else "stopped" if stopped else "no")
         with self.changed:
-            self.nods[key] = clip
+            self.nod_making = False
+            if not stopped:
+                self.nods[key] = clip
         return good
+
+    def gpu_failed(self, engine, error):
+        """Counts a GPU that got stuck, or a worker that ended while it made a line on it (#96)."""
+        stuck = isinstance(error, TimeoutError)
+        if (stuck or isinstance(error, WorkerEnded) and error.making) and getattr(engine, "device", "") == "gpu":
+            self.gpu_stalls += 1
+            if self.gpu_stalls >= GPU_STALLS and self.speech["device"] != "cpu":
+                # the voice never needs the GPU: slower lines are better than lost ones. A driver that
+                # ends the worker at every line counts too.
+                self.speech["device"] = "cpu"
+                note("failed", step="gpu", error="stalled" if stuck else "ended", count=self.gpu_stalls)
 
     def handle(self, message):
         with self.changed:
@@ -982,7 +1003,7 @@ class Reader:
                     self.prepare = True  # its voice joins the model now, not inside the next answer
                     self.preload = self.preload or not self.rested
             elif kind == "nod":
-                self.nod()
+                self.nod(float(message.get("within") or 0))
             elif kind == "hush":
                 # The user may be talking over NEMU. (hear/over.rs): the clip rests for a moment, and goes on or stops.
                 self.hushed_until = time.monotonic() + HUSH_SECONDS if message.get("on") else 0.0
@@ -1173,6 +1194,7 @@ class Reader:
                     self.rested = True
                     continue
                 nod = None if self.preload or self.prepare else self.nod_due()  # None too while a line waits
+                self.nod_making = nod is not None
                 # With ElevenLabs, load Irodori only when it is needed as the fallback.
                 preload, self.preload = self.preload and not self.cloud_ready(), False
                 prepare, self.prepare = self.prepare, False
@@ -1286,13 +1308,7 @@ class Reader:
                     # The worker had ended, while it waited or during this line (#96). One that cannot even start
                     # (no engine) is not tried again here.
                     ended = engine is not None and isinstance(error, WorkerEnded)
-                    if (stuck or ended and error.making) and getattr(engine, "device", "") == "gpu":
-                        self.gpu_stalls += 1
-                        if self.gpu_stalls >= GPU_STALLS and self.speech["device"] != "cpu":
-                            # the voice never needs the GPU: slower lines are better than lost ones. A driver that
-                            # ends the worker at every line counts too.
-                            self.speech["device"] = "cpu"
-                            note("failed", step="gpu", error="stalled" if stuck else "ended", count=self.gpu_stalls)
+                    self.gpu_failed(engine, error)
                     if engine:
                         engine.close()
                         engine = self.engine = None
@@ -1438,6 +1454,9 @@ class Reader:
                 with self.changed:
                     if job.turn != self.turn:
                         note("dropped", id=job.name, lines=1, reason="newer_before_play")
+                        continue
+                    if job.nod and time.monotonic() > job.expiry:  # opening the output took too long
+                        note("dropped", id=job.name, lines=1, reason="too_late")
                         continue
                     output.start()
                     started = time.monotonic()

@@ -482,6 +482,7 @@ fn start_listening(app: &AppHandle) {
                 }
                 Overlap::Taken { stop } => {
                     TALKING.store(true, Ordering::SeqCst);
+                    *FOR_NEMU.lock().unwrap_or_else(|e| e.into_inner()) = None;
                     *CUT_IN.lock().unwrap_or_else(|e| e.into_inner()) = ACCEPTED.lock().unwrap_or_else(|e| e.into_inner()).take().filter(|_| stop);
                     if !stop {
                         return;
@@ -759,8 +760,9 @@ fn prepare_early(app: &AppHandle, audio: engine::Audio, clip: Option<who::Clip>)
 static FOR_NEMU: Mutex<Option<bool>> = Mutex::new(None);
 /// 声で相づちを打った時刻
 static NODDED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
-/// 息つぎから、相づちを鳴らしはじめてよいまでの長さ。過ぎたら打たない（もう次のことばを話している）
-const NOD_WITHIN: std::time::Duration = std::time::Duration::from_millis(300);
+/// 息つぎに気づいてから（声がとぎれて 0.4 秒ほど）、相づちを鳴らしはじめるまでの期限。ワーカーで鳴らす直前まで、ひとつの期限で数える。
+/// 過ぎたら打たない（もう次のことばを話している）
+const NOD_WITHIN: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// 声で打った相づちのすぐあとか。続けてうなずかない
 fn nodded_just_now() -> bool {
@@ -779,14 +781,15 @@ fn nod_aloud(app: &AppHandle, spoken: f32, audio: engine::Audio, clip: Option<wh
     }
     let (app, at) = (app.clone(), std::time::Instant::now());
     std::thread::spawn(move || {
-        // ほかの人・動画の声には打たない
+        // 登録した声と分かったときだけ。ほかの人・動画の声には打たない
         let score = clip.as_ref().and_then(|clip| who::score_while(&app, &clip.voice, || at.elapsed() < NOD_WITHIN));
         let voice = whose(score, clip.as_ref(), &audio);
-        if matches!(voice, gate::Voice::Other | gate::Voice::Unsure) || at.elapsed() > NOD_WITHIN || !TALKING.load(Ordering::SeqCst) || !quiet() {
+        let left = NOD_WITHIN.saturating_sub(at.elapsed());
+        if voice != gate::Voice::Mine || left.is_zero() || !TALKING.load(Ordering::SeqCst) || !quiet() {
             return;
         }
         *NODDED.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
-        crate::voice::send(&app, crate::voice::VoiceRequest::Nod);
+        crate::voice::send(&app, crate::voice::VoiceRequest::Nod { within: left.as_secs_f32() });
         use tauri::Emitter;
         let _ = app.emit_to("main", "hear-nod", ());
     });
@@ -1248,6 +1251,8 @@ mod engine {
     /// PC から出ている音を読み続ける。落とすと止まる
     struct Speakers {
         line: Arc<Mutex<echo::Line>>,
+        /// いま鳴らした音を、終わりまで読めるか（開き直すまでに `NOD_ROOM` より長くある）
+        steady: Arc<AtomicBool>,
         stop: Arc<AtomicBool>,
     }
 
@@ -1256,11 +1261,15 @@ mod engine {
         const EVERY: Duration = Duration::from_millis(20);
         /// 音が届かないまま、これだけたったら、開き直す（出力先を替えたときに追いつく）
         const REOPEN: Duration = Duration::from_secs(5);
+        /// 相づち（決定 087）を頼んでから鳴り終わるまで。開き直すあいだに鳴ると、使う人の声から消せない
+        const NOD_ROOM: Duration = Duration::from_millis(1500);
 
         /// 読めないとき（出力先がない・知らない形式）は、何も鳴っていないとみる。エコーは消えないが、聞き取りは続ける
         fn listen() -> Self {
             let (line, stop) = (Arc::new(Mutex::new(echo::Line::default())), Arc::new(AtomicBool::new(false)));
             let (to, ended) = (line.clone(), stop.clone());
+            let steady = Arc::new(AtomicBool::new(false));
+            let reading = steady.clone();
             std::thread::spawn(move || {
                 while !ended.load(Ordering::SeqCst) {
                     let opened = Loopback::open().and_then(|from| Some((Pace::new(from.rate() as u32).ok()?, from)));
@@ -1288,15 +1297,17 @@ mod engine {
                                 let sound = pace.change(sound);
                                 to.lock().unwrap_or_else(|e| e.into_inner()).push(since, &sound);
                             }
+                            reading.store(alive && heard.elapsed() + Self::NOD_ROOM < Self::REOPEN, Ordering::SeqCst);
                         }
                     }
+                    reading.store(false, Ordering::SeqCst);
                     // 開けないとき・すぐ読めなくなるときに、休まず開き直し続けない
                     if !ended.load(Ordering::SeqCst) {
                         std::thread::sleep(Duration::from_millis(300));
                     }
                 }
             });
-            Self { line, stop }
+            Self { line, steady, stop }
         }
     }
 
@@ -1664,7 +1675,7 @@ mod engine {
             }
             let unsure = over.unsure();
             // PC の音を読めないと、相づちが使う人の声に混ざるので、打たない
-            let aloud = read_at.is_some() && !own && !unsure;
+            let aloud = read_at.is_some() && mic.speakers.steady.load(Ordering::SeqCst) && !own && !unsure;
             if breaths.step(now, VAD_RATE as usize, (aloud && talk.talking() && !talk.quiet()).then(|| talk.began()), found.near) {
                 let from = talk.began().max(now.saturating_sub(NOD_VOICE));
                 on_breath((now - talk.began()) as f32 / VAD_RATE as f32, cut(&tape, from, now), clip(&tape, from, now, &[], false));
