@@ -56,6 +56,7 @@
             <button id="login-cancel" class="button is-text" type="button">やめる</button>
           </div>
         </div>
+        <p id="chat-heard" class="chat-heard" role="status" hidden></p>
         <form id="composer" class="composer">
           <div id="attachment" class="attachment" hidden></div>
           <textarea id="input" rows="1" placeholder="NEMU. に話しかける" aria-label="NEMU. に話しかける"></textarea>
@@ -319,7 +320,7 @@
               <label class="row">
                 <span class="row-text">
                   <span class="row-title">待ち受け</span>
-                  <span class="row-note">オンにすると、キーを押さなくても、話しかけた言葉を聞き取ってチャットに送ります。NEMU. が話しているあいだは聞き取りません。声はこの PC の中で文字にし、外へは送りません。</span>
+                  <span class="row-note">オンにすると、キーを押さなくても、話しかけた言葉を聞き取ってチャットに送ります。聞こえた言葉は、話している途中から文字で出ます。YouTube など、この PC から出ている音は消してから聞き取ります。NEMU. が話しているあいだは聞き取りません。声も PC の音もこの PC の中で文字にし、外へは送りません。</span>
                 </span>
                 <input id="hear-always" class="switch" type="checkbox" role="switch" />
               </label>

@@ -667,6 +667,21 @@ body.in-browser #motion-demo {
 /* 声の段階の札（#595）。動きの名前の札の下に、足もとの中心にそろえて出す */
 #voice-label { transform: translateX(-50%); }
 
+/* 声で話しかけている途中の、聞こえたことば。足もとの中心にそろえて出す */
+#heard-words {
+  position: absolute;
+  width: max-content;
+  max-width: min(320px, 90vw);
+  padding: 4px 12px;
+  transform: translateX(-50%);
+  border-radius: var(--radius-xs);
+  background: var(--color-surface);
+  color: var(--color-on-surface);
+  font: 14px/1.5 var(--font-ui);
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+
 /* 頭を撫でたときに出るハート（わしゃわしゃのときは星）。left・top が出る場所。クリックは通す */
 .pat-heart {
   position: absolute;

@@ -49,7 +49,8 @@ import { Shadow } from "./shadow";
 import { PX_PER_METER, SIZE, SIZE_DEFAULT, Stage } from "./stage";
 import { configureVoice, isNight, sayBubble, speakText, VOICE_KEYS, voiceOn, type BubbleQueue } from "./voice";
 import { lipSpeakerFits, type LipReport } from "./lip-sync";
-import { placeVoiceLabel, setupVoiceLabel } from "./voice-label";
+import { placeVoiceLabel, setupVoiceLabel, voiceLabelBottom } from "./voice-label";
+import { placeHeardWords, watchHeardWords } from "./heard-words";
 import { GoingHome } from "./going-home";
 import { readStrollLevel, STROLL_KEY, StrollDirector } from "./stroll";
 import { CHAT_TYPING_KEY, mockWillMind, readWillLevel, WILL_KEY, WILL_TRY_KEY, WillRunner, type Will } from "./will";
@@ -1320,6 +1321,8 @@ function renderStatus(now: number) {
 const MOTION_LABEL_KEY = "nemu.motionLabel";
 const motionLabel = document.querySelector<HTMLDivElement>("#motion-label")!;
 setupVoiceLabel();
+const heardWords = document.querySelector<HTMLDivElement>("#heard-words")!;
+void watchHeardWords(heardWords, 2500);
 let motionLabelOn = localStorage.getItem(MOTION_LABEL_KEY) === "on";
 function useMotionLabel(on: boolean) {
   motionLabelOn = on;
@@ -1897,6 +1900,7 @@ function frame(now: number) {
   drawEffects(dt);
   placeMotionLabel();
   placeVoiceLabel(nemu.x, motionLabel.hidden ? nemu.feetY + 4 : motionLabel.offsetTop + motionLabel.offsetHeight + 2);
+  placeHeardWords(heardWords, nemu.x, voiceLabelBottom() ?? (motionLabel.hidden ? nemu.feetY + 4 : motionLabel.offsetTop + motionLabel.offsetHeight + 2));
   showHandCursor();
   const cueHeadY = bubble.shown ? Math.min(headY, bubbleElement.getBoundingClientRect().top + 6) : headY;
   cue.place(nemu.x + (bothShown ? 30 : 0), cueHeadY, nemu.cueBounds, cuePose);

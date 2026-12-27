@@ -193,6 +193,14 @@
   30% { opacity: 1; translate: 0 -4px; }
 }
 
+/* 声で話しかけている途中の、聞こえたことば */
+.chat-heard {
+  margin: 0 0 var(--space-xs);
+  padding: 0 var(--space-md);
+  color: var(--color-on-surface-variant);
+  overflow-wrap: anywhere;
+}
+
 /* ---- 入力欄と、その下の頭脳・モデル・エフォートを選ぶところ ---- */
 .composer {
   position: relative;

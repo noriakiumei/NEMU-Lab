@@ -9,6 +9,7 @@
 // デスクトップでは、記録をドキュメント\NEMU\chat\ のファイルにも残す（chat/history.rs）。クラウドにつないでいれば、
 // ほかの PC の発言が同期で届き（chat-history）、こちらの記録と混ぜて出す。localStorage は、すぐ出すための写し。
 
+import { watchHeardWords } from "./heard-words";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { addFiles, sortPicked, type FileCard } from "./chat-files";
@@ -1555,6 +1556,8 @@ export async function setupChat() {
       unspoken.skipped(event.payload);
       render();
     });
+    // 声で話している途中の、聞こえたことば。話し終わると、使う人の発言になる
+    await watchHeardWords(document.querySelector<HTMLElement>("#chat-heard")!, 0);
     await listen("ai-confirm", () => void showConfirm());
     // デスクトップ通知を押した（#621、src-tauri/src/notify.rs）：その部屋を開く
     await listen<Room>("chat-open-room", (event) => {
