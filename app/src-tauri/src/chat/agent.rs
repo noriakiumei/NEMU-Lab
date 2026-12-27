@@ -133,6 +133,7 @@ impl Agent {
             flushed: false,
             trace: None,
             full: false,
+            login: crate::login::generation(),
             agy_step: None,
             early: None,
             cues: String::new(),

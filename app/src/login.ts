@@ -32,6 +32,13 @@ export function loginCard(state: LoginState, manual: boolean) {
   return null;
 }
 
+/** ログインし直せたあと、答えられなかった最後の文をどうするか。考え中・ファイルを渡している途中なら、終わるのを待つ。
+ * ほかの失敗は、道具を使ったあとかもしれないので、自分で頼み直してもらう */
+export function afterLogin(busy: boolean, failedText: string | undefined): "wait" | "send" | "drop" {
+  if (busy) return "wait";
+  return failedText === EXPIRED ? "send" : "drop";
+}
+
 /** 使えるようになったら、答えられなかった文を送り直すために `connected` を呼ぶ */
 export async function setupLogin(connected: () => void) {
   const find = <T extends HTMLElement>(id: string) => document.querySelector<T>(`#login${id}`)!;

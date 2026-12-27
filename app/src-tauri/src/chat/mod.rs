@@ -622,7 +622,7 @@ fn answer(
     match &result {
         Ok(_) => {
             crate::consent::connected(app, brain.label());
-            crate::login::answered(brain);
+            crate::login::answered(brain, light);
         }
         Err(e) => crate::consent::connection_failed(app, brain.label(), e),
     }
@@ -687,6 +687,10 @@ fn burst_pause(text: &str) -> std::time::Duration {
 /// `full` はフルアクセスモード。Antigravity は起動のときにしか決められないので、替わったら起動し直す
 fn prepare(slot: &mut Option<Agent>, owner: Owner, brain: Brain, exe: &std::path::Path, setup: &Setup, light: bool, full: bool) -> Result<(), String> {
     if slot.as_mut().is_some_and(|a| a.brain != brain || !a.alive()) {
+        *slot = None;
+    }
+    // ログインし直す前に起動した Claude Code は、前のログインを持っているので起動し直す
+    if slot.as_ref().is_some_and(|a| a.brain == Brain::Claude && a.login != crate::login::generation()) {
         *slot = None;
     }
     if slot.as_ref().is_some_and(|a| a.brain == Brain::Antigravity && a.full != full) {
@@ -1224,18 +1228,6 @@ pub fn shutdown() {
     }
 }
 
-/// 起動しっぱなしの頭脳のうち、`brain` のものだけを止める（ログインし直したあと。次に話しかけると、新しいログインで起動する）
-pub fn restart(brain: Brain) {
-    early::cancel();
-    for table in [&AGENTS, &ROUTINE_AGENTS] {
-        if let Ok(mut agents) = table.lock() {
-            for slot in agents.iter_mut().filter(|slot| slot.as_ref().is_some_and(|a| a.brain == brain)) {
-                *slot = None;
-            }
-        }
-    }
-}
-
 /// 使う頭脳と、その CLI の場所。選ばれていなければ、入っているものの最初を使う
 fn pick(brain: Option<Brain>) -> Result<(Brain, PathBuf), String> {
     Ok(match brain {
@@ -1409,6 +1401,8 @@ struct Agent {
     trace: Option<std::fs::File>,
     /// フルアクセスモードで起動した（Antigravity は起動のときにしか決められないので、替わったら起動し直す）
     full: bool,
+    /// 何回目のログインで起動したか（`login::generation`）
+    login: u64,
     /// Antigravity：最後に返事の文が来た手順の番号（道具のあとの文と区切るため）
     agy_step: Option<u64>,
     /// 先に渡して、返事を用意させていることば（`early.rs`）

@@ -300,6 +300,7 @@ pub fn run() {
         .expect("Tauri の起動に失敗した")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
+                login::stop();
                 single::exited(app);
             }
         });

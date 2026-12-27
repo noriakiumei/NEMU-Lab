@@ -10,6 +10,8 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::channel;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -24,7 +26,9 @@ pub const EXPIRED: &str = "Claude Code のログインが切れちゃった。�
 /// ブラウザでの承認を待つ長さ
 const LOGIN_LIMIT: Duration = Duration::from_secs(10 * 60);
 /// `claude auth status` の答えを待つ長さ
-const STATUS_LIMIT: Duration = Duration::from_secs(15);
+const STATUS_LIMIT: Duration = Duration::from_secs(5);
+/// ログインし直してからこのあいだに届くログイン切れは、前のログインで動いていたものの遅れた失敗とみなす
+const LATE: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -65,9 +69,13 @@ struct Inner {
     run: Option<Run>,
     /// 何回目のログインか（やめたあとに、前の回の待ち手が今の回を触らないように）
     turn: u64,
+    /// つながった時刻
+    done_at: Option<Instant>,
 }
 
-static STATE: Mutex<Inner> = Mutex::new(Inner { phase: Phase::Idle, error: None, run: None, turn: 0 });
+static STATE: Mutex<Inner> = Mutex::new(Inner { phase: Phase::Idle, error: None, run: None, turn: 0, done_at: None });
+/// ログインし直せた回数
+static GENERATION: AtomicU64 = AtomicU64::new(0);
 static APP: OnceLock<AppHandle> = OnceLock::new();
 
 fn lock() -> MutexGuard<'static, Inner> {
@@ -85,7 +93,7 @@ impl Inner {
 
     /// ログイン切れに気づいた。知らせるのは、はじめて気づいたときだけ（true）
     fn expire(&mut self) -> bool {
-        if matches!(self.phase, Phase::Needed | Phase::Waiting) {
+        if matches!(self.phase, Phase::Needed | Phase::Waiting) || self.done_at.is_some_and(|at| at.elapsed() < LATE) {
             return false;
         }
         self.phase = Phase::Needed;
@@ -106,6 +114,11 @@ impl Inner {
 
 pub fn init(app: &AppHandle) {
     let _ = APP.set(app.clone());
+}
+
+/// ログインし直せた回数。頭脳は起動したときの数を覚えておき、増えていたら起動し直す（`chat::prepare`）
+pub fn generation() -> u64 {
+    GENERATION.load(Ordering::SeqCst)
 }
 
 fn show() {
@@ -130,8 +143,11 @@ pub fn expired(detail: &str) -> Option<&'static str> {
         return None;
     }
     if lock().expire() {
-        show();
-        tell("Claude Code のログインが切れちゃった。ここを押して、チャットからログインし直してね", true);
+        // ウィンドウの状態を見るのはメインスレッドの答えを待つ。呼んだ側は頭脳のロックを握っているので、別のスレッドで知らせる
+        std::thread::spawn(|| {
+            show();
+            tell("Claude Code のログインが切れちゃった。ここを押して、チャットからログインし直してね", true);
+        });
     }
     Some(EXPIRED)
 }
@@ -144,9 +160,9 @@ pub fn expired_in_background(detail: &str) {
     }
 }
 
-/// 頭脳が答えた
-pub fn answered(brain: Brain) {
-    if let Some(file) = used_file() {
+/// 頭脳が答えた。`light` はルーティン用の頭脳（使う人がふだん話している頭脳とは限らない）
+pub fn answered(brain: Brain, light: bool) {
+    if let Some(file) = used_file().filter(|_| !light) {
         let _ = match brain {
             Brain::Claude if !file.is_file() => std::fs::write(&file, ""),
             Brain::Claude => Ok(()),
@@ -158,7 +174,7 @@ pub fn answered(brain: Brain) {
     }
 }
 
-/// 最後に答えた頭脳が Claude Code なら置いてある、空のファイル
+/// チャットで最後に答えた頭脳が Claude Code なら置いてある、空のファイル
 fn used_file() -> Option<PathBuf> {
     Some(APP.get()?.path().app_data_dir().ok()?.join("claude-used"))
 }
@@ -240,7 +256,7 @@ fn start(exe: &Path, limit: Duration, done: fn(u64, Result<(), String>)) -> Resu
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("Claude Code を起動できなかった: {e}"))?;
-    let (Some(stdin), Some(stdout), Some(mut stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
+    let (Some(stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
         crate::ai::kill_tree(&mut child);
         return Err("Claude Code とやりとりできなかった".into());
     };
@@ -265,10 +281,11 @@ fn start(exe: &Path, limit: Duration, done: fn(u64, Result<(), String>)) -> Resu
             show();
         }
     });
-    let problem = std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = stderr.read_to_string(&mut text);
-        text
+    let (tx, problem) = channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            let _ = tx.send(line);
+        }
     });
     std::thread::spawn(move || {
         let since = Instant::now();
@@ -292,7 +309,14 @@ fn start(exe: &Path, limit: Duration, done: fn(u64, Result<(), String>)) -> Resu
         };
         let result = match result {
             Ok(true) => Ok(()),
-            Ok(false) => Err(why(&problem.join().unwrap_or_default())),
+            // 開いたブラウザがエラー出力をつかんだままでも、待ち続けない
+            Ok(false) => {
+                let mut text = String::new();
+                while let Ok(line) = problem.recv_timeout(Duration::from_secs(1)) {
+                    text.push_str(&line);
+                }
+                Err(why(&text))
+            }
             Err(e) => Err(e),
         };
         done(turn, result);
@@ -300,15 +324,12 @@ fn start(exe: &Path, limit: Duration, done: fn(u64, Result<(), String>)) -> Resu
     Ok(())
 }
 
-/// CLI が終わった。つながっていれば頭脳を起動し直してから、画面に知らせる（画面は、答えられなかった文を送り直す）
+/// CLI が終わった。ログインを確かめて、画面に知らせる（頭脳は次に話しかけるときに起動し直す。画面は、答えられなかった文を送り直す）
 fn finished(turn: u64, result: Result<(), String>) {
     let result = match result {
         Ok(()) if signed_in() == Some(false) => Err("ログインできていなかったよ。もう一度押してね".to_string()),
         other => other,
     };
-    if result.is_ok() {
-        crate::chat::restart(Brain::Claude);
-    }
     if !settle(turn, &result) {
         return;
     }
@@ -327,6 +348,10 @@ fn settle(turn: u64, result: &Result<(), String>) -> bool {
     state.run = None;
     state.phase = if result.is_ok() { Phase::Done } else { Phase::Needed };
     state.error = result.as_ref().err().cloned();
+    if result.is_ok() {
+        state.done_at = Some(Instant::now());
+        GENERATION.fetch_add(1, Ordering::SeqCst);
+    }
     true
 }
 
@@ -380,7 +405,8 @@ fn login_url(line: &str) -> Option<String> {
 
 /// ログインできなかった理由（CLI のエラー出力から）
 fn why(stderr: &str) -> String {
-    if stderr.to_lowercase().contains("code") {
+    // 「Claude Code」や「status code」に当たらないように、CLI の文で見る
+    if stderr.contains("code wasn't accepted") {
         return "コードが違うか、古くなっていたみたい。もう一度押してね".into();
     }
     "ログインできなかった。もう一度押してね".into()
@@ -424,7 +450,7 @@ mod tests {
 
     #[test]
     fn tells_only_once_until_it_is_fixed() {
-        let mut state = Inner { phase: Phase::Idle, error: None, run: None, turn: 0 };
+        let mut state = Inner { phase: Phase::Idle, error: None, run: None, turn: 0, done_at: None };
         assert!(state.expire());
         assert!(!state.expire(), "切れているあいだ、裏の動きのたびに知らせない");
         state.phase = Phase::Waiting;
@@ -433,6 +459,9 @@ mod tests {
         assert!(state.answered());
         assert_eq!(state.phase, Phase::Idle);
         assert!(state.expire(), "つぎに切れたら、また知らせる");
+        state.phase = Phase::Done;
+        state.done_at = Some(Instant::now());
+        assert!(!state.expire(), "つながった直後に届いた、前のログインの失敗では知らせない");
     }
 
     /// 偽の CLI で、起こす → URL → コード → 終わり、やめる、時間切れを通す（状態が 1 つなので、1 つのテストにまとめる）
@@ -474,7 +503,10 @@ mod tests {
         assert_eq!(login_status().error, None);
         until("URL が出る", &|s| s.can_open);
         login_code("good".into()).unwrap();
+        let before = generation();
         until("つながる", &|s| s.phase == Phase::Done);
+        assert!(generation() >= before && generation() >= 1, "頭脳を起動し直す印");
+        assert_eq!(why("Claude Code: request failed with status code 403"), why(""));
         assert!(login_code("good".into()).is_err());
 
         start(&exe, long, done).unwrap();
