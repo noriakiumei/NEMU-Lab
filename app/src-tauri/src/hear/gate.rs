@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// 設定の画面で変えられるもの
+/// 設定の画面で変えられるもの（`keep_words` だけは、記録（who.rs）が使う）
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Limits {
@@ -23,11 +23,13 @@ pub struct Limits {
     pub voice: f32,
     /// 話しかけられたとみる点数（`points` の合計）
     pub words: f32,
+    /// 聞き取ったセリフを、記録に残す
+    pub keep_words: bool,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { voice_on: true, words_on: true, voice: 0.36, words: 0.5 }
+        Self { voice_on: true, words_on: true, voice: 0.36, words: 0.5, keep_words: true }
     }
 }
 
@@ -93,7 +95,7 @@ pub struct Around {
     pub about: Arc<[String]>,
 }
 
-/// 答えた・流したわけ（記録に残す。ことばは残さない）
+/// 答えた・流したわけ（記録に残す）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Why {

@@ -1,4 +1,4 @@
-// 設定の「声」のタブの「声の聞き分け」（NEMU-Lab #285、決定 082・083）。登録・点数・記録は、バックエンド（hear/who.rs）
+// 設定の「声」のタブの「声の聞き分け」（NEMU-Lab #285、決定 082〜084）。登録・点数・記録は、バックエンド（hear/who.rs）
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { formatSize } from "./pc-care-view";
@@ -8,14 +8,15 @@ export type WhoPart = "talk" | "before" | "after";
 type Did = "sent" | "dropped" | "ignored" | "stopped" | "went-on";
 /** いちばん低い・真ん中・いちばん高い */
 type Spread = [number, number, number];
-type Group = { label: WhoLabel; part: WhoPart; count: number; voice: Spread | null; reacted: number };
+type Group = { labels: WhoLabel[]; part: WhoPart; count: number; voice: Spread | null; reacted: number; right: number; missed: number; wrong: number; slips: number; letters: number };
 type Why = "off" | "called" | "going-on" | "asking" | "other-voice" | "unsure-voice" | "not-for-nemu";
 /** 答えるかを決める境（hear/gate.rs の Limits） */
-export type WhoLimits = { voice_on: boolean; words_on: boolean; voice: number; words: number };
-type Row = { at: string; part: WhoPart; label: WhoLabel; voice: number | null; seconds: number; pc: boolean; reading: boolean; did: Did; why?: Why; points?: number; call: boolean };
+export type WhoLimits = { voice_on: boolean; words_on: boolean; voice: number; words: number; keep_words: boolean };
+type Check = "right" | "missed" | "wrong";
+type Row = { at: string; part: WhoPart; label: WhoLabel; also?: WhoLabel[]; said?: string; meant?: string; check: Check | null; slips: [number, number] | null; voice: number | null; seconds: number; pc: boolean; reading: boolean; did: Did; why?: Why; points?: number; call: boolean };
 export type WhoState = {
   ready: boolean; size: number; got: number; phase: "idle" | "fetching" | "recording" | "making"; seconds: number | null;
-  registered: string | null; error: string | null; limits: WhoLimits; call: boolean; label: WhoLabel; label_left: number | null; total: number; kept: boolean; groups: Group[]; recent: Row[]; ms: number | null;
+  registered: string | null; error: string | null; limits: WhoLimits; call: boolean; label: WhoLabel; label_left: number | null; total: number; kept: boolean; words_kept: boolean; groups: Group[]; recent: Row[]; ms: number | null;
 };
 
 const LABEL_IDS = ["none", "me", "aside", "friend", "game", "phone", "tv", "other"] as const;
@@ -23,6 +24,9 @@ export const LABELS: Record<WhoLabel, string> = {
   me: "自分：NEMU. に話した", aside: "自分：NEMU. のほかに話した", friend: "通話の友達", game: "PC のゲーム・動画", phone: "スマホなど、別の機器の動画", tv: "テレビ", other: "ほかの人", none: "印なし",
 };
 const PARTS: Record<WhoPart, string> = { talk: "話の区切り", before: "声を休める前", after: "声を休めたあと" };
+/** 1 行ごとのボタンに出す、短い名前 */
+const SHORT: [WhoLabel, string][] = [["me", "NEMU. に話した"], ["aside", "ほかに話した"], ["friend", "友達"], ["game", "ゲーム・動画"], ["phone", "別の機器"], ["tv", "テレビ"], ["other", "ほかの人"]];
+const CHECKS: Record<Check, string> = { right: "合っていた", missed: "答えそこねた", wrong: "よけいに答えた" };
 const DIDS: Record<Did, string> = { sent: "送った", dropped: "ことばがなかった", ignored: "流した", stopped: "読み上げを止めた", "went-on": "読み上げを続けた" };
 
 const WHYS: Record<Why, string> = {
@@ -70,17 +74,124 @@ export function limitsNote(state: Pick<WhoState, "limits" | "registered" | "call
   ].filter(Boolean).join(" ");
 }
 
+/** 誤りの割合。正しい文より余分なことばが多いと、100% を超える */
+const share = (slips: number, letters: number) => (letters ? `${Math.round((slips / letters) * 100)}%` : "—");
+const names = (labels: WhoLabel[]) => labels.map((label) => LABELS[label]).join("＋");
+
 /** 印ごとの点数の表の中身 */
 export function groupRows(groups: Group[]): string[][] {
-  return groups.map((g) => [LABELS[g.label], PARTS[g.part], `${g.count} 回のうち ${g.reacted} 回`, spread(g.voice)]);
+  return groups.map((g) => {
+    const checked = g.right + g.missed + g.wrong;
+    return [names(g.labels), PARTS[g.part], `${g.count} 回のうち ${g.reacted} 回`, checked ? `${checked} 回のうち ${g.right} 回` : "—", share(g.slips, g.letters), spread(g.voice)];
+  });
 }
 
-/** 新しい記録の表の中身 */
-export function recentRows(rows: Row[]): string[][] {
-  return rows.map((r) => {
-    const around = [r.reading ? "読み上げ中" : "", r.pc ? "PC の音あり" : "", r.call ? "通話中" : ""].filter(Boolean).join("・");
-    return [time(r.at), LABELS[r.label], PARTS[r.part], score(r.voice), score(r.points ?? null), `${r.seconds.toFixed(1)} 秒`, around || "—", r.why && WHYS[r.why] ? `${DIDS[r.did]}（${WHYS[r.why]}）` : DIDS[r.did]];
+/** 印を付けた記録の成績。声が 1 つのものと、混ざったものを分ける */
+export function checkNote(groups: Group[]): string {
+  const line = (name: string, some: Group[]) => {
+    const sum = (key: "right" | "missed" | "wrong") => some.reduce((all, g) => all + g[key], 0);
+    const [right, missed, wrong] = [sum("right"), sum("missed"), sum("wrong")];
+    const all = right + missed + wrong;
+    return all ? `${name}：${all} 件のうち、合っていた ${right}・答えそこねた ${missed}・よけいに答えた ${wrong}。` : "";
+  };
+  return [line("声が 1 つ", groups.filter((g) => g.labels.length < 2)), line("混ざっている", groups.filter((g) => g.labels.length > 1))].filter(Boolean).join(" ");
+}
+
+/** 記録 1 つの、NEMU. の動き */
+export const didText = (row: Pick<Row, "did" | "why">) => (row.why && WHYS[row.why] ? `${DIDS[row.did]}（${WHYS[row.why]}）` : DIDS[row.did]);
+
+/** 記録 1 つの、数とまわりのようす */
+export function rowNote(r: Row): string {
+  const around = [r.reading ? "読み上げ中" : "", r.pc ? "PC の音あり" : "", r.call ? "通話中" : ""];
+  return [PARTS[r.part], `声の点数 ${score(r.voice)}`, `ことばの点数 ${score(r.points ?? null)}`, `${r.seconds.toFixed(1)} 秒`, ...around].filter(Boolean).join("・");
+}
+
+/** 聞き取りの正確さ */
+export function slipNote(row: Pick<Row, "slips">): string {
+  if (!row.slips) return "";
+  const [slips, letters] = row.slips;
+  return slips ? `${letters} 字のうち ${slips} 字違う（${share(slips, letters)}）` : "聞き取りは合っています";
+}
+
+/** 印のボタンを押したあとの印。混ざっているときだけ、2 つ以上選べる。押してある印をもう一度押すと、外れる */
+export function pressed(labels: WhoLabel[], label: WhoLabel, mixed: boolean): WhoLabel[] {
+  if (labels.includes(label)) return labels.filter((one) => one !== label);
+  return mixed ? [...labels, label] : [label];
+}
+
+const make = <K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text = "") => Object.assign(document.createElement(tag), { className, textContent: text });
+const keyOf = (row: Pick<Row, "at" | "part">) => `${row.at} ${row.part}`;
+const labelsOf = (row: Row): WhoLabel[] => (row.label === "none" ? [] : [row.label, ...(row.also ?? [])]);
+
+/** 新しい記録の 1 つ。作り直さずに中身だけを直す（入れている途中の文と、押しているボタンを消さない） */
+function recordItem(first: Row, save: (row: Row, change: { labels?: WhoLabel[]; meant?: string }) => void) {
+  let row = first;
+  const item = make("li", "who-record");
+  const when = time(row.at);
+  const said = make("p", "who-said");
+  const did = make("span", "row-note");
+  const check = make("span", "chip");
+  const head = make("div", "who-head");
+  head.append(did, check);
+  const buttons = SHORT.map(([label, name]) => {
+    const button = Object.assign(make("button", "button is-text", name), { type: "button" as const });
+    button.addEventListener("click", () => save(row, { labels: pressed(labelsOf(row), label, mixed.checked) }));
+    return { label, button };
   });
+  const mixed = Object.assign(make("input", ""), { type: "checkbox" });
+  const mixedLabel = make("label", "who-mixed");
+  mixedLabel.append(mixed, "混ざっている（2 つ以上選ぶ）");
+  mixed.addEventListener("change", () => {
+    // 1 つに戻すときは、はじめの印だけを残す
+    if (!mixed.checked && labelsOf(row).length > 1) save(row, { labels: labelsOf(row).slice(0, 1) });
+  });
+  const marks = make("div", "who-marks");
+  marks.setAttribute("role", "group");
+  marks.setAttribute("aria-label", `${when} はだれの声か`);
+  marks.append(...buttons.map(({ button }) => button), mixedLabel);
+  const meant = Object.assign(make("input", "input"), { type: "text", maxLength: 1000, placeholder: "正しい文" });
+  meant.setAttribute("aria-label", `${when} の正しい文`);
+  const same = Object.assign(make("button", "button is-tonal", "聞き取りは合っている"), { type: "button" as const });
+  const slips = make("span", "row-note");
+  const words = make("div", "who-meant");
+  words.append(meant, same, slips);
+  const keep = () => {
+    if (meant.value.trim() !== (row.meant ?? "")) save(row, { meant: meant.value.trim() });
+  };
+  meant.addEventListener("change", keep);
+  meant.addEventListener("keydown", (event) => {
+    // 変換を決める Enter では、保存しない
+    if (event.key === "Enter" && !event.isComposing) keep();
+  });
+  same.addEventListener("click", () => {
+    meant.value = row.said ?? "";
+    save(row, { meant: meant.value });
+  });
+  const numbers = make("p", "row-note");
+  item.append(said, head, marks, words, numbers);
+  const update = (next: Row) => {
+    row = next;
+    said.textContent = row.said ? `「${row.said}」` : "セリフの記録なし";
+    said.classList.toggle("is-empty", !row.said);
+    did.textContent = `${when}　${didText(row)}`;
+    check.hidden = !row.check;
+    check.textContent = row.check ? CHECKS[row.check] : "";
+    check.className = `chip is-${row.check ?? "none"}`;
+    const labels = labelsOf(row);
+    for (const { label, button } of buttons) {
+      button.setAttribute("aria-pressed", String(labels.includes(label)));
+      button.classList.toggle("is-tonal", labels.includes(label));
+      button.classList.toggle("is-text", !labels.includes(label));
+    }
+    if (labels.length > 1) mixed.checked = true;
+    // 入れている途中の文は、書きかえない
+    if (document.activeElement !== meant) meant.value = row.meant ?? "";
+    same.hidden = !row.said || row.slips?.[0] === 0;
+    slips.textContent = slipNote(row);
+    numbers.textContent = rowNote(row);
+  };
+  update(first);
+  return { item, update };
 }
 
 function fill(table: HTMLTableElement, rows: string[][]) {
@@ -100,16 +211,17 @@ export async function setupHearWho() {
   const bar = find("-bar");
   const script = find("-script");
   const [start, finish, cancel, forget, clear] = ["-start", "-finish", "-cancel", "-forget", "-clear"].map((id) => find<HTMLButtonElement>(id));
+  const clearWords = find<HTMLButtonElement>("-clear-words");
   const label = find<HTMLSelectElement>("-label");
   const empty = find("-empty");
   const log = find("-log");
   const speed = find("-speed");
-  const options = () => LABEL_IDS.map((id) => new Option(LABELS[id], id));
-  label.replaceChildren(...options());
+  label.replaceChildren(...LABEL_IDS.map((id) => new Option(LABELS[id], id)));
   const more = find<HTMLButtonElement>("-more");
   const left = find("-label-left");
   const voiceOn = find<HTMLInputElement>("-voice-on");
   const wordsOn = find<HTMLInputElement>("-words-on");
+  const keepWords = find<HTMLInputElement>("-keep-words");
   const voice = find<HTMLInputElement>("-voice");
   const words = find<HTMLInputElement>("-words");
   const showLimits = () => {
@@ -118,21 +230,27 @@ export async function setupHearWho() {
   };
   let timer = 0;
   let limit = FIRST;
-  /** もう残した記録の印を付け直す欄 */
-  const pick = (row: Row) => {
-    const select = document.createElement("select");
-    select.className = "select";
-    select.setAttribute("aria-label", `${time(row.at)} はだれの声か`);
-    select.append(...options());
-    select.value = row.label;
-    select.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") select.blur();
+  const list = find("-recent");
+  const items = new Map<string, ReturnType<typeof recordItem>>();
+  /** 一覧を触っているあいだは、新しい記録を足さない（押そうとしたボタンが、下へずれないように） */
+  const held = () => items.size > 0 && list.matches(":hover, :focus-within");
+  const showRecent = (recent: Row[]) => {
+    const rows = held() ? recent.filter((row) => items.has(keyOf(row))) : recent.slice(0, limit);
+    const keys = new Set(rows.map(keyOf));
+    for (const [key, { item }] of items) {
+      if (keys.has(key)) continue;
+      item.remove();
+      items.delete(key);
+    }
+    rows.forEach((row, i) => {
+      const key = keyOf(row);
+      const known = items.get(key) ?? recordItem(row, (row, change) => void ask("hear_who_relabel", { at: row.at, part: row.part, labels: change.labels ?? null, meant: change.meant ?? null }));
+      if (items.has(key)) known.update(row);
+      items.set(key, known);
+      if (list.children[i] !== known.item) list.insertBefore(known.item, list.children[i] ?? null);
     });
-    select.addEventListener("change", () => {
-      select.blur();
-      void ask("hear_who_relabel", { at: row.at, part: row.part, label: select.value });
-    });
-    return select;
+    const waiting = recent.findIndex((row) => keys.has(keyOf(row)));
+    find("-recent-title").textContent = waiting > 0 ? `新しい記録（ほかに ${waiting} 件。一覧から離れると出ます）` : "新しい記録";
   };
   const show = (state: WhoState) => {
     const { phase } = state;
@@ -150,6 +268,7 @@ export async function setupHearWho() {
     forget.hidden = !idle || !state.registered;
     voiceOn.checked = state.limits.voice_on;
     wordsOn.checked = state.limits.words_on;
+    keepWords.checked = state.limits.keep_words;
     // 動かしている途中のつまみを、戻さない
     if (document.activeElement !== voice) voice.value = String(state.limits.voice);
     if (document.activeElement !== words) words.value = String(state.limits.words);
@@ -157,23 +276,21 @@ export async function setupHearWho() {
     find("-limits-note").textContent = limitsNote(state);
     label.value = state.label;
     left.textContent = labelNote(state);
-    more.hidden = state.total <= state.recent.length;
-    more.textContent = `もっと前の記録を出す（残り ${state.total - state.recent.length} 件）`;
+    const older = state.total - Math.min(limit, state.recent.length);
+    more.hidden = older <= 0;
+    more.textContent = `もっと前の記録を出す（残り ${older} 件）`;
     fill(find<HTMLTableElement>("-groups"), groupRows(state.groups));
-    const recent = find<HTMLTableElement>("-recent");
-    // 印を選んでいる途中で作り直すと、開いた一覧が閉じる
-    if (!recent.contains(document.activeElement)) {
-      fill(recent, recentRows(state.recent));
-      state.recent.forEach((row, i) => recent.tBodies[0].rows[i].cells[1].replaceChildren(pick(row)));
-    }
+    find("-checks").textContent = checkNote(state.groups);
+    showRecent(state.recent);
     log.hidden = state.recent.length === 0;
     empty.hidden = !log.hidden;
     clear.hidden = !state.kept;
+    clearWords.hidden = !state.words_kept;
     speed.textContent = state.ms === null ? "" : `点数 1 つを出すのにかかった時間：${state.ms} ミリ秒（真ん中の値）`;
   };
   const look = async () => {
     window.clearTimeout(timer);
-    const state = await invoke<WhoState | null>("hear_who", { limit }).catch(() => null);
+    const state = await invoke<WhoState | null>("hear_who", { limit: held() ? limit + MORE : limit }).catch(() => null);
     card.hidden = !state;
     if (!state) return;
     show(state);
@@ -192,22 +309,28 @@ export async function setupHearWho() {
   finish.addEventListener("click", () => void ask("hear_who_finish", { cancel: false }));
   cancel.addEventListener("click", () => void ask("hear_who_finish", { cancel: true }));
   forget.addEventListener("click", () => void ask("hear_who_forget"));
-  clear.addEventListener("click", () => void ask("hear_who_clear"));
+  clear.addEventListener("click", () => void ask("hear_who_clear", { wordsOnly: false }));
+  clearWords.addEventListener("click", () => void ask("hear_who_clear", { wordsOnly: true }));
   more.addEventListener("click", () => {
     limit += MORE;
     more.blur();
     void look();
   });
   label.addEventListener("change", () => void ask("hear_who_label", { label: label.value }));
-  const setLimits = () => void ask("hear_who_limits", { limits: { voice_on: voiceOn.checked, words_on: wordsOn.checked, voice: Number(voice.value), words: Number(words.value) } });
-  for (const input of [voiceOn, wordsOn, voice, words]) input.addEventListener("change", setLimits);
+  const setLimits = () => void ask("hear_who_limits", { limits: { voice_on: voiceOn.checked, words_on: wordsOn.checked, voice: Number(voice.value), words: Number(words.value), keep_words: keepWords.checked } });
+  for (const input of [voiceOn, wordsOn, keepWords, voice, words]) input.addEventListener("change", setLimits);
   for (const input of [voice, words]) input.addEventListener("input", showLimits);
   find("-reset").addEventListener("click", () => {
     voice.value = "0.36";
     words.value = "0.5";
     setLimits();
   });
-  find("-recent").addEventListener("focusout", () => void look());
+  // 離れたら、待たせていた新しい記録を出す
+  const later = () => window.setTimeout(() => void look());
+  list.addEventListener("focusout", (event) => {
+    if (!list.contains(event.relatedTarget as Node | null)) later();
+  });
+  list.addEventListener("mouseleave", later);
   void listen("hear-who", () => void look());
   await look();
 }

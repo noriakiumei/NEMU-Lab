@@ -249,7 +249,19 @@ html,
 .consent-table thead th { color: var(--color-on-surface-variant); font: var(--type-label-sm); }
 .consent-table tbody th { font: var(--type-label-md); white-space: nowrap; }
 #hear-who > .field { margin-top: var(--space-md); }
-#hear-who-recent :is(th, td) { vertical-align: middle; white-space: nowrap; }
+#hear-who-groups :is(th, td) { white-space: nowrap; }
+#hear-who-recent { margin: 0; padding: 0; list-style: none; }
+.who-record { display: grid; gap: var(--space-xs); padding: var(--space-md) 0; border-top: 1px solid var(--color-outline-variant); }
+.who-said { margin: 0; font: var(--type-body-md); overflow-wrap: anywhere; }
+.who-said.is-empty { color: var(--color-on-surface-variant); font: var(--type-body-sm); }
+.who-record .row-note { margin: 0; }
+.who-head, .who-marks, .who-meant { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-sm); }
+.who-head .chip[hidden] { display: none; }
+.who-head .chip.is-right { border-color: var(--color-success); }
+.who-head .chip:is(.is-missed, .is-wrong) { color: var(--color-danger); border-color: var(--color-danger); }
+.who-marks .button { padding: 0 var(--space-md); }
+.who-mixed { display: inline-flex; align-items: center; gap: var(--space-xs); min-height: 40px; font: var(--type-label-md); cursor: pointer; }
+.who-meant .input { flex: 1 1 240px; min-width: 0; }
 .consent-error { color: var(--color-danger); }
 
 /* ---- ネムの踊り ---- */

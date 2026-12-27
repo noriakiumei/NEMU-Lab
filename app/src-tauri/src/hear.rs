@@ -425,7 +425,7 @@ fn start_listening(app: &AppHandle) {
                     Some(early) => early,
                     None => match both(&app, &audio, clip.as_ref()) {
                         Some(both) => both,
-                        None => return who::note(&app, clip, who::Part::Talk, who::Did::Dropped, None, None),
+                        None => return who::note(&app, clip, who::Part::Talk, who::Did::Dropped, None, None, None),
                     },
                 };
                 if text.trim().is_empty() {
@@ -433,7 +433,7 @@ fn start_listening(app: &AppHandle) {
                     forget_early();
                     show_words(&app, "");
                     waiting(&app);
-                    return who::note(&app, clip, who::Part::Talk, who::Did::Dropped, score, None);
+                    return who::note(&app, clip, who::Part::Talk, who::Did::Dropped, score, None, None);
                 }
                 let voice = whose(score, clip.as_ref(), &audio);
                 let judged = {
@@ -457,14 +457,14 @@ fn start_listening(app: &AppHandle) {
                     forget_early();
                     show_words(&app, "");
                     waiting(&app);
-                    return who::note(&app, clip, who::Part::Talk, who::Did::Ignored, score, Some(judged));
+                    return who::note(&app, clip, who::Part::Talk, who::Did::Ignored, score, Some(judged), Some(&text));
                 }
                 // 返事を考えている・声を作っているあいだの言い足しでは、返事を止めない。ことばは取っておく（heard_text）
                 if !crate::chat::is_answering() && !crate::voice::speaking() {
                     crate::voice::send(&app, crate::voice::VoiceRequest::Stop);
                 }
-                let sent = heard_text(&app, text, false);
-                who::note(&app, clip, who::Part::Talk, if sent { who::Did::Sent } else { who::Did::Dropped }, score, Some(judged));
+                let sent = heard_text(&app, text.clone(), false);
+                who::note(&app, clip, who::Part::Talk, if sent { who::Did::Sent } else { who::Did::Dropped }, score, Some(judged), Some(&text));
             }
         };
         let on_over = {
@@ -488,8 +488,9 @@ fn start_listening(app: &AppHandle) {
                 }
                 Overlap::Judged { before, after, stopped } => {
                     let did = if stopped { who::Did::Stopped } else { who::Did::WentOn };
-                    who::note(&app, before, who::Part::Before, did, None, None);
-                    who::note(&app, after, who::Part::After, did, None, None);
+                    let said = COMPARED.lock().unwrap_or_else(|e| e.into_inner()).take();
+                    who::note(&app, before, who::Part::Before, did, None, None, said.as_deref());
+                    who::note(&app, after, who::Part::After, did, None, None, None);
                 }
             }
         };
@@ -559,6 +560,9 @@ fn forget_cut_in() {
 /// いま聞いている話が、NEMU. の声を止めた割り込みなら、そのわけ。言い終えたら消す
 static CUT_IN: Mutex<Option<over::Answer>> = Mutex::new(None);
 
+/// 割り込みとみたときの、重なって聞こえたことば。記録（who.rs）に渡すまで、メモリーにだけ置く
+static COMPARED: Mutex<Option<String>> = Mutex::new(None);
+
 /// 重なって聞こえたことばを文字にして、NEMU. のことばと違うかを見る
 fn compare(app: &AppHandle, audio: engine::Audio) {
     if !engine::model_ready(app) || WORDS_BUSY.swap(true, Ordering::SeqCst) {
@@ -566,7 +570,13 @@ fn compare(app: &AppHandle, audio: engine::Audio) {
     }
     let app = app.clone();
     std::thread::spawn(move || {
-        let answer = engine::compare(&app, &audio).ok().and_then(|(answer, heard)| answer.filter(|answer| may_cut_in(&app, *answer, &heard, &audio)));
+        let answer = engine::compare(&app, &audio).ok().and_then(|(answer, heard)| {
+            let answer = answer.filter(|answer| may_cut_in(&app, *answer, &heard, &audio));
+            if answer.is_some() {
+                *COMPARED.lock().unwrap_or_else(|e| e.into_inner()) = Some(heard);
+            }
+            answer
+        });
         WORDS_BUSY.store(false, Ordering::SeqCst);
         // 比べているあいだに鳴り終わっていれば、次に鳴る声に使わない
         if crate::voice::sounded_since(std::time::Instant::now(), std::time::Duration::ZERO) {
