@@ -9,7 +9,7 @@ type Did = "sent" | "dropped" | "ignored" | "stopped" | "went-on";
 /** いちばん低い・真ん中・いちばん高い */
 type Spread = [number, number, number];
 type Group = { labels: WhoLabel[]; part: WhoPart; count: number; voice: Spread | null; reacted: number; right: number; missed: number; wrong: number; slips: number; letters: number };
-type Why = "off" | "called" | "going-on" | "asking" | "other-voice" | "unsure-voice" | "not-for-nemu";
+type Why = "off" | "called" | "going-on" | "asking" | "other-voice" | "unsure-voice" | "not-for-nemu" | "no-words";
 /** 答えるかを決める境（hear/gate.rs の Limits） */
 export type WhoLimits = { voice_on: boolean; words_on: boolean; voice: number; words: number; keep_words: boolean };
 type Check = "right" | "missed" | "wrong";
@@ -30,7 +30,7 @@ const CHECKS: Record<Check, string> = { right: "合っていた", missed: "答�
 const DIDS: Record<Did, string> = { sent: "送った", dropped: "ことばがなかった", ignored: "流した", stopped: "読み上げを止めた", "went-on": "読み上げを続けた" };
 
 const WHYS: Record<Why, string> = {
-  off: "", called: "名前を呼んだ", "going-on": "会話の続き", asking: "頼み・質問・あいさつ", "other-voice": "登録した声と違う", "unsure-voice": "だれの声か、はっきりしない", "not-for-nemu": "話しかけたことばではなさそう",
+  off: "", called: "名前を呼んだ", "going-on": "会話の続き", asking: "頼み・質問・あいさつ", "other-voice": "登録した声と違う", "unsure-voice": "だれの声か、はっきりしない", "not-for-nemu": "話しかけたことばではなさそう", "no-words": "",
 };
 
 /** 登録で、これだけ話したら終われる・ひとりでに終わる（秒） */
@@ -124,8 +124,21 @@ const keyOf = (row: Pick<Row, "at" | "part">) => `${row.at} ${row.part}`;
 const labelsOf = (row: Row): WhoLabel[] => (row.label === "none" ? [] : [row.label, ...(row.also ?? [])]);
 
 /** 新しい記録の 1 つ。作り直さずに中身だけを直す（入れている途中の文と、押しているボタンを消さない） */
-function recordItem(first: Row, save: (row: Row, change: { labels?: WhoLabel[]; meant?: string }) => void) {
+type Change = { labels?: WhoLabel[]; meant?: string };
+function recordItem(first: Row, send: (row: Row, change: Change) => Promise<string>) {
   let row = first;
+  /** 保存できなかったわけ。次に保存できるまで、入れた文を消さない */
+  let trouble = "";
+  // 続けて押しても前の印が消えないように、手元の記録を先に直す
+  const save = (now: Row, change: Change) => {
+    trouble = "";
+    const [label = "none", ...also] = change.labels ?? labelsOf(now);
+    update({ ...now, label, also, meant: change.meant ?? now.meant });
+    void send(now, change).then((why) => {
+      trouble = why;
+      if (why) slips.textContent = why;
+    });
+  };
   const item = make("li", "who-record");
   const when = time(row.at);
   const said = make("p", "who-said");
@@ -171,7 +184,7 @@ function recordItem(first: Row, save: (row: Row, change: { labels?: WhoLabel[]; 
   item.append(said, head, marks, words, numbers);
   const update = (next: Row) => {
     row = next;
-    said.textContent = row.said ? `「${row.said}」` : "セリフの記録なし";
+    said.textContent = row.said ? `「${row.said}」` : row.said === "" ? "ことばを聞き取れなかった" : "セリフの記録なし";
     said.classList.toggle("is-empty", !row.said);
     did.textContent = `${when}　${didText(row)}`;
     check.hidden = !row.check;
@@ -185,9 +198,9 @@ function recordItem(first: Row, save: (row: Row, change: { labels?: WhoLabel[]; 
     }
     if (labels.length > 1) mixed.checked = true;
     // 入れている途中の文は、書きかえない
-    if (document.activeElement !== meant) meant.value = row.meant ?? "";
+    if (document.activeElement !== meant && !trouble) meant.value = row.meant ?? "";
     same.hidden = !row.said || row.slips?.[0] === 0;
-    slips.textContent = slipNote(row);
+    slips.textContent = trouble || slipNote(row);
     numbers.textContent = rowNote(row);
   };
   update(first);
@@ -232,11 +245,26 @@ export async function setupHearWho() {
   let limit = FIRST;
   const list = find("-recent");
   const items = new Map<string, ReturnType<typeof recordItem>>();
-  /** 一覧を触っているあいだは、新しい記録を足さない（押そうとしたボタンが、下へずれないように） */
-  const held = () => items.size > 0 && list.matches(":hover, :focus-within");
+  /** 一覧を触っているあいだは、新しい記録を足さず、上の集計も変えない（押そうとしたボタンが、ずれないように）。マウスで押したあとの焦点は数えない */
+  const held = () => items.size > 0 && list.matches(":hover, :has(:focus-visible)");
+  /** 保存しているところの数と、その順番 */
+  let saving = 0;
+  let saved = Promise.resolve();
+  const send = (row: Row, change: Change) => {
+    saving += 1;
+    const done = saved.then(async () => {
+      let why = "";
+      await invoke("hear_who_relabel", { at: row.at, part: row.part, labels: change.labels ?? null, meant: change.meant ?? null }).catch((error) => (why = String(error)));
+      saving -= 1;
+      return why;
+    });
+    // 保存の結果をその行に出してから、読み直す
+    saved = done.then(() => void window.setTimeout(() => void look()));
+    return done;
+  };
   const showRecent = (recent: Row[]) => {
     const rows = held() ? recent.filter((row) => items.has(keyOf(row))) : recent.slice(0, limit);
-    const keys = new Set(rows.map(keyOf));
+    const keys = new Set([...rows.map(keyOf), ...(held() ? items.keys() : [])]);
     for (const [key, { item }] of items) {
       if (keys.has(key)) continue;
       item.remove();
@@ -244,7 +272,7 @@ export async function setupHearWho() {
     }
     rows.forEach((row, i) => {
       const key = keyOf(row);
-      const known = items.get(key) ?? recordItem(row, (row, change) => void ask("hear_who_relabel", { at: row.at, part: row.part, labels: change.labels ?? null, meant: change.meant ?? null }));
+      const known = items.get(key) ?? recordItem(row, send);
       if (items.has(key)) known.update(row);
       items.set(key, known);
       if (list.children[i] !== known.item) list.insertBefore(known.item, list.children[i] ?? null);
@@ -279,18 +307,25 @@ export async function setupHearWho() {
     const older = state.total - Math.min(limit, state.recent.length);
     more.hidden = older <= 0;
     more.textContent = `もっと前の記録を出す（残り ${older} 件）`;
-    fill(find<HTMLTableElement>("-groups"), groupRows(state.groups));
-    find("-checks").textContent = checkNote(state.groups);
-    showRecent(state.recent);
+    if (!held()) {
+      fill(find<HTMLTableElement>("-groups"), groupRows(state.groups));
+      find("-checks").textContent = checkNote(state.groups);
+    }
+    // 保存の途中で読んだものは、押したばかりの印を消すので使わない。保存が終わると、読み直す
+    if (!saving) showRecent(state.recent);
     log.hidden = state.recent.length === 0;
     empty.hidden = !log.hidden;
     clear.hidden = !state.kept;
     clearWords.hidden = !state.words_kept;
     speed.textContent = state.ms === null ? "" : `点数 1 つを出すのにかかった時間：${state.ms} ミリ秒（真ん中の値）`;
   };
+  let looks = 0;
   const look = async () => {
     window.clearTimeout(timer);
+    const turn = ++looks;
     const state = await invoke<WhoState | null>("hear_who", { limit: held() ? limit + MORE : limit }).catch(() => null);
+    // 遅れて届いた、前の状態は使わない
+    if (turn !== looks) return;
     card.hidden = !state;
     if (!state) return;
     show(state);

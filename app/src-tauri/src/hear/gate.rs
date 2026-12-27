@@ -114,6 +114,8 @@ pub enum Why {
     UnsureVoice,
     /// 話しかけられたことばではなさそう
     NotForNemu,
+    /// ことばを聞き取れなかった
+    NoWords,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

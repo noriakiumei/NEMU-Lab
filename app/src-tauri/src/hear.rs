@@ -425,7 +425,7 @@ fn start_listening(app: &AppHandle) {
                     Some(early) => early,
                     None => match both(&app, &audio, clip.as_ref()) {
                         Some(both) => both,
-                        None => return who::note(&app, clip, who::Part::Talk, who::Did::Dropped, None, None, None),
+                        None => return who::note(&app, clip, who::Part::Talk, who::Did::Dropped, None, Some(who::Judgement::NO_WORDS), None),
                     },
                 };
                 if text.trim().is_empty() {
@@ -433,7 +433,7 @@ fn start_listening(app: &AppHandle) {
                     forget_early();
                     show_words(&app, "");
                     waiting(&app);
-                    return who::note(&app, clip, who::Part::Talk, who::Did::Dropped, score, None, None);
+                    return who::note(&app, clip, who::Part::Talk, who::Did::Dropped, score, Some(who::Judgement::NO_WORDS), Some(""));
                 }
                 let voice = whose(score, clip.as_ref(), &audio);
                 let judged = {
