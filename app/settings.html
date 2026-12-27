@@ -371,7 +371,7 @@
               <label class="field"><span class="field-label">いま話しているのは</span><select id="hear-who-label" class="select"></select><span class="field-note">試すあいだ、だれの声かを選ぶと、これからの記録に印が付きます。アプリを閉じると「印なし」に戻ります。選び忘れても、下の「新しい記録」で、あとから印を付けられます。</span></label>
               <div class="field">
                 <span class="field-label">点数の記録</span>
-                <span id="hear-who-empty" class="card-note">まだありません。声を登録してから、「待ち受け」をオンにして話しかけると、ここに出ます。</span>
+                <span id="hear-who-empty" class="card-note">いまの登録の記録は、まだありません。声を登録してから、「待ち受け」をオンにして話しかけると、ここに出ます。</span>
                 <div id="hear-who-log" hidden>
                   <p class="card-note">1 に近いほど、登録した声に似ています。真ん中の値と、（いちばん低い〜いちばん高い）です。</p>
                   <table id="hear-who-groups" class="consent-table">
@@ -386,8 +386,8 @@
                       <tbody></tbody>
                     </table>
                   </details>
-                  <button id="hear-who-clear" class="button is-text" type="button">記録を消す</button>
                 </div>
+                <div class="cue-actions"><button id="hear-who-clear" class="button is-text" type="button" hidden>記録をすべて消す</button></div>
               </div>
               <p class="card-note">声を見分けるモデル：WeSpeaker の ResNet34-LM（https://github.com/wenet-e2e/wespeaker、VoxCeleb で学習、CC BY 4.0 https://creativecommons.org/licenses/by/4.0/）。sherpa-onnx が配っている形のまま使います。</p>
             </section>

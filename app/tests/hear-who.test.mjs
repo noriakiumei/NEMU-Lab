@@ -8,7 +8,7 @@ after(() => vite.close());
 const { groupRows, recentRows, whoNote } = await vite.ssrLoadModule("/src/hear-who.ts");
 
 const MB = 1024 ** 2;
-const state = (over = {}) => ({ ready: true, size: 25 * MB, got: 0, phase: "idle", seconds: null, registered: null, error: null, label: "none", groups: [], recent: [], ms: null, ...over });
+const state = (over = {}) => ({ ready: true, size: 25 * MB, got: 0, phase: "idle", seconds: null, registered: null, error: null, label: "none", kept: false, groups: [], recent: [], ms: null, ...over });
 
 test("the note says what is going on while a voice is registered", () => {
   assert.match(whoNote(state({ ready: false })), /モデルを取ります/);

@@ -2,11 +2,13 @@
 //! いまは記録するだけ。点数で、返事・割り込みの判断を変えない。
 //! 音声と、聞き取ったことばは残さない。声の特徴と点数は、外へ送らない
 
+use super::over::{self, Act};
+use super::pause::Span;
 use super::{engine, home};
 use crate::download::{self, Trouble};
 use serde::{Deserialize, Serialize};
 use std::{
-    io::Write,
+    io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -96,7 +98,7 @@ pub struct Clip {
 
 /// from から to までの、間（gaps）を除いたところ
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn without(from: usize, to: usize, gaps: &[super::pause::Span]) -> Vec<super::pause::Span> {
+pub fn without(from: usize, to: usize, gaps: &[Span]) -> Vec<Span> {
     let mut at = from;
     let mut spans = Vec::new();
     for &(start, end) in gaps {
@@ -106,6 +108,52 @@ pub fn without(from: usize, to: usize, gaps: &[super::pause::Span]) -> Vec<super
     spans.push((at, to));
     spans.retain(|(from, to)| from < to);
     spans
+}
+
+/// 読み上げに重なった声の、点数を出すところ（位置は、マイクの音の初めから数えたサンプル）
+#[derive(Debug, PartialEq)]
+pub struct Judged {
+    pub before: Span,
+    /// 「待って」などで、声を休めずに止めたら None
+    pub after: Option<Span>,
+    pub stopped: bool,
+}
+
+/// 割り込みの見分け（over.rs）が決めたことから、点数を出すところを拾う
+#[derive(Default)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub struct Cuts {
+    /// 最後に比べたことばの始まり
+    asked: Option<usize>,
+    /// 声を休めているときの、そのことばの始まりと、休めた位置
+    rest: Option<Span>,
+    /// いまの話は、NEMU. の読み上げに割り込んだものか
+    pub cut_in: bool,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl Cuts {
+    /// `own` は、NEMU. の声が鳴っているか
+    pub fn step(&mut self, act: Option<Act>, now: usize, own: bool, rate: usize) -> Option<Judged> {
+        let stopped = matches!(act, Some(Act::Taken(_)));
+        let judged = match act {
+            Some(Act::GoOn | Act::Taken(_) | Act::Forget) => match self.rest.take() {
+                Some(before) => Some(Judged { before, after: Some((before.1 + over::settled(rate), now)), stopped }),
+                None => self.asked.filter(|_| stopped && own).map(|from| Judged { before: (from, now), after: None, stopped }),
+            },
+            _ => None,
+        };
+        match act {
+            Some(Act::Ask(from)) => self.asked = Some(from),
+            Some(Act::Rest) => self.rest = self.asked.map(|from| (from, now)),
+            Some(Act::Taken(_)) => self.cut_in = true,
+            _ => {}
+        }
+        if !own {
+            self.asked = None;
+        }
+        judged
+    }
 }
 
 /// どこの声か
@@ -280,6 +328,13 @@ fn pieces(voice: &[f32]) -> impl Iterator<Item = &[f32]> {
     voice.chunks(PIECE * RATE).filter(|piece| piece.len() * 2 >= PIECE * RATE)
 }
 
+/// 書き終えてから置きかえる（途中で落ちても、前のものが残る）
+fn save(path: &Path, text: &str) -> std::io::Result<()> {
+    let part = download::part_of(path);
+    std::fs::write(&part, text)?;
+    download::move_to(&part, path).map_err(|e| std::io::Error::other(why(e)))
+}
+
 fn write_row(dir: &Path, row: &Row) -> std::io::Result<()> {
     let _turn = lock(&LOG);
     std::fs::create_dir_all(dir)?;
@@ -287,10 +342,16 @@ fn write_row(dir: &Path, row: &Row) -> std::io::Result<()> {
     if std::fs::metadata(&path).is_ok_and(|file| file.len() > LOG_LIMIT) {
         let text = std::fs::read_to_string(&path)?;
         let lines: Vec<&str> = text.lines().collect();
-        std::fs::write(&path, lines[lines.len() / 2..].join("\n") + "\n")?;
+        save(&path, &(lines[lines.len() / 2..].join("\n") + "\n"))?;
     }
-    let mut file = std::fs::File::options().append(true).create(true).open(path)?;
-    file.write_all((serde_json::to_string(row)? + "\n").as_bytes())
+    // 前に行の途中で落ちていたら、その行にはつなげない
+    let mut file = std::fs::File::options().read(true).append(true).create(true).open(path)?;
+    let mut last = *b"\n";
+    if file.seek(SeekFrom::End(-1)).is_ok() {
+        file.read_exact(&mut last)?;
+    }
+    let start = if last == *b"\n" { "" } else { "\n" };
+    file.write_all(format!("{start}{}\n", serde_json::to_string(row)?).as_bytes())
 }
 
 /// 記録のファイルを、1 か所ずつ触る
@@ -356,9 +417,20 @@ static STOP: AtomicBool = AtomicBool::new(false);
 /// 聞いた声を使わずに終える
 static CANCEL: AtomicBool = AtomicBool::new(false);
 
-/// 登録の声を聞いているか。そのあいだは、待ち受けとキーで聞かない（登録の声をチャットに送らない）
+/// 登録の声を聞いているか。そのあいだは、キーで聞かず、NEMU. も自分からは話さない
 pub fn enrolling() -> bool {
     lock(&RUN).phase == Phase::Recording
+}
+
+/// 登録の声を聞き終えた時刻
+static ENDED: Mutex<Option<Instant>> = Mutex::new(None);
+/// 聞き終えても、このあいだは待ち受けで聞かない（30 秒で終わったあとに話した続きを、チャットに送らない）
+const REST: Duration = Duration::from_secs(5);
+
+/// 待ち受けの耳を閉じておくか
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn closed() -> bool {
+    enrolling() || lock(&ENDED).is_some_and(|ended| ended.elapsed() < REST)
 }
 
 fn changed(app: &AppHandle) {
@@ -379,6 +451,8 @@ pub struct State {
     registered: Option<String>,
     error: Option<String>,
     label: Label,
+    /// 前の登録のものも合わせて、消せる記録があるか
+    kept: bool,
     groups: Vec<Group>,
     /// 新しいものから
     recent: Vec<Row>,
@@ -413,6 +487,7 @@ pub fn hear_who(app: AppHandle) -> Option<State> {
         registered,
         error: run.error.clone(),
         label: *lock(&LABEL),
+        kept: length(&log_file(&dir)) > 0,
         groups: groups(&rows),
         recent: rows.iter().rev().take(RECENT).cloned().collect(),
         ms: times.get(times.len() / 2).copied(),
@@ -436,6 +511,10 @@ pub fn hear_who_start(app: AppHandle) -> Result<(), String> {
         CANCEL.store(false, Ordering::SeqCst);
         *run = Run { phase: if ready { Phase::Recording } else { Phase::Fetching }, since: None, error: None };
     }
+    if ready {
+        // NEMU. の声が、登録に入らないように
+        crate::voice::send(&app, crate::voice::VoiceRequest::Stop);
+    }
     std::thread::spawn(move || {
         // 途中で落ちても、待ち受けを止めたままにしない
         let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| if ready { enroll(&app, &dir) } else { fetch(&app, &dir) }));
@@ -456,7 +535,9 @@ fn enroll(app: &AppHandle, dir: &Path) -> Result<(), String> {
     let heard = engine::record_voice(app, &STOP, LONGEST, || {
         lock(&RUN).since = Some(Instant::now());
         changed(app);
-    })?;
+    });
+    *lock(&ENDED) = Some(Instant::now());
+    let heard = heard?;
     if CANCEL.load(Ordering::SeqCst) {
         return Ok(());
     }
@@ -478,7 +559,7 @@ fn enroll(app: &AppHandle, dir: &Path) -> Result<(), String> {
     }
     let mut current = lock(&PROFILE);
     let text = serde_json::to_string(&profile).map_err(|e| e.to_string())?;
-    std::fs::write(profile_file(dir), text).map_err(|e| format!("登録を保存できなかった: {e}"))?;
+    save(&profile_file(dir), &text).map_err(|e| format!("登録を保存できなかった: {e}"))?;
     *current = Some(Arc::new(profile));
     Ok(())
 }
@@ -542,7 +623,7 @@ fn relabel(dir: &Path, at: &str, part: Part, label: Label) -> std::io::Result<()
         }
         lines.push('\n');
     }
-    std::fs::write(log_file(dir), lines)
+    save(&log_file(dir), &lines)
 }
 
 #[cfg(test)]
@@ -600,7 +681,37 @@ mod tests {
         relabel(&dir, &rows[0].at, Part::After, Label::Phone).unwrap();
         let labels: Vec<_> = super::rows(&dir).into_iter().map(|row| row.label).collect();
         assert_eq!(labels, [Label::Me, Label::Tv, Label::Me, Label::Phone, Label::Me]);
+        write_row(&dir, &row(Label::Other, Part::Talk, None)).unwrap();
+        // 切れた行のすぐあとでも、次の記録は残る
+        std::fs::write(log_file(&dir), "{\"at\":\"20").unwrap();
+        write_row(&dir, &row(Label::Other, Part::Talk, None)).unwrap();
+        assert_eq!(super::rows(&dir).len(), 1);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_overlap_is_scored_before_and_after_nemu_rests() {
+        let rate = 100;
+        let mut cuts = Cuts::default();
+        assert_eq!(cuts.step(Some(Act::Ask(300)), 400, true, rate), None);
+        assert_eq!(cuts.step(Some(Act::Rest), 440, true, rate), None);
+        assert_eq!(cuts.step(None, 500, true, rate), None);
+        assert_eq!(cuts.step(Some(Act::GoOn), 535, true, rate), Some(Judged { before: (300, 440), after: Some((485, 535)), stopped: false }));
+        assert!(!cuts.cut_in);
+        // 「待って」：休めずに止めた
+        cuts.step(Some(Act::Ask(600)), 700, true, rate);
+        assert_eq!(cuts.step(Some(Act::Taken(600)), 720, true, rate), Some(Judged { before: (600, 720), after: None, stopped: true }));
+        assert!(cuts.cut_in);
+        // 鳴り終わったら、前に比べたことばは使わない
+        cuts.step(None, 800, false, rate);
+        assert_eq!(cuts.step(Some(Act::Taken(850)), 900, true, rate), None);
+        // 休めているあいだに鳴り終わった
+        cuts.step(Some(Act::Ask(1000)), 1100, true, rate);
+        cuts.step(Some(Act::Rest), 1120, true, rate);
+        assert_eq!(cuts.step(Some(Act::Forget), 1180, false, rate), Some(Judged { before: (1000, 1120), after: Some((1165, 1180)), stopped: false }));
+        // 休めていなければ、鳴り終わりは数えない
+        cuts.step(Some(Act::Ask(1300)), 1400, true, rate);
+        assert_eq!(cuts.step(Some(Act::Taken(1300)), 1500, false, rate), None);
     }
 
     #[test]

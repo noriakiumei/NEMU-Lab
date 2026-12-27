@@ -12,7 +12,7 @@ type Group = { label: WhoLabel; part: WhoPart; count: number; voice: Spread | nu
 type Row = { at: string; part: WhoPart; label: WhoLabel; voice: number | null; mic: number | null; seconds: number; pc: boolean; reading: boolean; did: Did };
 export type WhoState = {
   ready: boolean; size: number; got: number; phase: "idle" | "fetching" | "recording" | "making"; seconds: number | null;
-  registered: string | null; error: string | null; label: WhoLabel; groups: Group[]; recent: Row[]; ms: number | null;
+  registered: string | null; error: string | null; label: WhoLabel; kept: boolean; groups: Group[]; recent: Row[]; ms: number | null;
 };
 
 const LABEL_IDS = ["none", "me", "tv", "phone", "other"] as const;
@@ -87,6 +87,9 @@ export async function setupHearWho() {
     select.setAttribute("aria-label", `${time(row.at)} はだれの声か`);
     select.append(...options());
     select.value = row.label;
+    select.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") select.blur();
+    });
     select.addEventListener("change", () => {
       select.blur();
       void ask("hear_who_relabel", { at: row.at, part: row.part, label: select.value });
@@ -117,6 +120,7 @@ export async function setupHearWho() {
     }
     log.hidden = state.recent.length === 0;
     empty.hidden = !log.hidden;
+    clear.hidden = !state.kept;
     speed.textContent = state.ms === null ? "" : `点数 1 つを出すのにかかった時間：${state.ms} ミリ秒（真ん中の値）`;
   };
   const look = async () => {
@@ -140,6 +144,7 @@ export async function setupHearWho() {
   forget.addEventListener("click", () => void ask("hear_who_forget"));
   clear.addEventListener("click", () => void ask("hear_who_clear"));
   label.addEventListener("change", () => void ask("hear_who_label", { label: label.value }));
+  find("-recent").addEventListener("focusout", () => void look());
   void listen("hear-who", () => void look());
   await look();
 }

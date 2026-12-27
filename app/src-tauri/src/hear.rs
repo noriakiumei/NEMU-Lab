@@ -647,9 +647,9 @@ const SHORTEST: f32 = 0.3;
 /// 音声入力の部品（DLL）を読み込めなかったときのエラーの、はじめのことば
 const PARTS: &str = "音声入力の部品を読み込めなかった";
 
-/// 使う人が話している途中か。キーを押しているあいだと、待ち受けで声を聞いているあいだ（話し終わりを待つ 2 秒も）（このあいだ、NEMU. は吹き出しのひとことを声に出さない）
+/// 使う人が話している途中か。キーを押しているあいだと、待ち受けで声を聞いているあいだ（話し終わりを待つ 2 秒も）、声を登録しているあいだ（このあいだ、NEMU. は吹き出しのひとことを声に出さない）
 pub fn holding() -> bool {
-    engine::recording() || TALKING.load(Ordering::SeqCst)
+    engine::recording() || TALKING.load(Ordering::SeqCst) || who::enrolling()
 }
 
 /// NEMU. のひとこと（吹き出し）
@@ -666,8 +666,16 @@ fn say(app: &AppHandle, text: &str, emotion: Emotion) {
 
 /// キーを押した・離した
 pub fn on_key(app: &AppHandle, state: ShortcutState) {
-    // 声を登録しているあいだに押しても、登録の声をチャットに送らない
-    if crate::tray::is_quitting() || who::enrolling() {
+    if crate::tray::is_quitting() {
+        return;
+    }
+    // 声を登録しているあいだは、登録の声をチャットに送らない。登録と同時に押していたら、録ったものを捨てる
+    if who::enrolling() {
+        if let Some(recording) = (state == ShortcutState::Released).then(engine::stop).flatten() {
+            std::thread::spawn(move || recording.finish());
+            show_state(app, AgentState::Idle, None);
+            crate::voice::stage(app, "終わり");
+        }
         return;
     }
     if ALWAYS.load(Ordering::SeqCst) {
@@ -1226,11 +1234,7 @@ mod engine {
                 reading,
             })
         };
-        // 最後に比べたことばの始まりと、声を休めたときの、それまでの音と位置
-        let mut asked: Option<usize> = None;
-        let mut rest: Option<(Option<Clip>, usize)> = None;
-        // いまの話は、NEMU. の読み上げに割り込んだものか
-        let mut cut_in = false;
+        let mut cuts = who::Cuts::default();
         // 途中の文字を次に出す位置
         let mut next_words = 0;
         let mut ears = super::Ears::default();
@@ -1266,7 +1270,7 @@ mod engine {
             }
             // 使う人の番になったあとは、止めた声の余韻を待っているだけなので、聞いたことばを捨てない
             let unread = !over.taken() && own_began.is_some_and(|began| began.elapsed() > UNREAD) && read_at.is_none_or(|at| at.elapsed() > READ);
-            let heard = ears.hear(unread || who::enrolling());
+            let heard = ears.hear(unread || who::closed());
             match if std::mem::take(&mut forget) { super::Heard::Forget } else { heard } {
                 super::Heard::Use => {}
                 super::Heard::Drop => continue,
@@ -1277,7 +1281,7 @@ mod engine {
                     // VAD の数える位置も 0 に戻る
                     tape = echo::Tape::new(TAPE);
                     last = None;
-                    (asked, rest, cut_in) = (None, None, false);
+                    cuts = who::Cuts::default();
                     if std::mem::take(&mut over).resting() {
                         on_over(super::Overlap::Hush(false));
                     }
@@ -1333,24 +1337,9 @@ mod engine {
                 VAD_RATE as usize,
                 |before, after| tape.steady(before, after),
             );
-            if let Some(Act::GoOn | Act::Taken(_) | Act::Forget) = act {
-                let stopped = matches!(act, Some(Act::Taken(_)));
-                let judged = match rest.take() {
-                    Some((before, at)) => Some((before, clip(&tape, at + over::settled(VAD_RATE as usize), now, &[], true))),
-                    // 「待って」などで、休めずに止めた
-                    None if stopped && own => asked.map(|from| (clip(&tape, from, now, &[], true), None)),
-                    None => None,
-                };
-                if let Some((before, after)) = judged {
-                    on_over(super::Overlap::Judged { before, after, stopped });
-                }
-            }
-            match act {
-                Some(Act::Ask(from)) => asked = Some(from),
-                Some(Act::Rest) => rest = asked.map(|from| (clip(&tape, from, now, &[], true), now)),
-                Some(Act::Taken(_)) => cut_in = true,
-                _ if !own => asked = None,
-                _ => {}
+            if let Some(judged) = cuts.step(act, now, own, VAD_RATE as usize) {
+                let clip = |(from, to): Span| clip(&tape, from, to, &[], true);
+                on_over(super::Overlap::Judged { before: clip(judged.before), after: judged.after.and_then(clip), stopped: judged.stopped });
             }
             match act {
                 // 比べる相手は、少し前から。NEMU. の声と、消し残りの切れ目は、そろわない
@@ -1359,14 +1348,14 @@ mod engine {
                 Some(Act::GoOn) => on_over(super::Overlap::Hush(false)),
                 Some(Act::Taken(from)) => {
                     talk.start_at(from);
-                    last = words(&tape, &talk, cut_in);
+                    last = words(&tape, &talk, cuts.cut_in);
                     next_words = now;
                     on_over(super::Overlap::Taken);
                     if !talk.talking() && !found.voiced {
                         // 比べているあいだに、もう言い終えていた
                         on_voice(false);
                         on_segment(cut(&tape, from, now), clip(&tape, from, now, &[], true));
-                        cut_in = false;
+                        cuts.cut_in = false;
                     }
                 }
                 Some(Act::Forget) => {
@@ -1385,7 +1374,7 @@ mod engine {
                     // NEMU. の声かもしれないあいだは、聞いていることを出さず、用意も始めない
                     Event::Began if unsure => next_words = talk.began() + WORDS_FIRST,
                     Event::Paused if unsure => {
-                        last = words(&tape, &talk, cut_in);
+                        last = words(&tape, &talk, cuts.cut_in);
                         on_pause(None);
                     }
                     Event::Over if unsure => {
@@ -1400,18 +1389,18 @@ mod engine {
                     }
                     Event::Resumed => on_pause(None),
                     Event::Paused => {
-                        last = words(&tape, &talk, cut_in);
+                        last = words(&tape, &talk, cuts.cut_in);
                         on_pause(heard_so_far(&last));
                     }
                     Event::Over => {
                         on_voice(false);
-                        cut_in = false;
+                        cuts.cut_in = false;
                         if let Some((audio, clip)) = last.take() {
                             on_segment(audio, clip);
                         }
                     }
                     Event::Nothing => {
-                        cut_in = false;
+                        cuts.cut_in = false;
                         on_voice(false);
                         on_nothing();
                     }
