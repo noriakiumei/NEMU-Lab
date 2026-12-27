@@ -86,6 +86,16 @@ impl Talk {
         self.quiet
     }
 
+    /// ここより前に聞いたものは、使う人の声ではなかった（NEMU. の声の消し残り）
+    pub fn start_at(&mut self, at: usize) {
+        self.began = self.began.max(at);
+        self.said = self.said.filter(|said| said.1 > at).map(|(start, end)| (start.max(at), end));
+        self.gaps.retain(|gap| gap.0 >= at);
+        if self.said.is_none() {
+            self.quiet = false;
+        }
+    }
+
     pub fn talking(&self) -> bool {
         self.talking
     }
@@ -265,6 +275,18 @@ mod tests {
             events.extend(talk.step(at + 9, RATE, quiet(), OPEN));
         }
         assert!(events.contains(&Over), "{events:?}");
+    }
+
+    #[test]
+    fn what_was_heard_before_the_user_began_is_dropped() {
+        let mut talk = paused();
+        talk.step(28, RATE, voiced(), WAIT);
+        talk.step(79, RATE, piece(25, 70), WAIT);
+        talk.start_at(30);
+        assert_eq!(talk.said().unwrap(), ((30, 70), &[][..]));
+        assert_eq!(talk.began(), 30);
+        talk.start_at(75);
+        assert!(talk.said().is_none() && !talk.quiet());
     }
 
     #[test]

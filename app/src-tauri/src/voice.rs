@@ -134,6 +134,8 @@ pub enum VoiceRequest {
     ChatFinish { text: String },
     ChatStop,
     Stop,
+    /// 鳴っている声を、その場で休める（on）・続ける。使う人が割り込んだかを確かめるあいだだけ（hear/over.rs）
+    Hush { on: bool },
     /// 記録を消す。読み上げの待ちと、覚えている音声も捨てる
     Forget,
     /// ElevenLabs のキーと声（#591）。バックエンドだけが送る（フロントエンドからは受けない）。キーが空なら使わない

@@ -25,6 +25,10 @@ const LEFT: f32 = 0.016;
 const PEAK: usize = 50;
 /// 強く消しても、マイクの音のこの割合（-1 dB）が残るなら、PC の音はマイクに入っていない（ヘッドホンなど）
 const NO_ECHO: f32 = 0.8;
+/// NEMU. の声に使う人の声が重なっているかもしれないとみる、残りの割合（-9 dB）
+const OVER: f32 = 0.126;
+/// 音の大きさが続いているとみる割合（-7 dB。模擬では、使う人が話していれば -5 dB より上、消し残りだけなら -9 dB より下だった）
+const STEADY: f32 = 0.2;
 /// sonora が受け取る、消し方のゆるめの上限
 const EASIEST: f32 = 100.0;
 
@@ -198,6 +202,26 @@ impl Tape {
         (power(played) > AUDIBLE && found < mic * NO_ECHO).then(|| played.to_vec())
     }
 
+    /// そのあいだに、PC から音が出ていたか
+    pub fn playing(&self, from: usize, to: usize) -> bool {
+        self.played[self.range(from, to)].chunks(FRAME).any(|part| power(part) > AUDIBLE)
+    }
+
+    /// PC の音を消したあとにも、マイクの音の十分な分が残っているか（使う人の声が重なっているかもしれない）
+    pub fn left_over(&self, from: usize, to: usize) -> bool {
+        let (found, mic) = self.frames(&self.range(from, to)).iter().fold((0.0, 0.0), |sum, frame| (sum.0 + frame.0, sum.1 + frame.1));
+        found > mic * OVER
+    }
+
+    /// after の音の大きさが、before から続いているか（途中で息をつくので、大きいほうから 4 分の 1 のところで見る）
+    pub fn steady(&self, before: (usize, usize), after: (usize, usize)) -> bool {
+        let before = self.frames(&self.range(before.0, before.1));
+        let before = before.iter().map(|frame| frame.0).sum::<f32>() / before.len().max(1) as f32;
+        let mut after: Vec<f32> = self.frames(&self.range(after.0, after.1)).iter().map(|frame| frame.0).collect();
+        after.sort_by(f32::total_cmp);
+        after.get(after.len() * 3 / 4).is_some_and(|level| *level > before * STEADY)
+    }
+
     /// 声とみなしたところが、PC の音の消し残りだけか
     pub fn only_played(&self, from: usize, to: usize) -> bool {
         let range = self.range(from, to);
@@ -225,6 +249,18 @@ pub fn same_words(heard: &str, played: &str) -> bool {
     }
     let window = (heard.len() + heard.len() / 4).min(played.len());
     played.windows(window).any(|part| overlap(&heard, part) * 10 >= heard.len() * 6)
+}
+
+/// NEMU. が話しているあいだに聞こえたことばが、NEMU. のことばと違うか。`same_words` より、違うとみやすい：
+/// 取り違えても、声が一瞬休むだけで済む（over.rs）。2 字までは、聞き間違いと見分けられないので数えない
+pub fn other_words(heard: &str, played: &str) -> bool {
+    let letters = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).collect::<Vec<_>>();
+    let (heard, played) = (letters(heard), letters(played));
+    if heard.len() < 3 {
+        return false;
+    }
+    let window = (heard.len() + (heard.len() / 4).max(1)).min(played.len()).max(1);
+    !played.windows(window).any(|part| overlap(&heard, part) * 2 >= heard.len())
 }
 
 /// 順番どおりに重なる字の数
@@ -280,6 +316,29 @@ mod tests {
     }
 
     const S: usize = RATE as usize;
+
+    #[test]
+    fn a_voice_that_goes_on_after_the_pc_went_quiet_is_steady() {
+        let mut played = sound(1, 6);
+        played[5 * S..].fill(0.0);
+        let rest = (5 * S + S * 45 / 100, 5 * S + S * 95 / 100);
+        let alone = run(&played, &echo(&played));
+        assert!(alone.playing(3 * S, 4 * S) && !alone.playing(rest.0, rest.1));
+        assert!(!alone.steady((4 * S, 5 * S), rest));
+
+        let mut both = echo(&played);
+        both[4 * S..].iter_mut().zip(sound(9, 2)).for_each(|(m, v)| *m += v * 0.4);
+        let tape = run(&played, &both);
+        assert!(tape.left_over(4 * S, 5 * S) && tape.steady((4 * S, 5 * S), rest));
+    }
+
+    #[test]
+    fn words_over_nemus_are_told_apart() {
+        let played = "今日はね、朝からずっと窓のそばで雲を見ていたよ";
+        assert!(!other_words("朝からずっと待ってる", played), "半分が同じなら、消し残りの聞き間違い");
+        assert!(!other_words("窓の", played) && !other_words("うん", played));
+        assert!(other_words("ちょっと待って", played) && other_words("音楽止めて", ""));
+    }
 
     #[test]
     fn sound_from_the_pc_is_removed_and_a_voice_over_it_stays() {

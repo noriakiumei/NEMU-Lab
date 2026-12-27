@@ -74,6 +74,7 @@ CACHE_BYTES = 8 * 1024 * 1024
 # These are the first voice's; every voice has its own (patterns.py).
 STYLES = patterns.ORIGINAL_STYLES
 OUTPUT_IDLE_SECONDS = 30  # Windows' sound output is let go after this long without a clip
+HUSH_SECONDS = 1.5  # a hushed clip goes on by itself after this long: the app that hushed it may be gone
 TIMING = os.environ.get("NEMU_VOICE_TIMING") == "1"
 TIMING_OUTPUT = sys.stdout
 
@@ -580,12 +581,19 @@ class WindowsOutput:
             return None
         return round(max(level.value & 0xFFFF, level.value >> 16) / 0xFFFF, 2)
 
+    def pause(self):
+        self.driver.waveOutPause(self.handle)
+
+    def resume(self):
+        self.driver.waveOutRestart(self.handle)
+
     def stop(self):
         self.driver.waveOutReset(self.handle)
 
     def close(self):
         """End this clip. The output stays open for the next one; the reset puts its position back to 0."""
         self.stop()
+        self.resume()  # a clip stopped while hushed must not leave the kept output paused
         for header in [self.header] + [header for _, header in self.more]:
             self.driver.waveOutUnprepareHeader(self.handle, ctypes.byref(header), ctypes.sizeof(header))
 
@@ -701,6 +709,7 @@ class Reader:
         self.cloud_failed = None  # the (kind, reason) last told to the app, so that it is told once
         self.lips = OrderedDict()  # (text, style) -> (wave, mouth shapes of it) (lip_sync.track)
         self.lips_lock = Lock()  # the render and play threads both use self.lips
+        self.hushed_until = 0.0
         self.volume = 1.0  # 0-1, set by the app; the next clip that starts playing uses it (#347)
         self.speech = speech  # speech.cpp's program and model (speech_settings()), or None for Irodori
         self.engine = None  # the loaded engine, so that a stop reaches the line it is making
@@ -754,6 +763,7 @@ class Reader:
             self.cache_bytes = 0
         if self.output:
             self.output.stop()
+        self.hushed_until = 0.0
         self.tell_voicing()
         # speech.cpp stops the line it is making; Irodori cannot, and its late result is dropped by its turn.
         engine = self.engine
@@ -897,6 +907,9 @@ class Reader:
                 if self.speech and (message.get("load") or chosen.id != patterns.DEFAULT):
                     self.prepare = True  # its voice joins the model now, not inside the next answer
                     self.preload = self.preload or not self.rested
+            elif kind == "hush":
+                # The user may be talking over NEMU. (hear/over.rs): the clip rests for a moment, and goes on or stops.
+                self.hushed_until = time.monotonic() + HUSH_SECONDS if message.get("on") else 0.0
             elif kind == "volume":
                 self.volume = min(1.0, max(0.0, float(message["volume"])))
             elif kind == "rest":
@@ -1351,9 +1364,12 @@ class Reader:
                     timing("play_start", source=source, queued=round(time.monotonic() - job.queued, 3), size=len(wave),
                            stream=bool(stream))
                     self.note_play(job, source, facts, stream)
-                    audible = False
+                    audible = paused = False
                     told = time.monotonic()
                     while job.turn == self.turn:
+                        if paused != (time.monotonic() < self.hushed_until):
+                            paused = not paused
+                            (output.pause if paused else output.resume)()
                         if stream:
                             parts, closed = stream.since(fed)
                             for part in parts:
