@@ -341,6 +341,11 @@ pub fn sounded_since(from: std::time::Instant, tail: std::time::Duration) -> boo
     sounding().within(tail, from)
 }
 
+/// 声が最後に鳴り終えた時刻
+pub fn ended() -> Option<std::time::Instant> {
+    sounding().ended
+}
+
 /// NEMU. が声を出しているか、出そうとしているか
 pub fn speaking() -> bool {
     let now = sounding();

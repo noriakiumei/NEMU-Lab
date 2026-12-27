@@ -113,6 +113,7 @@ fn main() {
             "hear_who_clear",
             "hear_who_label",
             "hear_who_relabel",
+            "hear_who_limits",
             "consent_get",
             "consent_set",
             "login_status",

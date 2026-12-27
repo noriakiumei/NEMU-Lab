@@ -91,6 +91,7 @@
     "allow-hear-who-clear",
     "allow-hear-who-label",
     "allow-hear-who-relabel",
+    "allow-hear-who-limits",
     "allow-consent-get",
     "allow-consent-set",
     "allow-login-status",

@@ -183,6 +183,7 @@ pub fn run() {
             hear::who::hear_who_clear,
             hear::who::hear_who_label,
             hear::who::hear_who_relabel,
+            hear::who::hear_who_limits,
             consent::consent_get,
             consent::consent_set,
             login::login_status,

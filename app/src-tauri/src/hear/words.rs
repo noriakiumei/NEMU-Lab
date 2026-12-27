@@ -148,11 +148,11 @@ fn is_katakana(c: char) -> bool {
     matches!(c, 'ァ'..='ヺ' | 'ー')
 }
 
-fn starts_any(text: &str, words: &[&str]) -> bool {
+pub(super) fn starts_any(text: &str, words: &[&str]) -> bool {
     words.iter().any(|w| text.starts_with(w))
 }
 
-fn ends_any(text: &str, words: &[&str]) -> bool {
+pub(super) fn ends_any(text: &str, words: &[&str]) -> bool {
     words.iter().any(|w| text.ends_with(w))
 }
 
@@ -380,7 +380,7 @@ pub fn ending(text: &str) -> Ending {
 }
 
 /// たずねている文か。声の上がり下がりは見ていないので、形で分かるものだけ
-fn is_question(sentence: &str) -> bool {
+pub(super) fn is_question(sentence: &str) -> bool {
     const ASKING: [&str; 14] = ["何", "なに", "なん", "誰", "だれ", "どこ", "いつ", "どう", "どれ", "どっち", "どの", "どんな", "なぜ", "いくつ"];
     if ends_any(sentence, &["ですか", "ますか", "でしたか", "ましたか", "ませんか", "でしょうか", "のか", "んか", "るの", "たの", "いの", "なの", "だっけ"]) {
         return !ends_any(sentence, &["もの", "ようなの", "みたいなの", "そんなの", "こんなの"]);

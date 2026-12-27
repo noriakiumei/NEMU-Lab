@@ -1,10 +1,11 @@
 //! 聞こえた声が、登録した声とどれだけ似ているかを点数にして、この PC の中に記録する（NEMU-Lab #285。決定 082）。
-//! いまは記録するだけ。点数で、返事・割り込みの判断を変えない。
+//! 点数を使って答えるかを決めるのは gate.rs（決定 083）。
 //! 音声と、聞き取ったことばは残さない。声の特徴と点数は、外へ送らない
 
 use super::over::{self, Act};
+use super::gate::{Limits, Verdict, Why};
 use super::pause::Span;
-use super::{engine, home};
+use super::{call, engine, home};
 use crate::download::{self, Trouble};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -37,6 +38,8 @@ const LONGEST: Duration = Duration::from_secs(30);
 const ENOUGH: usize = 8;
 /// 登録した声は、この長さ（秒）ずつ特徴を出して平均する
 const PIECE: usize = 5;
+/// 点数は、話の終わりのほうの、この長さ（秒）で出す。長い話でも、返事を待たせず、通話中に PC を使いすぎない
+const SCORED: usize = 3;
 /// 記録がこの大きさ（バイト）を超えたら、古いほうの半分を捨てる
 const LOG_LIMIT: u64 = 2_000_000;
 /// 選んだ印を、このあいだだけ付ける（選んだまま忘れて、違う印の記録をためない。NEMU-Lab #285）
@@ -76,6 +79,8 @@ fn read_profile(dir: &Path) -> Option<Profile> {
 
 /// 起動したとき：登録した声を読む
 pub fn setup(app: &AppHandle) {
+    let saved = folder(app).ok().and_then(|dir| std::fs::read(limits_file(&dir)).ok()).and_then(|text| serde_json::from_slice::<Limits>(&text).ok());
+    *lock(&LIMITS) = saved.map(Limits::kept);
     *lock(&PROFILE) = folder(app).ok().and_then(|dir| read_profile(&dir)).map(Arc::new);
 }
 
@@ -84,16 +89,55 @@ pub fn watching() -> bool {
     lock(&PROFILE).is_some()
 }
 
+/// 答えるかを決める境。None なら、はじめの値
+static LIMITS: Mutex<Option<Limits>> = Mutex::new(None);
+
+fn limits_file(dir: &Path) -> PathBuf {
+    dir.join("gate.json")
+}
+
+/// 答えるかを決める境。声を登録していなければ、声では見分けない
+pub fn limits() -> Limits {
+    let limits = lock(&LIMITS).unwrap_or_default();
+    Limits { voice_on: limits.voice_on && watching(), ..limits }
+}
+
+/// 使う人が話している途中でも、確かめてから黙るか（over.rs の `Now::wary`）
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn wary() -> bool {
+    let limits = limits();
+    limits.voice_on || limits.words_on && call::on()
+}
+
 /// 点数を出す音
+#[derive(Clone)]
 pub struct Clip {
-    /// PC の音を弱く消したもの（文字にするのと同じ）
+    /// 終わりの `SCORED` 秒。PC の音を弱く消したもの（文字にするのと同じ）
     pub voice: Vec<f32>,
-    /// マイクの音そのまま
-    pub mic: Vec<f32>,
+    /// 声の全体の長さ（秒）
+    pub seconds: f32,
     /// PC の音がマイクに入っていたか
     pub pc: bool,
     /// NEMU. の読み上げに重なって聞こえた声か
     pub reading: bool,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl Clip {
+    /// `sound` は、間を除いてつないだ声
+    pub fn new(mut sound: Vec<f32>, pc: bool, reading: bool) -> Self {
+        let seconds = sound.len() as f32 / RATE as f32;
+        sound.drain(..sound.len().saturating_sub(SCORED * RATE));
+        Self { voice: sound, seconds, pc, reading }
+    }
+}
+
+/// 出した点数
+#[derive(Debug, Clone, Copy)]
+pub struct Score {
+    /// 短すぎて出せなければ None
+    pub value: Option<f32>,
+    ms: u64,
 }
 
 /// from から to までの、間（gaps）を除いたところ
@@ -168,7 +212,7 @@ pub enum Part {
     After,
 }
 
-/// そのとき NEMU. がどうしたか（点数は使っていない）
+/// そのとき NEMU. がどうしたか
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Did {
@@ -176,6 +220,8 @@ pub enum Did {
     Sent,
     /// ことばがなく、捨てた
     Dropped,
+    /// NEMU. への話しかけではないとみて、流した
+    Ignored,
     /// 読み上げを止めた
     Stopped,
     /// 読み上げを続けた
@@ -186,7 +232,14 @@ pub enum Did {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Label {
+    /// 本人が、NEMU. に話しかけた
     Me,
+    /// 本人が、NEMU. のほかに話した（通話の相手・ひとりごと）
+    Aside,
+    /// 通話の相手
+    Friend,
+    /// PC のゲーム・動画
+    Game,
     Tv,
     /// スマホなど、別の機器で流した動画
     Phone,
@@ -213,6 +266,8 @@ struct Row {
     label: Label,
     /// 点数（コサイン類似度。-1〜1）。短すぎて出せなければ None
     voice: Option<f32>,
+    /// マイクの音そのままの点数。1 段目だけ
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     mic: Option<f32>,
     seconds: f32,
     pc: bool,
@@ -220,11 +275,23 @@ struct Row {
     did: Did,
     /// 点数 1 つを出すのにかかった時間（ミリ秒）
     ms: u64,
+    /// 答えた・流したわけ。決めていなければ（割り込みの前後・1 段目の記録）None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    why: Option<Why>,
+    /// ことばの点数（gate.rs）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    points: Option<f32>,
+    /// 通話していたか
+    #[serde(default)]
+    call: bool,
 }
 
 struct Job {
     app: AppHandle,
     clip: Clip,
+    score: Option<Score>,
+    verdict: Option<Verdict>,
+    call: bool,
     part: Part,
     did: Did,
     label: Label,
@@ -234,18 +301,17 @@ struct Job {
 /// 点数を出すスレッドへ。声を消すと閉じる
 static QUEUE: Mutex<Option<SyncSender<Job>>> = Mutex::new(None);
 
-/// 点数を出して記録するように頼む。待たない。追いつかないときは、記録しない
-pub fn note(app: &AppHandle, clip: Option<Clip>, part: Part, did: Did) {
+/// 記録するように頼む。待たない。追いつかないときは、記録しない。`score` がなければ、点数もここで出す
+pub fn note(app: &AppHandle, clip: Option<Clip>, part: Part, did: Did, score: Option<Score>, verdict: Option<Verdict>) {
     let Some(clip) = clip.filter(|_| watching()) else { return };
-    let job = Job { app: app.clone(), clip, part, did, label: labeled(*lock(&LABEL), Instant::now()).0, at: now() };
+    let job = Job { app: app.clone(), clip, score, verdict, call: call::on(), part, did, label: labeled(*lock(&LABEL), Instant::now()).0, at: now() };
     let queue = lock(&QUEUE)
         .get_or_insert_with(|| {
             let (queue, jobs) = sync_channel::<Job>(8);
             std::thread::spawn(move || {
-                let mut matcher = None;
                 for job in jobs {
-                    // 読み込めなくても、聞き取りは続ける
-                    if let Err(e) = score(&mut matcher, job) {
+                    // 書けなくても、聞き取りは続ける
+                    if let Err(e) = record(job) {
                         eprintln!("声の点数を記録できなかった: {e}");
                     }
                 }
@@ -258,33 +324,56 @@ pub fn note(app: &AppHandle, clip: Option<Clip>, part: Part, did: Did) {
     }
 }
 
-fn score(matcher: &mut Option<engine::Matcher>, job: Job) -> Result<(), String> {
+fn record(job: Job) -> Result<(), String> {
+    let score = job.score.or_else(|| score(&job.app, &job.clip.voice));
     let Some(profile) = lock(&PROFILE).clone() else { return Ok(()) };
-    let dir = folder(&job.app)?;
-    if matcher.is_none() {
-        *matcher = Some(open(&job.app, &dir)?);
-    }
-    let Some(matcher) = matcher else { return Ok(()) };
-    let compare = |sound: &[f32]| matcher.of(sound).and_then(|voice| cosine(&profile.voice, &voice));
-    let since = Instant::now();
-    let voice = compare(&job.clip.voice);
-    let ms = since.elapsed().as_millis() as u64;
     let row = Row {
         at: job.at,
         registered: profile.at.clone(),
         part: job.part,
         label: job.label,
-        voice,
-        mic: compare(&job.clip.mic),
-        seconds: job.clip.mic.len() as f32 / RATE as f32,
+        voice: score.and_then(|score| score.value),
+        mic: None,
+        seconds: job.clip.seconds,
         pc: job.clip.pc,
         reading: job.clip.reading,
         did: job.did,
-        ms,
+        ms: score.map_or(0, |score| score.ms),
+        why: job.verdict.map(|verdict| verdict.why),
+        points: job.verdict.and_then(|verdict| verdict.points),
+        call: job.call,
     };
-    write_row(&dir, &row).map_err(|e| e.to_string())?;
+    write_row(&folder(&job.app)?, &row).map_err(|e| e.to_string())?;
     changed(&job.app);
     Ok(())
+}
+
+/// 読み込んだモデル。読み込めなかったら、登録し直すまで試さない（話すたびに 27 MB を確かめ直さない）
+enum Loaded {
+    NotYet,
+    Failed,
+    Ready(engine::Matcher),
+}
+
+static MATCHER: Mutex<Loaded> = Mutex::new(Loaded::NotYet);
+
+/// 登録した声との点数。登録していない・モデルを読み込めないなら None
+pub fn score(app: &AppHandle, sound: &[f32]) -> Option<Score> {
+    let profile = lock(&PROFILE).clone()?;
+    let mut matcher = lock(&MATCHER);
+    if matches!(*matcher, Loaded::NotYet) {
+        *matcher = folder(app).and_then(|dir| open(app, &dir)).map_or_else(
+            |e| {
+                eprintln!("声を見分けられない: {e}");
+                Loaded::Failed
+            },
+            Loaded::Ready,
+        );
+    }
+    let Loaded::Ready(matcher) = &*matcher else { return None };
+    let since = Instant::now();
+    let value = matcher.of(sound).and_then(|voice| cosine(&profile.voice, &voice));
+    Some(Score { value, ms: since.elapsed().as_millis() as u64 })
 }
 
 /// 中身を確かめてから、モデルを読み込む
@@ -387,7 +476,8 @@ struct Group {
     part: Part,
     count: usize,
     voice: Option<Spread>,
-    mic: Option<Spread>,
+    /// NEMU. が答えた・読み上げを止めた数
+    reacted: usize,
 }
 
 fn groups(rows: &[Row]) -> Vec<Group> {
@@ -395,7 +485,7 @@ fn groups(rows: &[Row]) -> Vec<Group> {
     for row in rows {
         by.entry((row.label, row.part)).or_default().push(row);
     }
-    by.into_iter().map(|((label, part), rows)| Group { label, part, count: rows.len(), voice: spread(rows.iter().map(|row| row.voice)), mic: spread(rows.iter().map(|row| row.mic)) }).collect()
+    by.into_iter().map(|((label, part), rows)| Group { label, part, count: rows.len(), voice: spread(rows.iter().map(|row| row.voice)), reacted: rows.iter().filter(|row| matches!(row.did, Did::Sent | Did::Stopped)).count() }).collect()
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize)]
@@ -456,6 +546,9 @@ pub struct State {
     /// 登録した日時
     registered: Option<String>,
     error: Option<String>,
+    /// 答えるかを決める境と、いま通話しているとみているか
+    limits: Limits,
+    call: bool,
     label: Label,
     /// 印なしに戻るまで（秒）
     label_left: Option<u64>,
@@ -497,6 +590,8 @@ pub fn hear_who(app: AppHandle, limit: usize) -> Option<State> {
         seconds: run.since.map(|since| since.elapsed().as_secs_f32()),
         registered,
         error: run.error.clone(),
+        limits: lock(&LIMITS).unwrap_or_default(),
+        call: call::on(),
         label,
         label_left: left.map(|left| left.as_secs()),
         kept: length(&log_file(&dir)) > 0,
@@ -574,6 +669,8 @@ fn enroll(app: &AppHandle, dir: &Path) -> Result<(), String> {
     let text = serde_json::to_string(&profile).map_err(|e| e.to_string())?;
     save(&profile_file(dir), &text).map_err(|e| format!("登録を保存できなかった: {e}"))?;
     *current = Some(Arc::new(profile));
+    drop(current);
+    *lock(&MATCHER) = Loaded::Ready(matcher);
     Ok(())
 }
 
@@ -602,7 +699,20 @@ pub fn hear_who_forget(app: AppHandle) -> Result<(), String> {
     let mut current = lock(&PROFILE);
     remove(&profile_file(&folder(&app)?))?;
     *current = None;
+    drop(current);
     *lock(&QUEUE) = None;
+    *lock(&MATCHER) = Loaded::NotYet;
+    Ok(())
+}
+
+/// 答えるかを決める境を変える
+#[tauri::command]
+pub fn hear_who_limits(app: AppHandle, limits: Limits) -> Result<(), String> {
+    let dir = folder(&app)?;
+    let limits = limits.kept();
+    let text = serde_json::to_string(&limits).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).and_then(|_| save(&limits_file(&dir), &text)).map_err(|e| format!("保存できなかった: {e}"))?;
+    *lock(&LIMITS) = Some(limits);
     Ok(())
 }
 
@@ -651,7 +761,7 @@ mod tests {
     }
 
     fn row(label: Label, part: Part, voice: Option<f32>) -> Row {
-        Row { at: "2026-12-27T18:00:00+09:00".into(), registered: "a".into(), part, label, voice, mic: voice.map(|v| v + 0.1), seconds: 2.0, pc: false, reading: false, did: Did::Sent, ms: 60 }
+        Row { at: "2026-12-27T18:00:00+09:00".into(), registered: "a".into(), part, label, voice, mic: None, seconds: 2.0, pc: false, reading: false, did: Did::Sent, ms: 60, why: None, points: None, call: false }
     }
 
     #[test]
@@ -669,6 +779,29 @@ mod tests {
         let lengths = |seconds: f32| pieces(&vec![0.0; (seconds * RATE as f32) as usize]).map(|piece| piece.len() as f32 / RATE as f32).collect::<Vec<_>>();
         assert_eq!(lengths(12.0), [5.0, 5.0]);
         assert_eq!(lengths(13.0), [5.0, 5.0, 3.0]);
+    }
+
+    /// 1 段目の記録には、わけ・通話・新しい印がない
+    #[test]
+    fn rows_from_the_first_stage_are_still_read() {
+        let old = r#"{"at":"2026-12-27T18:00:00+09:00","registered":"a","part":"talk","label":"tv","voice":0.1,"mic":0.2,"seconds":2.0,"pc":false,"reading":false,"did":"dropped","ms":60}"#;
+        let row: Row = serde_json::from_str(old).unwrap();
+        assert_eq!((row.label, row.mic, row.why, row.call), (Label::Tv, Some(0.2), None, false));
+        let told = Row { did: Did::Ignored, why: Some(Why::OtherVoice), points: Some(0.2), call: true, label: Label::Friend, ..row };
+        let text = serde_json::to_string(&told).unwrap();
+        assert!(text.contains(r#""label":"friend""#) && text.contains(r#""did":"ignored""#) && text.contains(r#""why":"other-voice","points":0.2,"call":true"#), "{text}");
+        assert_eq!(groups(&[told, row_of(Did::Sent), row_of(Did::Dropped)]).iter().map(|g| (g.count, g.reacted)).collect::<Vec<_>>(), [(2, 1), (1, 0)]);
+    }
+
+    fn row_of(did: Did) -> Row {
+        Row { did, ..row(Label::Me, Part::Talk, None) }
+    }
+
+    #[test]
+    fn only_the_end_of_a_long_talk_is_scored() {
+        let clip = Clip::new((0..RATE * 5).map(|i| i as f32).collect(), false, false);
+        assert_eq!((clip.seconds, clip.voice.len(), clip.voice[0]), (5.0, SCORED * RATE, (RATE * 2) as f32));
+        assert_eq!(Clip::new(vec![0.0; RATE], false, false).voice.len(), RATE);
     }
 
     #[test]

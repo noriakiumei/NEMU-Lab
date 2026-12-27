@@ -1,24 +1,33 @@
-// 設定の「声」のタブの「声の聞き分け（記録だけ）」（NEMU-Lab #285、決定 082）。登録・点数・記録は、バックエンド（hear/who.rs）
+// 設定の「声」のタブの「声の聞き分け」（NEMU-Lab #285、決定 082・083）。登録・点数・記録は、バックエンド（hear/who.rs）
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { formatSize } from "./pc-care-view";
 
-export type WhoLabel = "me" | "tv" | "phone" | "other" | "none";
+export type WhoLabel = "me" | "aside" | "friend" | "game" | "tv" | "phone" | "other" | "none";
 export type WhoPart = "talk" | "before" | "after";
-type Did = "sent" | "dropped" | "stopped" | "went-on";
+type Did = "sent" | "dropped" | "ignored" | "stopped" | "went-on";
 /** いちばん低い・真ん中・いちばん高い */
 type Spread = [number, number, number];
-type Group = { label: WhoLabel; part: WhoPart; count: number; voice: Spread | null; mic: Spread | null };
-type Row = { at: string; part: WhoPart; label: WhoLabel; voice: number | null; mic: number | null; seconds: number; pc: boolean; reading: boolean; did: Did };
+type Group = { label: WhoLabel; part: WhoPart; count: number; voice: Spread | null; reacted: number };
+type Why = "off" | "called" | "going-on" | "asking" | "other-voice" | "short-voice" | "not-for-nemu";
+/** 答えるかを決める境（hear/gate.rs の Limits） */
+export type WhoLimits = { voice_on: boolean; words_on: boolean; voice: number; words: number };
+type Row = { at: string; part: WhoPart; label: WhoLabel; voice: number | null; seconds: number; pc: boolean; reading: boolean; did: Did; why?: Why; points?: number; call: boolean };
 export type WhoState = {
   ready: boolean; size: number; got: number; phase: "idle" | "fetching" | "recording" | "making"; seconds: number | null;
-  registered: string | null; error: string | null; label: WhoLabel; label_left: number | null; total: number; kept: boolean; groups: Group[]; recent: Row[]; ms: number | null;
+  registered: string | null; error: string | null; limits: WhoLimits; call: boolean; label: WhoLabel; label_left: number | null; total: number; kept: boolean; groups: Group[]; recent: Row[]; ms: number | null;
 };
 
-const LABEL_IDS = ["none", "me", "tv", "phone", "other"] as const;
-export const LABELS: Record<WhoLabel, string> = { me: "本人", tv: "テレビ", phone: "スマホなど、別の機器の動画", other: "ほかの人", none: "印なし" };
+const LABEL_IDS = ["none", "me", "aside", "friend", "game", "phone", "tv", "other"] as const;
+export const LABELS: Record<WhoLabel, string> = {
+  me: "自分：NEMU. に話した", aside: "自分：NEMU. のほかに話した", friend: "通話の友達", game: "PC のゲーム・動画", phone: "スマホなど、別の機器の動画", tv: "テレビ", other: "ほかの人", none: "印なし",
+};
 const PARTS: Record<WhoPart, string> = { talk: "話の区切り", before: "声を休める前", after: "声を休めたあと" };
-const DIDS: Record<Did, string> = { sent: "送った", dropped: "捨てた", stopped: "読み上げを止めた", "went-on": "読み上げを続けた" };
+const DIDS: Record<Did, string> = { sent: "送った", dropped: "ことばがなかった", ignored: "流した", stopped: "読み上げを止めた", "went-on": "読み上げを続けた" };
+
+const WHYS: Record<Why, string> = {
+  off: "", called: "名前を呼んだ", "going-on": "会話の続き", asking: "頼み・質問・あいさつ", "other-voice": "登録した声と違う", "short-voice": "短くて、だれの声か分からない", "not-for-nemu": "話しかけたことばではなさそう",
+};
 
 /** 登録で、これだけ話したら終われる・ひとりでに終わる（秒） */
 const LEAST = 15;
@@ -52,16 +61,25 @@ export function labelNote(state: Pick<WhoState, "label" | "label_left">): string
   return `あと ${Math.max(1, Math.ceil(state.label_left / 60))} 分、「${LABELS[state.label]}」の印を付けます。`;
 }
 
+/** いま、どう聞き分けているか */
+export function limitsNote(state: Pick<WhoState, "limits" | "registered" | "call">): string {
+  const { voice_on, words_on } = state.limits;
+  return [
+    voice_on && !state.registered ? "声を登録するまでは、だれの声かは見分けません。" : "",
+    words_on ? (state.call ? "いまは、ほかのアプリがマイクを使っているので、通話中とみています。名前を呼ぶか、NEMU. との会話の続きのときだけ答えます。" : "いまは、通話していないとみています。") : "",
+  ].filter(Boolean).join(" ");
+}
+
 /** 印ごとの点数の表の中身 */
 export function groupRows(groups: Group[]): string[][] {
-  return groups.map((g) => [LABELS[g.label], PARTS[g.part], String(g.count), spread(g.voice), spread(g.mic)]);
+  return groups.map((g) => [LABELS[g.label], PARTS[g.part], `${g.count} 回のうち ${g.reacted} 回`, spread(g.voice)]);
 }
 
 /** 新しい記録の表の中身 */
 export function recentRows(rows: Row[]): string[][] {
   return rows.map((r) => {
-    const around = [r.reading ? "読み上げ中" : "", r.pc ? "PC の音あり" : ""].filter(Boolean).join("・");
-    return [time(r.at), LABELS[r.label], PARTS[r.part], score(r.voice), score(r.mic), `${r.seconds.toFixed(1)} 秒`, around || "—", DIDS[r.did]];
+    const around = [r.reading ? "読み上げ中" : "", r.pc ? "PC の音あり" : "", r.call ? "通話中" : ""].filter(Boolean).join("・");
+    return [time(r.at), LABELS[r.label], PARTS[r.part], score(r.voice), score(r.points ?? null), `${r.seconds.toFixed(1)} 秒`, around || "—", r.why && WHYS[r.why] ? `${DIDS[r.did]}（${WHYS[r.why]}）` : DIDS[r.did]];
   });
 }
 
@@ -90,6 +108,14 @@ export async function setupHearWho() {
   label.replaceChildren(...options());
   const more = find<HTMLButtonElement>("-more");
   const left = find("-label-left");
+  const voiceOn = find<HTMLInputElement>("-voice-on");
+  const wordsOn = find<HTMLInputElement>("-words-on");
+  const voice = find<HTMLInputElement>("-voice");
+  const words = find<HTMLInputElement>("-words");
+  const showLimits = () => {
+    find("-voice-value").textContent = Number(voice.value).toFixed(2);
+    find("-words-value").textContent = Number(words.value).toFixed(2);
+  };
   let timer = 0;
   let limit = FIRST;
   /** もう残した記録の印を付け直す欄 */
@@ -122,6 +148,13 @@ export async function setupHearWho() {
     finish.disabled = (state.seconds ?? 0) < LEAST;
     cancel.hidden = phase !== "fetching" && phase !== "recording";
     forget.hidden = !idle || !state.registered;
+    voiceOn.checked = state.limits.voice_on;
+    wordsOn.checked = state.limits.words_on;
+    // 動かしている途中のつまみを、戻さない
+    if (document.activeElement !== voice) voice.value = String(state.limits.voice);
+    if (document.activeElement !== words) words.value = String(state.limits.words);
+    showLimits();
+    find("-limits-note").textContent = limitsNote(state);
     label.value = state.label;
     left.textContent = labelNote(state);
     more.hidden = state.total <= state.recent.length;
@@ -166,6 +199,14 @@ export async function setupHearWho() {
     void look();
   });
   label.addEventListener("change", () => void ask("hear_who_label", { label: label.value }));
+  const setLimits = () => void ask("hear_who_limits", { limits: { voice_on: voiceOn.checked, words_on: wordsOn.checked, voice: Number(voice.value), words: Number(words.value) } });
+  for (const input of [voiceOn, wordsOn, voice, words]) input.addEventListener("change", setLimits);
+  for (const input of [voice, words]) input.addEventListener("input", showLimits);
+  find("-reset").addEventListener("click", () => {
+    voice.value = "0.32";
+    words.value = "0.5";
+    setLimits();
+  });
   find("-recent").addEventListener("focusout", () => void look());
   void listen("hear-who", () => void look());
   await look();
