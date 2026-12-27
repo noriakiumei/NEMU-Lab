@@ -180,7 +180,7 @@ fn limits_from_the_screen_stay_in_range() {
 
 #[test]
 fn a_conversation_goes_on_for_a_while_after_nemu_spoke() {
-    turned_away();
+    turned_away(Instant::now());
     let now = Instant::now();
     assert_eq!(around(now, false, None, true), at(CALL));
     assert_eq!(around(now, true, None, true).since, Some(0.0), "考えている・話しているあいだ");
@@ -198,7 +198,9 @@ fn a_conversation_goes_on_for_a_while_after_nemu_spoke() {
     told("どっちにする？");
     let before = around(Instant::now().checked_sub(Duration::from_secs(4)).unwrap(), false, None, true);
     assert!(before.busy && !before.asked);
-    turned_away();
+    turned_away(Instant::now().checked_sub(Duration::from_secs(1)).unwrap());
+    assert!(around(after(1), false, None, true).since.is_some(), "そのあとに NEMU. が言った");
+    turned_away(Instant::now());
     assert_eq!(around(after(1), false, None, false), at(NONE));
 }
 

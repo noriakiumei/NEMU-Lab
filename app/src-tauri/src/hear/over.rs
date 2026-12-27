@@ -215,11 +215,10 @@ impl Over {
         }
         self.next = now.at + long(EVERY);
         self.from = self.before.unwrap_or(back.max(voice));
-        let words = match self.before {
-            Some(before) if now.wary => return Some(Act::Ask(now.at.saturating_sub(long(KEPT_WARY)).max(before).max(self.floor))),
-            _ => WORDS,
-        };
-        Some(Act::Ask(now.at.saturating_sub(long(words)).max(voice)))
+        Some(Act::Ask(match self.before {
+            _ if !now.wary => now.at.saturating_sub(long(WORDS)).max(voice),
+            before => now.at.saturating_sub(long(KEPT_WARY)).max(before.unwrap_or(voice)).max(self.floor),
+        }))
     }
 }
 
@@ -368,6 +367,10 @@ mod tests {
         assert_eq!(steps(&mut over, 505..=640, |at| Now { wary: true, ..voice(at, 20) }), [Ask(20), Ask(40)], "黙らずに、比べ続ける");
         over.step(Now { answer: Some(Answer::Differs), wary: true, ..voice(645, 20) }, RATE, yes);
         assert_eq!(steps(&mut over, 650..=745, |at| Now { wary: true, ..voice(at, 20) }), [Taken(20)]);
+        // 読み上げの途中で話しはじめたときも、呼んだ名前が、比べる範囲から外れない
+        let mut over = Over::default();
+        over.step(Now { wary: true, ..quiet(0) }, RATE, yes);
+        assert_eq!(steps(&mut over, 305..=560, |at| Now { wary: true, ..voice(at, 300) }), [Ask(300), Ask(300), Ask(300)]);
         // PC の音が混ざっていても、言い終えたら渡す。答えるかは、ことばで決める
         let mut over = Over::default();
         over.step(Now { talking: Some((420, false)), wary: true, ..voice(500, 420) }, RATE, yes);

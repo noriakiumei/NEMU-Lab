@@ -272,9 +272,12 @@ fn subjects(text: &str) -> Arc<[String]> {
 /// どの話にも出るので、同じ話の手がかりにしないことば
 const COMMON: [&str; 14] = ["今日", "明日", "昨日", "時間", "自分", "本当", "大丈夫", "一緒", "最近", "今度", "一番", "全部", "少し", "ネルカ"];
 
-/// 使う人が、ほかの人と話しはじめた。会話の続きとはみない
-pub fn turned_away() {
-    *talk() = None;
+/// `heard_at` に聞き終えたことばで、使う人がほかの人と話していると分かった。会話の続きとはみない。そのあとに NEMU. が言ったことは残す
+pub fn turned_away(heard_at: Instant) {
+    let mut talk = talk();
+    if talk.as_ref().is_some_and(|talk| talk.at <= heard_at) {
+        *talk = None;
+    }
 }
 
 /// 話しはじめの時刻は、声の長さから数えるので、このくらいずれる
