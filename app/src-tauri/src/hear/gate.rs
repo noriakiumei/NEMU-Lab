@@ -144,6 +144,19 @@ pub fn judge(limits: &Limits, voice: Voice, text: &str, around: &Around) -> Verd
     Verdict { pass, why, points: Some(points) }
 }
 
+/// NEMU. が話しているところに割り込んでよいことばか。`voice` はモデルを動かすので、ことばが合ったときだけ呼ぶ。
+/// 短い声では決めず、次に比べるまで待つ。境のあたりの声は、名前を呼んだときだけ通す
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn may_cut_in(limits: &Limits, voice: impl FnOnce() -> Voice, seconds: f32, text: &str, call: bool) -> bool {
+    let around = Around { call, since: Some(0.0), busy: true, ..Around::default() };
+    judge(limits, Voice::Any, text, &around).pass
+        && match voice() {
+            Voice::Mine | Voice::Any => true,
+            Voice::Unsure => seconds >= SHORT && points(text, &around).1,
+            Voice::Other => false,
+        }
+}
+
 /// 話しかけられたとみてよいか（0 が、手がかりなし）と、名前を呼ばれたか。
 /// 通話しているあいだは、会話の続きでなければ、名前を呼ばれないかぎり既定の境（0.5）に届かない
 fn points(text: &str, around: &Around) -> (f32, bool) {

@@ -381,8 +381,16 @@ static MATCHER: Mutex<Loaded> = Mutex::new(Loaded::NotYet);
 
 /// 登録した声との点数。登録していない・モデルを読み込めないなら None
 pub fn score(app: &AppHandle, sound: &[f32]) -> Option<Score> {
+    score_while(app, sound, || true)
+}
+
+/// `score` と同じ。前の計算を待つあいだに要らなくなっていたら、計算しない（次の点数を待たせない）
+pub fn score_while(app: &AppHandle, sound: &[f32], wanted: impl Fn() -> bool) -> Option<Score> {
     let profile = lock(&PROFILE).clone()?;
     let mut matcher = lock(&MATCHER);
+    if !wanted() {
+        return None;
+    }
     if matches!(*matcher, Loaded::NotYet) {
         *matcher = folder(app).and_then(|dir| open(app, &dir)).map_or_else(
             |e| {
@@ -812,6 +820,8 @@ mod tests {
         let told = Row { did: Did::Ignored, why: Some(Why::OtherVoice), points: Some(0.2), call: true, label: Label::Friend, ..row };
         let text = serde_json::to_string(&told).unwrap();
         assert!(text.contains(r#""label":"friend""#) && text.contains(r#""did":"ignored""#) && text.contains(r#""why":"other-voice","points":0.2,"call":true"#), "{text}");
+        let before: Row = serde_json::from_str(&text.replace("other-voice", "short-voice")).unwrap();
+        assert_eq!(before.why, Some(Why::UnsureVoice), "前の版の名前でも読める");
         assert_eq!(groups(&[told, row_of(Did::Sent), row_of(Did::Dropped)]).iter().map(|g| (g.count, g.reacted)).collect::<Vec<_>>(), [(2, 1), (1, 0)]);
     }
 

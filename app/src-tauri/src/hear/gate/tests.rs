@@ -148,7 +148,9 @@ fn a_voice_is_mine_another_or_unsure() {
     assert_eq!(voice(&limits, Some(Some(0.6)), 0.8), Voice::Mine);
     assert_eq!(voice(&limits, Some(Some(0.1)), 3.0), Voice::Other);
     // 境のあたりは、本人の声に別の声が重なったところかもしれない
-    assert_eq!(voice(&limits, Some(Some(0.25)), 3.0), Voice::Unsure);
+    assert_eq!(voice(&limits, Some(Some(0.19)), 3.0), Voice::Other);
+    assert_eq!(voice(&limits, Some(Some(0.21)), 3.0), Voice::Unsure);
+    assert_eq!(voice(&limits, Some(Some(0.35)), 3.0), Voice::Unsure);
     assert_eq!(voice(&limits, Some(Some(0.36)), 3.0), Voice::Mine);
     assert_eq!(voice(&limits, Some(Some(0.1)), 0.8), Voice::Unsure);
     assert_eq!(voice(&limits, Some(None), 0.2), Voice::Unsure);
@@ -171,6 +173,22 @@ fn another_voice_gets_no_answer_even_by_name() {
     // どちらもオフなら、何でも聞く
     let off = Limits { voice_on: false, words_on: false, ..limits };
     assert!(judge(&off, voice(&off, Some(Some(0.0)), 9.0), "それな。", &at(CALL)).pass);
+}
+
+#[test]
+fn an_unsure_voice_cuts_in_only_by_name() {
+    let on = Limits::default();
+    let off = Limits { words_on: false, ..on };
+    let cuts = |limits: &Limits, voice, seconds, text| may_cut_in(limits, || voice, seconds, text, true);
+    for limits in [&on, &off] {
+        assert!(cuts(limits, Voice::Mine, 1.0, "ネム、違うよ。"));
+        assert!(cuts(limits, Voice::Unsure, 2.0, "ネム、違うよ。"), "ことばで見分けないときも、名前は聞く");
+        assert!(!cuts(limits, Voice::Unsure, 1.0, "ネム、違うよ。"), "短い声では決めない");
+        assert!(!cuts(limits, Voice::Unsure, 2.0, "それでさ、昨日の試合。"));
+        assert!(!cuts(limits, Voice::Other, 2.0, "ネム、違うよ。"));
+    }
+    assert!(!cuts(&on, Voice::Mine, 2.0, "それでさ、昨日の試合。"));
+    assert!(cuts(&off, Voice::Mine, 2.0, "それでさ、昨日の試合。"));
 }
 
 #[test]
