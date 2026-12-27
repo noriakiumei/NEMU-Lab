@@ -15,7 +15,7 @@ export function interruptForCommand(command: BodyCommand, { stopScript, nemu, st
   const { type } = command;
   // 影と動きの名前の表示を変えても、進行中の動きは続ける。
   // 話しかけられた知らせも、ここでは何も止めない（ヘッドホンを着けているときだけ、体が自分で外す）。
-  if (type === "setShadow" || type === "motionLabel" || type === "spokenTo") return;
+  if (type === "setShadow" || type === "motionLabel" || type === "spokenTo" || type === "spokenOver") return;
 
   stopScript();
   will.stop();

@@ -151,7 +151,9 @@ static YIELDS: Mutex<bool> = Mutex::new(false);
 /// いまの話しかけは声で来た（#595）。頭脳には短く答えるよう添える
 static VOICE_TURN: AtomicBool = AtomicBool::new(false);
 /// 声で話しかけられたときに、頭脳への頼みに添える（チャットの記録には残さない）
-const VOICE_HINT: &str = "（声で話しかけられた。上のことばは音声を文字にしたもので、似た音のことばや英語の名前を取り違えていることがある。変なことばは、これまでの話から本来のことばを読み取って答え、文字のまちがいは話題にしない。読み取れないときと、送る・消す・買うなど取り消せないことの相手や中身があやしいときだけ、短く聞き返す。返事は声で読み上げるので、話し言葉で短く答えて。最初の一文はとくに短く。表・コード・箇条書きは使わない。図がないと分かりにくい解説のときだけ、黒板は使ってよい）";
+const VOICE_HINT: &str = "（声で話しかけられた。上のことばは音声を文字にしたもので、似た音のことばや英語の名前を取り違えていることがある。変なことばは、これまでの話から本来のことばを読み取って答え、文字のまちがいは話題にしない。読み取れないときと、送る・消す・買うなど取り消せないことの相手や中身があやしいときだけ、短く聞き返す。返事は声で読み上げるので、話し言葉で短く答えて。最初の一文はとくに短く。表・コード・箇条書きは使わない。図がないと分かりにくい解説のときだけ、黒板は使ってよい。\
+話が長くなるときは、いちばん言いたい 1 つだけ言って区切り、相手の番にする。質問で終えるのは、答えがないと進めないときか、本当に知りたいときだけ。\
+ネムではなくほかの人に向けたことばだと分かるとき、黙っていてほしいと言われたとき、相づちだけで返すことがないときは、PASS とだけ答える（何も言わずに黙っていられる）。質問・頼み・名前を呼ばれたとき・つらそうなときは、PASS にしない。迷ったら短く答える）";
 
 /// 任せた作業の結果を頭脳に渡す前に、チャットの返事が終わるのを待つ長さ（`follow_up`）
 const FOLLOW_UP_WAIT: Duration = Duration::from_secs(600);
@@ -353,6 +355,22 @@ pub async fn chat_send(
     photo: Option<String>,
     files: Option<Vec<String>>,
 ) -> Result<(), String> {
+    send(app, room, brain, model, effort, text, photo, files, false).await
+}
+
+/// `chat_send` の中身。`voiced` は、声で話しかけられたか
+#[allow(clippy::too_many_arguments)]
+async fn send(
+    app: AppHandle,
+    room: Option<Room>,
+    brain: Option<Brain>,
+    model: Option<String>,
+    effort: Option<String>,
+    text: String,
+    photo: Option<String>,
+    files: Option<Vec<String>>,
+    voiced: bool,
+) -> Result<(), String> {
     let mut text = text.trim().to_string();
     // 記憶・人格（V2）が経験として読むのは、使う人が打ったことばだけ（このあとに付ける写真の印や前置きは入れない）
     let spoken = text.clone();
@@ -397,7 +415,9 @@ pub async fn chat_send(
         return Err("いま考えているところだよ。ちょっと待ってね".into());
     }
     // 声で話しかけられて、同じことばで先に用意していれば続きを使う。ほかは捨てる（`early.rs`）
-    early::decide(VOICE_TURN.load(Ordering::SeqCst).then_some((room, text.as_str())));
+    // `BUSY` を取ってから書く（同時に来た文字と声を取り違えない）
+    VOICE_TURN.store(voiced, Ordering::SeqCst);
+    early::decide(voiced.then_some((room, text.as_str())));
     STOP.store(false, Ordering::SeqCst);
     *LAST_CHOICE.lock().unwrap_or_else(|e| e.into_inner()) = Some((brain, Setup { model: model.clone(), effort: effort.clone() }));
     if announces_answer(room) {
@@ -413,6 +433,8 @@ pub async fn chat_send(
     }
     let worker = app.clone();
     let setup = Setup { model, effort };
+    // 声の会話では、言うことがなければ黙っていてよい（決定 086）。文字で送られたことばには、必ず答える
+    let may_pass = voiced;
     let result = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<(Owner, Reply)>, (Owner, String)> {
         let first = room.partner().unwrap_or(Owner::Nemu);
         let (brain, exe) = pick(brain).map_err(|e| (first, e))?;
@@ -422,7 +444,7 @@ pub async fn chat_send(
         crate::talk::heard(room, &spoken, &hint);
         let result = match room {
             Room::Group => group(&worker, brain, &exe, &setup, &text),
-            _ => answer(&worker, room, first, brain, &exe, &setup, Ask::direct(&text), false, false)
+            _ => answer(&worker, room, first, brain, &exe, &setup, Ask::direct(&text), may_pass, false)
                 .map(|r| r.map(|r| vec![(first, r)]).unwrap_or_default())
                 .map_err(|e| (first, e)),
         };
@@ -438,8 +460,13 @@ pub async fn chat_send(
     if result.is_err() && announces_answer(room) {
         voice::send(&app, VoiceRequest::ChatStop);
     }
+    // 何も言わなかった（PASS）。聞き返していたら、曲に戻る
+    let passed = result.as_ref().is_ok_and(|lines| lines.is_empty());
+    if passed && announces_answer(room) {
+        send_to_body(&app, BodyCommand::SpokenOver);
+    }
     // 声を出さないときは、ここで終わり（声を出すときは、声のワーカーが「読み上げ中」「終わり」を送る）
-    if !voice::enabled(&app) {
+    if passed || !voice::enabled(&app) {
         voice::stage(&app, "終わり");
     }
 
@@ -771,10 +798,7 @@ pub async fn send_heard(app: AppHandle, text: String) -> Result<(), String> {
     }
     // チャットの画面が開いていれば、すぐ使う人の発言として出してもらう
     let _ = app.emit_to("settings", "chat-done", ());
-    VOICE_TURN.store(true, Ordering::SeqCst);
-    let result = chat_send(app, Some(room), brain, setup.model, setup.effort, text, None, None).await;
-    VOICE_TURN.store(false, Ordering::SeqCst);
-    result
+    send(app, Some(room), brain, setup.model, setup.effort, text, None, None, true).await
 }
 
 /// ルーティン（#162）から：使う人に見せずに、いまのキャラ（デスクトップにいる子）のルーティン用の軽い頭脳に話しかけ、返事の本文を返す。
@@ -1327,7 +1351,7 @@ fn speak(app: &AppHandle, slot: &mut Option<Agent>, room: Room, prompt: &str, sa
     });
     memory::end_turn();
     if request.is_some() {
-        crate::persona::replied(room, result.as_ref().ok().filter(|r| !r.stopped).map(|r| r.text.as_str()));
+        crate::persona::replied(room, result.as_ref().ok().filter(|r| !r.stopped && !room::is_pass(&r.text)).map(|r| r.text.as_str()));
     }
     match &result {
         // 使う人とのやりとりは、会話が終わったときに日記に残す（ルーティンや日記の頼み・PASS・リアクションだけの返事は残さない）
@@ -1588,6 +1612,13 @@ mod answer_tests {
 #[cfg(test)]
 mod follow_up_tests {
     use super::*;
+
+    /// 声の会話では、黙っていられることを頼みに書く（決定 086）
+    #[test]
+    fn voice_turns_say_that_silence_is_allowed() {
+        let prompt = super::voice_prompt("ねえ");
+        assert!(prompt.starts_with("ねえ\n\n（") && prompt.contains(super::room::PASS), "{prompt}");
+    }
 
     #[test]
     fn says_what_the_hand_could_not_confirm() {

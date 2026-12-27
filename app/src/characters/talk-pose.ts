@@ -9,6 +9,7 @@ import { addRotation, FINGER_CHAINS, type Pose, type Rig } from "./motion";
 // - 息をついで話し出すところと、声の大きいところで、小さくうなずく（うなずきは速く下がり、ゆっくり戻る）
 // - ひと区切りごとに、首のかしげ・顔の向き・体の傾きを替える。頭が先に動き、体はあとからついてくる
 // - ときどき、片手が前へ出て、話の区切りで下りる
+// 話していないときは、使う人の話の途中の間で、1 回うなずく（Motion.nods）。
 // 区切りは、声に合わせた口の形（Motion.lip）の、閉じているところで分ける。声がない（文字だけの）ときは、決まった範囲の間隔で分ける。
 
 /** 口がこれより長く閉じていたら（秒）、次に開いたところを、新しい区切りとみなす */
@@ -20,6 +21,8 @@ const PHRASE = [1.3, 2.6] as const;
 const NOD_GAP = 0.75;
 /** うなずき 1 回：下がる・戻る時間（秒）と、下がる角度（ラジアン） */
 const NOD = { down: 0.13, up: 0.34, angle: 0.075 };
+/** 相手の話を聞いていて、うなずく大きさ（話しているときのうなずきの何倍か） */
+const AGREE = 1.5;
 /** 区切りごとに替える、首のかしげ・顔の向き・体の傾き（ラジアン）と、追いかける時間（秒。頭より体が遅い） */
 const POSE = { tilt: 0.1, turn: 0.09, lean: 0.03, head: 0.22, body: 0.42 };
 /** 手を出す区切りの割合と、手の追いかける時間（秒） */
@@ -51,11 +54,26 @@ export class TalkBody {
   private nod = 9;
   private nodSize = 1;
   private wide = false;
+  /** 聞いているときのうなずき：これまでの回数と、始めてからの時間（秒） */
+  private heard = 0;
+  private agree = 9;
 
   /** 1 コマ進めて、ポーズに足す */
   pose(pose: Pose, rig: Rig, m: Motion) {
     const dt = m.dt;
     const talking = !!m.talking && !occupied(m);
+    this.agree += dt;
+    if ((m.nods ?? 0) !== this.heard) {
+      this.heard = m.nods ?? 0;
+      // 体重の乗せかえなどの待機の動きには、重ねてよい。うとうとしているあいだは、うなずかない
+      const free = m.idle && m.idle.act !== "doze" && m.idle.act !== "nodOff" ? { ...m, idle: null } : m;
+      if (!talking && !occupied(free)) this.agree = 0;
+    }
+    const yes = NOD.angle * AGREE * dipAt(this.agree);
+    if (yes > 0) {
+      addRotation(pose, "head", yes, 0, 0);
+      addRotation(pose, "spine", 0.18 * yes, 0, 0);
+    }
     const on = this.on.update(talking ? 1 : 0, 0.18, 20, dt);
     if (!talking && on < 0.002) {
       this.since = PHRASE_MIN;
@@ -76,8 +94,7 @@ export class TalkBody {
     const tilt = this.tilt.update(want.tilt * size, POSE.head, 3, dt) * on;
     const turn = this.turn.update(want.turn * size, POSE.head, 3, dt) * on;
     const lean = this.lean.update(want.lean * size, POSE.body, 2, dt) * on;
-    const u = this.nod;
-    const dip = u < NOD.down ? ease(u / NOD.down) : 1 - ease((u - NOD.down) / NOD.up);
+    const dip = dipAt(this.nod);
     const nod = NOD.angle * this.nodSize * size * dip * on;
     addRotation(pose, "head", nod, turn, tilt);
     addRotation(pose, "spine", 0.18 * nod + Math.abs(lean) * 0.4, 0.3 * turn, lean);
@@ -130,6 +147,11 @@ export class TalkBody {
     this.nod = 0;
     this.nodSize = size * (0.85 + 0.3 * chance(this.phrase, 48));
   }
+}
+
+/** うなずき始めてから t 秒の、下がっている度合い（0〜1） */
+function dipAt(t: number): number {
+  return t < NOD.down ? ease(t / NOD.down) : 1 - ease((t - NOD.down) / NOD.up);
 }
 
 function ease(t: number): number {

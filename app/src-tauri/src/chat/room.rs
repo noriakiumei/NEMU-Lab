@@ -144,7 +144,7 @@ pub fn is_pass(text: &str) -> bool {
 /// 返事の途中の文字が、まだ PASS になるかもしれない（画面に流すのを待つ）
 pub fn may_become_pass(partial: &str) -> bool {
     let t = partial.trim();
-    t.is_empty() || PASS.starts_with(&t.to_uppercase()) || "NO_REPLY".starts_with(&t.to_uppercase())
+    t.is_empty() || is_pass(t) || PASS.starts_with(&t.to_uppercase()) || "NO_REPLY".starts_with(&t.to_uppercase())
 }
 
 /// 返事の頭に付けるリアクション（`［👍］本文`）のかっこ。全角でも半角でもよい
@@ -313,6 +313,7 @@ mod tests {
             assert!(may_become_pass(t), "{t}");
         }
         assert!(!may_become_pass("PASSWORD"));
+        assert!(may_become_pass("PASS。") && may_become_pass("PASS."));
         assert!(!may_become_pass("ネムは"));
     }
 

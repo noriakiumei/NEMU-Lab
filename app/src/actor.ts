@@ -1006,10 +1006,22 @@ export class Actor extends FollowActor {
     this.listenReplied = false;
     return asks;
   }
+  /** 使う人の話の途中の間で、1 回うなずく（声は出さない）。体がほかのことをしていれば、体の側がうなずかない */
+  nodAlong() {
+    this.nods++;
+    this.nodding = 0.6;
+  }
+  private nods = 0;
+  /** うなずいている残りの秒数（描く回数を減らさない） */
+  private nodding = 0;
   /** 話しかけられて、曲に乗るのをやめて聞いている残りの秒数（0 なら、ふだんどおり） */
   private listening = 0;
   /** 聞いているあいだに、返事を話しはじめた（話し終えたら、少しして曲に戻る） */
   private listenReplied = false;
+  /** 返事をしないことにした：少しして曲に戻る */
+  stopListening() {
+    this.listening = Math.min(this.listening, LISTEN_AFTER);
+  }
   private updateListening(dt: number) {
     if (this.listening <= 0) return;
     this.listening = Math.max(0, this.listening - dt);
@@ -2019,7 +2031,9 @@ export class Actor extends FollowActor {
       rest: this.rest,
       spin: this.spin,
       talking: this.talking,
+      nods: this.nods,
     };
+    this.nodding = Math.max(0, this.nodding - dt);
     const busy =
       !!(activeCue || this.walk || jump || leap || low || tap || typing || pocket || scroll || hopShape || pat || (this.press?.settle ?? 0) > 0) ||
       this.held > 0.01 ||
@@ -2030,7 +2044,7 @@ export class Actor extends FollowActor {
     const turning = Math.abs(standing - this.lastFacing) > 0.0005;
     this.lastFacing = standing;
     // 呼吸と体重移動くらいしか動いていない（描く回数を減らしてよい。要望35）
-    this.still = !busy && !this.transition && !this.drag && !this.spinDrag && !this.talking && !lip && !groove && !this.headphoneClock.active && !think && !pat &&
+    this.still = !busy && this.nodding === 0 && !this.transition && !this.drag && !this.spinDrag && !this.talking && !lip && !groove && !this.headphoneClock.active && !think && !pat &&
       !sitMoving && !poke && !link && !turning && this.headBumpTime === null && !this.gaze && (this.state === "idle" || this.state === "done") &&
       (!idle || idle.act === "shift" || idle.act === "doze");
     const stateBob = this.updateState(dt, busy) * (this.sitClock.active ? 0 : 1);
