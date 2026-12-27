@@ -190,6 +190,7 @@ pub fn start_work(app: &AppHandle, brain: Brain, setup: Setup, task: &str, title
     // AI を起動するまでは、NEMU. が支度をしているので「作業中」
     ACTING.store(true, Ordering::Relaxed);
     let mut seen = session.as_ref().map(|s| s.updates.len());
+    let folder = session.as_ref().and_then(|s| s.folder.clone());
     let task = session.as_ref().map_or_else(|| task.to_string(), |s| s.prompt(task, s.updates.len()));
     let app = app.clone();
     let doing = format!("AI に任せた作業：{title}");
@@ -199,10 +200,16 @@ pub fn start_work(app: &AppHandle, brain: Brain, setup: Setup, task: &str, title
     // 頼みごとを残す（NEMU. が途中で終わっても、次の起動で続けられるように。`tasks.rs`）
     let id = crate::tasks::begin(&app, title, brain, setup.clone(), session);
     std::thread::spawn(move || {
+        // 使う人のフォルダを使ってよいかは、始める前に 1 回だけ聞く
+        let mut asked = false;
         // AI の答えの最後の「結果：できた／できなかった」を読む（#373。答えが返ってきても、頼みができたとはかぎらない）
         let mut prompt = task.clone();
         let result = loop {
-            let pass = run(&performer, brain, &setup, &prompt, id, &mut seen);
+            if let Some(answer) = folder.as_deref().filter(|_| !asked).and_then(|folder| refused(&app, brain, folder)) {
+                break answer;
+            }
+            asked = true;
+            let pass = run(&performer, brain, &setup, &prompt, folder.as_deref(), id, &mut seen);
             let delivery = if pass.is_err() || STOP.load(Ordering::Relaxed) { Delivery::Aborted } else { Delivery::Finishing };
             let pending = seen.as_mut().and_then(|n| crate::tasks::take_updates(id, n, delivery));
             match (pass, pending) {
@@ -224,7 +231,7 @@ pub fn start_work(app: &AppHandle, brain: Brain, setup: Setup, task: &str, title
             Err(_) => Outcome::NotDone,
         };
         let state = match outcome {
-            _ if stopped && preview::taken_over() => TaskState::TakenOver,
+            _ if stopped && asked && preview::taken_over() => TaskState::TakenOver,
             _ if stopped => TaskState::Stopped,
             Outcome::Done => TaskState::Done,
             Outcome::NotDone => TaskState::Trouble,
@@ -290,7 +297,22 @@ pub fn start_work(app: &AppHandle, brain: Brain, setup: Setup, task: &str, title
     Some(id)
 }
 
-fn run(performer: &Performer, brain: Brain, setup: &Setup, task: &str, id: u64, seen: &mut Option<usize>) -> Result<String, String> {
+/// 使う人のフォルダで始める前に、使ってよいかを聞く。始めないなら、その答えを返す（止めたのと同じに扱う）
+fn refused(app: &AppHandle, brain: Brain, folder: &std::path::Path) -> Option<Result<(Outcome, String), String>> {
+    // 続けるときは、前に頼んだあとでフォルダがなくなっていることがある
+    let folder = match crate::folder::chosen(&folder.to_string_lossy()) {
+        Ok(folder) => folder.display().to_string(),
+        Err(error) => return Some(Err(error)),
+    };
+    let action = crate::policy::Action::WorkIn { ai: brain.label(), path: &folder };
+    if crate::policy::allowed(app, &action, AgentState::Working, || STOP.load(Ordering::Relaxed)) {
+        return None;
+    }
+    STOP.store(true, Ordering::Relaxed);
+    Some(Ok((Outcome::NotDone, format!("OK がなかったので、始めなかったよ（{folder}）"))))
+}
+
+fn run(performer: &Performer, brain: Brain, setup: &Setup, task: &str, folder: Option<&std::path::Path>, id: u64, seen: &mut Option<usize>) -> Result<String, String> {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
@@ -313,7 +335,7 @@ fn run(performer: &Performer, brain: Brain, setup: &Setup, task: &str, id: u64, 
     // CLI の出力と設定ファイルを置くフォルダ（作業するのは `folder::work`）
     let work = crate::folder::logs()?.join(format!("nemu-ai-{stamp}"));
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
-    let mut child = launch(brain, setup, &url, &launch::prompt(task), &work, confirm::full_access(performer.app()))?;
+    let mut child = launch(brain, setup, &url, &launch::prompt(task, folder), &work, folder, confirm::full_access(performer.app()))?;
     log.write("ai_started", "");
     performer.say("考えるね…", Emotion::Relaxed);
     // ここからは、道具を行っているあいだだけ「作業中」。AI が次の手を考えているあいだは「考え中」
@@ -346,7 +368,7 @@ fn run(performer: &Performer, brain: Brain, setup: &Setup, task: &str, id: u64, 
             kill_tree(&mut child);
             log.write("ai_answered", &format!("CLI が終わらないので片づけた {} s", since.elapsed().as_secs()));
             log.append_file("ai_stderr", &work.join("stderr.txt"));
-            return answer(brain, task, &work, true);
+            return answer(brain, task, folder, &work, true);
         }
         if heard.elapsed() > QUIET_LIMIT {
             kill_tree(&mut child);
@@ -420,7 +442,7 @@ fn run(performer: &Performer, brain: Brain, setup: &Setup, task: &str, id: u64, 
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             log.write("ai_finished", &format!("{status} {} s", since.elapsed().as_secs()));
             log.append_file("ai_stderr", &work.join("stderr.txt"));
-            return answer(brain, task, &work, status.success());
+            return answer(brain, task, folder, &work, status.success());
         }
     }
 }

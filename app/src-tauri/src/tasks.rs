@@ -57,6 +57,9 @@ pub struct Session {
     /// この作業がやり直しになる前の作業の番号。「できた」になったら、その失敗の知らせを閉じる（#579）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub retry_of: Vec<u64>,
+    /// 作業する、使う人のフォルダ。なければ NEMU. の作業フォルダ。続けるときも、始める前に使う人に聞く
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<std::path::PathBuf>,
 }
 
 impl Session {
@@ -685,7 +688,7 @@ mod tests {
     fn closes_only_the_failures_that_were_retried() {
         let retry = |id, state, of: Vec<u64>| {
             let mut t = task(id, state);
-            t.session = Some(Session { brief: String::new(), updates: vec![], retry_of: of });
+            t.session = Some(Session { brief: String::new(), updates: vec![], retry_of: of, folder: None });
             t
         };
         let mut book = Book {
@@ -800,7 +803,7 @@ mod tests {
     #[test]
     fn session_updates_are_scoped_ordered_and_closed_atomically() {
         let mut t = task(7, TaskState::Working);
-        t.session = Some(Session { brief: "条件".into(), updates: vec![], retry_of: vec![] });
+        t.session = Some(Session { brief: "条件".into(), updates: vec![], retry_of: vec![], folder: None });
         let mut book = Book { current: Some(7), accepting_updates: true, tasks: vec![t], ..Book::default() };
         assert!(book.revise(8, "別の作業").is_err());
         book.revise(7, "一つ目").unwrap();

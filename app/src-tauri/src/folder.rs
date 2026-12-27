@@ -62,6 +62,26 @@ pub fn work() -> Result<PathBuf, String> {
     dir("work")
 }
 
+/// AI が「ここで作業する」と言った、使う人のフォルダを確かめる。確認カードに出すので、`..` などを読み解いた場所にして返す
+pub fn chosen(path: &str) -> Result<PathBuf, String> {
+    let path = path.trim();
+    // `\\サーバー\共有` は、見に行くだけで相手のコンピューターにつながる
+    if path.starts_with(r"\\") || path.starts_with("//") {
+        return Err("使えるのは、この PC の中のフォルダだけ".into());
+    }
+    if !Path::new(path).is_absolute() {
+        return Err("フォルダは、フルパスで書く".into());
+    }
+    let path = std::path::absolute(path).map_err(|e| format!("フォルダの場所を読めなかった: {e}"))?;
+    if path.parent().is_none() {
+        return Err("ドライブ全体は使えない。作業するフォルダまで書く".into());
+    }
+    if !path.is_dir() {
+        return Err(format!("フォルダが見つからない：{}", path.display()));
+    }
+    Ok(path)
+}
+
 /// 専用の Chrome のダウンロード先
 pub fn downloads() -> Result<PathBuf, String> {
     dir("downloads")
@@ -85,4 +105,25 @@ pub fn open_nemu_folder() -> Result<String, String> {
         .spawn()
         .map_err(|e| format!("フォルダを開けなかった: {e}"))?;
     Ok(root.display().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn takes_only_a_folder_that_exists_on_this_pc() {
+        let base = std::env::temp_dir().join(format!("nemu-chosen-{}", std::process::id()));
+        std::fs::create_dir_all(base.join("maps")).unwrap();
+        std::fs::write(base.join("a.txt"), "").unwrap();
+        let chosen = |path: &Path| chosen(&path.to_string_lossy());
+        assert_eq!(chosen(&base.join("maps")), Ok(base.join("maps")));
+        for wrong in [base.join("none"), base.join("a.txt"), PathBuf::from("maps"), PathBuf::from(r"\\server\maps"), base.ancestors().last().unwrap().to_path_buf()] {
+            assert!(chosen(&wrong).is_err(), "{}", wrong.display());
+        }
+        // 確認カードに、ほんとうの場所を出す
+        #[cfg(windows)]
+        assert_eq!(chosen(&base.join("none").join("..").join("maps")), Ok(base.join("maps")));
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 }
