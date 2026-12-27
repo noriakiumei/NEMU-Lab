@@ -121,7 +121,7 @@ pub(super) fn launch(brain: Brain, setup: &Setup, url: &str, input: &str, work: 
             // どちらのモードでも、許していない道具は黙って断られずに NEMU. の approve を通して、共通の権限判定で決める（`policy.rs`）。
             // フルアクセスモードで聞いてくるのは、外への書き込みになりうるもの（`outward.rs`）だけ
             command.args(["--permission-prompt-tool", "mcp__nemu__approve"]);
-            crate::outward::always_ask(&mut command, work, full)?;
+            crate::outward::always_ask(&mut command, work, full, folder.is_some())?;
             if full {
                 command.args(["--permission-mode", "bypassPermissions"]);
             } else {

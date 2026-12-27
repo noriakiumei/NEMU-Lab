@@ -450,7 +450,7 @@ struct TellArgs {
 
 #[tool_router(server_handler)]
 impl Tools {
-    #[tool(description = "使う人からの複数工程の依頼全体を、専用の作業セッションに渡す。原文は自動で渡る。チャットは待たずに作業番号を伝えて返答する。うまくいかなかった・止めた作業をやり直すときは、その作業番号を retry_of に入れる。使う人のフォルダの中で進める頼み（「〇〇のフォルダで Claude Code にやらせて」など）は、folder にその場所を入れる。")]
+    #[tool(description = "使う人からの複数工程の依頼全体を、専用の作業セッションに渡す。原文は自動で渡る。チャットは待たずに作業番号を伝えて返答する。うまくいかなかった・止めた作業をやり直すときは、その作業番号を retry_of に入れる。使う人のフォルダの中で進める頼み（「〇〇のフォルダで、テストを直して」など）は、folder にその場所を入れる。動くのは、このチャットで選ばれている AI。別の AI を名指しされていたら、始めずに、チャットの右下で切り替えられると伝える。")]
     async fn start_task(&self, Parameters(args): Parameters<StartTaskArgs>) -> Result<String, ErrorData> {
         acting(move || start_task(&args.brief, args.retry_of, args.folder.as_deref())).await
     }
@@ -675,7 +675,7 @@ fn start_task(brief: &str, retry_of: Vec<u64>, folder: Option<&str>) -> String {
         return "使う人からの依頼を受けているときだけ作業を開始できる".into();
     };
     let Some(app) = APP.get() else { return "アプリを利用できない".into() };
-    let folder = match folder.map(crate::folder::chosen).transpose() {
+    let folder = match folder.filter(|f| !f.trim().is_empty()).map(crate::folder::chosen).transpose() {
         Ok(folder) => folder,
         Err(error) => return format!("作業を始めていない。{error}"),
     };

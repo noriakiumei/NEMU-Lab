@@ -65,16 +65,15 @@ pub fn work() -> Result<PathBuf, String> {
 /// AI が「ここで作業する」と言った、使う人のフォルダを確かめる。確認カードに出すので、`..` などを読み解いた場所にして返す
 pub fn chosen(path: &str) -> Result<PathBuf, String> {
     let path = path.trim();
-    // `\\サーバー\共有` は、見に行くだけで相手のコンピューターにつながる
-    if path.starts_with(r"\\") || path.starts_with("//") {
-        return Err("使えるのは、この PC の中のフォルダだけ".into());
-    }
     if !Path::new(path).is_absolute() {
         return Err("フォルダは、フルパスで書く".into());
     }
     let path = std::path::absolute(path).map_err(|e| format!("フォルダの場所を読めなかった: {e}"))?;
     if path.parent().is_none() {
         return Err("ドライブ全体は使えない。作業するフォルダまで書く".into());
+    }
+    if !crate::files::on_this_pc(&path.to_string_lossy()) {
+        return Err("使えるのは、この PC の中のフォルダだけ".into());
     }
     if !path.is_dir() {
         return Err(format!("フォルダが見つからない：{}", path.display()));
@@ -121,9 +120,15 @@ mod tests {
         for wrong in [base.join("none"), base.join("a.txt"), PathBuf::from("maps"), PathBuf::from(r"\\server\maps"), base.ancestors().last().unwrap().to_path_buf()] {
             assert!(chosen(&wrong).is_err(), "{}", wrong.display());
         }
-        // 確認カードに、ほんとうの場所を出す
         #[cfg(windows)]
-        assert_eq!(chosen(&base.join("none").join("..").join("maps")), Ok(base.join("maps")));
+        {
+            // 確認カードに、ほんとうの場所を出す
+            assert_eq!(chosen(&base.join("none").join("..").join("maps")), Ok(base.join("maps")));
+            // 区切りを混ぜても、ネットワークの場所は見に行かない
+            for share in [r"\\server\maps\a", "//server/maps/a", r"/\server\maps\a", r"\/server/maps/a", r"\\?\UNC\server\maps\a"] {
+                assert_eq!(chosen(Path::new(share)), Err("使えるのは、この PC の中のフォルダだけ".into()), "{share}");
+            }
+        }
         std::fs::remove_dir_all(&base).unwrap();
     }
 }

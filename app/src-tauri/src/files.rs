@@ -167,6 +167,11 @@ pub fn named_in(text: &str) -> Vec<Card> {
     find_paths(text, &work.display().to_string(), &is_file).into_iter().map(|path| Card { name: base_name(&path).to_string(), path }).collect()
 }
 
+/// この PC のドライブの中の場所か。ネットワークの場所は、見に行くだけで相手のコンピューターにつながるので、中を見る前に確かめる
+pub fn on_this_pc(path: &str) -> bool {
+    !cfg!(windows) || on_drive(path) && !remote(path)
+}
+
 /// ネットワークに割り当てたドライブか（返事が届いただけで、外につなぎに行かないように）
 fn remote(path: &str) -> bool {
     #[cfg(windows)]

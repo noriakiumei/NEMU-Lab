@@ -91,9 +91,12 @@ pub fn backstage(app: &AppHandle) -> bool {
     crate::screen::fullscreen_app_running(body)
 }
 
-/// 任せている作業の、いまの状態：道具を行っているあいだは「作業中」、AI が次の手を考えているあいだは「考え中」
+/// 任せている作業の、いまの状態：道具を行っているあいだは「作業中」、AI が次の手を考えているあいだは「考え中」、
+/// フォルダを使ってよいか聞いているあいだは「確認待ち」
 pub fn phase() -> AgentState {
-    if ACTING.load(Ordering::Relaxed) {
+    if ASKING.load(Ordering::Relaxed) {
+        AgentState::Waiting
+    } else if ACTING.load(Ordering::Relaxed) {
         AgentState::Working
     } else {
         AgentState::Thinking
@@ -200,15 +203,13 @@ pub fn start_work(app: &AppHandle, brain: Brain, setup: Setup, task: &str, title
     // 頼みごとを残す（NEMU. が途中で終わっても、次の起動で続けられるように。`tasks.rs`）
     let id = crate::tasks::begin(&app, title, brain, setup.clone(), session);
     std::thread::spawn(move || {
-        // 使う人のフォルダを使ってよいかは、始める前に 1 回だけ聞く
         let mut asked = false;
         // AI の答えの最後の「結果：できた／できなかった」を読む（#373。答えが返ってきても、頼みができたとはかぎらない）
         let mut prompt = task.clone();
         let result = loop {
-            if let Some(answer) = folder.as_deref().filter(|_| !asked).and_then(|folder| refused(&app, brain, folder)) {
+            if let Some(answer) = refused(folder.as_deref(), &mut asked, |folder| ask_folder(&app, brain, folder)) {
                 break answer;
             }
-            asked = true;
             let pass = run(&performer, brain, &setup, &prompt, folder.as_deref(), id, &mut seen);
             let delivery = if pass.is_err() || STOP.load(Ordering::Relaxed) { Delivery::Aborted } else { Delivery::Finishing };
             let pending = seen.as_mut().and_then(|n| crate::tasks::take_updates(id, n, delivery));
@@ -297,19 +298,34 @@ pub fn start_work(app: &AppHandle, brain: Brain, setup: Setup, task: &str, title
     Some(id)
 }
 
-/// 使う人のフォルダで始める前に、使ってよいかを聞く。始めないなら、その答えを返す（止めたのと同じに扱う）
-fn refused(app: &AppHandle, brain: Brain, folder: &std::path::Path) -> Option<Result<(Outcome, String), String>> {
+/// 使う人のフォルダを使ってよいか、確認を待っている
+static ASKING: AtomicBool = AtomicBool::new(false);
+
+/// 使う人のフォルダを使ってよいかを、始める前に 1 回だけ聞く。始めてよければ None、始めないならその答え。`ask` は場所を見せて聞く
+fn refused(folder: Option<&std::path::Path>, asked: &mut bool, ask: impl FnOnce(&str) -> bool) -> Option<Result<(Outcome, String), String>> {
+    let Some(folder) = folder.filter(|_| !*asked) else {
+        *asked = true;
+        return None;
+    };
     // 続けるときは、前に頼んだあとでフォルダがなくなっていることがある
     let folder = match crate::folder::chosen(&folder.to_string_lossy()) {
         Ok(folder) => folder.display().to_string(),
         Err(error) => return Some(Err(error)),
     };
-    let action = crate::policy::Action::WorkIn { ai: brain.label(), path: &folder };
-    if crate::policy::allowed(app, &action, AgentState::Working, || STOP.load(Ordering::Relaxed)) {
-        return None;
+    *asked = ask(&folder);
+    (!*asked).then(|| Ok((Outcome::NotDone, format!("OK がなかったので、始めなかったよ（{folder}）"))))
+}
+
+/// `refused` の聞き方。OK がなければ、使う人が止めたのと同じに扱う
+fn ask_folder(app: &AppHandle, brain: Brain, folder: &str) -> bool {
+    ASKING.store(true, Ordering::Relaxed);
+    let action = crate::policy::Action::WorkIn { ai: brain.label(), path: folder };
+    let ok = crate::policy::allowed(app, &action, AgentState::Working, || STOP.load(Ordering::Relaxed));
+    ASKING.store(false, Ordering::Relaxed);
+    if !ok {
+        STOP.store(true, Ordering::Relaxed);
     }
-    STOP.store(true, Ordering::Relaxed);
-    Some(Ok((Outcome::NotDone, format!("OK がなかったので、始めなかったよ（{folder}）"))))
+    ok
 }
 
 fn run(performer: &Performer, brain: Brain, setup: &Setup, task: &str, folder: Option<&std::path::Path>, id: u64, seen: &mut Option<usize>) -> Result<String, String> {
@@ -581,6 +597,23 @@ impl Log {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 使う人のフォルダは、OK のときだけ始める。追加の指示で続けるときは、聞き直さない
+    #[test]
+    fn starts_in_a_folder_only_after_ok() {
+        let folder = std::env::temp_dir().join(format!("nemu-ask-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut asked = false;
+        assert!(matches!(refused(Some(&folder), &mut asked, |_| false), Some(Ok((Outcome::NotDone, _)))));
+        assert!(!asked);
+        assert!(refused(Some(&folder), &mut asked, |shown| shown == folder.display().to_string()).is_none());
+        assert!(asked);
+        assert!(refused(Some(&folder), &mut asked, |_| panic!("2 回聞いた")).is_none());
+        std::fs::remove_dir_all(&folder).unwrap();
+        // なくなったフォルダでは、聞かずにやめる。フォルダのない作業では、聞かずに始める
+        assert!(matches!(refused(Some(&folder), &mut false, |_| panic!("聞いた")), Some(Err(_))));
+        assert!(refused(None, &mut false, |_| panic!("聞いた")).is_none());
+    }
 
     #[test]
     fn log_keeps_text_without_image() {
