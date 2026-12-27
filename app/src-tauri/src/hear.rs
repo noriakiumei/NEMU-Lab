@@ -442,6 +442,7 @@ fn words_so_far(app: &AppHandle, audio: engine::Audio) {
         let text = engine::transcribe(&app, &audio);
         WORDS_BUSY.store(false, Ordering::SeqCst);
         if let Ok(text) = text {
+            let _turn = WORDS_TURN.lock().unwrap_or_else(|e| e.into_inner());
             if WORDS.load(Ordering::SeqCst) == number && !text.trim().is_empty() {
                 emit_words(&app, text.trim(), false);
             }
@@ -451,6 +452,7 @@ fn words_so_far(app: &AppHandle, audio: engine::Audio) {
 
 /// 聞き終わったことばを画面に出す。空なら消す。作りかけの途中の文字は、もう出さない
 fn show_words(app: &AppHandle, text: &str) {
+    let _turn = WORDS_TURN.lock().unwrap_or_else(|e| e.into_inner());
     WORDS.fetch_add(1, Ordering::SeqCst);
     emit_words(app, text, true);
 }
@@ -461,6 +463,9 @@ struct HeardWords<'a> {
     text: &'a str,
     done: bool,
 }
+
+/// 番号を見て（進めて）から送り終わるまでを、1 つずつにする。遅れてできた途中の文字が、「終わり」のあとに出ないように
+static WORDS_TURN: Mutex<()> = Mutex::new(());
 
 fn emit_words(app: &AppHandle, text: &str, done: bool) {
     use tauri::Emitter;
@@ -554,6 +559,8 @@ impl Ears {
 
 /// これより短い押し方は、話しかけずにチャットの入力欄を開く（秒）
 const SHORTEST: f32 = 0.3;
+/// 音声入力の部品（DLL）を読み込めなかったときのエラーの、はじめのことば
+const PARTS: &str = "音声入力の部品を読み込めなかった";
 
 /// 使う人が話している途中か。キーを押しているあいだと、待ち受けで声を聞いているあいだ（話し終わりを待つ 2 秒も）（このあいだ、NEMU. は吹き出しのひとことを声に出さない）
 pub fn holding() -> bool {
@@ -615,8 +622,22 @@ pub fn on_key(app: &AppHandle, state: ShortcutState) {
 
 /// 離したあと：文字にして、チャットに送る
 fn heard(app: &AppHandle, recording: engine::Recording) {
+    let held = recording.held();
     let audio = match recording.finish() {
         Ok(audio) => audio,
+        // 短く押しただけなら、録れなくても入力欄を開く
+        Err(_) if held < SHORTEST => {
+            show_state(app, AgentState::Idle, None);
+            crate::voice::stage(app, "終わり");
+            crate::shortcut::open_chat(app);
+            return;
+        }
+        Err(e) if e.starts_with(PARTS) => {
+            eprintln!("{e}");
+            show_state(app, AgentState::Trouble, Some("声を聞きとる部品を読み込めなかった"));
+            crate::voice::stage(app, "終わり");
+            return;
+        }
         Err(e) => {
             eprintln!("マイクの音を取れなかった: {e}");
             show_state(app, AgentState::Idle, None);
@@ -642,6 +663,7 @@ fn heard_audio(app: &AppHandle, audio: engine::Audio, key: bool) {
         if let Err(e) = engine::download(app) {
             eprintln!("文字起こしのモデルをダウンロードできなかった: {e}");
             show_state(app, AgentState::Trouble, Some("声を聞きとる準備ができなかった（ネットにつながっているか見てね）"));
+            show_words(app, "");
             crate::voice::stage(app, "終わり");
             return;
         }
@@ -651,6 +673,7 @@ fn heard_audio(app: &AppHandle, audio: engine::Audio, key: bool) {
         Err(e) => {
             eprintln!("文字にできなかった: {e}");
             show_state(app, AgentState::Trouble, Some("声を文字にできなかった"));
+            show_words(app, "");
             crate::voice::stage(app, "終わり");
             return;
         }
@@ -719,9 +742,15 @@ mod engine {
     pub struct Recording {
         stop: Arc<AtomicBool>,
         thread: JoinHandle<Result<Audio, String>>,
+        since: Instant,
     }
 
     impl Recording {
+        /// 録りはじめてからの長さ（秒）
+        pub fn held(&self) -> f32 {
+            self.since.elapsed().as_secs_f32()
+        }
+
         pub fn finish(self) -> Result<Audio, String> {
             self.stop.store(true, Ordering::SeqCst);
             self.thread.join().map_err(|_| "録音が止まった".to_string())?
@@ -743,7 +772,7 @@ mod engine {
         let flag = stop.clone();
         let app = app.clone();
         let thread = std::thread::spawn(move || record(Some(&app), &flag, ready));
-        *slot = Some(Recording { stop, thread });
+        *slot = Some(Recording { stop, thread, since: Instant::now() });
         true
     }
 
@@ -841,8 +870,16 @@ mod engine {
                     let mut heard = Instant::now();
                     if let Some((pace, mut from)) = opened {
                         let mut alive = true;
+                        let mut checked = Instant::now();
                         while alive && heard.elapsed() < Self::REOPEN && !ended.load(Ordering::SeqCst) {
                             std::thread::sleep(Self::EVERY);
+                            // 前の出力先が鳴り続けていても、使う人が替えたら、新しいほうを読む
+                            if checked.elapsed() > Duration::from_secs(2) {
+                                checked = Instant::now();
+                                if !from.is_default() {
+                                    break;
+                                }
+                            }
                             let mut since = None;
                             let mut sound = Vec::new();
                             alive = from.read_timed(|at, sample, _, _| {
@@ -856,8 +893,9 @@ mod engine {
                             }
                         }
                     }
-                    if !ended.load(Ordering::SeqCst) && heard.elapsed() < Self::REOPEN {
-                        std::thread::sleep(Duration::from_secs(1));
+                    // 開けないとき・すぐ読めなくなるときに、休まず開き直し続けない
+                    if !ended.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(300));
                     }
                 }
             });
@@ -889,7 +927,7 @@ mod engine {
             // 音の速さを変えるのに sherpa-onnx を使う。読み込むあいだの音は、fresh にたまる
             match app {
                 Some(app) => prepare_runtime(app)?,
-                None => super::runtime::prepare(None).map(|_| ())?,
+                None => super::runtime::prepare(None).map(|_| ()).map_err(|e| format!("{}：{e}", super::PARTS))?,
             }
             Ok(Self { _stream: stream, fresh, pace: Pace::new(rate)?, speakers: Speakers::listen(), cleaner: echo::Cleaner::new() })
         }
@@ -909,22 +947,20 @@ mod engine {
     fn record(app: Option<&AppHandle>, stop: &AtomicBool, ready: impl FnOnce()) -> Result<Audio, String> {
         let mut mic = Mic::open(app, ready)?;
         let since = Instant::now();
-        let mut samples = Vec::new();
-        let mut played = Vec::new();
-        let mut take = |mic: &mut Mic| {
-            mic.read(|cleaned| {
-                samples.extend(cleaned.voice);
-                played.extend(cleaned.played);
-            })
-        };
+        let mut heard = Vec::new();
         while !stop.load(Ordering::SeqCst) && since.elapsed() < LONGEST {
             std::thread::sleep(Duration::from_millis(20));
-            take(&mut mic);
+            mic.read(|cleaned| heard.push((cleaned.mic, cleaned.played)));
         }
         // 離す直前の音は、少し遅れて使えるようになる
         std::thread::sleep(Duration::from_millis(100));
-        take(&mut mic);
-        Ok(Audio { played: played.iter().any(|s| s.abs() > 1e-3).then_some(played), samples, rate: echo::RATE })
+        mic.read(|cleaned| heard.push((cleaned.mic, cleaned.played)));
+        // 部屋の響きを覚えるのに 1 秒ほどかかるので、覚えたところで、はじめから消し直す
+        let mut tape = echo::Tape::new(heard.len() * echo::FRAME + 1);
+        for (sound, played) in heard {
+            tape.push(&mic.cleaner.clean(sound, played));
+        }
+        Ok(Audio { samples: tape.voice(0, tape.end()).to_vec(), rate: echo::RATE, played: tape.played(0, tape.end()) })
     }
 
     /// 待ち受け（#624）で、声の区切りを見つけるモデル（Silero VAD、MIT、約 0.6 MB）
@@ -939,6 +975,9 @@ mod engine {
     /// 話している途中の文字を、はじめに出すまでと、出し直す間隔（サンプル数。1 秒と 0.7 秒）
     const WORDS_FIRST: usize = VAD_RATE as usize;
     const WORDS_EVERY: usize = VAD_RATE as usize * 7 / 10;
+
+    /// 直近の音を残す長さ（サンプル数。30 秒）。ひとつの話は 20 秒までで、話し終わりを待つ 2 秒を足しても収まる
+    const TAPE: usize = VAD_RATE as usize * 30;
 
     static LISTENING: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
 
@@ -995,7 +1034,7 @@ mod engine {
         let mut mic = Mic::open(Some(app), || {})?;
         on_voice(false);
         let mut pending: Vec<f32> = Vec::new();
-        let mut tape = echo::Tape::default();
+        let mut tape = echo::Tape::new(TAPE);
         // 区切りの長さは、いつも VAD に渡した分だけ数える
         let cut = |tape: &echo::Tape, from: usize, to: usize| Audio { samples: tape.voice(from, to).to_vec(), rate: VAD_RATE, played: tape.played(from, to) };
         let mut talking = false;
@@ -1018,7 +1057,7 @@ mod engine {
                     vad.reset();
                     quick.reset();
                     // VAD の数える位置も 0 に戻る
-                    tape = echo::Tape::default();
+                    tape = echo::Tape::new(TAPE);
                     if std::mem::take(&mut said).quiet() {
                         on_pause(None);
                     }
@@ -1026,6 +1065,7 @@ mod engine {
                     follow = super::gain::Follow::new();
                     if std::mem::take(&mut talking) {
                         on_voice(false);
+                        on_nothing();
                     }
                     continue;
                 }
@@ -1127,11 +1167,11 @@ mod engine {
     /// System32 の古い版（Windows 付属の 1.17 など）が読まれると、sherpa-onnx がアクセス違反でアプリごと落ちるので、その前にエラーにする
     fn prepare_runtime(app: &AppHandle) -> Result<(), String> {
         let resources = app.path().resource_dir().ok();
-        super::runtime::prepare(resources.as_deref()).map(|_| ()).map_err(|e| format!("音声入力の部品を読み込めなかった：{e}"))
+        super::runtime::prepare(resources.as_deref()).map(|_| ()).map_err(|e| format!("{}：{e}", super::PARTS))
     }
 
     fn recognizer_at(model: &'static Model, dir: &Path) -> Result<Arc<OfflineRecognizer>, String> {
-        super::runtime::prepare(None).map_err(|e| format!("音声入力の部品を読み込めなかった：{e}"))?;
+        super::runtime::prepare(None).map_err(|e| format!("{}：{e}", super::PARTS))?;
         let mut slot = RECOGNIZER.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((_, recognizer)) = slot.as_ref().filter(|(id, _)| *id == model.id) {
             return Ok(recognizer.clone());
@@ -1251,7 +1291,7 @@ mod engine {
             let flag = stop.clone();
             let thread = std::thread::spawn(move || record(None, &flag, || println!("マイクが開いた")));
             std::thread::sleep(Duration::from_secs(2));
-            let audio = Recording { stop, thread }.finish().expect("録音");
+            let audio = Recording { stop, thread, since: Instant::now() }.finish().expect("録音");
             let peak = audio.samples.iter().fold(0f32, |m, s| m.max(s.abs()));
             println!("{:.1} 秒、{} Hz、いちばん大きい音 {peak:.3}", audio.seconds(), audio.rate);
             assert!(audio.seconds() > 1.5);
@@ -1272,6 +1312,9 @@ mod engine {
     }
     pub struct Recording;
     impl Recording {
+        pub fn held(&self) -> f32 {
+            0.0
+        }
         pub fn finish(self) -> Result<Audio, String> {
             Err("声で話しかけるのは Windows だけ".into())
         }

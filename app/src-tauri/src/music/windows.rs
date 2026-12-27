@@ -9,7 +9,7 @@ use windows::Media::Control::{
 };
 use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
 use windows::Win32::Media::Audio::{
-    eMultimedia, eRender, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_SHAREMODE_SHARED,
+    eMultimedia, eRender, IAudioCaptureClient, IAudioClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_SHAREMODE_SHARED,
     AUDCLNT_STREAMFLAGS_LOOPBACK, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
 };
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
@@ -64,6 +64,16 @@ const SILENT: u32 = 2;
 /// 時刻が正しくない、の印
 const NO_TIME: u32 = 4;
 
+fn device_id(device: &IMMDevice) -> Option<String> {
+    // SAFETY: GetId が確保した文字を、写してから CoTaskMemFree で返す
+    unsafe {
+        let id = device.GetId().ok()?;
+        let text = id.to_string().ok();
+        CoTaskMemFree(Some(id.as_ptr() as *const _));
+        text
+    }
+}
+
 /// Windows の細かい時計（秒）。WASAPI が音に付ける時刻と同じ数え方
 pub fn clock() -> f64 {
     let (mut now, mut each) = (0i64, 0i64);
@@ -91,6 +101,8 @@ pub struct Loopback {
     rate: f64,
     channels: usize,
     sample: Sample,
+    /// 出力先の名前（Windows が決めるもの）
+    id: String,
 }
 
 impl Loopback {
@@ -125,8 +137,18 @@ impl Loopback {
             });
             CoTaskMemFree(Some(format as *const _));
             let (capture, sample) = started?;
-            Some(Self { client, capture, rate: f64::from(rate), channels: usize::from(channels), sample })
+            let id = device_id(&device).unwrap_or_default();
+            Some(Self { id, client, capture, rate: f64::from(rate), channels: usize::from(channels), sample })
         }
+    }
+
+    /// いまも、使う人が選んでいる出力先か。分からなければ true（開き直し続けないように）
+    pub fn is_default(&self) -> bool {
+        // SAFETY: COM は `open` で、このスレッドで初期化した
+        let now = unsafe {
+            CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL).and_then(|devices| devices.GetDefaultAudioEndpoint(eRender, eMultimedia))
+        };
+        now.ok().and_then(|device| device_id(&device)).is_none_or(|id| id == self.id)
     }
 
     /// 1 秒あたりのサンプルの数

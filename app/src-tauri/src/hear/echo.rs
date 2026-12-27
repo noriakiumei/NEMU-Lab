@@ -19,8 +19,14 @@ const SLIP: i64 = 800;
 const KEEP: usize = 30 * RATE as usize;
 /// PC の音がこれより小さければ、鳴っていないとみる（二乗平均）
 const AUDIBLE: f32 = 1e-7;
-/// 強く消したあとに、マイクの音のこの割合（-22 dB）も残らなければ、PC の音だけだったとみる
-const LEFT: f32 = 0.0063;
+/// 強く消したあとに、いちばん残ったところ（0.5 秒）でも、マイクの音のこの割合（-18 dB）に届かなければ、PC の音だけだったとみる。
+/// 全体の平均で見ると、長く続く動画の途中で少しだけ話した声を捨ててしまう
+const LEFT: f32 = 0.016;
+const PEAK: usize = 50;
+/// 強く消しても、マイクの音のこの割合（-1 dB）が残るなら、PC の音はマイクに入っていない（ヘッドホンなど）
+const NO_ECHO: f32 = 0.8;
+/// sonora が受け取る、消し方のゆるめの上限
+const EASIEST: f32 = 100.0;
 
 fn power(samples: &[f32]) -> f32 {
     samples.iter().map(|s| s * s).sum::<f32>() / samples.len().max(1) as f32
@@ -84,14 +90,14 @@ pub struct Cleaner {
     next: Option<i64>,
 }
 
-/// ease は、消すのをどれだけゆるめるか（1 が通話用の強さ）。とても大きくすると、覚えた響きを引くだけになる
+/// ease は、消すのをどれだけゆるめるか（1 が通話用の強さ）。上限までゆるめると、ほとんど、覚えた響きを引くだけになる
 fn canceller(ease: f32) -> AudioProcessing {
     let mut tuning = EchoCanceller3Config::default();
     for part in [&mut tuning.suppressor.normal_tuning, &mut tuning.suppressor.nearend_tuning] {
         for mask in [&mut part.mask_lf, &mut part.mask_hf] {
-            mask.enr_transparent *= ease;
-            mask.enr_suppress *= ease;
-            mask.emr_transparent *= ease;
+            mask.enr_transparent = (mask.enr_transparent * ease).min(EASIEST);
+            mask.enr_suppress = (mask.enr_suppress * ease).min(EASIEST);
+            mask.emr_transparent = (mask.emr_transparent * ease).min(EASIEST);
         }
     }
     let stream = StreamConfig::new(RATE, 1);
@@ -101,7 +107,7 @@ fn canceller(ease: f32) -> AudioProcessing {
 
 impl Cleaner {
     pub fn new() -> Self {
-        Self { strong: canceller(2.0), gentle: canceller(1e6), mic: Line::default(), next: None }
+        Self { strong: canceller(2.0), gentle: canceller(f32::INFINITY), mic: Line::default(), next: None }
     }
 
     /// マイクの音を足す。end は、最後のサンプルの時刻（秒）
@@ -115,25 +121,31 @@ impl Cleaner {
         // 長く取り出せずに、前のほうが捨てられていたら、残っているところから
         let mut next = self.next.map_or(self.mic.start, |next| next.max(self.mic.start));
         while next + FRAME as i64 <= ready {
-            let (mic, played) = (self.mic.frame(next), played.frame(next));
-            let mut out = Cleaned { found: mic, voice: mic, mic, played };
-            for (canceller, to) in [(&mut self.strong, &mut out.found), (&mut self.gentle, &mut out.voice)] {
-                let mut unused = [0.0; FRAME];
-                // 失敗するのは、長さや速さが違うときだけ。そのときは、マイクの音をそのまま使う
-                if canceller.process_render_f32(&[&played], &mut [&mut unused]).is_err() || canceller.process_capture_f32(&[&mic], &mut [&mut to[..]]).is_err() {
-                    *to = mic;
-                }
-            }
-            each(out);
+            let mic = self.mic.frame(next);
+            each(self.clean(mic, played.frame(next)));
             next += FRAME as i64;
         }
         self.next = Some(next);
     }
+
+    /// 1 こまのエコーを消す
+    pub fn clean(&mut self, mic: [f32; FRAME], played: [f32; FRAME]) -> Cleaned {
+        let mut out = Cleaned { found: mic, voice: mic, mic, played };
+        for (canceller, to) in [(&mut self.strong, &mut out.found), (&mut self.gentle, &mut out.voice)] {
+            let mut unused = [0.0; FRAME];
+            // 失敗するのは、長さや速さが違うときだけ。そのときは、マイクの音をそのまま使う
+            if canceller.process_render_f32(&[&played], &mut [&mut unused]).is_err() || canceller.process_capture_f32(&[&mic], &mut [&mut to[..]]).is_err() {
+                *to = mic;
+            }
+        }
+        out
+    }
 }
 
-/// 待ち受けで聞いた、直近の音。声の区切り（VAD）が数える位置で切り出す
-#[derive(Default)]
+/// 聞いた音の、直近の分。待ち受けでは、声の区切り（VAD）が数える位置で切り出す
 pub struct Tape {
+    /// 少なくとも、これだけは残す（サンプル数）
+    keep: usize,
     voice: Vec<f32>,
     played: Vec<f32>,
     /// こまごとの大きさ（二乗平均）：強く消したもの・マイク
@@ -143,16 +155,21 @@ pub struct Tape {
 }
 
 impl Tape {
+    /// 直近の keep サンプルは、いつも残す
+    pub fn new(keep: usize) -> Self {
+        Self { keep, voice: Vec::new(), played: Vec::new(), left: Vec::new(), past: 0 }
+    }
+
     pub fn push(&mut self, cleaned: &Cleaned) {
         self.voice.extend(cleaned.voice);
         self.played.extend(cleaned.played);
         self.left.push((power(&cleaned.found), power(&cleaned.mic)));
         // 毎回ずらさないように、倍までためてから捨てる
-        if self.voice.len() >= KEEP * 2 {
-            self.voice.drain(..KEEP);
-            self.played.drain(..KEEP);
-            self.left.drain(..KEEP / FRAME);
-            self.past += KEEP;
+        if self.voice.len() >= self.keep * 2 {
+            self.voice.drain(..self.keep);
+            self.played.drain(..self.keep);
+            self.left.drain(..self.keep / FRAME);
+            self.past += self.keep;
         }
     }
 
@@ -169,10 +186,16 @@ impl Tape {
         &self.voice[self.range(from, to)]
     }
 
-    /// そのあいだに PC から出ていた音。鳴っていなければ None
+    fn frames(&self, range: &std::ops::Range<usize>) -> &[(f32, f32)] {
+        &self.left[range.start / FRAME..range.end.div_ceil(FRAME)]
+    }
+
+    /// そのあいだに PC から出ていて、マイクにも入った音。鳴っていないか、入っていなければ None
     pub fn played(&self, from: usize, to: usize) -> Option<Vec<f32>> {
-        let played = &self.played[self.range(from, to)];
-        (power(played) > AUDIBLE).then(|| played.to_vec())
+        let range = self.range(from, to);
+        let (found, mic) = self.frames(&range).iter().fold((0.0, 0.0), |sum, frame| (sum.0 + frame.0, sum.1 + frame.1));
+        let played = &self.played[range];
+        (power(played) > AUDIBLE && found < mic * NO_ECHO).then(|| played.to_vec())
     }
 
     /// 声とみなしたところが、PC の音の消し残りだけか
@@ -181,26 +204,41 @@ impl Tape {
         if power(&self.played[range.clone()]) <= AUDIBLE {
             return false;
         }
-        let frames = &self.left[range.start / FRAME..range.end.div_ceil(FRAME)];
-        let (found, mic) = frames.iter().fold((0.0, 0.0), |sum, frame| (sum.0 + frame.0, sum.1 + frame.1));
+        let frames = self.frames(&range);
+        let mic = frames.iter().map(|frame| frame.1).sum::<f32>() / frames.len().max(1) as f32;
+        let found = frames.chunks(PEAK).filter(|part| part.len() == PEAK || frames.len() < PEAK).map(|part| part.iter().map(|frame| frame.0).sum::<f32>() / part.len() as f32).fold(0.0, f32::max);
         found < mic * LEFT
     }
 }
 
-/// 聞こえたことばが、同じあいだに PC から出ていたことばとほとんど同じか（順番どおりに重なる字が 6 割以上）
+/// 聞こえたことばが、同じあいだに PC から出ていたことばの一部とほとんど同じか。
+/// PC の側は、聞こえたことばと近い長さの窓に区切って比べる（長い文だと、関係のない短いことばの字も、どこかで順番に見つかってしまう）。
+/// 6 割以上の字が順番どおりに重なれば同じとみる。8 字より短いことばは、そのままの形で出ていたときだけ
 pub fn same_words(heard: &str, played: &str) -> bool {
     let letters = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).collect::<Vec<_>>();
     let (heard, played) = (letters(heard), letters(played));
-    let mut row = vec![0usize; played.len() + 1];
-    for a in &heard {
+    if heard.is_empty() || played.is_empty() {
+        return false;
+    }
+    if heard.len() < 8 {
+        return played.windows(heard.len()).any(|part| part == heard);
+    }
+    let window = (heard.len() + heard.len() / 4).min(played.len());
+    played.windows(window).any(|part| overlap(&heard, part) * 10 >= heard.len() * 6)
+}
+
+/// 順番どおりに重なる字の数
+fn overlap(a: &[char], b: &[char]) -> usize {
+    let mut row = vec![0usize; b.len() + 1];
+    for x in a {
         let mut corner = 0;
-        for (i, b) in played.iter().enumerate() {
+        for (i, y) in b.iter().enumerate() {
             let above = row[i + 1];
-            row[i + 1] = if a == b { corner + 1 } else { above.max(row[i]) };
+            row[i + 1] = if x == y { corner + 1 } else { above.max(row[i]) };
             corner = above;
         }
     }
-    !heard.is_empty() && row[played.len()] * 10 >= heard.len() * 6
+    row[b.len()]
 }
 
 #[cfg(test)]
@@ -228,7 +266,7 @@ mod tests {
     }
 
     fn run(played: &[f32], mic: &[f32]) -> Tape {
-        let (mut line, mut cleaner, mut tape) = (Line::default(), Cleaner::new(), Tape::default());
+        let (mut line, mut cleaner, mut tape) = (Line::default(), Cleaner::new(), Tape::new(KEEP));
         for (i, (p, m)) in played.chunks(480).zip(mic.chunks(480)).enumerate() {
             let at = 5.0 + (i * 480) as f64 / f64::from(RATE);
             // 鳴っていないあいだは、Windows は何も渡さない
@@ -258,6 +296,8 @@ mod tests {
         let kept = power(tape.voice(5 * S, 7 * S)) / power(&voice);
         assert!((0.5..2.0).contains(&kept), "{kept}");
         assert!(tape.played(5 * S, 7 * S).is_some());
+        // 長い動画の途中の声も、捨てない
+        assert!(!tape.only_played(S, 8 * S));
     }
 
     /// ヘッドホンのとき（PC の音は鳴っていて、マイクには入らない）と、何も鳴っていないとき
@@ -293,7 +333,7 @@ mod tests {
 
     #[test]
     fn a_tape_drops_the_old_part_without_moving_places() {
-        let mut tape = Tape::default();
+        let mut tape = Tape::new(KEEP);
         for i in 0..KEEP * 2 / FRAME + 10 {
             let at = i as f32;
             tape.push(&Cleaned { found: [at; FRAME], voice: [at; FRAME], mic: [at; FRAME], played: [0.0; FRAME] });
@@ -303,12 +343,22 @@ mod tests {
         assert_eq!(tape.voice(from, from + FRAME), [(from / FRAME) as f32; FRAME]);
         assert!(tape.voice(0, FRAME).is_empty(), "もうない");
         assert!(tape.played(from, from + FRAME).is_none());
+        // 鳴っていても、マイクに入っていない（強く消しても減らない）音とは比べない
+        for (found, compared) in [(0.1, false), (0.05, true)] {
+            let mut tape = Tape::new(KEEP);
+            tape.push(&Cleaned { found: [found; FRAME], voice: [0.1; FRAME], mic: [0.1; FRAME], played: [0.3; FRAME] });
+            assert_eq!(tape.played(0, FRAME).is_some(), compared);
+        }
     }
 
     #[test]
     fn words_from_the_pc_are_told_from_the_users() {
         assert!(same_words("この距離選手を擁することで有名です。", "多くの長距離選手を擁することで有名です"));
         assert!(!same_words("ネム、これ止めて", "多くの長距離選手を擁することで有名です"));
+        // 短いことばの字が、長い文のあちこちにあるだけ
+        assert!(!same_words("止めて", "止まらない雨のために会場はとても混んでいて"));
+        assert!(!same_words("ありがとう", "あの日はりんごが届いて友だちとうどんを食べました"));
+        assert!(same_words("体験して", "ぜひ現地で体験してみてください"));
         assert!(!same_words("", "あいう"));
         assert!(!same_words("うん", ""));
     }
