@@ -412,7 +412,7 @@ mod tests {
             "bash <<'EOF'\ngh issue create --title t\nEOF",
             "gh issue create -R a/b --body \"$(cat <<'EOF'\ndon't\nEOF\n)\"",
             "curl -sXPOST https://api.github.com/repos/a/b/issues",
-            "curl -s -d '{}' https://hooks.slack.com/services/x",
+            "curl -s -d '{}' https://hooks.slack.com/x",
             "curl --json '{}' https://discord.com/api/webhooks/x",
             "gh api repos/a/b/issues -f title=t",
             "gh api -X PATCH repos/a/b/issues/1",
