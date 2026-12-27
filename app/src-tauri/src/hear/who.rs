@@ -38,8 +38,9 @@ const LONGEST: Duration = Duration::from_secs(30);
 const ENOUGH: usize = 8;
 /// 登録した声は、この長さ（秒）ずつ特徴を出して平均する
 const PIECE: usize = 5;
-/// 点数は、話の終わりのほうの、この長さ（秒）で出す。長い話でも、返事を待たせず、通話中に PC を使いすぎない
-const SCORED: usize = 3;
+/// 点数は、話の終わりのほうの、この長さ（秒）で出す。短くすると、終わりに別の声が重なっただけで点数が下がる。
+/// 長くすると、返事が遅れ、通話中に PC を使いすぎる
+const SCORED: usize = 6;
 /// 記録がこの大きさ（バイト）を超えたら、古いほうの半分を捨てる
 const LOG_LIMIT: u64 = 2_000_000;
 /// 選んだ印を、このあいだだけ付ける（選んだまま忘れて、違う印の記録をためない。NEMU-Lab #285）
@@ -380,8 +381,16 @@ static MATCHER: Mutex<Loaded> = Mutex::new(Loaded::NotYet);
 
 /// 登録した声との点数。登録していない・モデルを読み込めないなら None
 pub fn score(app: &AppHandle, sound: &[f32]) -> Option<Score> {
+    score_while(app, sound, || true)
+}
+
+/// `score` と同じ。前の計算を待つあいだに要らなくなっていたら、計算しない（次の点数を待たせない）
+pub fn score_while(app: &AppHandle, sound: &[f32], wanted: impl Fn() -> bool) -> Option<Score> {
     let profile = lock(&PROFILE).clone()?;
     let mut matcher = lock(&MATCHER);
+    if !wanted() {
+        return None;
+    }
     if matches!(*matcher, Loaded::NotYet) {
         *matcher = folder(app).and_then(|dir| open(app, &dir)).map_or_else(
             |e| {
@@ -811,6 +820,8 @@ mod tests {
         let told = Row { did: Did::Ignored, why: Some(Why::OtherVoice), points: Some(0.2), call: true, label: Label::Friend, ..row };
         let text = serde_json::to_string(&told).unwrap();
         assert!(text.contains(r#""label":"friend""#) && text.contains(r#""did":"ignored""#) && text.contains(r#""why":"other-voice","points":0.2,"call":true"#), "{text}");
+        let before: Row = serde_json::from_str(&text.replace("other-voice", "short-voice")).unwrap();
+        assert_eq!(before.why, Some(Why::UnsureVoice), "前の版の名前でも読める");
         assert_eq!(groups(&[told, row_of(Did::Sent), row_of(Did::Dropped)]).iter().map(|g| (g.count, g.reacted)).collect::<Vec<_>>(), [(2, 1), (1, 0)]);
     }
 
@@ -820,8 +831,8 @@ mod tests {
 
     #[test]
     fn only_the_end_of_a_long_talk_is_scored() {
-        let clip = Clip::new((0..RATE * 5).map(|i| i as f32).collect(), false, false);
-        assert_eq!((clip.seconds, clip.voice.len(), clip.voice[0]), (5.0, SCORED * RATE, (RATE * 2) as f32));
+        let clip = Clip::new((0..RATE * 8).map(|i| i as f32).collect(), false, false);
+        assert_eq!((clip.seconds, clip.voice.len(), clip.voice[0]), (8.0, SCORED * RATE, (RATE * 2) as f32));
         assert_eq!(Clip::new(vec![0.0; RATE], false, false).voice.len(), RATE);
     }
 

@@ -423,8 +423,8 @@ fn start_listening(app: &AppHandle) {
                 // 黙ってから先に文字にしてあれば、それを使う
                 let (text, score) = match early_text() {
                     Some(early) => early,
-                    None => match transcribed(&app, &audio) {
-                        Some(text) => (text, clip.as_ref().and_then(|clip| who::score(&app, &clip.voice))),
+                    None => match both(&app, &audio, clip.as_ref()) {
+                        Some(both) => both,
                         None => return who::note(&app, clip, who::Part::Talk, who::Did::Dropped, None, None),
                     },
                 };
@@ -435,22 +435,23 @@ fn start_listening(app: &AppHandle) {
                     waiting(&app);
                     return who::note(&app, clip, who::Part::Talk, who::Did::Dropped, score, None);
                 }
+                let voice = whose(score, clip.as_ref(), &audio);
                 let judged = {
                     let around = match cut_in {
                         // 止めたあとは、NEMU. に話しているところ
                         Some(_) => gate::Around { busy: false, since: Some(0.0), ..around.clone() },
                         None => around.clone(),
                     };
-                    let mut verdict = judge(&text, score, clip.as_ref(), &audio, &around);
-                    // 話しかけとみて声を止めたのに、返事をしないことにはしない
-                    if cut_in == Some(over::Answer::Differs) && !verdict.pass {
+                    let mut verdict = gate::judge(&who::limits(), voice, &text, &around);
+                    // 話しかけとみて声を止めたのに、返事をしないことにはしない（言い終えて、別の人の声と分かったときのほか）
+                    if cut_in == Some(over::Answer::Differs) && !verdict.pass && voice != gate::Voice::Other {
                         verdict = gate::Verdict { pass: true, why: gate::Why::GoingOn, ..verdict };
                     }
                     who::Judgement { verdict, letters: text.chars().count() }
                 };
                 if !judged.verdict.pass {
-                    // 友達との話に戻ったら、会話が切れたとみる。短いことば（「えっと」）と、返事が届く前から話していたことばでは決めない
-                    if judged.letters > SHORT_WORDS && judged.verdict.why == gate::Why::NotForNemu && !around.busy && cut_in.is_none() {
+                    // 友達との話に戻ったら、会話が切れたとみる。だれの声か決められないものと、短いことば（「えっと」）と、返事が届く前から話していたことばでは決めない
+                    if judged.letters > SHORT_WORDS && judged.verdict.why == gate::Why::NotForNemu && matches!(voice, gate::Voice::Mine | gate::Voice::Any) && !around.busy && cut_in.is_none() {
                         gate::turned_away(heard_at);
                     }
                     forget_early();
@@ -584,10 +585,7 @@ fn may_cut_in(app: &AppHandle, answer: over::Answer, heard: &str, audio: &engine
     match answer {
         over::Answer::Stop => voice() != gate::Voice::Other,
         // ことばのほうが、早く決められる
-        over::Answer::Differs => {
-            let around = gate::Around { call: call::on(), since: Some(0.0), busy: true, ..Default::default() };
-            gate::judge(&limits, gate::Voice::Any, heard, &around).pass && matches!(voice(), gate::Voice::Mine | gate::Voice::Any)
-        }
+        over::Answer::Differs => gate::may_cut_in(&limits, voice, audio.seconds(), heard, call::on()),
     }
 }
 
@@ -608,11 +606,18 @@ fn around(audio: &engine::Audio, quiet: f32) -> gate::Around {
     gate::around(now.checked_sub(spoken).unwrap_or(now), crate::chat::is_answering() || crate::voice::speaking(), crate::voice::ended(), call::on())
 }
 
-/// 待ち受けで聞いたことばに、答えるか
-fn judge(text: &str, score: Option<who::Score>, clip: Option<&who::Clip>, audio: &engine::Audio, around: &gate::Around) -> gate::Verdict {
-    let limits = who::limits();
-    let seconds = clip.map_or(audio.seconds(), |clip| clip.seconds);
-    gate::judge(&limits, gate::voice(&limits, score.map(|score| score.value), seconds), text, around)
+/// 待ち受けで聞いた声は、だれのものか
+fn whose(score: Option<who::Score>, clip: Option<&who::Clip>, audio: &engine::Audio) -> gate::Voice {
+    gate::voice(&who::limits(), score.map(|score| score.value), clip.map_or(audio.seconds(), |clip| clip.seconds))
+}
+
+/// 言い終えた声を文字にするのと並べて、点数を出す。文字にできなければ None
+fn both(app: &AppHandle, audio: &engine::Audio, clip: Option<&who::Clip>) -> Option<Early> {
+    std::thread::scope(|scope| {
+        let score = clip.map(|clip| scope.spawn(|| who::score(app, &clip.voice)));
+        let text = transcribed(app, audio)?;
+        Some((text, score.and_then(|score| score.join().ok().flatten())))
+    })
 }
 
 /// 話している途中の文字の番号。新しい声・話し終わりで進め、遅れてできた前の文字を出さない
@@ -688,7 +693,7 @@ fn prepare_early(app: &AppHandle, audio: engine::Audio, clip: Option<who::Clip>)
     let (scored, score) = channel();
     if let Some(sound) = clip.as_ref().map(|clip| clip.voice.clone()) {
         let app = app.clone();
-        std::thread::spawn(move || scored.send(who::score(&app, &sound)));
+        std::thread::spawn(move || scored.send(who::score_while(&app, &sound, || EARLY.load(Ordering::SeqCst) == number)));
     } else {
         drop(scored);
     }
@@ -707,7 +712,7 @@ fn prepare_early(app: &AppHandle, audio: engine::Audio, clip: Option<who::Clip>)
         let _ = tx.send((text.clone(), score));
         // まだ続く形なら、頭脳には渡さない（ほとんどが捨てる返事になる）
         // NEMU. への話しかけでなければ、頭脳に送らない
-        if !text.is_empty() && ending != words::Ending::Open && still() && judge(&text, score, clip.as_ref(), &audio, &around).pass {
+        if !text.is_empty() && ending != words::Ending::Open && still() && gate::judge(&who::limits(), whose(score, clip.as_ref(), &audio), &text, &around).pass {
             crate::chat::early::start(&app, &text, still);
         }
     });
