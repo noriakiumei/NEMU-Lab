@@ -313,3 +313,15 @@ fn the_same_topic_counts_as_going_on() {
     let passes = |text, about| judge(&Limits::default(), Voice::Mine, text, &around(about)).pass;
     assert!(passes("カレーおいしいよね。", "カレーが人気だよ。") && !passes("カレーおいしいよね。", "明日は雨だよ。"));
 }
+
+/// 声の相づちは、会話の続きか、話しかけと分かった話だけに。通話中と、別の人への話には打たない
+#[test]
+fn nods_aloud_only_in_a_talk_with_nemu() {
+    let at = |call: bool, since: Option<f32>| Around { call, since, ..Around::default() };
+    assert!(may_nod(&at(false, Some(3.0)), None));
+    assert!(may_nod(&at(false, None), Some(true)));
+    assert!(!may_nod(&Around { busy: true, ..at(false, Some(0.0)) }, None));
+    for (around, known) in [(at(false, None), None), (at(false, Some(20.0)), None), (at(false, Some(3.0)), Some(false)), (at(true, Some(3.0)), Some(true))] {
+        assert!(!may_nod(&around, known), "{around:?} {known:?}");
+    }
+}

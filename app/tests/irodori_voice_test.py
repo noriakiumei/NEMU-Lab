@@ -301,6 +301,31 @@ class NelkaTests(unittest.TestCase):
 class SoundingTests(unittest.TestCase):
     """While a clip sounds, the app does not listen (hear.rs): the start and the end are always told as a pair."""
 
+    def test_a_nod_plays_without_telling_the_app(self):
+        # told as her voice, the listening would take the user's talk as finished (decision 087)
+        for within, plays in ((5, True), (-1, False)):
+            with self.subTest(within=within), TemporaryDirectory() as folder:
+                root, output, out = Path(folder), mock.Mock(), io.StringIO()
+                (root / "presets.json").write_text("[]", encoding="utf-8")
+                device = output.return_value
+                device.header.flags, device.volume, device.rate = 1, 1.0, 48000
+                device.seconds.return_value = device.app_volume.return_value = 0.2
+                reader = voice.Reader(root, root / "reference.pt")
+                reader.lip_for = lambda *_: None
+                with mock.patch.object(voice, "WindowsOutput", output), redirect_stdout(out), redirect_stderr(io.StringIO()):
+                    now = time.monotonic()
+                    with reader.changed:
+                        reader.clips.append((voice.Job(reader.turn, ("うん。", "neutral"), now, now + within, counted=False, nod=True),
+                                             (Path(voice.__file__).parent / "happy-2.wav").read_bytes(), "memory"))
+                        reader.tell_voicing()
+                    Thread(target=reader.play_loop, daemon=True).start()
+                    until = time.monotonic() + 5
+                    while (reader.clips or reader.output or plays and not device.close.called) and time.monotonic() < until:
+                        time.sleep(0.01)
+                self.assertEqual(device.start.called, plays)
+                for told in ('"sounding"', '"voicing"', '"stage"'):
+                    self.assertNotIn(told, out.getvalue())
+
     def play(self, output, during=lambda reader: None):
         assets = TemporaryDirectory()
         self.addCleanup(assets.cleanup)
@@ -313,7 +338,7 @@ class SoundingTests(unittest.TestCase):
                 mock.patch.object(voice, "sounding", told.append), \
                 redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             with reader.changed:
-                job = mock.Mock(turn=reader.turn, expiry=None, key=("あ", "neutral"), queued=time.monotonic())
+                job = mock.Mock(turn=reader.turn, nod=False, expiry=None, key=("あ", "neutral"), queued=time.monotonic())
                 reader.clips.append((job, (Path(voice.__file__).parent / "happy-2.wav").read_bytes(), "preset"))
             Thread(target=reader.play_loop, daemon=True).start()
             during(reader)

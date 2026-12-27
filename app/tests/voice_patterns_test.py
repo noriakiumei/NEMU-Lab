@@ -10,7 +10,7 @@ import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
 import time
 import unittest
 
@@ -90,6 +90,88 @@ class PatternTests(unittest.TestCase):
 
     def reports(self):
         return [json.loads(line)["pattern"] for line in self.out.getvalue().splitlines() if line.startswith('{"pattern"')]
+
+    # --- the short "うん" while the user speaks (decision 087) ----------------------------------------------------
+
+    def nodding(self, engine):
+        """A reader whose model is loaded, asked for a nod once: the clips are made, and nothing sounds yet."""
+        reader = self.reader(render=True)
+        reader.load_engine = lambda _root: engine
+        reader.handle({"type": "nod", "within": 0.3})
+        self.assertFalse(engine.made)  # a nod never loads the model
+        reader.handle({"type": "warm"})
+        self.assertTrue(wait_until(lambda: len(reader.nods) == len(voice.NODS)))
+        return reader
+
+    def test_a_nod_sounds_only_into_the_quiet_and_is_not_told_as_her_voice(self):
+        engine = Engine()
+        engine.render = lambda *key: engine.made.append(key) or wave_of(8000, 12000)
+        reader = self.nodding(engine)
+        self.assertFalse(reader.clips)  # the first time there was none
+        heard = []
+        for _ in range(3):
+            reader.handle({"type": "nod", "within": 0.3})
+            job, clip, _ = reader.clips.popleft()
+            self.assertTrue(job.nod and not job.counted)
+            self.assertLess(voice.wave_seconds(clip), voice.NOD_SECONDS[1])
+            heard.append(job.key)
+        self.assertTrue(all(one != other for one, other in zip(heard, heard[1:])))
+        reader.handle({"type": "chatStart"})
+        reader.handle({"type": "nod", "within": 0.3})
+        self.assertFalse(reader.clips)
+        self.assertNotIn('"voicing": true', self.out.getvalue())
+
+    def test_no_nod_in_another_voice_than_the_answers(self):
+        engine = Engine()
+        engine.render = lambda *key: engine.made.append(key) or wave_of(8000, 12000)
+        reader = self.nodding(engine)
+        reader.handle({"type": "cloud", "key": "k", "voice": "v"})
+        reader.handle({"type": "nod", "within": 0.3})
+        self.assertFalse(reader.clips)
+        reader.handle({"type": "cloud"})
+        reader.handle({"type": "pattern", "id": SECOND})
+        reader.handle({"type": "nod", "within": 0.3})
+        self.assertFalse(reader.clips)  # the chosen voice has none yet
+
+    def test_an_answer_stops_a_nod_being_made_and_it_is_made_later(self):
+        engine, stopped = Engine(), Event()
+
+        def render(*key):
+            engine.made.append(key)
+            if len(engine.made) == 1:
+                stopped.wait(5)
+                raise voice.Cancelled
+            return wave_of(8000, 12000)
+
+        engine.render, engine.cancel = render, stopped.set
+        reader = self.reader(render=True)
+        reader.load_engine = lambda _root: engine
+        reader.handle({"type": "nod", "within": 0.3})
+        reader.handle({"type": "warm"})
+        self.assertTrue(wait_until(lambda: engine.made))
+        reader.handle({"type": "chatStart"})
+        self.assertTrue(stopped.is_set())
+        self.assertTrue(wait_until(lambda: not reader.nod_making))
+        self.assertFalse(reader.nods)
+        reader.handle({"type": "chatStop"})
+        self.assertTrue(wait_until(lambda: len(reader.nods) == len(voice.NODS) and all(reader.nods.values())))
+        self.assertFalse(engine.closed)
+
+    def test_a_nod_that_failed_is_not_made_again(self):
+        engine = Engine()
+        engine.render = lambda *key: engine.made.append(key) or wave_of(0)
+        reader = self.nodding(engine)
+        reader.handle({"type": "nod", "within": 0.3})
+        time.sleep(0.05)
+        self.assertEqual(len(engine.made), len(voice.NODS))
+        self.assertFalse(reader.clips)
+
+    def test_a_nod_loses_the_silence_around_it(self):
+        with voice.wav.open(io.BytesIO(wave_of(8000)), "rb") as clip:
+            sound = clip.readframes(clip.getnframes())
+        quiet = bytes(48000)
+        self.assertAlmostEqual(voice.wave_seconds(voice.nod_clip(voice.pcm_wave(quiet + sound * 3 + quiet))), 0.34, delta=0.02)
+        self.assertIsNone(voice.nod_clip(voice.pcm_wave(sound * 20)))  # 2 s: more than a nod was said
 
     # --- the table ---------------------------------------------------------------------------------------------
 
