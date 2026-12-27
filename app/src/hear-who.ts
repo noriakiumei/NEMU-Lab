@@ -9,7 +9,7 @@ type Did = "sent" | "dropped" | "ignored" | "stopped" | "went-on";
 /** いちばん低い・真ん中・いちばん高い */
 type Spread = [number, number, number];
 type Group = { label: WhoLabel; part: WhoPart; count: number; voice: Spread | null; reacted: number };
-type Why = "off" | "called" | "going-on" | "asking" | "other-voice" | "short-voice" | "not-for-nemu";
+type Why = "off" | "called" | "going-on" | "asking" | "other-voice" | "unsure-voice" | "not-for-nemu";
 /** 答えるかを決める境（hear/gate.rs の Limits） */
 export type WhoLimits = { voice_on: boolean; words_on: boolean; voice: number; words: number };
 type Row = { at: string; part: WhoPart; label: WhoLabel; voice: number | null; seconds: number; pc: boolean; reading: boolean; did: Did; why?: Why; points?: number; call: boolean };
@@ -26,7 +26,7 @@ const PARTS: Record<WhoPart, string> = { talk: "話の区切り", before: "声�
 const DIDS: Record<Did, string> = { sent: "送った", dropped: "ことばがなかった", ignored: "流した", stopped: "読み上げを止めた", "went-on": "読み上げを続けた" };
 
 const WHYS: Record<Why, string> = {
-  off: "", called: "名前を呼んだ", "going-on": "会話の続き", asking: "頼み・質問・あいさつ", "other-voice": "登録した声と違う", "short-voice": "短くて、だれの声か分からない", "not-for-nemu": "話しかけたことばではなさそう",
+  off: "", called: "名前を呼んだ", "going-on": "会話の続き", asking: "頼み・質問・あいさつ", "other-voice": "登録した声と違う", "unsure-voice": "だれの声か、はっきりしない", "not-for-nemu": "話しかけたことばではなさそう",
 };
 
 /** 登録で、これだけ話したら終われる・ひとりでに終わる（秒） */
@@ -203,7 +203,7 @@ export async function setupHearWho() {
   for (const input of [voiceOn, wordsOn, voice, words]) input.addEventListener("change", setLimits);
   for (const input of [voice, words]) input.addEventListener("input", showLimits);
   find("-reset").addEventListener("click", () => {
-    voice.value = "0.32";
+    voice.value = "0.36";
     words.value = "0.5";
     setLimits();
   });

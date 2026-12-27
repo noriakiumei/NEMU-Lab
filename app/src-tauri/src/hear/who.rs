@@ -38,8 +38,9 @@ const LONGEST: Duration = Duration::from_secs(30);
 const ENOUGH: usize = 8;
 /// 登録した声は、この長さ（秒）ずつ特徴を出して平均する
 const PIECE: usize = 5;
-/// 点数は、話の終わりのほうの、この長さ（秒）で出す。長い話でも、返事を待たせず、通話中に PC を使いすぎない
-const SCORED: usize = 3;
+/// 点数は、話の終わりのほうの、この長さ（秒）で出す。短くすると、終わりに別の声が重なっただけで点数が下がる。
+/// 長くすると、返事が遅れ、通話中に PC を使いすぎる
+const SCORED: usize = 6;
 /// 記録がこの大きさ（バイト）を超えたら、古いほうの半分を捨てる
 const LOG_LIMIT: u64 = 2_000_000;
 /// 選んだ印を、このあいだだけ付ける（選んだまま忘れて、違う印の記録をためない。NEMU-Lab #285）
@@ -820,8 +821,8 @@ mod tests {
 
     #[test]
     fn only_the_end_of_a_long_talk_is_scored() {
-        let clip = Clip::new((0..RATE * 5).map(|i| i as f32).collect(), false, false);
-        assert_eq!((clip.seconds, clip.voice.len(), clip.voice[0]), (5.0, SCORED * RATE, (RATE * 2) as f32));
+        let clip = Clip::new((0..RATE * 8).map(|i| i as f32).collect(), false, false);
+        assert_eq!((clip.seconds, clip.voice.len(), clip.voice[0]), (8.0, SCORED * RATE, (RATE * 2) as f32));
         assert_eq!(Clip::new(vec![0.0; RATE], false, false).voice.len(), RATE);
     }
 

@@ -27,7 +27,7 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { voice_on: true, words_on: true, voice: 0.32, words: 0.5 }
+        Self { voice_on: true, words_on: true, voice: 0.36, words: 0.5 }
     }
 }
 
@@ -40,6 +40,9 @@ impl Limits {
     }
 }
 
+/// 登録した声とみる点数から、これだけ低いところまでは、本人とも別の人とも決めない。声が重なったり、部屋の響きで変わったりすると、
+/// 本人の声も下がる（決定 083 の「声の点数を、人の声で測る」）
+const UNSURE: f32 = 0.16;
 /// これより短い声は、本人でも点数が下がるので、点数が低いだけでは別の人と決めない（秒）
 const SHORT: f32 = 1.5;
 /// NEMU. が話し終えてから、すぐの続き・会話の続きとみる長さ（秒）
@@ -56,8 +59,8 @@ pub enum Voice {
     /// 登録していない・点数を出せなかった・見分けないことにしている
     Any,
     Mine,
-    /// 短くて決められない
-    Short,
+    /// 短いか、境のあたりで決められない
+    Unsure,
     Other,
 }
 
@@ -66,7 +69,8 @@ pub fn voice(limits: &Limits, score: Option<Option<f32>>, seconds: f32) -> Voice
     match score {
         Some(score) if limits.voice_on => match score {
             Some(score) if score >= limits.voice => Voice::Mine,
-            _ if seconds < SHORT => Voice::Short,
+            _ if seconds < SHORT => Voice::Unsure,
+            Some(score) if score >= limits.voice - UNSURE => Voice::Unsure,
             Some(_) => Voice::Other,
             None => Voice::Any,
         },
@@ -103,8 +107,9 @@ pub enum Why {
     Asking,
     /// 登録した声と違う
     OtherVoice,
-    /// 短くて、だれの声か決められず、会話の続きでもない
-    ShortVoice,
+    /// だれの声か決められず、名前も呼ばず、会話の続きでもない
+    #[serde(alias = "short-voice")]
+    UnsureVoice,
     /// 話しかけられたことばではなさそう
     NotForNemu,
 }
@@ -123,8 +128,8 @@ pub fn judge(limits: &Limits, voice: Voice, text: &str, around: &Around) -> Verd
     }
     let (points, called) = points(text, around);
     let going_on = around.since.is_some_and(|since| since <= LATER);
-    if voice == Voice::Short && !called && !going_on {
-        return Verdict { pass: false, why: Why::ShortVoice, points: Some(points) };
+    if voice == Voice::Unsure && !called && !going_on {
+        return Verdict { pass: false, why: Why::UnsureVoice, points: Some(points) };
     }
     if !limits.words_on {
         return Verdict { pass: true, why: Why::Off, points: None };

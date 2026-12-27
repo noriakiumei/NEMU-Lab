@@ -586,7 +586,13 @@ fn may_cut_in(app: &AppHandle, answer: over::Answer, heard: &str, audio: &engine
         // ことばのほうが、早く決められる
         over::Answer::Differs => {
             let around = gate::Around { call: call::on(), since: Some(0.0), busy: true, ..Default::default() };
-            gate::judge(&limits, gate::Voice::Any, heard, &around).pass && matches!(voice(), gate::Voice::Mine | gate::Voice::Any)
+            let words = gate::judge(&limits, gate::Voice::Any, heard, &around);
+            words.pass
+                && match voice() {
+                    gate::Voice::Mine | gate::Voice::Any => true,
+                    gate::Voice::Unsure => words.why == gate::Why::Called,
+                    gate::Voice::Other => false,
+                }
         }
     }
 }

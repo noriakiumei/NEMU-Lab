@@ -143,12 +143,15 @@ fn misses_and_false_replies_are_both_counted() {
 }
 
 #[test]
-fn a_voice_is_mine_another_or_too_short_to_tell() {
+fn a_voice_is_mine_another_or_unsure() {
     let limits = Limits::default();
     assert_eq!(voice(&limits, Some(Some(0.6)), 0.8), Voice::Mine);
     assert_eq!(voice(&limits, Some(Some(0.1)), 3.0), Voice::Other);
-    assert_eq!(voice(&limits, Some(Some(0.1)), 0.8), Voice::Short);
-    assert_eq!(voice(&limits, Some(None), 0.2), Voice::Short);
+    // 境のあたりは、本人の声に別の声が重なったところかもしれない
+    assert_eq!(voice(&limits, Some(Some(0.25)), 3.0), Voice::Unsure);
+    assert_eq!(voice(&limits, Some(Some(0.36)), 3.0), Voice::Mine);
+    assert_eq!(voice(&limits, Some(Some(0.1)), 0.8), Voice::Unsure);
+    assert_eq!(voice(&limits, Some(None), 0.2), Voice::Unsure);
     assert_eq!(voice(&limits, None, 0.2), Voice::Any, "モデルを読めないときは、短くても今までどおり");
     assert_eq!(voice(&limits, None, 3.0), Voice::Any, "点数を出せないときは、今までどおり聞く");
     assert_eq!(voice(&Limits { voice_on: false, ..limits }, Some(Some(0.0)), 3.0), Voice::Any);
@@ -159,10 +162,10 @@ fn another_voice_gets_no_answer_even_by_name() {
     let limits = Limits::default();
     let why = |voice, text, set| judge(&limits, voice, text, &at(set)).why;
     assert_eq!(why(Voice::Other, "ネム、音楽止めて。", soon(false)), Why::OtherVoice);
-    // 短い声は、名前か、会話の続きのときだけ
-    assert_eq!(why(Voice::Short, "今何時？", NONE), Why::ShortVoice);
-    assert_eq!(why(Voice::Short, "ネム。", CALL), Why::Called);
-    assert_eq!(why(Voice::Short, "うん。", asked(true)), Why::GoingOn);
+    // 決められない声は、名前か、会話の続きのときだけ
+    assert_eq!(why(Voice::Unsure, "今何時？", NONE), Why::UnsureVoice);
+    assert_eq!(why(Voice::Unsure, "ネム。", CALL), Why::Called);
+    assert_eq!(why(Voice::Unsure, "うん。", asked(true)), Why::GoingOn);
     assert_eq!(why(Voice::Mine, "今何時？", NONE), Why::Asking);
     assert_eq!(why(Voice::Mine, "今何時？", CALL), Why::NotForNemu);
     // どちらもオフなら、何でも聞く
@@ -173,7 +176,7 @@ fn another_voice_gets_no_answer_even_by_name() {
 #[test]
 fn limits_from_the_screen_stay_in_range() {
     let odd = Limits { voice: f32::NAN, words: 9.0, ..Limits::default() }.kept();
-    assert_eq!((odd.voice, odd.words), (0.32, 0.8));
+    assert_eq!((odd.voice, odd.words), (0.36, 0.8));
     let old: Limits = serde_json::from_str(r#"{"voice_on":false}"#).unwrap();
     assert_eq!(old, Limits { voice_on: false, ..Limits::default() }, "書いていないものは、はじめの値");
 }
