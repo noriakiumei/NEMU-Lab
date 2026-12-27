@@ -388,7 +388,7 @@ fn start_listening(app: &AppHandle) {
         };
         let on_segment = {
             let app = app.clone();
-            move |audio: engine::Audio, quiet: bool| {
+            move |audio: engine::Audio| {
                 // NEMU. 自身の声は、区切りを見つける前に捨ててある（engine::listen の own_voice）。
                 // ここでは、返事の声を作っているあいだに届いた声を送らない（言い足しで返事を止めない）
                 if !ALWAYS.load(Ordering::SeqCst) || crate::voice::speaking() {
@@ -399,13 +399,13 @@ fn start_listening(app: &AppHandle) {
                 crate::voice::send(&app, crate::voice::VoiceRequest::Stop);
                 crate::voice::stage(&app, "文字にしている");
                 // 黙ってから先に文字にしてあれば、それを使う
-                match early_text(quiet) {
+                match early_text() {
                     Some(text) => heard_text(&app, text, false),
                     None => heard_audio(&app, audio, false),
                 }
             }
         };
-        let listened = engine::listen(&app, |from| crate::voice::sounded_since(from, ECHO_TAIL), Listened { voice: on_voice, words: on_words, pause: on_pause, segment: on_segment, nothing: on_nothing });
+        let listened = engine::listen(&app, |from| crate::voice::sounded_since(from, ECHO_TAIL), Listened { voice: on_voice, words: on_words, pause: on_pause, segment: on_segment, nothing: on_nothing, patience });
         forget_early();
         TALKING.store(false, Ordering::SeqCst);
         if let Err(e) = listened {
@@ -418,12 +418,13 @@ fn start_listening(app: &AppHandle) {
 
 /// 待ち受けで起きたことを受け取るところ（`engine::listen`）
 #[cfg_attr(not(windows), allow(dead_code))]
-struct Listened<V, W, P, S, N> {
+struct Listened<V, W, P, S, N, T> {
     voice: V,
     words: W,
     pause: P,
     segment: S,
     nothing: N,
+    patience: T,
 }
 
 /// 話している途中の文字の番号。新しい声・話し終わりで進め、遅れてできた前の文字を出さない
@@ -478,6 +479,8 @@ fn emit_words(app: &AppHandle, text: &str, done: bool) {
 static EARLY: AtomicU64 = AtomicU64::new(0);
 /// 先に文字にしたことばの受け取り口
 static EARLY_TEXT: Mutex<Option<Receiver<String>>> = Mutex::new(None);
+/// いまの用意（番号）で、黙ってから話し終わりとみるまでの長さ（秒）。ことばの終わり方が分かるまでは pause::WAIT（決定 079）
+static PATIENCE: Mutex<(u64, f32)> = Mutex::new((0, pause::WAIT));
 /// 先の文字起こしが終わるのを、話し終わってから待つ長さ。過ぎたら、ふつうに文字にする
 const EARLY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -497,10 +500,21 @@ fn prepare_early(app: &AppHandle, audio: engine::Audio) {
         let Ok(text) = engine::transcribe(&app, &audio) else { return };
         let text = text.trim().to_string();
         let _ = tx.send(text.clone());
-        if !text.is_empty() && still() {
+        let ending = words::ending(&text);
+        if still() {
+            *PATIENCE.lock().unwrap_or_else(|e| e.into_inner()) = (number, pause::wait(ending));
+        }
+        // まだ続く形なら、頭脳には渡さない（ほとんどが捨てる返事になる）
+        if !text.is_empty() && ending != words::Ending::Open && still() {
             crate::chat::early::start(&app, &text, still);
         }
     });
+}
+
+/// 黙ってから話し終わりとみるまでの長さ（秒）。前の用意が遅れて決めた長さは使わない
+fn patience() -> f32 {
+    let (number, wait) = *PATIENCE.lock().unwrap_or_else(|e| e.into_inner());
+    if number == EARLY.load(Ordering::SeqCst) { wait } else { pause::WAIT }
 }
 
 /// 話が続いた・聞くのをやめた：先の用意を捨てる
@@ -510,9 +524,9 @@ fn forget_early() {
     crate::chat::early::cancel();
 }
 
-/// 話し終わったとき：先に文字にしたことば。黙ってからまた話していた（`quiet` でない）なら捨てる
-fn early_text(quiet: bool) -> Option<String> {
-    let text = EARLY_TEXT.lock().unwrap_or_else(|e| e.into_inner()).take().filter(|_| quiet).and_then(|rx| rx.recv_timeout(EARLY_WAIT).ok());
+/// 話し終わったとき：先に文字にしたことば
+fn early_text() -> Option<String> {
+    let text = EARLY_TEXT.lock().unwrap_or_else(|e| e.into_inner()).take().and_then(|rx| rx.recv_timeout(EARLY_WAIT).ok());
     if text.as_ref().is_none_or(|t| t.is_empty()) {
         forget_early();
     }
@@ -726,6 +740,7 @@ mod engine {
     /// 押しっぱなしでも、これより長くは聞かない
     const LONGEST: Duration = Duration::from_secs(60);
 
+    #[derive(Clone)]
     pub struct Audio {
         samples: Vec<f32>,
         rate: u32,
@@ -976,8 +991,8 @@ mod engine {
     const WORDS_FIRST: usize = VAD_RATE as usize;
     const WORDS_EVERY: usize = VAD_RATE as usize * 7 / 10;
 
-    /// 直近の音を残す長さ（サンプル数。30 秒）。ひとつの話は 20 秒までで、話し終わりを待つ 2 秒を足しても収まる
-    const TAPE: usize = VAD_RATE as usize * 30;
+    /// 直近の音を残す長さ（サンプル数。60 秒）。ひとつの話は、声が 20 秒を過ぎて次に黙るまで（pause.rs）。間が入っても収まる
+    const TAPE: usize = VAD_RATE as usize * 60;
 
     static LISTENING: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
 
@@ -998,25 +1013,26 @@ mod engine {
 
     /// 止めるまで、マイクを開いたままにして、話した区切りごとに on_segment を呼ぶ（このスレッドで動く）。
     /// own_voice（渡した時刻からいままでに NEMU. の声が鳴ったか）が true のあいだの音は、区切りを見つけるところに渡さずに捨てる。
-    /// 区切りができてから長さと時刻で見分ける形では、話し終わりを待つ 2 秒のあいだに「黙ってからの時間」が過ぎ、短い声がすり抜けた。
+    /// 区切りができてから長さと時刻で見分ける形では、話し終わりを待つあいだに「黙ってからの時間」が過ぎ、短い声がすり抜けた。
     /// on_voice は、声が始まった（true）・終わった（false）とき。
     /// on_pause は、話し終わりと決まる前に少し黙ったとき（ここまでの声）と、そこからまた話しはじめた・忘れたとき（None）。
-    /// on_segment の 2 つ目は、最後の on_pause の声が、話の全部か。
+    /// on_segment は、話し終わったとき。渡すのは、最後の on_pause と同じ声。patience は、黙ってから話し終わりとみるまでの長さ（秒）。
     /// on_words は、話している途中の、ここまでの声。on_nothing は、声とみなしたところが、PC の音の消し残りだけだったとき
-    pub fn listen(app: &AppHandle, own_voice: impl Fn(std::time::Instant) -> bool, on: super::Listened<impl Fn(bool), impl Fn(Audio), impl Fn(Option<Audio>), impl Fn(Audio, bool), impl Fn()>) -> Result<(), String> {
-        let super::Listened { voice: on_voice, words: on_words, pause: on_pause, segment: on_segment, nothing: on_nothing } = on;
+    pub fn listen(app: &AppHandle, own_voice: impl Fn(std::time::Instant) -> bool, on: super::Listened<impl Fn(bool), impl Fn(Audio), impl Fn(Option<Audio>), impl Fn(Audio), impl Fn(), impl Fn() -> f32>) -> Result<(), String> {
+        let super::Listened { voice: on_voice, words: on_words, pause: on_pause, segment: on_segment, nothing: on_nothing, patience } = on;
         use sherpa_onnx::{SileroVadModelConfig, VadModelConfig, VoiceActivityDetector};
         prepare_runtime(app)?;
         let stop = Arc::new(AtomicBool::new(false));
         if let Some(old) = LISTENING.lock().unwrap_or_else(|e| e.into_inner()).replace(stop.clone()) {
             old.store(true, Ordering::SeqCst);
         }
-        let config = |silence: f32| VadModelConfig {
+        let config = VadModelConfig {
             silero_vad: SileroVadModelConfig {
                 model: vad_path(app).map(|path| path.to_string_lossy().into_owned()),
                 // 小さな物音では区切らない。0.4 では、まわりに音がある部屋の小さい声を聞き逃していた
                 threshold: 0.3,
-                min_silence_duration: silence,
+                // 話し終わりは、ここで見つけた声をつなぎながら決める（pause.rs）
+                min_silence_duration: super::pause::PAUSE,
                 // 0.3 秒より短い音（せき・キーの音）は声とみない
                 min_speech_duration: 0.3,
                 window_size: VAD_WINDOW as i32,
@@ -1026,11 +1042,10 @@ mod engine {
             num_threads: 1,
             ..Default::default()
         };
-        // 2 秒黙ったら、話し終わったとみる（0.6 秒では、話の途中の間で切れていた）
-        let vad = VoiceActivityDetector::create(&config(2.0), 30.0).ok_or("声の区切りのモデルを読み込めなかった")?;
-        // その前の少し黙ったところも見つけて、返事の用意を先に始める
-        let quick = VoiceActivityDetector::create(&config(super::pause::PAUSE), 30.0).ok_or("声の区切りのモデルを読み込めなかった")?;
+        let vad = VoiceActivityDetector::create(&config, 30.0).ok_or("声の区切りのモデルを読み込めなかった")?;
         let mut said = super::pause::Said::default();
+        // 最後に on_pause に渡した声
+        let mut last: Option<Audio> = None;
         let mut mic = Mic::open(Some(app), || {})?;
         on_voice(false);
         let mut pending: Vec<f32> = Vec::new();
@@ -1055,9 +1070,9 @@ mod engine {
                 super::Heard::Forget => {
                     pending.clear();
                     vad.reset();
-                    quick.reset();
                     // VAD の数える位置も 0 に戻る
                     tape = echo::Tape::new(TAPE);
+                    last = None;
                     if std::mem::take(&mut said).quiet() {
                         on_pause(None);
                     }
@@ -1079,44 +1094,48 @@ mod engine {
                 // しきい値を下げるより、小さい声を大きくしてから渡すほうが聞き逃さない
                 follow.apply(window);
                 vad.accept_waveform(window);
-                quick.accept_waveform(window);
             }
             pending.drain(..whole);
-            if vad.detected() != talking {
-                talking = !talking;
-                on_voice(talking);
+            let voiced = vad.detected();
+            if voiced && !talking {
+                talking = true;
+                on_voice(true);
                 began = tape.end().saturating_sub(STARTED);
                 next_words = began + WORDS_FIRST;
             }
-            if talking && tape.end() >= next_words && quick.detected() && !tape.only_played(began, tape.end()) {
+            if voiced && tape.end() >= next_words && !tape.only_played(began, tape.end()) {
                 next_words = tape.end() + WORDS_EVERY;
                 on_words(cut(&tape, began, tape.end()));
             }
-            let mut paused = None;
-            while let Some(segment) = quick.front() {
-                let from = segment.start().max(0) as usize;
-                let to = from + segment.samples().len();
-                quick.pop();
-                // PC の音の消し残りは、使う人の声に数えない
-                if !tape.only_played(from, to) {
-                    paused = said.paused(from, tape.voice(from, to), VAD_RATE as usize).map(|samples| Audio { samples: samples.to_vec(), rate: VAD_RATE, played: tape.played(began.min(from), to) });
-                }
-            }
-            if said.resumed(quick.detected()) {
-                on_pause(None);
-            } else if let Some(audio) = paused.filter(|_| vad.is_empty()) {
-                on_pause(Some(audio));
-            }
+            let mut paused = false;
             while let Some(segment) = vad.front() {
                 let from = segment.start().max(0) as usize;
                 let to = from + segment.samples().len();
                 vad.pop();
-                let quiet = said.finish(to, VAD_RATE as usize);
-                if tape.only_played(from, to) {
-                    on_pause(None);
-                    on_nothing();
-                } else {
-                    on_segment(cut(&tape, from, to), quiet);
+                // PC の音の消し残りは、使う人の声に数えない
+                if !tape.only_played(from, to) {
+                    last = Some(Audio { samples: said.paused(from, tape.voice(from, to)).to_vec(), rate: VAD_RATE, played: tape.played(began.min(from), to) });
+                    paused = true;
+                }
+            }
+            if said.resumed(voiced) {
+                on_pause(None);
+            } else if paused || !voiced && said.nothing_more() {
+                on_pause(last.clone());
+            }
+            if voiced || !talking {
+                continue;
+            }
+            if !said.quiet() {
+                talking = false;
+                on_voice(false);
+                on_nothing();
+            } else if said.over(tape.end(), patience(), VAD_RATE as usize) {
+                talking = false;
+                on_voice(false);
+                said = super::pause::Said::default();
+                if let Some(audio) = last.take() {
+                    on_segment(audio);
                 }
             }
         }
@@ -1335,7 +1354,7 @@ mod engine {
     pub fn recording() -> bool {
         false
     }
-    pub fn listen(_: &AppHandle, _own_voice: impl Fn(std::time::Instant) -> bool, _on: super::Listened<impl Fn(bool), impl Fn(Audio), impl Fn(Option<Audio>), impl Fn(Audio, bool), impl Fn()>) -> Result<(), String> {
+    pub fn listen(_: &AppHandle, _own_voice: impl Fn(std::time::Instant) -> bool, _on: super::Listened<impl Fn(bool), impl Fn(Audio), impl Fn(Option<Audio>), impl Fn(Audio), impl Fn(), impl Fn() -> f32>) -> Result<(), String> {
         Err("声で話しかけるのは Windows だけ".into())
     }
     pub fn download(_: &AppHandle) -> Result<(), String> {
