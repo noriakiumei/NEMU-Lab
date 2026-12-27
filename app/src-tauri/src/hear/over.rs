@@ -10,6 +10,9 @@ use std::collections::VecDeque;
 const WORDS: f32 = 2.2;
 /// 使う人の話しはじめを、気づいたところからこれだけ戻す（秒）
 const BACK: f32 = 2.7;
+/// 鳴りはじめたとき、使う人の話がここまで続いていれば、すぐ黙る（秒）。話しはじめは 0.3 秒ほど前に取ってあり、声がしなくなったと分かるのも
+/// 0.3 秒遅れるので、声がしていたのは 1 秒ほど。声がしていた最後のところで見る（黙ってから 0.9 秒は、まだ話の途中とみているため）
+const SURE: f32 = 1.5;
 /// 声とみなしてから、はじめに比べるまでと、比べ直す間隔（秒）
 const FIRST: f32 = 1.0;
 const EVERY: f32 = 0.7;
@@ -23,7 +26,7 @@ const AGAIN: f32 = 2.0;
 const ECHO: f32 = 0.8;
 const TAIL: f32 = 0.5;
 /// 鳴る前から話していた短いことばを、鳴りはじめたあと、ここまで残す（秒）。長くすると、NEMU. の声の消し残りが混ざる
-const KEPT: f32 = 1.5;
+const KEPT: f32 = 2.5;
 
 /// 前に見てから、いまの位置までに分かったこと
 pub struct Now {
@@ -77,6 +80,8 @@ pub struct Over {
     from: usize,
     /// NEMU. の声が鳴る前から聞いていた話の、話しはじめ。その話が続いているあいだだけ
     before: Option<usize>,
+    /// 声らしい音がしていた、最後の位置
+    sounded: usize,
     /// その話が使う人の短いことばだったとき、消さずに渡す範囲（`said`）
     kept: Option<Span>,
     /// ここより前は、もう渡した。割り込んだことばを、ここより前からは始めない
@@ -91,12 +96,18 @@ impl Over {
         self.unsure
     }
 
-    /// 聞いていた話が `end` で終わった。NEMU. の声が鳴る前から話していた短いことばなら、消さずに渡す範囲を返す
+    /// 聞いていた話が `end` で途切れた。NEMU. の声が鳴る前から話していた短いことばなら、消さずに渡す範囲を返す
     pub fn said(&mut self, end: usize) -> Option<Span> {
-        self.before = None;
         let (from, to) = self.kept.take()?;
+        self.before = None;
         self.handed(end);
         Some((from, to.min(end)))
+    }
+
+    /// 聞いていた話が終わった。あとの割り込みを、その話しはじめから始めない
+    pub fn ended(&mut self) {
+        self.before = None;
+        self.kept = None;
     }
 
     /// `at` より前のことばは、もう渡した
@@ -129,16 +140,19 @@ impl Over {
     pub fn step(&mut self, now: Now, rate: usize, steady: impl Fn(Span, Span) -> bool) -> Option<Act> {
         let long = |seconds: f32| (seconds * rate as f32) as usize;
         self.heard.push_back((now.at, now.near));
+        if now.near {
+            self.sounded = now.at;
+        }
         while self.heard.front().is_some_and(|(at, _)| at + long(REST.1) < now.at) {
             self.heard.pop_front();
         }
         let (began, ended) = (now.own && !self.own, !now.own && self.own);
         self.own = now.own;
         if began {
-            *self = Self { unsure: true, own: true, next: now.at, heard: std::mem::take(&mut self.heard), ..Self::default() };
+            *self = Self { unsure: true, own: true, next: now.at, heard: std::mem::take(&mut self.heard), sounded: self.sounded, ..Self::default() };
             // 話している途中に鳴りはじめたのなら、いまの声は使う人のもの。NEMU. のほうが黙る
             match now.talking {
-                Some((from, true)) if now.at >= from + long(FIRST) => {
+                Some((from, true)) if self.sounded >= from + long(SURE) => {
                     self.unsure = false;
                     return Some(Act::Taken(from));
                 }
@@ -252,8 +266,19 @@ mod tests {
         over.step(Now { answer: Some(Answer::Differs), ..voice(720, 580) }, RATE, yes);
         assert_eq!(steps(&mut over, 725..=820, |at| voice(at, 580)), [Taken(580)]);
         // NEMU. の声が鳴りはじめてから長い分は、消し残りかもしれないので渡さない
-        assert_eq!(begin(true).said(900), Some((420, 650)));
-        assert_eq!(begin(false).said(560), None, "動画の音が混ざっていた");
+        assert_eq!(begin(true).said(900), Some((420, 750)));
+        // 動画の音が混ざっていたら渡さない。話が続いて割り込みと分かれば、話しはじめから聞く
+        let mut over = begin(false);
+        assert_eq!(over.said(560), None);
+        assert_eq!(steps(&mut over, 700..=700, |at| voice(at, 580)), [Ask(580)]);
+        over.step(Now { answer: Some(Answer::Differs), ..voice(720, 580) }, RATE, yes);
+        assert_eq!(steps(&mut over, 725..=820, |at| voice(at, 580)), [Taken(420)]);
+        // 話が終わっていれば、そこからは始めない
+        let mut over = begin(false);
+        over.ended();
+        assert_eq!(steps(&mut over, 700..=700, |at| voice(at, 580)), [Ask(580)]);
+        over.step(Now { answer: Some(Answer::Differs), ..voice(720, 580) }, RATE, yes);
+        assert_eq!(steps(&mut over, 725..=820, |at| voice(at, 580)), [Taken(580)]);
     }
 
     #[test]
@@ -302,13 +327,16 @@ mod tests {
         assert!(!over.unsure() && over.taken());
         assert_eq!(over.step(voice(700, 20), RATE, yes), None);
         // 鳴りはじめる直前の短い音だけでは、黙らない
-        for talking in [(420, true), (460, true)] {
+        // （0.3 秒の音のあと、黙ったと決まるまでの 0.9 秒のあいだに鳴りはじめたときも）
+        for (began, sounded) in [(460, 500), (420, 500), (340, 430)] {
             let mut over = Over::default();
-            assert_eq!(over.step(Now { talking: Some(talking), ..voice(500, talking.0) }, RATE, yes), None);
+            over.step(Now { own: false, ..voice(sounded, began) }, RATE, yes);
+            assert!(!matches!(over.step(Now { talking: Some((began, true)), near: sounded == 500, ..voice(500, began) }, RATE, yes), Some(Taken(_))));
             assert!(over.unsure());
         }
         // 長く話していれば、鳴りはじめがちょうど息つぎでも、NEMU. が黙る
         let mut over = Over::default();
+        over.step(Now { own: false, ..voice(460, 20) }, RATE, yes);
         assert_eq!(over.step(Now { talking: Some((20, true)), near: false, ..voice(500, 20) }, RATE, yes), Some(Taken(20)));
         // 動画の音が混ざっていれば、確かめる。使う人だったら、鳴る前のことばから聞く
         let mut over = Over::default();

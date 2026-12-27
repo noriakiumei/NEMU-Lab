@@ -1065,6 +1065,14 @@ mod engine {
             Ok(Self { stream: Some(stream), stopped, watch: mic::Watch::new(clock()), fresh, pace: Pace::new(rate)?, speakers: Speakers::listen(), cleaner: echo::Cleaner::new() })
         }
 
+        /// 届いている音を取り出す
+        fn take(&mut self) {
+            let fresh = std::mem::take(&mut *self.fresh.lock().unwrap_or_else(|e| e.into_inner()));
+            if !fresh.samples.is_empty() {
+                self.cleaner.push(fresh.end, &self.pace.change(fresh.samples));
+            }
+        }
+
         /// マイクが止まっていたら開き直す。つながらない（false）・またつながった（true）と知らせるときだけ Some
         fn keep(&mut self) -> Option<bool> {
             let sound = !self.fresh.lock().unwrap_or_else(|e| e.into_inner()).samples.is_empty();
@@ -1072,8 +1080,9 @@ mod engine {
                 mic::Act::Lost => Some(false),
                 mic::Act::Back => Some(true),
                 mic::Act::Reopen => {
-                    // 前のマイクの音が、あとから混ざらないように、入れ物ごと替える
                     self.stream = None;
+                    // 止まる前に届いていた音を使ってから、前のマイクの音が混ざらないように、入れ物ごと替える
+                    self.take();
                     self.fresh = Arc::default();
                     self.stopped = Arc::default();
                     let opened = open_mic(self.fresh.clone(), self.stopped.clone()).and_then(|(stream, rate)| Ok((stream, Pace::new(rate)?)));
@@ -1091,10 +1100,7 @@ mod engine {
 
         /// 前に呼んでから使えるようになった音を、10 ミリ秒ずつ渡す
         fn read(&mut self, each: impl FnMut(echo::Cleaned)) {
-            let fresh = std::mem::take(&mut *self.fresh.lock().unwrap_or_else(|e| e.into_inner()));
-            if !fresh.samples.is_empty() {
-                self.cleaner.push(fresh.end, &self.pace.change(fresh.samples));
-            }
+            self.take();
             let line = self.speakers.line.lock().unwrap_or_else(|e| e.into_inner());
             self.cleaner.run(clock(), &line, each);
         }
@@ -1244,6 +1250,8 @@ mod engine {
                 if !connected {
                     // 話の途中で切れたら、終わりが来ない。言い終えていたことばは渡し、あとは忘れる
                     if let Some(audio) = last.take().filter(|_| talk.quiet() && !over.unsure()) {
+                        talk = Talk::default();
+                        on_voice(false);
                         on_segment(audio);
                     }
                     forget = true;
@@ -1347,7 +1355,9 @@ mod engine {
                 }
                 Some(Act::Forget) => {
                     if let Some((from, to)) = over.said(now) {
+                        talk = Talk::default();
                         on_pause(None);
+                        on_voice(false);
                         on_segment(cut(&tape, from, to));
                     }
                     forget = true;
@@ -1373,7 +1383,7 @@ mod engine {
                     }
                     Event::Over | Event::Nothing if unsure => {
                         last = None;
-                        over.said(now);
+                        over.ended();
                         on_pause(None);
                         on_voice(false);
                         on_nothing();
