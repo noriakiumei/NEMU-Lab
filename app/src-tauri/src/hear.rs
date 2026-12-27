@@ -1196,7 +1196,8 @@ mod engine {
             if fresh.iter().any(echo::Cleaned::playing) {
                 read_at = Some(std::time::Instant::now());
             }
-            let unread = own_began.is_some_and(|began| began.elapsed() > UNREAD) && read_at.is_none_or(|at| at.elapsed() > READ);
+            // 使う人の番になったあとは、止めた声の余韻を待っているだけなので、聞いたことばを捨てない
+            let unread = !over.taken() && own_began.is_some_and(|began| began.elapsed() > UNREAD) && read_at.is_none_or(|at| at.elapsed() > READ);
             let heard = ears.hear(unread);
             match if std::mem::take(&mut forget) { super::Heard::Forget } else { heard } {
                 super::Heard::Use => {}
@@ -1258,7 +1259,7 @@ mod engine {
                     voice: found.voiced.then(|| if talk.talking() { talk.began() } else { now.saturating_sub(STARTED) }),
                     loud: tape.left_over(now.saturating_sub(VAD_RATE as usize), now),
                     answer: answer(),
-                    talking: talk.talking().then(|| talk.began()),
+                    talking: talk.talking().then(|| (talk.began(), tape.played(talk.began(), now).is_none())),
                 },
                 VAD_RATE as usize,
                 |before, after| tape.steady(before, after),
@@ -1273,6 +1274,11 @@ mod engine {
                     last = words(&tape, &talk);
                     next_words = now;
                     on_over(super::Overlap::Taken);
+                    if !talk.talking() && !found.voiced {
+                        // 比べているあいだに、もう言い終えていた
+                        on_voice(false);
+                        on_segment(cut(&tape, from, now));
+                    }
                 }
                 Some(Act::Forget) => {
                     forget = true;

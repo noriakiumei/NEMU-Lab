@@ -265,10 +265,13 @@ pub fn other_words(heard: &str, played: &str) -> bool {
     !played.windows(window).any(|part| overlap(&heard, part) * 2 >= heard.len())
 }
 
-/// NEMU. に止めてと頼むことばか。NEMU. が同じことばを言っていれば、消し残りとみる
+/// NEMU. に止めてと頼むことばか。NEMU. が同じことばを言っていれば、消し残りとみる。
+/// NEMU. のことばが分からないときは、頼んだとは決めない
 pub fn asks_to_stop(heard: &str, played: &str) -> bool {
-    const STOPS: [&str; 12] = ["待って", "まって", "ストップ", "止まって", "とまって", "止めて", "とめて", "やめて", "黙って", "だまって", "静かに", "しずかに"];
-    STOPS.iter().any(|word| heard.contains(word)) && !STOPS.iter().any(|word| played.contains(word))
+    /// かなの「まって」「とめて」は、「決まって」「まとめて」にもあるので、前のことばまで見る
+    const STOPS: [&str; 9] = ["待って", "ちょっとまって", "ストップ", "止まって", "止めて", "やめて", "黙って", "静かに", "しずかに"];
+    const LIKE: [&str; 4] = ["まって", "とめて", "やめて", "だまって"];
+    !played.is_empty() && STOPS.iter().any(|word| heard.contains(word)) && !STOPS.iter().chain(&LIKE).any(|word| played.contains(word))
 }
 
 /// 順番どおりに重なる字の数
@@ -346,6 +349,7 @@ mod tests {
         assert!(!other_words("ベランダの", played) && !other_words("うん", played));
         assert!(other_words("ちょっと待って", played) && other_words("音楽止めて", ""));
         assert!(asks_to_stop("ちょっと待って。", played) && !asks_to_stop("待って", "ねえ、待ってよ") && !asks_to_stop("うん", played));
+        assert!(!asks_to_stop("まとめて", played) && !asks_to_stop("決まって", played) && !asks_to_stop("待って", ""));
     }
 
     #[test]

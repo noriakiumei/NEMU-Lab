@@ -36,8 +36,9 @@ pub struct Now {
     pub loud: bool,
     /// 比べたことば（`Ask`）が、NEMU. のことばと違った・止めてと頼むことばだった
     pub answer: Option<Answer>,
-    /// 使う人が話している途中なら、その話しはじめ。NEMU. の声が鳴りはじめたときにだけ見る
-    pub talking: Option<usize>,
+    /// 話を聞いている途中なら、その話しはじめと、たしかに使う人の声か（PC の音が混ざっていない）。
+    /// NEMU. の声が鳴りはじめたときにだけ見る
+    pub talking: Option<(usize, bool)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -72,6 +73,8 @@ pub struct Over {
     next: usize,
     /// 最後に比べたことばの、話しはじめ
     from: usize,
+    /// NEMU. の声が鳴る前から聞いていた話の、話しはじめ
+    before: Option<usize>,
     /// 声らしい音がしていたか（位置と、その答え）
     heard: VecDeque<(usize, bool)>,
 }
@@ -80,6 +83,11 @@ impl Over {
     /// いま聞いている声が、NEMU. のものかもしれないか。そのあいだは、画面にもチャットにも出さない
     pub fn unsure(&self) -> bool {
         self.unsure
+    }
+
+    /// NEMU. の声が鳴っていて（すぐあともふくむ）、使う人の番と決まったあとか
+    pub fn taken(&self) -> bool {
+        self.own && !self.unsure
     }
 
     /// NEMU. の声が鳴っているとみているか
@@ -110,9 +118,13 @@ impl Over {
         if began {
             *self = Self { unsure: true, own: true, next: now.at, heard: std::mem::take(&mut self.heard), ..Self::default() };
             // 話している途中に鳴りはじめたのなら、いまの声は使う人のもの。NEMU. のほうが黙る
-            if let Some(from) = now.talking {
-                self.unsure = false;
-                return Some(Act::Taken(from));
+            match now.talking {
+                Some((from, true)) => {
+                    self.unsure = false;
+                    return Some(Act::Taken(from));
+                }
+                // 動画の音の消し残りかもしれない。確かめてから決める
+                talking => self.before = talking.map(|(from, _)| from),
             }
         }
         if !self.unsure {
@@ -124,7 +136,7 @@ impl Over {
             let quiet = (now.at.saturating_sub(long(TAIL)), now.at);
             let before = (now.at.saturating_sub(long(ECHO + 1.0)), now.at.saturating_sub(long(ECHO)));
             let goes_on = now.voice.is_some() && self.share(quiet.0, quiet.1) >= GOES_ON && steady(before, quiet);
-            let from = self.rested.take().map_or(now.at.saturating_sub(long(BACK)), |(_, from)| from);
+            let from = self.rested.take().map_or(self.before.unwrap_or(now.at.saturating_sub(long(BACK))), |(_, from)| from);
             return Some(if goes_on { Act::Taken(from) } else { Act::Forget });
         }
         if now.answer == Some(Answer::Stop) {
@@ -154,7 +166,7 @@ impl Over {
             return None;
         }
         self.next = now.at + long(EVERY);
-        self.from = now.at.saturating_sub(long(BACK)).max(voice);
+        self.from = self.before.unwrap_or(now.at.saturating_sub(long(BACK)).max(voice));
         Some(Act::Ask(now.at.saturating_sub(long(WORDS)).max(voice)))
     }
 }
@@ -243,9 +255,14 @@ mod tests {
     #[test]
     fn a_user_who_was_already_talking_keeps_the_turn() {
         let mut over = Over::default();
-        assert_eq!(over.step(Now { talking: Some(20), ..voice(500, 20) }, RATE, yes), Some(Taken(20)));
-        assert!(!over.unsure());
+        assert_eq!(over.step(Now { talking: Some((20, true)), ..voice(500, 20) }, RATE, yes), Some(Taken(20)));
+        assert!(!over.unsure() && over.taken());
         assert_eq!(over.step(voice(700, 20), RATE, yes), None);
+        // 動画の音が混ざっていれば、確かめる。使う人だったら、鳴る前のことばから聞く
+        let mut over = Over::default();
+        assert_eq!(over.step(Now { talking: Some((20, false)), ..voice(500, 20) }, RATE, yes), Some(Ask(280)));
+        over.step(Now { answer: Some(Answer::Differs), ..voice(520, 20) }, RATE, yes);
+        assert_eq!(steps(&mut over, 525..=620, |at| voice(at, 20)), [Taken(20)]);
     }
 
     #[test]
