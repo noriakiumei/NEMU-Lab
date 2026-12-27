@@ -12,7 +12,7 @@ type Group = { label: WhoLabel; part: WhoPart; count: number; voice: Spread | nu
 type Row = { at: string; part: WhoPart; label: WhoLabel; voice: number | null; mic: number | null; seconds: number; pc: boolean; reading: boolean; did: Did };
 export type WhoState = {
   ready: boolean; size: number; got: number; phase: "idle" | "fetching" | "recording" | "making"; seconds: number | null;
-  registered: string | null; error: string | null; label: WhoLabel; kept: boolean; groups: Group[]; recent: Row[]; ms: number | null;
+  registered: string | null; error: string | null; label: WhoLabel; label_left: number | null; total: number; kept: boolean; groups: Group[]; recent: Row[]; ms: number | null;
 };
 
 const LABEL_IDS = ["none", "me", "tv", "phone", "other"] as const;
@@ -25,6 +25,9 @@ const LEAST = 15;
 const MOST = 30;
 /** 登録のあいだ、進み具合を見に行く間隔（ミリ秒） */
 const POLL = 500;
+/** 新しい記録を、はじめに出す数と、「もっと前」で足す数 */
+const FIRST = 20;
+const MORE = 50;
 
 const score = (value: number | null) => (value === null ? "—" : value.toFixed(2));
 const spread = (value: Spread | null) => (value ? `${score(value[1])}（${score(value[0])}〜${score(value[2])}）` : "—");
@@ -41,6 +44,12 @@ export function whoNote(state: WhoState): string {
   const error = state.error ? `登録できませんでした。（${state.error}）` : "";
   const now = state.registered ? `登録してあります（${time(state.registered)}）。` : state.ready ? "まだ登録していません。" : "はじめに、声を見分けるモデルを取ります。";
   return [error, now].filter(Boolean).join(" ");
+}
+
+/** 選んだ印が、いつまで付くか */
+export function labelNote(state: Pick<WhoState, "label" | "label_left">): string {
+  if (state.label === "none" || state.label_left === null) return "";
+  return `あと ${Math.max(1, Math.ceil(state.label_left / 60))} 分、「${LABELS[state.label]}」の印を付けます。`;
 }
 
 /** 印ごとの点数の表の中身 */
@@ -79,7 +88,10 @@ export async function setupHearWho() {
   const speed = find("-speed");
   const options = () => LABEL_IDS.map((id) => new Option(LABELS[id], id));
   label.replaceChildren(...options());
+  const more = find<HTMLButtonElement>("-more");
+  const left = find("-label-left");
   let timer = 0;
+  let limit = FIRST;
   /** もう残した記録の印を付け直す欄 */
   const pick = (row: Row) => {
     const select = document.createElement("select");
@@ -111,6 +123,9 @@ export async function setupHearWho() {
     cancel.hidden = phase !== "fetching" && phase !== "recording";
     forget.hidden = !idle || !state.registered;
     label.value = state.label;
+    left.textContent = labelNote(state);
+    more.hidden = state.total <= state.recent.length;
+    more.textContent = `もっと前の記録を出す（残り ${state.total - state.recent.length} 件）`;
     fill(find<HTMLTableElement>("-groups"), groupRows(state.groups));
     const recent = find<HTMLTableElement>("-recent");
     // 印を選んでいる途中で作り直すと、開いた一覧が閉じる
@@ -125,12 +140,14 @@ export async function setupHearWho() {
   };
   const look = async () => {
     window.clearTimeout(timer);
-    const state = await invoke<WhoState | null>("hear_who").catch(() => null);
+    const state = await invoke<WhoState | null>("hear_who", { limit }).catch(() => null);
     card.hidden = !state;
     if (!state) return;
     show(state);
     window.clearTimeout(timer);
     if (state.phase !== "idle") timer = window.setTimeout(() => void look(), POLL);
+    // 印が「印なし」に戻るところと、残りの分を出し直す
+    else if (state.label_left !== null) timer = window.setTimeout(() => void look(), ((state.label_left % 60) + 1) * 1000);
   };
   const ask = async (command: string, args?: Record<string, unknown>) => {
     let trouble = "";
@@ -143,6 +160,11 @@ export async function setupHearWho() {
   cancel.addEventListener("click", () => void ask("hear_who_finish", { cancel: true }));
   forget.addEventListener("click", () => void ask("hear_who_forget"));
   clear.addEventListener("click", () => void ask("hear_who_clear"));
+  more.addEventListener("click", () => {
+    limit += MORE;
+    more.blur();
+    void look();
+  });
   label.addEventListener("change", () => void ask("hear_who_label", { label: label.value }));
   find("-recent").addEventListener("focusout", () => void look());
   void listen("hear-who", () => void look());
