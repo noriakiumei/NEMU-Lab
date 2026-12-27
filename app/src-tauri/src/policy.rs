@@ -2,6 +2,7 @@
 //!
 //! - 外への書き込み（GitHub の Issue・PR・コメント・push、メッセージの送信・投稿など。`outward.rs`）は、フルアクセスモードでも、
 //!   置き場所と中身を見せて聞く（頼んでいない Issue を、ちがうリポジトリに作ったため。2026-12-27 本人）
+//! - 使う人のフォルダの中で作業を任せる前も、フルアクセスモードでも、どのフォルダかを見せて聞く（決定 081）
 //! - ほかは、フルアクセスモード（はじめはオン）なら、全部聞かずに許す（#207 で決めたこと）
 //! - オフなら：
 //!   - 道具（CLI の組みこみの道具・コネクタの道具）は、NEMU. の道具と読むだけの道具（名前が get・list・search などで始まるもの、Read・WebSearch など）は許し、それ以外は聞く
@@ -29,6 +30,8 @@ pub enum Action<'a> {
     WriteFiles,
     /// 頭脳やコネクタからの問い合わせ（広い権限・フォーム・道具の前の質問）。中身は聞くときの文
     Request(&'a str),
+    /// 使う人のフォルダ `path` の中で、`ai`（Claude Code など）に作業を任せる
+    WorkIn { ai: &'a str, path: &'a str },
 }
 
 /// 判定
@@ -44,6 +47,9 @@ pub enum Decision {
 pub fn decide(full: bool, action: &Action) -> Decision {
     if let Some(question) = outward_question(action) {
         return Decision::Ask(question);
+    }
+    if let Action::WorkIn { ai, path } = action {
+        return Decision::Ask(format!("このフォルダの中で、{ai} に作業を任せていい？\n{path}\nフォルダにある AI 向けの設定や決まりも読みこんで動く。"));
     }
     if full {
         return Decision::Allow;
@@ -78,6 +84,7 @@ pub fn decide(full: bool, action: &Action) -> Decision {
         Action::Command(command) => Decision::Ask(format!("コマンド「{}」を実行していい？", clip(command, 80))),
         Action::WriteFiles => Decision::Ask("ファイルを書きかえていい？".into()),
         Action::Request(question) => Decision::Ask(question.to_string()),
+        Action::WorkIn { .. } => unreachable!("フルアクセスかを見る前に聞いている"),
     }
 }
 
@@ -192,6 +199,15 @@ mod tests {
         let ask = |tool: &str| decide(true, &Action::Request(&format!("Allow the github MCP server to run tool \"{tool}\"?")));
         assert!(matches!(ask("create_issue"), Decision::Ask(_)));
         assert_eq!(ask("list_issues"), Decision::Allow);
+    }
+
+    /// 使う人のフォルダで任せる前は、フルアクセスでも、どこかを見せて聞く
+    #[test]
+    fn always_asks_before_working_in_a_folder() {
+        for full in [true, false] {
+            let Decision::Ask(question) = decide(full, &Action::WorkIn { ai: "Claude Code", path: "D:/maps" }) else { panic!("聞いていない") };
+            assert!(question.starts_with("このフォルダの中で、Claude Code に作業を任せていい？\nD:/maps\n"), "{question}");
+        }
     }
 
     #[test]

@@ -8,14 +8,22 @@ use std::time::Duration;
 
 use crate::cli::{Brain, Setup};
 
-/// AI に渡す頼み方
-pub(super) fn prompt(task: &str) -> String {
+/// AI に渡す頼み方。`folder` は、作業する使う人のフォルダ
+pub(super) fn prompt(task: &str, folder: Option<&Path>) -> String {
+    let place = folder.map_or_else(String::new, |folder| {
+        format!(
+            "\n作業するフォルダ：{}（使う人が、使っていいと答えた）\n\
+             - このフォルダの中のことは、画面を操作せず、ファイルの道具とシェルで進める。はじめに、フォルダの決まり（AGENTS.md・CLAUDE.md・README など）と今の様子を見て、それに合わせる。\n\
+             - このフォルダの外のファイルは、頼まれない限り変えない。使う人が途中まで変えたものを、消さない・戻さない。\n",
+            folder.display()
+        )
+    });
     format!(
         "あなたは NEMU.。使う人のデスクトップに住んでいるキャラクターで、使う人のかわりにパソコンを操作する。\n\
          画面の操作（ウィンドウを選ぶ・押す・文字を入れる・キーを押す・スクロール・アプリやファイルを開く）は、nemu の道具（list_windows・open_app・read_screen・see・click・click_at・type_text・type_here・press_key・scroll・find_files・open_files・download）で行う。NEMU. がその操作を体で演じて使う人に見せるので、画面でできることはシェルで済ませない。\n\
          調べもの・ファイルの準備のような画面のいらないことには、シェルやコネクタなど、ほかの道具も使ってよい。\n\
          \n\
-         やること：{task}\n\
+         やること：{task}\n{place}\
          \n\
          進め方：\n\
          - 頼まれた条件を押さえ、操作のあとは画面や成果物を見て満たせたかを確かめる。足りない条件があれば続ける。うまくいかなければ現在の状態を読み直し、許可された範囲の別の手順を試す。送信や購入などは結果が不明でもくり返さない。完了を確認できなかった部分は答えに明記する。\n\
@@ -90,10 +98,12 @@ pub(super) fn outcome(answer: &str) -> (Outcome, String) {
 /// AI を起動する。頼み方は標準入力で渡す（引数で渡すと、日本語や記号の扱いが Windows で崩れやすいため）
 /// `full` はフルアクセスモード：オンなら、どの道具も使わせる。ただし Claude Code は、外への書き込みになりうるものを NEMU. に聞いてくる。
 /// オフなら、nemu の道具と読むだけの道具のほかは、Claude Code が NEMU. に聞いてくる。
+/// `folder` があれば、NEMU. の作業フォルダではなく、そこで起動する（使ってよいかは、呼ぶ前に使う人に聞く）。
 /// `codex exec` と `agy` は途中で聞けないので、ここで決める（オンなら、外への書き込みは頼み方の文でだけ止めている）
-pub(super) fn launch(brain: Brain, setup: &Setup, url: &str, input: &str, work: &Path, full: bool) -> Result<Child, String> {
+pub(super) fn launch(brain: Brain, setup: &Setup, url: &str, input: &str, work: &Path, folder: Option<&Path>, full: bool) -> Result<Child, String> {
     let out = File::create(work.join("out.txt")).map_err(|e| e.to_string())?;
     let err = File::create(work.join("stderr.txt")).map_err(|e| e.to_string())?;
+    let place = folder.map_or_else(crate::folder::work, |folder| Ok(folder.to_path_buf()))?;
     let mut command = match brain {
         Brain::Claude => {
             let exe = brain
@@ -111,7 +121,7 @@ pub(super) fn launch(brain: Brain, setup: &Setup, url: &str, input: &str, work: 
             // どちらのモードでも、許していない道具は黙って断られずに NEMU. の approve を通して、共通の権限判定で決める（`policy.rs`）。
             // フルアクセスモードで聞いてくるのは、外への書き込みになりうるもの（`outward.rs`）だけ
             command.args(["--permission-prompt-tool", "mcp__nemu__approve"]);
-            crate::outward::always_ask(&mut command, work, full)?;
+            crate::outward::always_ask(&mut command, work, full, folder.is_some())?;
             if full {
                 command.args(["--permission-mode", "bypassPermissions"]);
             } else {
@@ -154,7 +164,7 @@ pub(super) fn launch(brain: Brain, setup: &Setup, url: &str, input: &str, work: 
             let mut command = crate::cli::command(exe)?;
             // 頼みは stream-json の 1 行で渡し、標準入力を閉じると、答え終わって終わる
             command.args(["--input-format", "stream-json", "--output-format", "stream-json"]);
-            command.arg("--add-dir").arg(crate::folder::work()?);
+            command.arg("--add-dir").arg(&place);
             // agy は途中で使う人に聞けない。オフなら、許可の要る道具は断られる（読むだけの道具と nemu の道具は使える）
             if full {
                 command.arg("--dangerously-skip-permissions");
@@ -167,7 +177,7 @@ pub(super) fn launch(brain: Brain, setup: &Setup, url: &str, input: &str, work: 
         Brain::Antigravity => format!("{}\n", crate::chat::agy_user_line(input)),
         _ => input.to_string(),
     };
-    let cwd = if brain == Brain::Antigravity { work.to_path_buf() } else { crate::folder::work()? };
+    let cwd = if brain == Brain::Antigravity { work.to_path_buf() } else { place };
     let mut child = command
         .current_dir(cwd)
         .stdin(Stdio::piped())
@@ -184,7 +194,7 @@ pub(super) fn launch(brain: Brain, setup: &Setup, url: &str, input: &str, work: 
 }
 
 /// AI の最後の答え（NEMU. が言う。長さは縛らず、吹き出しには頭だけ出して、全部はチャットに残す）。AI が失敗して終わったら、わけを短く返す（くわしくはログ）
-pub(super) fn answer(brain: Brain, task: &str, work: &Path, success: bool) -> Result<String, String> {
+pub(super) fn answer(brain: Brain, task: &str, folder: Option<&Path>, work: &Path, success: bool) -> Result<String, String> {
     let file = match brain {
         Brain::Claude | Brain::Antigravity => work.join("out.txt"),
         Brain::Codex => work.join("answer.txt"),
@@ -203,7 +213,7 @@ pub(super) fn answer(brain: Brain, task: &str, work: &Path, success: bool) -> Re
     if let Some(text) = (brain == Brain::Claude).then(|| crate::login::expired("")).flatten() {
         return Err(text.into());
     }
-    if brain != Brain::Claude && logged_out(task, work) {
+    if brain != Brain::Claude && logged_out(task, folder, work) {
         return Err(format!("{}にログインし直してね", brain.label()));
     }
     Err(format!("{}が途中で止まっちゃった。ログはドキュメント\\NEMU\\logs の nemu-ai-…log", brain.label()))
@@ -253,8 +263,8 @@ fn claude_result(out: &str) -> Result<String, String> {
 /// ログインが切れて止まったか。AI の出力とエラー出力の最後のほうに、ログインのエラーが出ているかで見る。
 /// Codex はエラー出力に頼み方の文（「ログインする…操作はしない」）や道具の結果をそのまま書くので、
 /// 頼み方の行は除き、最後のほうだけを見る（ログイン切れなら、道具を呼ぶ前にすぐ止まる）
-fn logged_out(task: &str, work: &Path) -> bool {
-    let asked = prompt(task);
+fn logged_out(task: &str, folder: Option<&Path>, work: &Path) -> bool {
+    let asked = prompt(task, folder);
     let read = |name: &str| std::fs::read_to_string(work.join(name)).unwrap_or_default();
     let text = format!("{}\n{}", read("out.txt"), read("stderr.txt"));
     let lines: Vec<String> = text
@@ -361,7 +371,14 @@ mod tests {
 
 #[cfg(test)]
 mod outcome_tests {
-    use super::{outcome, Outcome};
+    use super::{outcome, prompt, Outcome};
+
+    #[test]
+    fn tells_the_folder_only_when_there_is_one() {
+        let folder = std::path::Path::new("D:/maps");
+        assert!(prompt("地図を直して", Some(folder)).contains("やること：地図を直して\n\n作業するフォルダ：D:/maps（"));
+        assert!(!prompt("地図を直して", None).contains("作業するフォルダ："));
+    }
 
     #[test]
     fn reads_only_the_exact_result_line() {

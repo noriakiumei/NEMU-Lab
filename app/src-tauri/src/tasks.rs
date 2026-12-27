@@ -57,6 +57,9 @@ pub struct Session {
     /// この作業がやり直しになる前の作業の番号。「できた」になったら、その失敗の知らせを閉じる（#579）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub retry_of: Vec<u64>,
+    /// 作業する、使う人のフォルダ。なければ NEMU. の作業フォルダ。続けるときも、始める前に使う人に聞く
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<std::path::PathBuf>,
 }
 
 impl Session {
@@ -500,7 +503,7 @@ pub fn forget(app: &AppHandle, words: &[String]) {
 fn forget_in(book: &mut Book, words: &[String]) -> (bool, usize) {
     let has = |text: &str| words.iter().any(|w| !w.is_empty() && text.contains(w.as_str()));
     let matches = |task: &Task| has(&task.ask) || has(&task.last_step) || has(&task.result)
-        || task.session.as_ref().is_some_and(|s| has(&s.brief) || s.updates.iter().any(|u| has(u)));
+        || task.session.as_ref().is_some_and(|s| has(&s.brief) || s.folder.as_ref().is_some_and(|f| has(&f.to_string_lossy())) || s.updates.iter().any(|u| has(u)));
     let current = book.current;
     if let Some(task) = book.tasks.iter().find(|t| Some(t.id) == current) {
         if matches(task) {
@@ -595,6 +598,12 @@ pub fn tasks_list() -> Vec<Task> {
     read_book(|book| book.tasks.iter().rev().filter(|t| !t.closed).take(5).cloned().collect())
 }
 
+fn keep_last_step(book: &mut Book, id: u64, last: &str) {
+    if let Some(task) = book.tasks.iter_mut().find(|t| t.id == id && t.last_step.is_empty()) {
+        task.last_step = last.to_string();
+    }
+}
+
 /// 「続ける」「AI に戻す」：同じ頼みごとを、もう一度 AI に任せる。途中で終わったものは続きから
 #[tauri::command]
 pub fn task_again(app: AppHandle, id: u64) -> Result<(), String> {
@@ -603,9 +612,11 @@ pub fn task_again(app: AppHandle, id: u64) -> Result<(), String> {
         return Err("いまほかの操作をしているところだよ。終わってからもう一度押してね".into());
     }
     let ask = if task.state == TaskState::Interrupted || task.session.is_some() { resume_prompt(&task) } else { task.ask.clone() };
-    if crate::ai::start_work(&app, task.brain, task.setup.unwrap_or_else(|| task.brain.default_setup()), &ask, &task.ask, crate::ai::Report::Notice, task.session).is_none() {
+    let Some(new) = crate::ai::start_work(&app, task.brain, task.setup.unwrap_or_else(|| task.brain.default_setup()), &ask, &task.ask, crate::ai::Report::Notice, task.session) else {
         return Err("いまほかの操作をしているところだよ".into());
-    }
+    };
+    // 何もしないうちに止まっても（フォルダの確認で断ったなど）、次に続けるときに、前にどこまでしたかを伝える
+    edit_book(|book| keep_last_step(book, new, &task.last_step));
     update(&app, id, |t| t.closed = true)
 }
 
@@ -685,7 +696,7 @@ mod tests {
     fn closes_only_the_failures_that_were_retried() {
         let retry = |id, state, of: Vec<u64>| {
             let mut t = task(id, state);
-            t.session = Some(Session { brief: String::new(), updates: vec![], retry_of: of });
+            t.session = Some(Session { brief: String::new(), updates: vec![], retry_of: of, folder: None });
             t
         };
         let mut book = Book {
@@ -800,7 +811,7 @@ mod tests {
     #[test]
     fn session_updates_are_scoped_ordered_and_closed_atomically() {
         let mut t = task(7, TaskState::Working);
-        t.session = Some(Session { brief: "条件".into(), updates: vec![], retry_of: vec![] });
+        t.session = Some(Session { brief: "条件".into(), updates: vec![], retry_of: vec![], folder: None });
         let mut book = Book { current: Some(7), accepting_updates: true, tasks: vec![t], ..Book::default() };
         assert!(book.revise(8, "別の作業").is_err());
         book.revise(7, "一つ目").unwrap();
@@ -818,6 +829,23 @@ mod tests {
         book.revise(7, "失敗直前").unwrap();
         assert_eq!(book.take_updates(7, &mut seen, Delivery::Aborted).as_deref(), Some("失敗直前"));
         assert!(book.revise(7, "失敗後").is_err());
+    }
+
+    #[test]
+    fn a_continued_task_keeps_its_folder_and_last_step() {
+        // 前の版の記録には、フォルダがない
+        let old: Session = serde_json::from_str(r#"{"brief":"条件","updates":[]}"#).unwrap();
+        assert_eq!(old.folder, None);
+        let mut t = task(1, TaskState::Working);
+        t.last_step = String::new();
+        t.session = Some(Session { folder: Some("D:/maps".into()), ..old });
+        let mut book = Book { tasks: vec![t], ..Book::default() };
+        keep_last_step(&mut book, 1, "地図を直した");
+        keep_last_step(&mut book, 1, "上書きしない");
+        let mut back: Book = serde_json::from_str(&serde_json::to_string(&book).unwrap()).unwrap();
+        assert_eq!(back.tasks[0].session.as_ref().unwrap().folder.as_deref(), Some(std::path::Path::new("D:/maps")));
+        assert!(resume_prompt(&back.tasks[0]).contains("最後にしたこと：地図を直した"));
+        assert!(forget_in(&mut back, &["maps".into()]).0, "フォルダの名前だけに入っていても、忘れる");
     }
 
     /// 前の日の知らせは、いつのものか分かる。今日の知らせ・前の版の知らせ（時刻なし）は、そのまま

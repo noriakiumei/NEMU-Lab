@@ -15,7 +15,7 @@ fn compare(brain: Brain) {
     let mut failed = Vec::new();
     let url = hand::serve().unwrap();
     for refresh in [false, true] {
-        for (mode, input) in [("CLI", TASK.to_string()), ("NEMU.", launch::prompt(TASK))] {
+        for (mode, input) in [("CLI", TASK.to_string()), ("NEMU.", launch::prompt(TASK, None))] {
             let stamp = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap();
@@ -35,7 +35,7 @@ fn compare(brain: Brain) {
                     .subsec_nanos()
             );
             let mut child =
-                launch::launch(brain, &brain.default_setup(), &url, &input, &work, false).unwrap();
+                launch::launch(brain, &brain.default_setup(), &url, &input, &work, None, false).unwrap();
             let start = Instant::now();
             let mut selected = false;
             let mut opened = false;
@@ -83,7 +83,7 @@ fn compare(brain: Brain) {
                 }
             };
             hand::disconnect();
-            let answer = launch::answer(brain, TASK, &work, status.success());
+            let answer = launch::answer(brain, TASK, None, &work, status.success());
             let passed = opened && answer.as_ref().is_ok_and(|s| s.contains(&code));
             println!(
                 "{mode} {} refresh={refresh}: passed={passed}, calls={calls}, {:.1}s",
