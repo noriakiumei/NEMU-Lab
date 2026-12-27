@@ -5,7 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { setupCueSettings } from "./cue-settings";
 import { chosenBrainId, clearChat, currentRoom, setupChat } from "./chat";
 import { ANTIALIAS_KEY, readAntialias } from "./graphics";
-import { CLOTH_KEY, clothChoice } from "./cloth-choice";
+import { CLOTH_KEY, clothChoice, REBUILT_FILE } from "./cloth-choice";
 import { JOINT_KEY, jointChoice } from "./joint-choice";
 import { saveDesktopStatus, watchDesktopStatus } from "./desktop-status";
 import { DYNAMIC_IDLE_KEY, IDLE_FREQUENCY, IDLE_FREQUENCY_KEY, readDynamicIdle, readIdleFrequency } from "./idle";
@@ -274,6 +274,15 @@ for (const input of clothChoices) {
     status.textContent = "3D モデルを変えました。ネムを読みなおすので、少し待ってください";
   });
 }
+
+// 「作り直し中」は、下書きのモデルを手元に置いた PC でだけ出す。開発中のサーバーは、ないファイルにも画面の HTML を返すので、種類も見る
+void fetch(import.meta.env.BASE_URL + REBUILT_FILE, { method: "HEAD" })
+  .then((response) => {
+    const found = response.ok && !(response.headers.get("content-type") ?? "").includes("text/html");
+    const label = document.getElementById("cloth-rebuilt");
+    if (label) label.hidden = !found;
+  })
+  .catch(() => undefined);
 
 // ---- 関節の動き。3D モデルと同じ運び方（joint-choice.ts） ----
 for (const input of document.querySelectorAll<HTMLInputElement>('input[name="joints"]')) {

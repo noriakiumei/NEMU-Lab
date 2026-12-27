@@ -10,11 +10,17 @@ test("3D モデル：選んでいない・知らない値のときは、いま�
   assert.equal(clothChoice(""), "now");
   assert.equal(clothChoice("now"), "now");
   assert.equal(clothChoice("baked"), "baked");
+  assert.equal(clothChoice("rebuilt"), "rebuilt");
 });
 
-test("3D モデル：設定の画面に、選べる値が 2 つともある", () => {
+test("3D モデル：設定の画面に、選べる値がすべてある", () => {
   const values = [...read("settings.html").matchAll(/name="cloth" value="(\w+)"/g)].map((m) => m[1]);
-  assert.deepEqual(values, ["now", "baked"]);
+  assert.deepEqual(values, ["now", "baked", "rebuilt"]);
+});
+
+test("3D モデル：「作り直し中」は、はじめは隠してある（下書きのモデルを置いた PC でだけ出す）", () => {
+  assert.match(read("settings.html"), /<label id="cloth-rebuilt" hidden>/);
+  assert.match(read("../.gitignore"), /^app\/public\/models\/nemu-rebuilt\.vrm$/m);
 });
 
 test("踊りの布：前もって計算した布は使わない（本人の指定、2026-12-26）", async () => {
