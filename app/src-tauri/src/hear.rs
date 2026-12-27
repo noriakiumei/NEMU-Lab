@@ -33,6 +33,8 @@ pub(crate) mod model;
 /// 文字起こしのあとの直し（キャラの名前・句読点）
 #[cfg_attr(not(windows), allow(dead_code))]
 mod words;
+/// 聞こえた声が、登録した声とどれだけ似ているかを記録する（決定 082）
+pub(crate) mod who;
 
 /// 押しているあいだ話を聞くキーの既定（#624）。Copilot キーは Win+Shift+F23 として届くので、キーボードのフックで受ける（`copilot`）
 pub const COPILOT: &str = "Copilot";
@@ -312,6 +314,7 @@ fn always_file(app: &AppHandle) -> Option<std::path::PathBuf> {
 
 /// 起動したとき：前にオンにしていれば、待ち受けを始める
 pub fn setup(app: &AppHandle) {
+    who::setup(app);
     let on = always_file(app).is_some_and(|path| std::fs::read_to_string(path).is_ok_and(|text| text.trim() == "on"));
     if on {
         ALWAYS.store(true, Ordering::SeqCst);
@@ -390,7 +393,7 @@ fn start_listening(app: &AppHandle) {
         };
         let on_segment = {
             let app = app.clone();
-            move |audio: engine::Audio| {
+            move |audio: engine::Audio, clip: Option<who::Clip>| {
                 // NEMU. 自身の声は、engine::listen が使う人の声と見分けて、捨ててある
                 if !ALWAYS.load(Ordering::SeqCst) {
                     forget_early();
@@ -403,10 +406,11 @@ fn start_listening(app: &AppHandle) {
                 }
                 crate::voice::stage(&app, "文字にしている");
                 // 黙ってから先に文字にしてあれば、それを使う
-                match early_text() {
+                let sent = match early_text() {
                     Some(text) => heard_text(&app, text, false),
                     None => heard_audio(&app, audio, false),
-                }
+                };
+                who::note(&app, clip, who::Part::Talk, if sent { who::Did::Sent } else { who::Did::Dropped });
             }
         };
         let on_over = {
@@ -418,6 +422,11 @@ fn start_listening(app: &AppHandle) {
                     crate::voice::send(&app, crate::voice::VoiceRequest::Stop);
                     TALKING.store(true, Ordering::SeqCst);
                     crate::voice::stage(&app, "聞いている");
+                }
+                Overlap::Judged { before, after, stopped } => {
+                    let did = if stopped { who::Did::Stopped } else { who::Did::WentOn };
+                    who::note(&app, before, who::Part::Before, did);
+                    who::note(&app, after, who::Part::After, did);
                 }
             }
         };
@@ -457,6 +466,8 @@ enum Overlap {
     Hush(bool),
     /// 使う人が割り込んだ。声を止める
     Taken,
+    /// 声を休めて（「待って」などでは、休めずに）決めた。その前とあとの音を、記録に渡す
+    Judged { before: Option<who::Clip>, after: Option<who::Clip>, stopped: bool },
 }
 
 static ANSWER: Mutex<Option<over::Answer>> = Mutex::new(None);
@@ -655,7 +666,8 @@ fn say(app: &AppHandle, text: &str, emotion: Emotion) {
 
 /// キーを押した・離した
 pub fn on_key(app: &AppHandle, state: ShortcutState) {
-    if crate::tray::is_quitting() {
+    // 声を登録しているあいだに押しても、登録の声をチャットに送らない
+    if crate::tray::is_quitting() || who::enrolling() {
         return;
     }
     if ALWAYS.load(Ordering::SeqCst) {
@@ -723,14 +735,14 @@ fn heard(app: &AppHandle, recording: engine::Recording) {
     heard_audio(app, audio, true);
 }
 
-/// 聞いた音を文字にして、チャットに送る。key は、キーを押して話したとき（待ち受けでは、聞きとれなくても何も言わない）
-fn heard_audio(app: &AppHandle, audio: engine::Audio, key: bool) {
+/// 聞いた音を文字にして、チャットに送る。key は、キーを押して話したとき（待ち受けでは、聞きとれなくても何も言わない）。送ったら true
+fn heard_audio(app: &AppHandle, audio: engine::Audio, key: bool) -> bool {
     if key && audio.seconds() < SHORTEST {
         // 短く押しただけなら、チャットの入力欄を前に出して、文字で話しかけられるようにする
         show_state(app, AgentState::Idle, None);
         crate::voice::stage(app, "終わり");
         crate::shortcut::open_chat(app);
-        return;
+        return false;
     }
     if !engine::model_ready(app) {
         show_state(app, AgentState::Working, Some("声を聞きとる準備をしているよ（はじめの 1 回だけ、約 150 MB）"));
@@ -739,7 +751,7 @@ fn heard_audio(app: &AppHandle, audio: engine::Audio, key: bool) {
             show_state(app, AgentState::Trouble, Some("声を聞きとる準備ができなかった（ネットにつながっているか見てね）"));
             show_words(app, "");
             crate::voice::stage(app, "終わり");
-            return;
+            return false;
         }
     }
     let text = match engine::transcribe(app, &audio) {
@@ -749,14 +761,14 @@ fn heard_audio(app: &AppHandle, audio: engine::Audio, key: bool) {
             show_state(app, AgentState::Trouble, Some("声を文字にできなかった"));
             show_words(app, "");
             crate::voice::stage(app, "終わり");
-            return;
+            return false;
         }
     };
-    heard_text(app, text, key);
+    heard_text(app, text, key)
 }
 
-/// 文字にしたことばを、チャットに送る
-fn heard_text(app: &AppHandle, text: String, key: bool) {
+/// 文字にしたことばを、チャットに送る。送るものがなければ false
+fn heard_text(app: &AppHandle, text: String, key: bool) -> bool {
     show_state(app, AgentState::Idle, None);
     show_words(app, text.trim());
     if text.trim().is_empty() {
@@ -764,7 +776,7 @@ fn heard_text(app: &AppHandle, text: String, key: bool) {
             say(app, "うまく聞きとれなかった…もう一回言って？", Emotion::Sad);
         }
         crate::voice::stage(app, "終わり");
-        return;
+        return false;
     }
     let app = app.clone();
     if !key {
@@ -774,10 +786,11 @@ fn heard_text(app: &AppHandle, text: String, key: bool) {
             if later.len() == 1 {
                 std::thread::spawn(move || send_later(app));
             }
-            return;
+            return true;
         }
     }
     send_text(app, text);
+    true
 }
 
 /// 返事を考えている・返事の声を作っているあいだに、待ち受けで聞いたことば。返事が終わったら、まとめて送る
@@ -812,7 +825,8 @@ mod engine {
     use cpal::{FromSample, SampleFormat, SizedSample};
     use sherpa_onnx::{LinearResampler, OfflineRecognizer, OfflineRecognizerConfig, OfflineTransducerModelConfig};
     use super::over::{self, Act, Answer, Over};
-    use super::pause::{Event, Found, Talk};
+    use super::pause::{Event, Found, Span, Talk};
+    use super::who::{self, Clip};
     use super::{echo, home};
     use crate::music::windows::{clock, Loopback};
     use super::model::{self, Model};
@@ -861,6 +875,38 @@ mod engine {
             self.stop.store(true, Ordering::SeqCst);
             self.thread.join().map_err(|_| "録音が止まった".to_string())?
         }
+    }
+
+    /// 声を見分ける道具（who.rs）
+    pub struct Matcher(super::who::voiceprint::Voiceprint);
+
+    impl Matcher {
+        pub fn open(app: &AppHandle, model: &Path) -> Result<Self, String> {
+            prepare_runtime(app)?;
+            super::who::voiceprint::Voiceprint::open(model).map(Self)
+        }
+
+        pub fn of(&self, sound: &[f32]) -> Option<Vec<f32>> {
+            self.0.of(sound)
+        }
+    }
+
+    /// 登録で聞いた声
+    pub struct Voice {
+        pub mic: Vec<f32>,
+        /// PC の音がマイクに入っていたか
+        pub pc: bool,
+    }
+
+    /// 登録の声を、stop か longest まで聞く。ファイルには残さない
+    pub fn record_voice(app: &AppHandle, stop: &AtomicBool, longest: Duration, ready: impl FnOnce()) -> Result<Voice, String> {
+        let tape = record_tape(Some(app), stop, longest, ready)?;
+        Ok(Voice { mic: tape.mic(0, tape.end()).to_vec(), pc: tape.played(0, tape.end()).is_some() })
+    }
+
+    /// 声のあるところだけをつなげる
+    pub fn spoken(app: &AppHandle, sound: &[f32]) -> Result<Vec<f32>, String> {
+        super::who::voiceprint::spoken(&vad_path(app).ok_or("アプリのデータのフォルダがない")?, sound)
     }
 
     static RECORDING: Mutex<Option<Recording>> = Mutex::new(None);
@@ -1051,10 +1097,15 @@ mod engine {
 
     /// 既定のマイクから、止めるまで取る。マイクは止めたら閉じる
     fn record(app: Option<&AppHandle>, stop: &AtomicBool, ready: impl FnOnce()) -> Result<Audio, String> {
+        let tape = record_tape(app, stop, LONGEST, ready)?;
+        Ok(Audio { samples: tape.voice(0, tape.end()).to_vec(), rate: echo::RATE, played: tape.played(0, tape.end()) })
+    }
+
+    fn record_tape(app: Option<&AppHandle>, stop: &AtomicBool, longest: Duration, ready: impl FnOnce()) -> Result<echo::Tape, String> {
         let mut mic = Mic::open(app, ready)?;
         let since = Instant::now();
         let mut heard = Vec::new();
-        while !stop.load(Ordering::SeqCst) && since.elapsed() < LONGEST {
+        while !stop.load(Ordering::SeqCst) && since.elapsed() < longest {
             std::thread::sleep(Duration::from_millis(20));
             mic.read(|cleaned| heard.push((cleaned.mic, cleaned.played)));
         }
@@ -1066,7 +1117,7 @@ mod engine {
         for (sound, played) in heard {
             tape.push(&mic.cleaner.clean(sound, played));
         }
-        Ok(Audio { samples: tape.voice(0, tape.end()).to_vec(), rate: echo::RATE, played: tape.played(0, tape.end()) })
+        Ok(tape)
     }
 
     /// 待ち受け（#624）で、声の区切りを見つけるモデル（Silero VAD、MIT、約 0.6 MB）
@@ -1115,7 +1166,7 @@ mod engine {
     /// on_pause は、話し終わりと決まる前に少し黙ったとき（ここまでの声）と、そこからまた話しはじめた・忘れたとき（None）。
     /// on_segment は、話し終わったとき。渡すのは、最後の on_pause と同じ声。patience は、黙ってから話し終わりとみるまでの長さ（秒）。
     /// on_words は、話している途中の、ここまでの声。on_nothing は、声とみなしたところが、PC の音の消し残りだけだったとき
-    pub fn listen(app: &AppHandle, own_voice: impl Fn(std::time::Instant) -> bool, on: super::Listened<impl Fn(bool), impl Fn(Audio), impl Fn(Option<Audio>), impl Fn(Audio), impl Fn(), impl Fn() -> f32, impl Fn(super::Overlap), impl Fn() -> Option<super::over::Answer>>) -> Result<(), String> {
+    pub fn listen(app: &AppHandle, own_voice: impl Fn(std::time::Instant) -> bool, on: super::Listened<impl Fn(bool), impl Fn(Audio), impl Fn(Option<Audio>), impl Fn(Audio, Option<super::who::Clip>), impl Fn(), impl Fn() -> f32, impl Fn(super::Overlap), impl Fn() -> Option<super::over::Answer>>) -> Result<(), String> {
         let super::Listened { voice: on_voice, words: on_words, pause: on_pause, segment: on_segment, nothing: on_nothing, patience, over: on_over, answer } = on;
         use sherpa_onnx::{SileroVadModelConfig, VadModelConfig, VoiceActivityDetector};
         prepare_runtime(app)?;
@@ -1155,14 +1206,31 @@ mod engine {
             }
             spans
         };
-        // 最後に on_pause に渡した声
-        let mut last: Option<Audio> = None;
+        // 最後に on_pause に渡した声と、その点数を出す音
+        let mut last: Option<(Audio, Option<Clip>)> = None;
+        let heard_so_far = |last: &Option<(Audio, Option<Clip>)>| last.as_ref().map(|(audio, _)| audio.clone());
         let mut mic = Mic::open(Some(app), || {})?;
         on_voice(false);
         let mut pending: Vec<f32> = Vec::new();
         let mut tape = echo::Tape::new(TAPE);
         // 区切りの長さは、いつも VAD に渡した分だけ数える
         let cut = |tape: &echo::Tape, from: usize, to: usize| Audio { samples: tape.voice(from, to).to_vec(), rate: VAD_RATE, played: tape.played(from, to) };
+        // 声の点数を出す音（who.rs）。登録していなければ、取り分けない
+        let clip = |tape: &echo::Tape, from: usize, to: usize, gaps: &[Span], reading: bool| {
+            let parts = if who::watching() { who::without(from, to, gaps) } else { Vec::new() };
+            let join = |sound: &dyn Fn(usize, usize) -> Vec<f32>| parts.iter().flat_map(|&(from, to)| sound(from, to)).collect::<Vec<f32>>();
+            (!parts.is_empty()).then(|| Clip {
+                voice: join(&|from, to| tape.voice(from, to).to_vec()),
+                mic: join(&|from, to| tape.mic(from, to).to_vec()),
+                pc: tape.played(from, to).is_some(),
+                reading,
+            })
+        };
+        // 最後に比べたことばの始まりと、声を休めたときの、それまでの音と位置
+        let mut asked: Option<usize> = None;
+        let mut rest: Option<(Option<Clip>, usize)> = None;
+        // いまの話は、NEMU. の読み上げに割り込んだものか
+        let mut cut_in = false;
         // 途中の文字を次に出す位置
         let mut next_words = 0;
         let mut ears = super::Ears::default();
@@ -1173,14 +1241,14 @@ mod engine {
         let mut read_at: Option<std::time::Instant> = None;
         let mut forget = false;
         // ここまでのことばの音
-        let words = |tape: &echo::Tape, talk: &Talk| {
+        let words = |tape: &echo::Tape, talk: &Talk, cut_in: bool| {
             talk.said().map(|((from, to), gaps)| {
                 let mut audio = cut(tape, from, to);
                 // 間に PC の音の消し残りだけがあれば、文字にしない
                 for &(a, b) in gaps.iter().filter(|gap| tape.only_played(gap.0, gap.1)) {
                     audio.samples.iter_mut().take(b.saturating_sub(from)).skip(a.saturating_sub(from)).for_each(|x| *x = 0.0);
                 }
-                audio
+                (audio, clip(tape, from, to, gaps, cut_in))
             })
         };
         let mut follow = super::gain::Follow::new();
@@ -1198,7 +1266,7 @@ mod engine {
             }
             // 使う人の番になったあとは、止めた声の余韻を待っているだけなので、聞いたことばを捨てない
             let unread = !over.taken() && own_began.is_some_and(|began| began.elapsed() > UNREAD) && read_at.is_none_or(|at| at.elapsed() > READ);
-            let heard = ears.hear(unread);
+            let heard = ears.hear(unread || who::enrolling());
             match if std::mem::take(&mut forget) { super::Heard::Forget } else { heard } {
                 super::Heard::Use => {}
                 super::Heard::Drop => continue,
@@ -1209,6 +1277,7 @@ mod engine {
                     // VAD の数える位置も 0 に戻る
                     tape = echo::Tape::new(TAPE);
                     last = None;
+                    (asked, rest, cut_in) = (None, None, false);
                     if std::mem::take(&mut over).resting() {
                         on_over(super::Overlap::Hush(false));
                     }
@@ -1247,8 +1316,8 @@ mod engine {
                 // 言い終えて黙っているところで鳴りはじめた。待つのをやめ、そこまでを渡す
                 talk = Talk::default();
                 on_voice(false);
-                if let Some(audio) = last.take() {
-                    on_segment(audio);
+                if let Some((audio, clip)) = last.take() {
+                    on_segment(audio, clip);
                 }
             }
             let act = over.step(
@@ -1264,6 +1333,25 @@ mod engine {
                 VAD_RATE as usize,
                 |before, after| tape.steady(before, after),
             );
+            if let Some(Act::GoOn | Act::Taken(_) | Act::Forget) = act {
+                let stopped = matches!(act, Some(Act::Taken(_)));
+                let judged = match rest.take() {
+                    Some((before, at)) => Some((before, clip(&tape, at + over::settled(VAD_RATE as usize), now, &[], true))),
+                    // 「待って」などで、休めずに止めた
+                    None if stopped && own => asked.map(|from| (clip(&tape, from, now, &[], true), None)),
+                    None => None,
+                };
+                if let Some((before, after)) = judged {
+                    on_over(super::Overlap::Judged { before, after, stopped });
+                }
+            }
+            match act {
+                Some(Act::Ask(from)) => asked = Some(from),
+                Some(Act::Rest) => rest = asked.map(|from| (clip(&tape, from, now, &[], true), now)),
+                Some(Act::Taken(_)) => cut_in = true,
+                _ if !own => asked = None,
+                _ => {}
+            }
             match act {
                 // 比べる相手は、少し前から。NEMU. の声と、消し残りの切れ目は、そろわない
                 Some(Act::Ask(from)) => on_over(super::Overlap::Compare(Audio { samples: tape.voice(from, now).to_vec(), rate: VAD_RATE, played: tape.played(now.saturating_sub(COMPARED), now) })),
@@ -1271,13 +1359,14 @@ mod engine {
                 Some(Act::GoOn) => on_over(super::Overlap::Hush(false)),
                 Some(Act::Taken(from)) => {
                     talk.start_at(from);
-                    last = words(&tape, &talk);
+                    last = words(&tape, &talk, cut_in);
                     next_words = now;
                     on_over(super::Overlap::Taken);
                     if !talk.talking() && !found.voiced {
                         // 比べているあいだに、もう言い終えていた
                         on_voice(false);
-                        on_segment(cut(&tape, from, now));
+                        on_segment(cut(&tape, from, now), clip(&tape, from, now, &[], true));
+                        cut_in = false;
                     }
                 }
                 Some(Act::Forget) => {
@@ -1296,7 +1385,7 @@ mod engine {
                     // NEMU. の声かもしれないあいだは、聞いていることを出さず、用意も始めない
                     Event::Began if unsure => next_words = talk.began() + WORDS_FIRST,
                     Event::Paused if unsure => {
-                        last = words(&tape, &talk);
+                        last = words(&tape, &talk, cut_in);
                         on_pause(None);
                     }
                     Event::Over if unsure => {
@@ -1311,16 +1400,18 @@ mod engine {
                     }
                     Event::Resumed => on_pause(None),
                     Event::Paused => {
-                        last = words(&tape, &talk);
-                        on_pause(last.clone());
+                        last = words(&tape, &talk, cut_in);
+                        on_pause(heard_so_far(&last));
                     }
                     Event::Over => {
                         on_voice(false);
-                        if let Some(audio) = last.take() {
-                            on_segment(audio);
+                        cut_in = false;
+                        if let Some((audio, clip)) = last.take() {
+                            on_segment(audio, clip);
                         }
                     }
                     Event::Nothing => {
+                        cut_in = false;
                         on_voice(false);
                         on_nothing();
                     }
@@ -1339,11 +1430,16 @@ mod engine {
     pub fn download(app: &AppHandle) -> Result<(), String> {
         let home = home(app).ok_or("アプリのデータのフォルダがない")?;
         model::active(&home).fetch(&home, &AtomicBool::new(false)).map_err(why)?;
+        fetch_vad(app, &AtomicBool::new(false))
+    }
+
+    /// 声の区切りのモデルがなければ取る
+    pub fn fetch_vad(app: &AppHandle, stop: &AtomicBool) -> Result<(), String> {
         let vad = vad_path(app).ok_or("アプリのデータのフォルダがない")?;
         // 2 か所から同時に取ると、同じ途中のファイルに書き足して壊れる
         let _only_one = DOWNLOADING.lock().unwrap_or_else(|e| e.into_inner());
         if !vad.is_file() {
-            crate::download::fetch(VAD_URL, &vad, VAD_FILE.1, &AtomicBool::new(false)).map_err(why)?;
+            crate::download::fetch(VAD_URL, &vad, VAD_FILE.1, stop).map_err(why)?;
         }
         Ok(())
     }
@@ -1530,6 +1626,28 @@ mod engine {
             0.0
         }
     }
+    pub struct Matcher;
+    impl Matcher {
+        pub fn open(_: &AppHandle, _: &std::path::Path) -> Result<Self, String> {
+            Err("声を見分けるのは Windows だけ".into())
+        }
+        pub fn of(&self, _: &[f32]) -> Option<Vec<f32>> {
+            None
+        }
+    }
+    pub struct Voice {
+        pub mic: Vec<f32>,
+        pub pc: bool,
+    }
+    pub fn record_voice(_: &AppHandle, _: &std::sync::atomic::AtomicBool, _: std::time::Duration, _ready: impl FnOnce()) -> Result<Voice, String> {
+        Err("声を見分けるのは Windows だけ".into())
+    }
+    pub fn spoken(_: &AppHandle, _: &[f32]) -> Result<Vec<f32>, String> {
+        Err("声を見分けるのは Windows だけ".into())
+    }
+    pub fn fetch_vad(_: &AppHandle, _: &std::sync::atomic::AtomicBool) -> Result<(), String> {
+        Err("声を見分けるのは Windows だけ".into())
+    }
     pub struct Recording;
     impl Recording {
         pub fn held(&self) -> f32 {
@@ -1555,7 +1673,7 @@ mod engine {
     pub fn recording() -> bool {
         false
     }
-    pub fn listen(_: &AppHandle, _own_voice: impl Fn(std::time::Instant) -> bool, _on: super::Listened<impl Fn(bool), impl Fn(Audio), impl Fn(Option<Audio>), impl Fn(Audio), impl Fn(), impl Fn() -> f32, impl Fn(super::Overlap), impl Fn() -> Option<super::over::Answer>>) -> Result<(), String> {
+    pub fn listen(_: &AppHandle, _own_voice: impl Fn(std::time::Instant) -> bool, _on: super::Listened<impl Fn(bool), impl Fn(Audio), impl Fn(Option<Audio>), impl Fn(Audio, Option<super::who::Clip>), impl Fn(), impl Fn() -> f32, impl Fn(super::Overlap), impl Fn() -> Option<super::over::Answer>>) -> Result<(), String> {
         Err("声で話しかけるのは Windows だけ".into())
     }
     pub fn download(_: &AppHandle) -> Result<(), String> {
