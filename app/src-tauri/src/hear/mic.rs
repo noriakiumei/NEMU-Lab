@@ -3,7 +3,7 @@
 
 /// 音がこれだけ届かなければ、止まったとみる（静かな部屋でも、マイクは小さい音を届け続ける）
 const QUIET: f64 = 3.0;
-/// 開き直す間隔
+/// 開けなかったときに、もう一度開くまで。開けたときは、音が届くまで `QUIET` 待つ
 const EVERY: f64 = 2.0;
 /// これだけ開き直しても音が届かなければ、使う人に知らせる
 const TRIES: u32 = 2;
@@ -39,7 +39,7 @@ impl Watch {
             self.tries = 0;
             return std::mem::take(&mut self.lost).then_some(Act::Back);
         }
-        if !stopped && now - self.heard < QUIET || self.tried.is_some_and(|at| now - at < EVERY) {
+        if !stopped && now - self.heard < QUIET || self.tried.is_some_and(|at| now - at < if stopped { EVERY } else { QUIET }) {
             return None;
         }
         if self.tries >= TRIES && !self.lost {
@@ -80,7 +80,8 @@ mod tests {
         let mut watch = Watch::new(0.0);
         assert_eq!(watch.step(2.9, false, false), None);
         assert_eq!(watch.step(3.0, false, false), Some(Reopen));
-        assert_eq!(watch.step(5.0, false, false), Some(Reopen));
-        assert_eq!(watch.step(7.0, false, false), Some(Lost));
+        assert_eq!(watch.step(5.9, false, false), None, "音が届きはじめるまで、時間のかかるマイクもある");
+        assert_eq!(watch.step(6.0, false, false), Some(Reopen));
+        assert_eq!(watch.step(9.0, false, false), Some(Lost));
     }
 }

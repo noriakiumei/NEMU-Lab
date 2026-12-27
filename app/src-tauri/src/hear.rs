@@ -1241,8 +1241,13 @@ mod engine {
             std::thread::sleep(Duration::from_millis(30));
             if let Some(connected) = mic.keep() {
                 on_mic(connected);
-                // 話の途中で切れたら、終わりが来ないので忘れる
-                forget |= !connected;
+                if !connected {
+                    // 話の途中で切れたら、終わりが来ない。言い終えていたことばは渡し、あとは忘れる
+                    if let Some(audio) = last.take().filter(|_| talk.quiet() && !over.unsure()) {
+                        on_segment(audio);
+                    }
+                    forget = true;
+                }
             }
             let mut fresh = Vec::new();
             mic.read(|cleaned| fresh.push(cleaned));
@@ -1299,14 +1304,12 @@ mod engine {
             let going = talk.talking() && !talk.quiet();
             let found = Found { voiced: vad.detected() && (going || mine(STARTED)), pieces: spans(&vad, &tape), near: near.detected() && mine(STARTED / 2), short: spans(&near, &tape) };
             let own = own && !unread;
-            if own && !over.own() && (talk.quiet() || talk.talking() && !found.near) {
+            let finished = own && !over.own() && talk.quiet();
+            if finished {
                 // 言い終えて黙っているところで鳴りはじめた。待つのをやめ、そこまでを渡す
-                let from = talk.began();
-                let said = if talk.quiet() { last.take() } else { (!tape.only_played(from, now)).then(|| cut(&tape, from, now)) };
                 talk = Talk::default();
-                last = None;
                 on_voice(false);
-                if let Some(audio) = said {
+                if let Some(audio) = last.take() {
                     on_segment(audio);
                 }
             }
@@ -1323,6 +1326,9 @@ mod engine {
                 VAD_RATE as usize,
                 |before, after| tape.steady(before, after),
             );
+            if finished {
+                over.handed(now);
+            }
             match act {
                 // 比べる相手は、少し前から。NEMU. の声と、消し残りの切れ目は、そろわない
                 Some(Act::Ask(from)) => on_over(super::Overlap::Compare(Audio { samples: tape.voice(from, now).to_vec(), rate: VAD_RATE, played: tape.played(now.saturating_sub(COMPARED), now) })),
@@ -1340,6 +1346,10 @@ mod engine {
                     }
                 }
                 Some(Act::Forget) => {
+                    if let Some((from, to)) = over.said(now) {
+                        on_pause(None);
+                        on_segment(cut(&tape, from, to));
+                    }
                     forget = true;
                     continue;
                 }
@@ -1357,9 +1367,13 @@ mod engine {
                     Event::Paused if unsure => {
                         last = words(&tape, &talk);
                         on_pause(None);
+                        if let Some((from, to)) = over.said(talk.said().map_or(now, |said| said.0.1)) {
+                            on_segment(cut(&tape, from, to));
+                        }
                     }
-                    Event::Over if unsure => {
+                    Event::Over | Event::Nothing if unsure => {
                         last = None;
+                        over.said(now);
                         on_pause(None);
                         on_voice(false);
                         on_nothing();
