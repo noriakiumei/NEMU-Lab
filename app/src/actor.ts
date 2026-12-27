@@ -1018,6 +1018,10 @@ export class Actor extends FollowActor {
   private listening = 0;
   /** 聞いているあいだに、返事を話しはじめた（話し終えたら、少しして曲に戻る） */
   private listenReplied = false;
+  /** 返事をしないことにした：少しして曲に戻る */
+  stopListening() {
+    this.listening = Math.min(this.listening, LISTEN_AFTER);
+  }
   private updateListening(dt: number) {
     if (this.listening <= 0) return;
     this.listening = Math.max(0, this.listening - dt);

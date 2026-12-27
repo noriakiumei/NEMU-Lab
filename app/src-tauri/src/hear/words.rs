@@ -366,7 +366,7 @@ pub fn ending(text: &str) -> Ending {
     // 相手のことばへの短い返事。これだけなら言い終えている（文のあとに付く「うん」は、続くことも多いので数えない）
     const REPLIES: [&str; 13] = ["うん", "うんうん", "うんうんうん", "はい", "はいはい", "そうね", "そっか", "そうか", "なるほど", "なるほどね", "了解", "オッケー", "オーケー"];
     // 言い切る形（話し言葉と、関西の言い方）
-    const SETTLED: [&str; 5] = ["と思う", "なんや", "んや", "やな", "んね"];
+    const SETTLED: [&str; 6] = ["と思う", "なんや", "るんや", "たんや", "いんや", "んね"];
     const ASKS: [&str; 15] = ["教えて", "おしえて", "見せて", "みせて", "止めて", "とめて", "やめて", "開いて", "ひらいて", "聞かせて", "手伝って", "待って", "ちょうだい", "お願い", "おねがい"];
     let marked = text.trim().ends_with('？');
     let text = text.trim().trim_end_matches(['、', '。', '？', '！']);
@@ -400,7 +400,7 @@ pub fn ending(text: &str) -> Ending {
 pub(super) fn is_question(sentence: &str) -> bool {
     const ASKING: [&str; 14] = ["何", "なに", "なん", "誰", "だれ", "どこ", "いつ", "どう", "どれ", "どっち", "どの", "どんな", "なぜ", "いくつ"];
     if ends_any(sentence, &["ですか", "ますか", "でしたか", "ましたか", "ませんか", "でしょうか", "のか", "んか", "るの", "たの", "いの", "なの", "だっけ"]) {
-        return !ends_any(sentence, &["もの", "ようなの", "みたいなの", "そんなの", "こんなの"]);
+        return !ends_any(sentence, &["なんか", "もの", "ようなの", "みたいなの", "そんなの", "こんなの"]);
     }
     // たずねる言葉が、たまたま入っている言葉
     let sentence = ["みんなに", "そんなに", "こんなに", "どんなに", "あいつ", "こいつ", "そいつ", "ぶどう", "どうぶつ", "どうせ", "どうぞ", "うんどう", "どうやら", "どうにか", "なんとなく", "なんて"]
@@ -513,6 +513,19 @@ mod tests {
         for text in ["", "聞きたいことがあるんだけど。", "明日の天気は。", "昨日食べた。", "ちょっと。", "頼みたいのですが。", "ありがと。", "うん、確かに。", "難しいですよね。", "分けるね、うん。"] {
             assert_eq!(ending(text), Ending::Either, "{text}");
         }
+    }
+
+    /// 句読点を出さないモデルでは、`write` が印を足してから終わり方を見る
+    #[test]
+    fn the_ending_is_seen_through_the_marks() {
+        let through = |text: &str| ending(&write(text, &[], &[], &[], 16_000));
+        for text in ["それでなんか", "昨日さなんか", "なんか", "えっと"] {
+            assert_eq!(through(text), Ending::Open, "{text}");
+        }
+        for text in ["うん", "そうなんや", "なるほど", "何時に起きるんか"] {
+            assert_eq!(through(text), Ending::Done, "{text}");
+        }
+        assert_eq!(through("田中さんや"), Ending::Open);
     }
 
     #[test]

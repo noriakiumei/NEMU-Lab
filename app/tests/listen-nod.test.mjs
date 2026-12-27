@@ -37,6 +37,11 @@ test("間でうなずき、もとに戻り、くり返さない", () => {
   assert.equal(second(body, { nods: 1 }).most, 0);
 });
 
+test("待機の動きには重ね、うとうとしているあいだはうなずかない", () => {
+  assert.ok(second(new TalkBody(), { nods: 1, idle: { act: "shift" } }).most > 0.08);
+  assert.equal(second(new TalkBody(), { nods: 1, idle: { act: "doze" } }).most, 0);
+});
+
 test("曲に乗るなど、体を使っているあいだは、うなずかない（あとからもうなずかない）", () => {
   const body = new TalkBody();
   assert.equal(second(body, { nods: 1, groove: {} }).most, 0);

@@ -157,6 +157,8 @@ pub enum BodyCommand {
     Headphones { action: String },
     /// 使う人がチャットで話しかけた。ヘッドホンで曲を聞いている途中なら、外して聞き返す（ほかのときは何もしない）
     SpokenTo,
+    /// 話しかけられたが、返すことがなかった。聞いているのをやめて、曲に戻る
+    SpokenOver,
     /// 吹き出しにセリフを出し、そのあいだ表情を変える
     Say {
         #[serde(skip_serializing_if = "Option::is_none")]

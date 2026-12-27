@@ -65,7 +65,9 @@ export class TalkBody {
     this.agree += dt;
     if ((m.nods ?? 0) !== this.heard) {
       this.heard = m.nods ?? 0;
-      if (!talking && !occupied(m)) this.agree = 0;
+      // 体重の乗せかえなどの待機の動きには、重ねてよい。うとうとしているあいだは、うなずかない
+      const free = m.idle && m.idle.act !== "doze" && m.idle.act !== "nodOff" ? { ...m, idle: null } : m;
+      if (!talking && !occupied(free)) this.agree = 0;
     }
     const yes = NOD.angle * AGREE * dipAt(this.agree);
     if (yes > 0) {

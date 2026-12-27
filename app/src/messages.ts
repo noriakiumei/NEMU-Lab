@@ -116,6 +116,8 @@ export type BodyCommand =
   | { type: "headphones"; action: "on" | "off" | "press" | "full" }
   /** 使う人がチャットで話しかけた。ヘッドホンで曲を聞いている途中なら、外して聞き返す（ほかのときは何もしない） */
   | { type: "spokenTo" }
+  /** 話しかけられたが、返すことがなかった。聞いているのをやめて、曲に戻る */
+  | { type: "spokenOver" }
   /** デバッグ：待たずに今すぐ散歩して、気になるものを眺める（指示書 D） */
   | { type: "strollNow" }
   /** 吹き出しにセリフを出し、そのあいだ表情を変える */
