@@ -354,8 +354,33 @@
               </div>
             </section>
             <section id="hear-who" class="card" data-ui="hear-who" aria-labelledby="hear-who-title" hidden>
-              <h3 id="hear-who-title" class="card-title">声の聞き分け（記録だけ）</h3>
-              <p class="card-note">待ち受けで聞こえた声が、登録したあなたの声とどれだけ似ているかを点数にして、この PC の中に残します。いまは記録するだけで、テレビやほかの人の声にも、今までどおり反応します。残すのは、日時・点数・声の長さ・そのときの NEMU. の動きです。声の録音と話した言葉は残しません。声の特徴も点数も、外へ送りません。</p>
+              <h3 id="hear-who-title" class="card-title">声の聞き分け</h3>
+              <p class="card-note">待ち受けで聞こえた声のうち、あなたが NEMU. に話しかけたものにだけ答えます。友達との通話・ひとりごと・ゲームや動画の声は、この PC の中で見分けて流し、AI には送りません。キーを押して話すときは、見分けずに送ります。どう見分けたかは、この PC の中に残します。残すのは、日時・点数・声の長さ・そのときの NEMU. の動きとそのわけです。声の録音と話した言葉は残しません。声の特徴も点数も、外へ送りません。</p>
+              <label class="row">
+                <span class="row-text">
+                  <span class="row-title">登録した声だけに答える</span>
+                  <span class="row-note">ほかの人・ゲーム・動画の声には、返事をせず、読み上げも止めません。下で声を登録すると使えます。</span>
+                </span>
+                <input id="hear-who-voice-on" class="switch" type="checkbox" role="switch" />
+              </label>
+              <label class="row">
+                <span class="row-text">
+                  <span class="row-title">話しかけたときだけ答える</span>
+                  <span class="row-note">通話中は、「ネム」と名前を呼ぶか、NEMU. が話してから 30 秒までの会話の続きにだけ答えます。通話していないときは、名前を呼ばない頼み・質問・あいさつにも答えます。</span>
+                </span>
+                <input id="hear-who-words-on" class="switch" type="checkbox" role="switch" />
+              </label>
+              <p id="hear-who-limits-note" class="card-note" role="status"></p>
+              <details>
+                <summary>見分ける境（仮の値）</summary>
+                <div class="slider-head"><label class="row-title" for="hear-who-voice">あなたの声とみる点数</label><output id="hear-who-voice-value" class="slider-value" for="hear-who-voice"></output></div>
+                <input id="hear-who-voice" class="slider" type="range" min="0.1" max="0.6" step="0.02" value="0.32" />
+                <div class="slider-scale" aria-hidden="true"><span>ほかの声にも答えやすい</span><span>あなたの声も流しやすい</span></div>
+                <div class="slider-head"><label class="row-title" for="hear-who-words">話しかけたとみる点数</label><output id="hear-who-words-value" class="slider-value" for="hear-who-words"></output></div>
+                <input id="hear-who-words" class="slider" type="range" min="0.3" max="0.8" step="0.05" value="0.5" />
+                <div class="slider-scale" aria-hidden="true"><span>何にでも答えやすい</span><span>はっきり呼んだときだけ</span></div>
+                <button id="hear-who-reset" class="button is-text" type="button">はじめの値に戻す</button>
+              </details>
               <div class="field">
                 <span class="field-label">あなたの声</span>
                 <span id="hear-who-note" class="card-note" role="status"></span>
@@ -375,14 +400,14 @@
                 <div id="hear-who-log" hidden>
                   <p class="card-note">1 に近いほど、登録した声に似ています。真ん中の値と、（いちばん低い〜いちばん高い）です。</p>
                   <table id="hear-who-groups" class="consent-table">
-                    <thead><tr><th>だれの声か</th><th>どこの声か</th><th>数</th><th>点数</th><th>マイクそのままの点数</th></tr></thead>
+                    <thead><tr><th>だれの声か</th><th>どこの声か</th><th>答えた数</th><th>声の点数</th></tr></thead>
                     <tbody></tbody>
                   </table>
                   <p id="hear-who-speed" class="card-note"></p>
                   <details open>
                     <summary>新しい記録</summary>
                     <table id="hear-who-recent" class="consent-table">
-                      <thead><tr><th>日時</th><th>だれの声か</th><th>どこの声か</th><th>点数</th><th>マイクそのまま</th><th>長さ</th><th>まわりの音</th><th>NEMU. の動き</th></tr></thead>
+                      <thead><tr><th>日時</th><th>だれの声か</th><th>どこの声か</th><th>声の点数</th><th>ことばの点数</th><th>長さ</th><th>まわりの音</th><th>NEMU. の動き</th></tr></thead>
                       <tbody></tbody>
                     </table>
                     <button id="hear-who-more" class="button is-text" type="button" hidden>もっと前の記録を出す</button>

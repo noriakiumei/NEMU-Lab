@@ -451,6 +451,10 @@ pub async fn chat_send(
     if let Ok(mut inbox) = INBOX.lock() {
         inbox.partial.clear();
     }
+    // 待ち受けで、次のことばを会話の続きとして聞く。BUSY を下ろす前に知らせる
+    if let Some((_, reply)) = result.as_ref().ok().and_then(|lines| lines.iter().rev().find(|(_, reply)| !reply.stopped)) {
+        crate::hear::gate::told(&reply.text);
+    }
     BUSY.store(false, Ordering::SeqCst);
     let _ = app.emit_to("settings", "chat-done", ());
     settle_forgotten(&app);
@@ -943,6 +947,7 @@ pub fn follow_up(app: &AppHandle, origin: Origin, brain: Brain, setup: Setup, ta
             inbox.partial.clear();
             inbox.done.push(Answer { speech: Some(speech), ..Answer::new(origin.room, owner, line.clone(), false, failed) });
         }
+        crate::hear::gate::told(&line);
         BUSY.store(false, Ordering::SeqCst);
         let _ = app.emit_to("settings", "chat-done", ());
         settle_forgotten(&app);
@@ -967,6 +972,7 @@ pub fn report_session(app: &AppHandle, origin: Origin, line: &str) {
     let owner = Owner::ALL.into_iter().find(|o| LIVE[*o as usize].load(Ordering::SeqCst) == origin.conversation);
     if let Some(owner) = owner {
         crate::talk::said(origin.room, owner, line, crate::talk::Source::Notice);
+        crate::hear::gate::told(line);
     }
     if let (Some(owner), Ok(mut inbox)) = (owner, INBOX.lock()) {
         inbox.done.push(Answer::new(origin.room, owner, line.to_string(), false, false));
@@ -1044,6 +1050,7 @@ pub fn add_to_history(app: &AppHandle, text: &str) {
 
 /// `add_to_history` のうち、短期記憶（`talk/`）にはもう残してあるもの
 pub fn add_line(app: &AppHandle, text: &str) {
+    crate::hear::gate::told(text);
     let owner = memory::active();
     if let Ok(mut inbox) = INBOX.lock() {
         inbox.done.push(Answer::new(Room::with(owner), owner, text.to_string(), false, false));

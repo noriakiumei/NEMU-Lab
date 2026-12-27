@@ -148,11 +148,11 @@ fn is_katakana(c: char) -> bool {
     matches!(c, 'ァ'..='ヺ' | 'ー')
 }
 
-fn starts_any(text: &str, words: &[&str]) -> bool {
+pub(super) fn starts_any(text: &str, words: &[&str]) -> bool {
     words.iter().any(|w| text.starts_with(w))
 }
 
-fn ends_any(text: &str, words: &[&str]) -> bool {
+pub(super) fn ends_any(text: &str, words: &[&str]) -> bool {
     words.iter().any(|w| text.ends_with(w))
 }
 
@@ -216,6 +216,10 @@ fn is_nemu_kana(before: &str, after: &str) -> bool {
         return false;
     }
     // 「そうだね、難しい」の「ねむずかしい」や「ねむい」を変えないように、名前のあとに来る言葉のときだけ直す
+    // 句読点のないモデルで、はじめに名前を呼んだところ
+    if before.is_empty() && starts_any(after, &["ちょっと", "これ", "それ", "あの", "ありがと", "おはよ", "おやすみ", "ごめん", "きいて", "おしえて", "もう一", "もっと"]) {
+        return true;
+    }
     let Some(next) = after.chars().next() else { return true };
     is_mark(next)
         || is_kanji(next) && !after.starts_with('気')
@@ -380,7 +384,7 @@ pub fn ending(text: &str) -> Ending {
 }
 
 /// たずねている文か。声の上がり下がりは見ていないので、形で分かるものだけ
-fn is_question(sentence: &str) -> bool {
+pub(super) fn is_question(sentence: &str) -> bool {
     const ASKING: [&str; 14] = ["何", "なに", "なん", "誰", "だれ", "どこ", "いつ", "どう", "どれ", "どっち", "どの", "どんな", "なぜ", "いくつ"];
     if ends_any(sentence, &["ですか", "ますか", "でしたか", "ましたか", "ませんか", "でしょうか", "のか", "んか", "るの", "たの", "いの", "なの", "だっけ"]) {
         return !ends_any(sentence, &["もの", "ようなの", "みたいなの", "そんなの", "こんなの"]);
@@ -432,6 +436,7 @@ mod tests {
             ("ねるか元気", "ネルカ元気"),
             ("眠いま何時", "ネムいま何時"),
             ("ネムとねるかは仲良し", "ネムとネルカは仲良し"),
+            ("ねむちょっと聞いて", "ネムちょっと聞いて"),
             ("ネムいの", "眠いの"),
             ("ネムくない", "眠くない"),
             ("ねるかネムを呼んで", "ネルカネムを呼んで"),

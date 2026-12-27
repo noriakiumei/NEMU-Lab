@@ -27,6 +27,8 @@ const ECHO: f32 = 0.8;
 const TAIL: f32 = 0.5;
 /// 鳴る前から話していた短いことばを、鳴りはじめたあと、ここまで残す（秒）。長くすると、NEMU. の声の消し残りが混ざる
 const KEPT: f32 = 2.5;
+/// 話しかけかどうかをことばで確かめるとき（`Now::wary`）は、長めに残し、比べるのも話しはじめから（秒）。NEMU. を呼んだ名前は、はじめにあることが多い
+const KEPT_WARY: f32 = 6.0;
 
 /// 声を休めてから、響きがおさまるまでの長さ（サンプル数）
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -50,6 +52,8 @@ pub struct Now {
     /// 話を聞いている途中なら、その話しはじめと、たしかに使う人の声か（PC の音が混ざっていない）。
     /// NEMU. の声が鳴りはじめたときにだけ見る
     pub talking: Option<(usize, bool)>,
+    /// 使う人が話している途中でも、NEMU. に話しかけているとは限らない（友達と通話しているなど。決定 083）。比べてから黙る
+    pub wary: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -158,14 +162,14 @@ impl Over {
             *self = Self { unsure: true, own: true, next: now.at, heard: std::mem::take(&mut self.heard), sounded: self.sounded, ..Self::default() };
             // 話している途中に鳴りはじめたのなら、いまの声は使う人のもの。NEMU. のほうが黙る
             match now.talking {
-                Some((from, true)) if self.sounded >= from + long(SURE) => {
+                Some((from, true)) if !now.wary && self.sounded >= from + long(SURE) => {
                     self.unsure = false;
                     return Some(Act::Taken(from));
                 }
                 // 動画の音の消し残りか、短い物音かもしれない。確かめてから決める
                 Some((from, sure)) => {
                     self.before = Some(from);
-                    self.kept = sure.then_some((from, now.at + long(KEPT)));
+                    self.kept = (sure || now.wary).then_some((from, now.at + long(if now.wary { KEPT_WARY } else { KEPT })));
                 }
                 None => {}
             }
@@ -211,7 +215,10 @@ impl Over {
         }
         self.next = now.at + long(EVERY);
         self.from = self.before.unwrap_or(back.max(voice));
-        Some(Act::Ask(now.at.saturating_sub(long(WORDS)).max(voice)))
+        Some(Act::Ask(match self.before {
+            _ if !now.wary => now.at.saturating_sub(long(WORDS)).max(voice),
+            before => now.at.saturating_sub(long(KEPT_WARY)).max(before.unwrap_or(voice)).max(self.floor),
+        }))
     }
 }
 
@@ -227,7 +234,7 @@ mod tests {
     }
 
     fn quiet(at: usize) -> Now {
-        Now { at, own: true, near: false, voice: None, loud: false, answer: None, talking: None }
+        Now { at, own: true, near: false, voice: None, loud: false, answer: None, talking: None, wary: false }
     }
     fn voice(at: usize, from: usize) -> Now {
         Now { near: true, voice: Some(from), loud: true, ..quiet(at) }
@@ -349,6 +356,25 @@ mod tests {
         assert_eq!(over.step(Now { talking: Some((20, false)), ..voice(500, 20) }, RATE, yes), Some(Ask(280)));
         over.step(Now { answer: Some(Answer::Differs), ..voice(520, 20) }, RATE, yes);
         assert_eq!(steps(&mut over, 525..=620, |at| voice(at, 20)), [Taken(20)]);
+    }
+
+    /// 友達と話している途中に返事が鳴りはじめても、返事を止めない。NEMU. に話していたと分かれば、はじめから聞く
+    #[test]
+    fn nemu_keeps_talking_while_the_user_talks_to_someone_else() {
+        let on_call = |at| Now { talking: Some((20, true)), wary: true, ..voice(at, 20) };
+        let mut over = Over::default();
+        assert_eq!(over.step(on_call(500), RATE, yes), Some(Ask(20)), "話しはじめから比べる");
+        assert_eq!(steps(&mut over, 505..=640, |at| Now { wary: true, ..voice(at, 20) }), [Ask(20), Ask(40)], "黙らずに、比べ続ける");
+        over.step(Now { answer: Some(Answer::Differs), wary: true, ..voice(645, 20) }, RATE, yes);
+        assert_eq!(steps(&mut over, 650..=745, |at| Now { wary: true, ..voice(at, 20) }), [Taken(20)]);
+        // 読み上げの途中で話しはじめたときも、呼んだ名前が、比べる範囲から外れない
+        let mut over = Over::default();
+        over.step(Now { wary: true, ..quiet(0) }, RATE, yes);
+        assert_eq!(steps(&mut over, 305..=560, |at| Now { wary: true, ..voice(at, 300) }), [Ask(300), Ask(300), Ask(300)]);
+        // PC の音が混ざっていても、言い終えたら渡す。答えるかは、ことばで決める
+        let mut over = Over::default();
+        over.step(Now { talking: Some((420, false)), wary: true, ..voice(500, 420) }, RATE, yes);
+        assert_eq!(over.said(900), Some((420, 900)));
     }
 
     #[test]
