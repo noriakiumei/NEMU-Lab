@@ -372,6 +372,10 @@
 /* 止まった・うまくいかなかった作業は、使う人の返事を待っている */
 .task-interrupted, .task-trouble, .task-unconfirmed, .task-needsAnswer { color: var(--color-on-attention-container); background: var(--color-attention-container); }
 :is(.task-interrupted, .task-trouble, .task-unconfirmed, .task-needsAnswer) :is(.task-state, .button.is-text) { color: inherit; }
+/* 「確認待ち」の質問に答える欄 */
+.task-answer { display: flex; align-items: center; gap: var(--space-xs); }
+.task-answer .input { flex: 1; min-width: 0; color: var(--color-on-surface); }
+.task-answer .button { flex: none; margin: 0; }
 .task-error { margin: 0; color: var(--color-danger); font: var(--type-body-sm); }
 
 /* ---- 家（箱庭、#383）。空は house.ts がウィンドウの背景と同じ色で描く ---- */

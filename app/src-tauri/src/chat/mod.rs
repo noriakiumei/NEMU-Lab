@@ -857,20 +857,21 @@ fn permitted(app: Option<&AppHandle>, action: &crate::policy::Action) -> bool {
 }
 
 /// 任せた作業の結果を、頭脳に渡す文
-fn follow_up_prompt(task: &str, outcome: Outcome, result: &str) -> String {
+fn follow_up_prompt(id: u64, task: &str, outcome: Outcome, result: &str) -> String {
     let said = match outcome {
         Outcome::Done => "できた",
         Outcome::NotDone => "できなかった（一部でもできなかったことがある）",
         Outcome::Unknown => "できたか分からない（任された AI が、全部できたかを書かなかった。答えを読み、できたことと、できたか分からないことを分けて伝える）",
         Outcome::Ask => "使う人に確かめたいことがあって止めた（答えにある確かめたいことを、使う人に聞く。勝手に進めない）",
     };
+    let answer = if outcome == Outcome::Ask { format!("使う人の答えを聞いたら、use_pc で頼み直さず、manage_task の answer で作業 #{id} に渡す。") } else { String::new() };
     format!(
         "（NEMU. から：use_pc で任せた作業が終わった。これは使う人のことばではない）\n\
          任せたこと：{task}\n\
          結果：{said}\n\
          任された AI の答え：\n{result}\n\n\
          この結果を、使う人に短く伝えて。使う人の頼みにまだ続きがあれば、聞き返さずにそのまま続けて最後までやる。\
-         できなかったときは、できたふりをせずにそう言い、代わりにできることがあれば言う。"
+         できなかったときは、できたふりをせずにそう言い、代わりにできることがあれば言う。{answer}"
     )
 }
 
@@ -893,9 +894,9 @@ fn follow_up_failed(outcome: Outcome, result: &str, error: &str) -> String {
 /// 頭脳がほかの返事を考えているあいだは、終わるまで待つ。
 /// 頼んだあとにチャットの記録を消して会話が替わっていたら（`origin.conversation`）、頭脳には返さず「！」で知らせるだけにする。
 /// 頭脳が答えられなければ、どこまで済んで何が残っているかを知らせる（「できた」にしない）
-pub fn follow_up(app: &AppHandle, origin: Origin, brain: Brain, setup: Setup, task: &str, outcome: Outcome, result: &str) {
+pub fn follow_up(app: &AppHandle, origin: Origin, brain: Brain, setup: Setup, (id, task): (u64, &str), outcome: Outcome, result: &str) {
     let app = app.clone();
-    let text = follow_up_prompt(task, outcome, result);
+    let text = follow_up_prompt(id, task, outcome, result);
     let said = format!("（任せた作業の結果）{task}");
     let result = result.to_string();
     std::thread::spawn(move || {
@@ -1369,12 +1370,13 @@ fn instructions(owner: Owner, desktop: bool) -> String {
         Owner::Nelka => PERSONA_NELKA.to_string(),
     };
     let routing = if desktop {
-        "\n短い質問や雑談はここで答える。複数工程の調査・資料作成・PC 操作は start_task で依頼全体を一度だけ任せ、作業番号を伝えて会話に戻る。使う人のフォルダ（プロジェクトなど）の中で進める頼みも start_task で、folder にその場所を入れて任せる。use_pc は単発の画面操作に使う。作業への追加指示・進捗確認・停止は manage_task で扱い、別の話題には普通に答える。"
+        "\n短い質問や雑談はここで答える。複数工程の調査・資料作成・PC 操作は start_task で依頼全体を一度だけ任せ、作業番号を伝えて会話に戻る。使う人のフォルダの中で進める頼みも start_task で、folder にその場所を入れて任せる。フォルダは、使う人が言った場所か、記憶にある場所だけ。名前が似ているだけのフォルダを選ばず、決まらなければ始める前に聞く。\n「〇〇のプロジェクトに頼んで・投げて・送って」は、Claude のプロジェクトに文を送ること。start_task で自分が代わりに進めず、ask_project で送る（使う人に /send-to-project を打たせない）。声の「一周」は、作業の話なら Issue の聞き取り違いのことが多い。use_pc は単発の画面操作に使う。作業への追加指示・進捗確認・停止は manage_task で扱い、別の話題には普通に答える。\n「確認待ち」で止まった作業は、質問に答えが出るまで進まない。結果が届いたら、確かめたいことだけを短く聞く。使う人のことばがその答えだとはっきり分かったら、manage_task の answer で渡して続ける（フォルダを使う確認の「OK」は、ほかの質問への答えではない。独り言やほかの人への返事を、答えにしない）。"
     } else {
         "\nこの実行では専用の作業セッションを利用できない。依頼はこの会話で進める。"
     };
     let (rooms, board) = if desktop { (ROOMS, board::GUIDE) } else { ("", "") };
-    format!("{persona}\n\n{WORK}{routing}{rooms}{board}\n\n{}", memory::instructions(owner))
+    let projects = if desktop { crate::projects::guide() } else { String::new() };
+    format!("{persona}\n\n{WORK}{routing}{projects}{rooms}{board}\n\n{}", memory::instructions(owner))
 }
 
 /// 会話が文脈の長さの `FLUSH_RATIO` を越えていたら、CLI が詰める前に、残すことを日記に書いてもらう（1 回の詰めにつき 1 回）。
@@ -1620,10 +1622,11 @@ mod follow_up_tests {
 
     #[test]
     fn says_what_the_hand_could_not_confirm() {
-        let unknown = follow_up_prompt("資料を落とす", Outcome::Unknown, "開いた");
+        let unknown = follow_up_prompt(7, "資料を落とす", Outcome::Unknown, "開いた");
         assert!(unknown.contains("できたか分からない"));
         assert!(!unknown.contains("結果：できた\n"));
-        assert!(follow_up_prompt("資料を落とす", Outcome::Done, "落とした").contains("結果：できた\n"));
+        assert!(follow_up_prompt(7, "資料を落とす", Outcome::Done, "落とした").contains("結果：できた\n"));
+        assert!(follow_up_prompt(7, "資料を落とす", Outcome::Ask, "どれ？").contains("#7"));
     }
 
     #[test]

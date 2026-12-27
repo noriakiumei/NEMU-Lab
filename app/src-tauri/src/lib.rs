@@ -49,6 +49,7 @@ mod place;
 mod pocket;
 mod policy;
 mod preview;
+mod projects;
 mod routine;
 mod screen;
 mod screens;
@@ -150,6 +151,7 @@ pub fn run() {
             folder::open_nemu_folder,
             tasks::tasks_list,
             tasks::task_again,
+            tasks::task_answer,
             tasks::task_mine,
             tasks::task_close,
             tasks::task_stop,

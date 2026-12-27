@@ -58,6 +58,7 @@
     "allow-open-nemu-folder",
     "allow-tasks-list",
     "allow-task-again",
+    "allow-task-answer",
     "allow-task-mine",
     "allow-task-close",
     "allow-task-stop",

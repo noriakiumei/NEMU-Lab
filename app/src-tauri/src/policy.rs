@@ -32,6 +32,8 @@ pub enum Action<'a> {
     Request(&'a str),
     /// 使う人のフォルダ `path` の中で、`ai`（Claude Code など）に作業を任せる
     WorkIn { ai: &'a str, path: &'a str },
+    /// Claude のプロジェクト `name`（場所は `url`）に、使う人のかわりに `text` を送る（決定 085）。`again` は、前にも送ろうとして途中で止まったとき
+    SendTo { name: &'a str, url: &'a str, text: &'a str, again: bool },
 }
 
 /// 判定
@@ -50,6 +52,10 @@ pub fn decide(full: bool, action: &Action) -> Decision {
     }
     if let Action::WorkIn { ai, path } = action {
         return Decision::Ask(format!("このフォルダの中で、{ai} に作業を任せていい？\n{path}\nフォルダにある AI 向けの設定や決まりも読みこんで動く。"));
+    }
+    if let Action::SendTo { name, url, text, again } = action {
+        let warn = if *again { "\n前にも送ろうとして途中で止まったので、もう届いているかもしれない。" } else { "" };
+        return Decision::Ask(format!("Claude のプロジェクト「{name}」に、これを送っていい？{warn}\n{url}\n{text}"));
     }
     if full {
         return Decision::Allow;
@@ -84,7 +90,7 @@ pub fn decide(full: bool, action: &Action) -> Decision {
         Action::Command(command) => Decision::Ask(format!("コマンド「{}」を実行していい？", clip(command, 80))),
         Action::WriteFiles => Decision::Ask("ファイルを書きかえていい？".into()),
         Action::Request(question) => Decision::Ask(question.to_string()),
-        Action::WorkIn { .. } => unreachable!("フルアクセスかを見る前に聞いている"),
+        Action::WorkIn { .. } | Action::SendTo { .. } => unreachable!("フルアクセスかを見る前に聞いている"),
     }
 }
 
@@ -160,6 +166,17 @@ mod tests {
             Action::Request("広い権限を使っていい？"),
         ] {
             assert_eq!(decide(true, &action), Decision::Allow);
+        }
+    }
+
+    /// プロジェクトに送る前は、フルアクセスでも、送り先と文の全部を見せて聞く
+    #[test]
+    fn always_shows_what_is_sent_to_a_project() {
+        for full in [true, false] {
+            let Decision::Ask(question) = decide(full, &Action::SendTo { name: "地図", url: "https://claude.ai/code/project/chan_a", text: "テストを直して", again: false }) else { panic!("聞いていない") };
+            assert_eq!(question, "Claude のプロジェクト「地図」に、これを送っていい？\nhttps://claude.ai/code/project/chan_a\nテストを直して");
+            let Decision::Ask(question) = decide(full, &Action::SendTo { name: "地図", url: "u", text: "t", again: true }) else { panic!("聞いていない") };
+            assert!(question.contains("もう届いているかもしれない"));
         }
     }
 
