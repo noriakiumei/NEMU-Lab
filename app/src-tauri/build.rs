@@ -80,6 +80,7 @@ fn main() {
             "open_nemu_folder",
             "tasks_list",
             "task_again",
+            "task_answer",
             "task_mine",
             "task_close",
             "task_stop",

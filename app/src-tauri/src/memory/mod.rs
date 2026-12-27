@@ -370,15 +370,29 @@ struct StartTaskArgs {
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
-enum TaskAction { Status, Update, Stop }
+enum TaskAction { Status, Update, Answer, Stop }
 
 #[derive(Deserialize, schemars::JsonSchema)]
 struct ManageTaskArgs {
     action: TaskAction,
     /// 作業番号。status のみ、省略すると最近の一覧。
     id: Option<u64>,
-    /// update のときの使う人からの追加指示。
+    /// update のときの使う人からの追加指示。answer のときは、作業の質問への使う人の答え（使う人が言った意味のまま。言っていないことを足さない）。
     instruction: Option<String>,
+    /// answer で、作業するフォルダが変わるときだけ、新しいフォルダのフルパス。
+    #[serde(default)]
+    folder: Option<String>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct AskProjectArgs {
+    /// 送り先の Claude のプロジェクトの名前（「送れる Claude のプロジェクト」の一覧の名前か呼び名）
+    project: String,
+    /// 一覧にないプロジェクトのときだけ、使う人から聞いた URL（https://claude.ai/code/project/…）
+    #[serde(default)]
+    url: Option<String>,
+    /// 送る文。使う人からの頼みとして、そのプロジェクトの Claude に向けて書く。この会話を知らない相手が読んで分かるように、何が起きているか・どうしてほしいか・決まっている条件を入れる。別々の問題は 1. 2. と分ける。会話の私的な内容や、ほかの人のことばは入れない
+    message: String,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -450,14 +464,19 @@ struct TellArgs {
 
 #[tool_router(server_handler)]
 impl Tools {
-    #[tool(description = "使う人からの複数工程の依頼全体を、専用の作業セッションに渡す。原文は自動で渡る。チャットは待たずに作業番号を伝えて返答する。うまくいかなかった・止めた作業をやり直すときは、その作業番号を retry_of に入れる。使う人のフォルダの中で進める頼み（「〇〇のフォルダで、テストを直して」など）は、folder にその場所を入れる。動くのは、このチャットで選ばれている AI。別の AI を名指しされていたら、始めずに、チャットの右下で切り替えられると伝える。")]
+    #[tool(description = "使う人からの複数工程の依頼全体を、専用の作業セッションに渡す。原文は自動で渡る。チャットは待たずに作業番号を伝えて返答する。うまくいかなかった・止めた作業をやり直すときは、その作業番号を retry_of に入れる。使う人のフォルダの中で進める頼み（「〇〇のフォルダで、テストを直して」など）は、folder にその場所を入れる。Claude のプロジェクトに頼む・投げる・送るという頼みには使わない（ask_project を使う）。動くのは、このチャットで選ばれている AI。別の AI を名指しされていたら、始めずに、チャットの右下で切り替えられると伝える。")]
     async fn start_task(&self, Parameters(args): Parameters<StartTaskArgs>) -> Result<String, ErrorData> {
         acting(move || start_task(&args.brief, args.retry_of, args.folder.as_deref())).await
     }
 
-    #[tool(description = "指定した作業の進捗(status)を確認する、追加指示(update)を送る、停止(stop)する。変更には作業番号が必要。")]
+    #[tool(description = "指定した作業の進捗(status)を確認する、動いている作業に追加指示(update)を送る、「確認待ち」（NeedsAnswer）で止まった作業の質問に使う人の答え(answer)を渡して続きから始める、停止(stop)する。変更には作業番号が必要。")]
     async fn manage_task(&self, Parameters(args): Parameters<ManageTaskArgs>) -> Result<String, ErrorData> {
         acting(move || manage_task(args).unwrap_or_else(|e| e)).await
+    }
+
+    #[tool(description = "使う人の Claude のプロジェクト（claude.ai/code）に、頼みの文を 1 通送る。「プロジェクトに頼んで」「〇〇プロジェクトに投げて」のように、使う人が送るようはっきり頼んだときに使う。NEMU. のアプリが、送り先と文をカードで見せて、OK が出たら画面を操作して送る。頼まれた作業そのものは、送った先が進めるので、ここでは始めない。")]
+    async fn ask_project(&self, Parameters(args): Parameters<AskProjectArgs>) -> Result<String, ErrorData> {
+        acting(move || ask_project(&args).unwrap_or_else(|e| format!("送っていない。{e}"))).await
     }
 
     #[tool(
@@ -680,11 +699,24 @@ fn start_task(brief: &str, retry_of: Vec<u64>, folder: Option<&str>) -> String {
         Err(error) => return format!("作業を始めていない。{error}"),
     };
     let place = folder.as_ref().map_or("", |_| "いま、フォルダを使っていいかをカードで使う人に聞いている。OK なら始まる、とも伝える。");
-    let session = crate::tasks::Session { brief: brief.trim().into(), updates: Vec::new(), retry_of, folder };
+    let session = crate::tasks::Session { brief: brief.trim().into(), retry_of, folder, ..Default::default() };
     match crate::ai::start_work(app, brain, setup, &ask, &ask, crate::ai::Report::Session(origin), Some(session)) {
         Some(id) => format!("作業 #{id} を開始した。番号を伝えて返答する。{place}"),
         None => "別の作業を実行中。新しい作業は開始していない。".into(),
     }
+}
+
+fn ask_project(args: &AskProjectArgs) -> Result<String, String> {
+    let context = CHAT_SETUP.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let Some(ChatContext { brain, setup, origin, request: Some(ask) }) = context else {
+        return Err("使う人からの依頼を受けているときだけ送れる".into());
+    };
+    let app = APP.get().ok_or("アプリを利用できない")?;
+    let message = crate::projects::message(&args.project, args.url.as_deref(), &args.message)?;
+    let name = message.name.clone();
+    let session = crate::tasks::Session { send: Some(message), ..Default::default() };
+    let id = crate::ai::start_work(app, brain, setup, &ask, &ask, crate::ai::Report::Session(origin), Some(session)).ok_or("別の作業を実行中")?;
+    Ok(format!("作業 #{id}：いま、「{name}」に送る文をカードで使う人に見せている。まだ送っていない。OK なら送りはじめ、結果はこの会話に届く、と短く伝える。"))
 }
 
 fn manage_task(args: ManageTaskArgs) -> Result<String, String> {
@@ -704,6 +736,14 @@ fn manage_task(args: ManageTaskArgs) -> Result<String, String> {
         TaskAction::Update => {
             crate::tasks::revise(id, args.instruction.as_deref().unwrap_or(""))?;
             Ok(format!("作業 #{id} の追加指示を受け付けた。次の区切りで反映する。"))
+        }
+        TaskAction::Answer => {
+            let origin = CHAT_SETUP.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|c| c.origin).ok_or("使う人との会話中だけ作業を管理できる")?;
+            let app = APP.get().ok_or("アプリを利用できない")?;
+            let folder = args.folder.as_deref().filter(|f| !f.trim().is_empty()).map(crate::folder::chosen).transpose()?;
+            let place = if folder.is_some() || crate::tasks::get(id).and_then(|t| t.session).is_some_and(|s| s.folder.is_some()) { "いま、フォルダを使っていいかをカードで使う人に聞いている。OK なら始まる、とも伝える。" } else { "" };
+            let new = crate::tasks::answer(app, id, args.instruction.as_deref().unwrap_or(""), folder, crate::ai::Report::Session(origin))?;
+            Ok(format!("答えを渡して、作業 #{id} の続きを #{new} として始めた。{place}"))
         }
         TaskAction::Stop => {
             crate::tasks::task_stop(id)?;

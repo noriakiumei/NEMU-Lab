@@ -46,7 +46,7 @@ impl Agent {
                 // stdin・stdout で NEMU. に聞いてくる（`tool_allowed`）
                 command.args([
                     "--allowedTools",
-                    "mcp__nemu_memory__memory_search,mcp__nemu_memory__memory_get,mcp__nemu_memory__memory_write,mcp__nemu_memory__memory_edit,mcp__nemu_memory__forget,mcp__nemu_memory__use_pc,mcp__nemu_memory__start_task,mcp__nemu_memory__manage_task",
+                    "mcp__nemu_memory__memory_search,mcp__nemu_memory__memory_get,mcp__nemu_memory__memory_write,mcp__nemu_memory__memory_edit,mcp__nemu_memory__forget,mcp__nemu_memory__use_pc,mcp__nemu_memory__start_task,mcp__nemu_memory__manage_task,mcp__nemu_memory__ask_project",
                     "--permission-prompt-tool",
                     "stdio",
                 ]);

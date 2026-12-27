@@ -194,6 +194,7 @@ pub fn start_work(app: &AppHandle, brain: Brain, setup: Setup, task: &str, title
     ACTING.store(true, Ordering::Relaxed);
     let mut seen = session.as_ref().map(|s| s.updates.len());
     let folder = session.as_ref().and_then(|s| s.folder.clone());
+    let send = session.as_ref().and_then(|s| s.send.clone());
     let task = session.as_ref().map_or_else(|| task.to_string(), |s| s.prompt(task, s.updates.len()));
     let app = app.clone();
     let doing = format!("AI に任せた作業：{title}");
@@ -204,9 +205,14 @@ pub fn start_work(app: &AppHandle, brain: Brain, setup: Setup, task: &str, title
     let id = crate::tasks::begin(&app, title, brain, setup.clone(), session);
     std::thread::spawn(move || {
         let mut asked = false;
+        // プロジェクトに送る文は、使う人が見て OK したときだけ送る
+        let unsent = send.is_some_and(|message| !ask_send(&app, &message));
         // AI の答えの最後の「結果：できた／できなかった」を読む（#373。答えが返ってきても、頼みができたとはかぎらない）
         let mut prompt = task.clone();
         let result = loop {
+            if unsent {
+                break Ok((Outcome::NotDone, "OK がなかったので、送らなかったよ".to_string()));
+            }
             if let Some(answer) = refused(folder.as_deref(), &mut asked, |folder| ask_folder(&app, brain, folder)) {
                 break answer;
             }
@@ -316,11 +322,24 @@ fn refused(folder: Option<&std::path::Path>, asked: &mut bool, ask: impl FnOnce(
     (!*asked).then(|| Ok((Outcome::NotDone, format!("OK がなかったので、始めなかったよ（{folder}）"))))
 }
 
-/// `refused` の聞き方。OK がなければ、使う人が止めたのと同じに扱う
+/// `refused` の聞き方
 fn ask_folder(app: &AppHandle, brain: Brain, folder: &str) -> bool {
+    ask_first(app, &crate::policy::Action::WorkIn { ai: brain.label(), path: folder })
+}
+
+/// プロジェクトに送ってよいかを、送り先と文を見せて聞く。OK なら、次から名前で送れるように場所を残す
+fn ask_send(app: &AppHandle, message: &crate::projects::Message) -> bool {
+    let ok = ask_first(app, &crate::policy::Action::SendTo { name: &message.name, url: &message.url, text: &message.text });
+    if ok {
+        crate::projects::remember(message);
+    }
+    ok
+}
+
+/// 始める前に聞く。OK がなければ、使う人が止めたのと同じに扱う
+fn ask_first(app: &AppHandle, action: &crate::policy::Action) -> bool {
     ASKING.store(true, Ordering::Relaxed);
-    let action = crate::policy::Action::WorkIn { ai: brain.label(), path: folder };
-    let ok = crate::policy::allowed(app, &action, AgentState::Working, || STOP.load(Ordering::Relaxed));
+    let ok = crate::policy::allowed(app, action, AgentState::Working, || STOP.load(Ordering::Relaxed));
     ASKING.store(false, Ordering::Relaxed);
     if !ok {
         STOP.store(true, Ordering::Relaxed);
