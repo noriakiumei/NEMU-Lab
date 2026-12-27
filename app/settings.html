@@ -368,7 +368,7 @@
                   <button id="hear-who-forget" class="button is-text" type="button" hidden>登録を消す</button>
                 </div>
               </div>
-              <label class="field"><span class="field-label">いま話しているのは</span><select id="hear-who-label" class="select"></select><span class="field-note">試すあいだ、だれの声かを選ぶと、これからの記録に印が付きます。アプリを閉じると「印なし」に戻ります。選び忘れても、下の「新しい記録」で、あとから印を付けられます。</span></label>
+              <label class="field"><span class="field-label">いま話しているのは</span><select id="hear-who-label" class="select"></select><span class="field-note">試すあいだ、だれの声かを選ぶと、これからの記録に印が付きます。付けまちがいを防ぐため、10 分たつか、アプリを閉じると「印なし」に戻ります。選び忘れても、下の「新しい記録」で、あとから印を付けたり、直したりできます。</span><span id="hear-who-label-left" class="field-note" role="status"></span></label>
               <div class="field">
                 <span class="field-label">点数の記録</span>
                 <span id="hear-who-empty" class="card-note">いまの登録の記録は、まだありません。声を登録してから、「待ち受け」をオンにして話しかけると、ここに出ます。</span>
@@ -380,11 +380,12 @@
                   </table>
                   <p id="hear-who-speed" class="card-note"></p>
                   <details open>
-                    <summary>新しい記録（20 件まで）</summary>
+                    <summary>新しい記録</summary>
                     <table id="hear-who-recent" class="consent-table">
                       <thead><tr><th>日時</th><th>だれの声か</th><th>どこの声か</th><th>点数</th><th>マイクそのまま</th><th>長さ</th><th>まわりの音</th><th>NEMU. の動き</th></tr></thead>
                       <tbody></tbody>
                     </table>
+                    <button id="hear-who-more" class="button is-text" type="button" hidden>もっと前の記録を出す</button>
                   </details>
                 </div>
                 <div class="cue-actions"><button id="hear-who-clear" class="button is-text" type="button" hidden>記録をすべて消す</button></div>

@@ -39,8 +39,8 @@ const ENOUGH: usize = 8;
 const PIECE: usize = 5;
 /// 記録がこの大きさ（バイト）を超えたら、古いほうの半分を捨てる
 const LOG_LIMIT: u64 = 2_000_000;
-/// 画面に出す、新しい記録の数
-const RECENT: usize = 20;
+/// 選んだ印を、このあいだだけ付ける（選んだまま忘れて、違う印の記録をためない。NEMU-Lab #285）
+const LABELED: Duration = Duration::from_secs(10 * 60);
 
 /// 登録した声
 #[derive(Serialize, Deserialize)]
@@ -194,8 +194,14 @@ pub enum Label {
     None,
 }
 
-/// 閉じたら印なしに戻す（選んだまま忘れて、違う印の記録をためない）
-static LABEL: Mutex<Label> = Mutex::new(Label::None);
+/// 選んだ印と、選んだ時刻。閉じたら印なしに戻す
+static LABEL: Mutex<Option<(Label, Instant)>> = Mutex::new(None);
+
+/// これからの記録に付ける印と、それが終わるまでの長さ
+fn labeled(chosen: Option<(Label, Instant)>, now: Instant) -> (Label, Option<Duration>) {
+    let left = chosen.and_then(|(label, since)| Some((label, LABELED.checked_sub(now.duration_since(since)).filter(|left| !left.is_zero())?)));
+    left.map_or((Label::None, None), |(label, left)| (label, Some(left)))
+}
 
 /// 記録 1 つ
 #[derive(Clone, Serialize, Deserialize)]
@@ -231,7 +237,7 @@ static QUEUE: Mutex<Option<SyncSender<Job>>> = Mutex::new(None);
 /// 点数を出して記録するように頼む。待たない。追いつかないときは、記録しない
 pub fn note(app: &AppHandle, clip: Option<Clip>, part: Part, did: Did) {
     let Some(clip) = clip.filter(|_| watching()) else { return };
-    let job = Job { app: app.clone(), clip, part, did, label: *lock(&LABEL), at: now() };
+    let job = Job { app: app.clone(), clip, part, did, label: labeled(*lock(&LABEL), Instant::now()).0, at: now() };
     let queue = lock(&QUEUE)
         .get_or_insert_with(|| {
             let (queue, jobs) = sync_channel::<Job>(8);
@@ -451,11 +457,15 @@ pub struct State {
     registered: Option<String>,
     error: Option<String>,
     label: Label,
+    /// 印なしに戻るまで（秒）
+    label_left: Option<u64>,
     /// 前の登録のものも合わせて、消せる記録があるか
     kept: bool,
     groups: Vec<Group>,
     /// 新しいものから
     recent: Vec<Row>,
+    /// いまの登録の記録の数（`recent` より多ければ、もっと前がある）
+    total: usize,
     /// 点数 1 つにかかった時間の、真ん中（ミリ秒）
     ms: Option<u64>,
 }
@@ -467,9 +477,9 @@ fn current(mut rows: Vec<Row>, registered: Option<&str>) -> Vec<Row> {
     rows
 }
 
-/// いまの状態。Windows でなければ None
+/// いまの状態。記録は、新しいほうから limit 件。Windows でなければ None
 #[tauri::command(async)]
-pub fn hear_who(app: AppHandle) -> Option<State> {
+pub fn hear_who(app: AppHandle, limit: usize) -> Option<State> {
     let dir = cfg!(windows).then(|| folder(&app).ok()).flatten()?;
     let registered = lock(&PROFILE).as_ref().map(|profile| profile.at.clone());
     let rows = current(rows(&dir), registered.as_deref());
@@ -477,6 +487,7 @@ pub fn hear_who(app: AppHandle) -> Option<State> {
     let model = dir.join(MODEL);
     let mut times: Vec<u64> = rows.iter().map(|row| row.ms).collect();
     times.sort_unstable();
+    let (label, left) = labeled(*lock(&LABEL), Instant::now());
     let run = lock(&RUN);
     Some(State {
         ready: model.is_file(),
@@ -486,10 +497,12 @@ pub fn hear_who(app: AppHandle) -> Option<State> {
         seconds: run.since.map(|since| since.elapsed().as_secs_f32()),
         registered,
         error: run.error.clone(),
-        label: *lock(&LABEL),
+        label,
+        label_left: left.map(|left| left.as_secs()),
         kept: length(&log_file(&dir)) > 0,
         groups: groups(&rows),
-        recent: rows.iter().rev().take(RECENT).cloned().collect(),
+        recent: rows.iter().rev().take(limit).cloned().collect(),
+        total: rows.len(),
         ms: times.get(times.len() / 2).copied(),
     })
 }
@@ -600,10 +613,10 @@ pub fn hear_who_clear(app: AppHandle) -> Result<(), String> {
     remove(&log_file(&folder(&app)?))
 }
 
-/// これからの記録に付ける印
+/// これからの記録に付ける印を選ぶ。`LABELED` たったら、印なしに戻る
 #[tauri::command]
 pub fn hear_who_label(label: Label) {
-    *lock(&LABEL) = label;
+    *lock(&LABEL) = (label != Label::None).then(|| (label, Instant::now()));
 }
 
 /// もう残した記録の印を付け直す（返事が来てから、動画の声だったと気づいたとき）
@@ -712,6 +725,15 @@ mod tests {
         // 休めていなければ、鳴り終わりは数えない
         cuts.step(Some(Act::Ask(1300)), 1400, true, rate);
         assert_eq!(cuts.step(Some(Act::Taken(1300)), 1500, false, rate), None);
+    }
+
+    #[test]
+    fn a_chosen_label_is_forgotten_after_a_while() {
+        let since = Instant::now();
+        assert_eq!(labeled(None, since), (Label::None, None));
+        assert_eq!(labeled(Some((Label::Me, since)), since + Duration::from_secs(60)), (Label::Me, Some(Duration::from_secs(540))));
+        assert_eq!(labeled(Some((Label::Me, since)), since + LABELED), (Label::None, None));
+        assert_eq!(labeled(Some((Label::Me, since)), since + LABELED * 2), (Label::None, None));
     }
 
     #[test]
