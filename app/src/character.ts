@@ -39,6 +39,8 @@ export interface Motion {
   dt: number;
   /** 話している（吹き出しを出している）あいだ。モニター側の人間を見て話すのは、look の human で伝える */
   talking?: boolean;
+  /** 使う人の話を聞いてうなずいた回数。増えたら 1 回うなずく */
+  nods?: number;
   /** 声に合わせた口（リップシンク。lip-sync.ts）。声が鳴っていないあいだは null か省く */
   lip?: LipShape | null;
   time: number;

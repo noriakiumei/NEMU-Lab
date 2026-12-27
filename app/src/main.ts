@@ -599,6 +599,10 @@ function onLipReport(report: LipReport) {
 }
 if (backend.name === "tauri") {
   void listen<LipReport>("voice-lip", (event) => onLipReport(event.payload));
+  void listen("hear-nod", () => {
+    nemu.nodAlong();
+    keepBusy();
+  });
   void listen<boolean>("voice-making", (event) => {
     voiceMakingUntil = event.payload ? performance.now() + VOICE_MAKING_MAX : 0;
   });

@@ -363,6 +363,10 @@ pub enum Ending {
 /// 文字にしたことば（`write`・`tidy` のあと）の終わり方。迷うものは Either にする
 pub fn ending(text: &str) -> Ending {
     const FILLERS: [&str; 12] = ["えっと", "えーと", "ええと", "えと", "うーんと", "んーと", "あのー", "そのー", "なんか", "まあ", "ていうか", "っていうか"];
+    // 相手のことばへの短い返事。これだけなら言い終えている（文のあとに付く「うん」は、続くことも多いので数えない）
+    const REPLIES: [&str; 13] = ["うん", "うんうん", "うんうんうん", "はい", "はいはい", "そうね", "そっか", "そうか", "なるほど", "なるほどね", "了解", "オッケー", "オーケー"];
+    // 言い切る形（話し言葉と、関西の言い方）
+    const SETTLED: [&str; 5] = ["と思う", "なんや", "んや", "やな", "んね"];
     const ASKS: [&str; 15] = ["教えて", "おしえて", "見せて", "みせて", "止めて", "とめて", "やめて", "開いて", "ひらいて", "聞かせて", "手伝って", "待って", "ちょうだい", "お願い", "おねがい"];
     let marked = text.trim().ends_with('？');
     let text = text.trim().trim_end_matches(['、', '。', '？', '！']);
@@ -370,14 +374,23 @@ pub fn ending(text: &str) -> Ending {
     if sentence.is_empty() {
         return Ending::Either;
     }
-    if marked || is_question(sentence) || strong_end(sentence) || ends_any(sentence, &ASKS) {
+    let last = sentence.rsplit('、').next().unwrap_or(sentence);
+    // 「なんか」は、たずねる形（「〜んか」）に見えるので、先に見る
+    if !marked && ends_any(sentence, &FILLERS) {
+        return Ending::Open;
+    }
+    // 人の会話では、このあとにも話が続くことが半分ある
+    if !marked && ends_any(sentence, &["ですよね", "すよね"]) {
+        return Ending::Either;
+    }
+    if marked || is_question(sentence) || strong_end(sentence) || ends_any(sentence, &ASKS) || text.split(['。', '、']).all(|part| REPLIES.contains(&part)) || ends_any(sentence, &SETTLED) {
         return Ending::Done;
     }
-    if ends_any(sentence, &FILLERS) || STARTERS.iter().any(|word| sentence.rsplit('、').next() == Some(*word)) {
+    if STARTERS.contains(&last) {
         return Ending::Open;
     }
     // 次の言葉がないと終われない助詞。「〜ですが」「〜のに」「〜なの」は、そこで言い終えることもある
-    if ends_any(sentence, &["の", "を", "が", "に", "へ", "と", "や"]) && !ends_any(sentence, &["ですが", "ますが", "したが", "だが", "のに", "なの", "たの", "るの", "いの", "本当に", "ほんとに", "別に", "もっと", "ずっと", "ちょっと", "やっと", "きっと", "ほんと", "ありがと", "おめでと", "こと", "いや"]) {
+    if ends_any(sentence, &["の", "を", "が", "に", "へ", "と", "や"]) && !ends_any(sentence, &["ですが", "ますが", "したが", "だが", "のに", "なの", "たの", "るの", "いの", "本当に", "ほんとに", "別に", "確かに", "たしかに", "もっと", "ずっと", "ちょっと", "やっと", "きっと", "ほんと", "ありがと", "おめでと", "こと", "いや"]) {
         return Ending::Open;
     }
     Ending::Either
@@ -491,13 +504,13 @@ mod tests {
 
     #[test]
     fn the_ending_tells_whether_more_is_coming() {
-        for text in ["明日の天気を教えて。", "今日は疲れたよね。", "これでいいですか？", "おはよう。", "今日は休みです。昨日は何してた？", "音楽を止めて", "あれ、名前なんだっけ？"] {
+        for text in ["明日の天気を教えて。", "今日は疲れたよね。", "これでいいですか？", "おはよう。", "今日は休みです。昨日は何してた？", "音楽を止めて", "あれ、名前なんだっけ？", "うん、うん。", "あ、そうなんや。", "それがいいと思う。", "なるほどね。"] {
             assert_eq!(ending(text), Ending::Done, "{text}");
         }
-        for text in ["明日の。", "勉強計画を、", "えっと。", "今日はね、えっと", "友達と。", "疲れたよね。それで。", "新しい画面が"] {
+        for text in ["明日の。", "勉強計画を、", "えっと。", "今日はね、えっと", "友達と。", "疲れたよね。それで。", "新しい画面が", "それでなんか。"] {
             assert_eq!(ending(text), Ending::Open, "{text}");
         }
-        for text in ["", "聞きたいことがあるんだけど。", "明日の天気は。", "昨日食べた。", "ちょっと。", "頼みたいのですが。", "ありがと。"] {
+        for text in ["", "聞きたいことがあるんだけど。", "明日の天気は。", "昨日食べた。", "ちょっと。", "頼みたいのですが。", "ありがと。", "うん、確かに。", "難しいですよね。", "分けるね、うん。"] {
             assert_eq!(ending(text), Ending::Either, "{text}");
         }
     }

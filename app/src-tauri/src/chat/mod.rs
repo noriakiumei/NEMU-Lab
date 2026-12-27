@@ -151,7 +151,9 @@ static YIELDS: Mutex<bool> = Mutex::new(false);
 /// いまの話しかけは声で来た（#595）。頭脳には短く答えるよう添える
 static VOICE_TURN: AtomicBool = AtomicBool::new(false);
 /// 声で話しかけられたときに、頭脳への頼みに添える（チャットの記録には残さない）
-const VOICE_HINT: &str = "（声で話しかけられた。上のことばは音声を文字にしたもので、似た音のことばや英語の名前を取り違えていることがある。変なことばは、これまでの話から本来のことばを読み取って答え、文字のまちがいは話題にしない。読み取れないときと、送る・消す・買うなど取り消せないことの相手や中身があやしいときだけ、短く聞き返す。返事は声で読み上げるので、話し言葉で短く答えて。最初の一文はとくに短く。表・コード・箇条書きは使わない。図がないと分かりにくい解説のときだけ、黒板は使ってよい）";
+const VOICE_HINT: &str = "（声で話しかけられた。上のことばは音声を文字にしたもので、似た音のことばや英語の名前を取り違えていることがある。変なことばは、これまでの話から本来のことばを読み取って答え、文字のまちがいは話題にしない。読み取れないときと、送る・消す・買うなど取り消せないことの相手や中身があやしいときだけ、短く聞き返す。返事は声で読み上げるので、話し言葉で短く答えて。最初の一文はとくに短く。表・コード・箇条書きは使わない。図がないと分かりにくい解説のときだけ、黒板は使ってよい。\
+話が長くなるときは、いちばん言いたい 1 つだけ言って区切り、相手の番にする。質問で終えるのは、答えがないと進めないときか、本当に知りたいときだけ。\
+ネムではなくほかの人に向けたことばだと分かるとき、黙っていてほしいと言われたとき、相づちだけで返すことがないときは、PASS とだけ答える（何も言わずに黙っていられる）。質問・頼み・名前を呼ばれたとき・つらそうなときは、PASS にしない。迷ったら短く答える）";
 
 /// 任せた作業の結果を頭脳に渡す前に、チャットの返事が終わるのを待つ長さ（`follow_up`）
 const FOLLOW_UP_WAIT: Duration = Duration::from_secs(600);
@@ -413,6 +415,8 @@ pub async fn chat_send(
     }
     let worker = app.clone();
     let setup = Setup { model, effort };
+    // 声の会話では、言うことがなければ黙っていてよい（決定 086）。文字で送られたことばには、必ず答える
+    let may_pass = VOICE_TURN.load(Ordering::SeqCst);
     let result = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<(Owner, Reply)>, (Owner, String)> {
         let first = room.partner().unwrap_or(Owner::Nemu);
         let (brain, exe) = pick(brain).map_err(|e| (first, e))?;
@@ -422,7 +426,7 @@ pub async fn chat_send(
         crate::talk::heard(room, &spoken, &hint);
         let result = match room {
             Room::Group => group(&worker, brain, &exe, &setup, &text),
-            _ => answer(&worker, room, first, brain, &exe, &setup, Ask::direct(&text), false, false)
+            _ => answer(&worker, room, first, brain, &exe, &setup, Ask::direct(&text), may_pass, false)
                 .map(|r| r.map(|r| vec![(first, r)]).unwrap_or_default())
                 .map_err(|e| (first, e)),
         };
@@ -1586,6 +1590,13 @@ mod answer_tests {
 #[cfg(test)]
 mod follow_up_tests {
     use super::*;
+
+    /// 声の会話では、黙っていられることを頼みに書く（決定 086）
+    #[test]
+    fn voice_turns_say_that_silence_is_allowed() {
+        let prompt = super::voice_prompt("ねえ");
+        assert!(prompt.starts_with("ねえ\n\n（") && prompt.contains(super::room::PASS), "{prompt}");
+    }
 
     #[test]
     fn says_what_the_hand_could_not_confirm() {
