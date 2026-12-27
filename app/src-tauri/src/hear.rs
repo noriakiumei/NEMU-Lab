@@ -717,6 +717,35 @@ fn heard_text(app: &AppHandle, text: String, key: bool) {
         return;
     }
     let app = app.clone();
+    if !key {
+        let mut later = LATER.lock().unwrap_or_else(|e| e.into_inner());
+        if !later.is_empty() || crate::chat::is_answering() {
+            later.push(text);
+            if later.len() == 1 {
+                std::thread::spawn(move || send_later(app));
+            }
+            return;
+        }
+    }
+    send_text(app, text);
+}
+
+/// 返事を考えているあいだに、待ち受けで聞いたことば。返事が終わったら、まとめて送る
+static LATER: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// それを取っておく長さ。過ぎたら、ふつうに送って断ってもらう
+const LATER_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// 前の返事を考え終え、読み終えるのを待って、取っておいたことばを送る
+fn send_later(app: AppHandle) {
+    let since = std::time::Instant::now();
+    while (crate::chat::is_answering() || crate::voice::speaking()) && since.elapsed() < LATER_WAIT {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let text = std::mem::take(&mut *LATER.lock().unwrap_or_else(|e| e.into_inner())).join("");
+    send_text(app, text);
+}
+
+fn send_text(app: AppHandle, text: String) {
     tauri::async_runtime::spawn(async move {
         if let Err(e) = crate::chat::send_heard(app.clone(), text).await {
             // 断られたら、先の用意も要らない

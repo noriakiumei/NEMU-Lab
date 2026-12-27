@@ -153,16 +153,14 @@ impl Talk {
         let paused = more || !self.quiet;
         if paused {
             // また話しはじめたと思ったが声ではなかったときは、いまから数え直す（用意をやり直すので）
+            // それでも `clear` は進めない（動画の音などで何度もくり返しても、`MOST` で終わる）
             self.since = if more { end } else { now };
-            if !more {
-                self.clear = now;
-            }
             self.quiet = true;
             events.push(Event::Paused);
         }
         let past = |from: usize, seconds: f32| now.saturating_sub(from) as f32 >= seconds * rate as f32;
         // 用意を始めたばかりなら、`wait` は前の用意のもの。決めるのは次から
-        if !paused && (past(self.since, wait) && !found.near || past(self.clear, MOST) || end - start >= LONGEST * rate) {
+        if !paused && (past(self.since, wait) && !found.near || past(self.clear, if found.near { MOST + 0.5 } else { MOST }) || end - start >= LONGEST * rate) {
             *self = Self::default();
             events.push(Event::Over);
         }
@@ -248,13 +246,25 @@ mod tests {
     #[test]
     fn a_noise_keeps_the_words_and_waits_again() {
         let mut talk = paused();
-        talk.step(28, RATE, voiced(), OPEN);
-        assert_eq!(talk.step(40, RATE, quiet(), WAIT), [Paused], "ことばは増えていないが、用意はやり直す");
-        assert_eq!(talk.step(59, RATE, quiet(), WAIT), []);
-        assert_eq!(talk.step(60, RATE, quiet(), WAIT), [Over]);
+        talk.step(24, RATE, voiced(), OPEN);
+        assert_eq!(talk.step(30, RATE, quiet(), WAIT), [Paused], "ことばは増えていないが、用意はやり直す");
+        assert_eq!(talk.step(49, RATE, quiet(), WAIT), []);
+        assert_eq!(talk.step(50, RATE, quiet(), WAIT), [Over]);
         let mut talk = Talk::default();
         talk.step(4, RATE, voiced(), WAIT);
         assert_eq!(talk.step(20, RATE, quiet(), WAIT), [Nothing]);
+    }
+
+    #[test]
+    fn noises_that_go_on_do_not_keep_the_talk_open() {
+        let mut talk = paused();
+        let mut events = Vec::new();
+        for at in (20..70).step_by(10) {
+            events.extend(talk.step(at, RATE, voiced(), OPEN));
+            events.extend(talk.step(at + 8, RATE, quiet(), OPEN));
+            events.extend(talk.step(at + 9, RATE, quiet(), OPEN));
+        }
+        assert!(events.contains(&Over), "{events:?}");
     }
 
     #[test]
