@@ -313,7 +313,7 @@ class SoundingTests(unittest.TestCase):
                 mock.patch.object(voice, "sounding", told.append), \
                 redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             with reader.changed:
-                job = mock.Mock(turn=reader.turn, expiry=None, key=("あ", "neutral"), queued=time.monotonic())
+                job = mock.Mock(turn=reader.turn, nod=False, expiry=None, key=("あ", "neutral"), queued=time.monotonic())
                 reader.clips.append((job, (Path(voice.__file__).parent / "happy-2.wav").read_bytes(), "preset"))
             Thread(target=reader.play_loop, daemon=True).start()
             during(reader)

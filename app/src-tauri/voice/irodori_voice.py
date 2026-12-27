@@ -363,6 +363,30 @@ def loudness(data):
 SILENT_PEAK = 0.004  # under this (about -48 dB) a clip is taken as silent
 
 
+# What NEMU. says while the user is still talking (decision 087): only words that fit whatever was said.
+NODS = ("うん。", "うんうん。", "うん……。")
+NOD_LATE = 0.4  # s: later than this after it was asked for, the user already goes on
+NOD_SECONDS = (0.12, 1.2)  # a clip shorter or longer than this did not come out as a nod
+NOD_PEAK = 0.02
+NOD_VOLUME = 0.7  # of her usual voice: it must not sound like taking the turn
+
+
+def nod_clip(data):
+    """A made clip without the silence around it (it must sound at once), a little softer. None if it is no nod."""
+    with wav.open(io.BytesIO(data), "rb") as clip:
+        rate, channels, width = clip.getframerate(), clip.getnchannels(), clip.getsampwidth()
+        samples = array("h", clip.readframes(clip.getnframes())) if (channels, width) == (1, 2) else array("h")
+    floor = max((abs(sample) for sample in samples), default=0)
+    if floor < NOD_PEAK * 32768:
+        return None
+    loud = [index for index, sample in enumerate(samples) if abs(sample) >= floor * 0.05]
+    edge = rate // 50
+    samples = samples[max(loud[0] - edge, 0):loud[-1] + edge]
+    if not NOD_SECONDS[0] <= len(samples) / rate <= NOD_SECONDS[1]:
+        return None
+    return pcm_wave(scaled(samples.tobytes(), 2, NOD_VOLUME), rate)
+
+
 def wave_seconds(data):
     try:
         with wav.open(io.BytesIO(data), "rb") as clip:
@@ -442,6 +466,7 @@ class Job:
     answer: int | None = None  # the app's number of the answer this is a sentence of (chatNext)
     local: bool = False  # made on this PC whatever is set: the settings' comparison of the voices
     aside: bool = False  # a bubble said while an answer is being prepared (#74): never a part of the answer
+    nod: bool = False  # a short "うん" while the user speaks (Reader.nod): the app is not told that it sounds
 
 
 class WaveFormat(ctypes.Structure):
@@ -723,6 +748,9 @@ class Reader:
         self.pattern = patterns.PATTERNS[patterns.DEFAULT]  # the voice NEMU. speaks in (the app says which)
         self.told = None  # the (pattern, state) last told to the app
         self.wanted = None  # the voice the engine is being loaded for
+        self.nods = {}  # key -> the clip of a nod, or None when it could not be made
+        self.nods_wanted = False  # the app asked for a nod: the ones missing are made in the next quiet moment
+        self.nodded = None  # the key of the last one
         self.stands_in = False  # the first voice speaks in place of the chosen one (which this PC cannot make)
 
     def usable(self, pattern):
@@ -736,7 +764,7 @@ class Reader:
     def tell_voicing(self):
         """Called with the lock held, wherever a line is added, dropped or done."""
         making_now = self.rendering is not None and self.rendering.turn == self.turn
-        on = bool(self.jobs or self.clips or self.playing or making_now)
+        on = bool(self.jobs or any(not clip[0].nod for clip in self.clips) or self.playing or making_now)
         if on != self.voicing:
             self.voicing = on
             voicing(on)
@@ -858,6 +886,52 @@ class Reader:
         # late, it would not fit what is on the screen; the lines of one long talk wait for each other
         self.add(parts, style, time.monotonic() + (60 if queue == "more" else 15), direct=True, aside=self.chat)
 
+    def nod(self):
+        """A short "うん" while the user is still talking. It is only said into the quiet, never waits, and is never
+        reported as her voice: the app goes on listening (its echo is taken out like any other sound of this PC).
+        The first time there is none yet, and nothing is said."""
+        if self.chat or self.jobs or self.clips or self.rendering or self.output or self.playing:
+            return
+        self.nods_wanted = True
+        ready = [key for key in self.nod_keys() if self.nods.get(key)]
+        key = random.choice([key for key in ready if key != self.nodded] or ready or [None])
+        if key is None:
+            return
+        self.nodded = key
+        self.numbered += 1
+        now = time.monotonic()
+        self.clips.append((Job(self.turn, key, now, now + NOD_LATE, f"{self.turn}.{self.numbered}", False, nod=True), self.nods[key], "memory"))
+
+    def nod_keys(self):
+        return [self.key(text, "neutral") for text in NODS]
+
+    def nod_due(self):
+        """The next nod to make, or None. Only with speech.cpp already loaded, and never beside an answer."""
+        if not self.nods_wanted or not self.speech or self.chat or self.jobs or self.clips or self.playing:
+            return None
+        engine = self.engine
+        if engine is None or getattr(engine, "gone", lambda: False)() or self.pattern.voice not in getattr(engine, "voices", (self.pattern.voice,)):
+            return None
+        return next((key for key in self.nod_keys() if key not in self.nods), None)
+
+    def make_nod(self, engine, key):
+        """Whether the engine is still good afterwards. A nod that fails is not made again."""
+        clip, shared, good = None, getattr(engine, "device", "") == "gpu", True
+        if shared:
+            making(True)
+        try:
+            clip = nod_clip(engine.render(*key))
+        except Exception as error:  # a nod is never worth more than the voice itself
+            print(f"nod error: {type(error).__name__}: {str(error)[:120]}", file=sys.stderr, flush=True)
+            good = isinstance(error, (Cancelled, wav.Error, EOFError))
+        finally:
+            if shared:
+                making(False)
+        note("nod_made", length=wave_seconds(clip) if clip else None, ok="yes" if clip else "no")
+        with self.changed:
+            self.nods[key] = clip
+        return good
+
     def handle(self, message):
         with self.changed:
             kind = message["type"]
@@ -907,6 +981,8 @@ class Reader:
                 if self.speech and (message.get("load") or chosen.id != patterns.DEFAULT):
                     self.prepare = True  # its voice joins the model now, not inside the next answer
                     self.preload = self.preload or not self.rested
+            elif kind == "nod":
+                self.nod()
             elif kind == "hush":
                 # The user may be talking over NEMU. (hear/over.rs): the clip rests for a moment, and goes on or stops.
                 self.hushed_until = time.monotonic() + HUSH_SECONDS if message.get("on") else 0.0
@@ -1082,7 +1158,7 @@ class Reader:
             with self.changed:
                 # While a clip plays, allow one more to be generated and buffered.
                 available = self.changed.wait_for(
-                    lambda: self.rest_changed or self.preload or self.prepare or (self.jobs and not self.clips),
+                    lambda: self.rest_changed or self.preload or self.prepare or (self.jobs and not self.clips) or self.nod_due(),
                     (self.rest_seconds if self.speech else IDLE_SECONDS) if engine else None,  # None: kept
                 )
                 if self.rest_changed:  # the settings changed how long it is kept: wait again, from now
@@ -1096,6 +1172,7 @@ class Reader:
                     note("engine", state="unloaded", reason="idle")
                     self.rested = True
                     continue
+                nod = None if self.preload or self.prepare else self.nod_due()  # None too while a line waits
                 # With ElevenLabs, load Irodori only when it is needed as the fallback.
                 preload, self.preload = self.preload and not self.cloud_ready(), False
                 prepare, self.prepare = self.prepare, False
@@ -1103,6 +1180,11 @@ class Reader:
                 self.rendering = job
                 clip = self.get_clip(job.key) if job else None
                 wanted = pattern_of(job.key) if job else self.pattern  # the voice the engine must know now
+            if nod:
+                if not self.make_nod(engine, nod):
+                    engine.close()
+                    engine = self.engine = None
+                continue
             streamed = []  # the Stream, when this line began to play before it was whole
             if prepare and not engine:
                 began = time.monotonic()
@@ -1330,8 +1412,9 @@ class Reader:
                          waited=round(time.monotonic() - job.queued, 1))
                     self.tell_voicing()
                     continue
-                self.playing = True
-                self.sounding = job
+                if not job.nod:
+                    self.playing = True
+                    self.sounding = job
             output = None
             stream, fed = (wave, 1) if isinstance(wave, Stream) else (None, 0)
             if stream:
@@ -1348,7 +1431,8 @@ class Reader:
             started = heard = None
             whole = False
             try:
-                sounding(True)  # before the output opens; the finally below always tells the end
+                if not job.nod:
+                    sounding(True)  # before the output opens; the finally below always tells the end
                 output = WindowsOutput(wave, self.volume)
                 facts = self.play_facts(wave, output)  # read before the lock: Windows is asked for its volume
                 with self.changed:
@@ -1357,7 +1441,8 @@ class Reader:
                         continue
                     output.start()
                     started = time.monotonic()
-                    stage("読み上げ中")
+                    if not job.nod:
+                        stage("読み上げ中")
                     self.output = output
                     if job.counted:
                         self.played += 1
@@ -1417,12 +1502,13 @@ class Reader:
                     self.output = None
                     if output:
                         output.close()
-                    sounding(False)
-                    self.playing = False
-                    self.sounding = None
+                    if not job.nod:
+                        sounding(False)
+                        self.playing = False
+                        self.sounding = None
                     self.tell_voicing()
                     self.maybe_end()
-                    if not self.clips and not self.jobs and not self.rendering:
+                    if not job.nod and not self.clips and not self.jobs and not self.rendering:
                         stage("終わり")
                     self.changed.notify_all()
 
