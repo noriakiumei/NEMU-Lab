@@ -1274,7 +1274,8 @@ async function showConfirm() {
 }
 
 async function answerConfirm(ok: boolean) {
-  const question = confirmText.textContent;
+  // 2 行めからは書き込む中身なので、会話には 1 行めだけ残す
+  const question = confirmText.textContent?.split("\n")[0];
   const id = confirmId;
   confirmCard.hidden = true;
   confirmId = null;

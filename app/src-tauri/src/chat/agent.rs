@@ -18,7 +18,7 @@ impl Agent {
     /// `owner` の頭脳を起動する（性格・記憶はその子のもの。`mcp_url` はその子の記憶の道具のサーバー）。
     /// `light` ならルーティン用の軽い頭脳：Claude Code の組みこみの道具は Web 検索・Web を読むだけにする（`ROUTINE_TOOLS`）。
     /// 記憶の道具とコネクタ（MCP）はそのまま使え、重い作業は `start_task`・`use_pc` で任せる
-    /// `full` はフルアクセスモード：Antigravity だけは途中で道具の許可を聞けないので、起動のときに決める
+    /// `full` はフルアクセスモード：Antigravity は途中で道具の許可を聞けず、Claude Code は何を NEMU. に聞かせるかを渡すので、起動のときに決める
     #[allow(clippy::too_many_arguments)]
     pub(super) fn start(brain: Brain, exe: &Path, owner: Owner, mcp_url: &str, setup: &Setup, desktop: bool, light: bool, full: bool) -> Result<Self, String> {
         let work = work_dir()?;
@@ -50,6 +50,7 @@ impl Agent {
                     "--permission-prompt-tool",
                     "stdio",
                 ]);
+                crate::outward::always_ask(&mut command, &work, full)?;
                 // 組みこみの道具の説明だけで 1 回あたり約 17k トークンある（30 個。12/10 にクラウドで測った）。
                 // ひとことを作るルーティンには要らないので、軽い頭脳では Web の 2 つだけにする（MCP の道具は `--tools` の外）
                 if light {

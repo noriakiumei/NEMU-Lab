@@ -177,17 +177,18 @@ AI に任せた作業は `tasks.json` に残る（`src-tauri/src/tasks.rs`）。
 ## チャットから AI に任せる・取り消せない操作の前に確認する（#164）
 
 チャットで PC の操作がいる頼みごと（「MusicBee で曲をかけて」など）をすると、チャットの頭脳が自分で判断して、PC の操作を任せる（道具 `use_pc`、`memory/`。#187 で 🖐 のボタンをやめた）。終わったら NEMU. の頭に「！」が出て、クリックすると結果を話し、チャットにも残る。
-設定画面の「AI に任せる」→「全部任せる（フルアクセスモード）」は、はじめはオン（聞かずに進む。こうのすけ 12/7「いちいちユーザーに聞かなくていい」）。オフにすると、送信・購入・削除・投稿のような取り消せない操作の前は、NEMU. が「？」になって「押していい？」と聞き、チャットのウィンドウに OK／やめる のカードが出る。OK が出るまで押さない（3 分たつか、NEMU. をクリックしたら、やめる）。取り消せないかは、AI の申告（道具の `irreversible`）と、押す先の名前（`confirm.rs` のことば）で見る。
+設定画面の「AI に任せる」→「全部任せる（フルアクセスモード）」は、はじめはオン（聞かずに進む。こうのすけ 12/7「いちいちユーザーに聞かなくていい」）。オンでも、外への書き込み（GitHub の Issue・PR・コメント・push、メッセージの送信・投稿など。コマンドとコネクタで見分ける。`outward.rs`）の前は、置き場所と中身をカードに出して聞く。オフにすると、送信・購入・削除・投稿のような取り消せない操作の前は、NEMU. が「？」になって「押していい？」と聞き、チャットのウィンドウに OK／やめる のカードが出る。OK が出るまで押さない（3 分たつか、NEMU. をクリックしたら、やめる）。取り消せないかは、AI の申告（道具の `irreversible`）と、押す先の名前（`confirm.rs` のことば）で見る。
 ブラウザ（`npm run dev`）では、「送って」などをふくむことばを送ると、確認のカードの見た目を試せる。
 
 ## サブスクにつないだコネクタを使う（#183）
 
 チャットの頭脳（Claude Code）は、使う人がサブスクにつないだコネクタ（claude.ai で足した Gmail・Google カレンダー・GitHub など）と、`claude mcp add` で足した MCP サーバーをそのまま使う（`--strict-mcp-config` を付けずに起動する）。
-組みこみの道具（シェル・ファイル・Web 検索など）も使える。道具を使う前に Claude Code が NEMU. に許可を聞いてくる（`--permission-prompt-tool stdio` の `can_use_tool`）。フルアクセスモードなら全部許す。オフなら、読むだけの道具（名前が get・list・search などで始まるもの、Read・WebSearch など）は許し、それ以外は #164 の確認カードで聞く。ルーティンの中も、AI に任せる作業（Claude Code は `--permission-prompt-tool` で NEMU. の `approve` に聞く）も同じ判定（`policy.rs`、[決定 016](../docs/decisions/016-common-permission.md)）。Codex は、フルアクセスなら sandbox なし・承認なし、オフならコマンド・ファイルの書きかえ・広い権限・コネクタからの問い合わせ（elicitation）・道具の前の質問を、同じ判定で確認カードで聞く（`codex_turn`・`codex_answer_server`）。
+組みこみの道具（シェル・ファイル・Web 検索など）も使える。道具を使う前に Claude Code が NEMU. に許可を聞いてくる（`--permission-prompt-tool stdio` の `can_use_tool`）。フルアクセスモードなら、外への書き込みのほかは許す。使う人の Claude Code の設定に「聞かずに許す」があっても、外への書き込みになりうる道具（フルアクセスモードではシェルの全部。ほとんどはその場で許す）は聞いてくるように、ask の決まりを渡す（`outward::always_ask`）。オフなら、読むだけの道具（名前が get・list・search などで始まるもの、Read・WebSearch など）は許し、それ以外は #164 の確認カードで聞く。ルーティンの中も、AI に任せる作業（Claude Code は `--permission-prompt-tool` で NEMU. の `approve` に聞く）も同じ判定（`policy.rs`、[決定 016](../docs/decisions/016-common-permission.md)）。チャットの Codex は、フルアクセスなら sandbox なしで、どの道具も先に NEMU. に聞かせ（`untrusted`）、外への書き込みのほかはその場で許す。オフならコマンド・ファイルの書きかえ・広い権限・コネクタからの問い合わせ（elicitation）・道具の前の質問を、同じ判定で確認カードで聞く（`codex_turn`・`codex_answer_server`）。
 ルーティンの「ときどき見回る」は、決めた分ごとにコネクタで調べ、知らせることがあるときだけ「！」を出す（頭脳が `NONE` と答えたら出さない。前に知らせたことは頭脳に渡して繰り返させない）。はじめは「予定の前」（10 分ごと）と「新着メール」（15 分ごと）があり、どちらもオフ。
 「しばらく話していないとき」とあいさつのルーティンは、上の「会話の短期記憶」で、いまの会話に合うときだけ話しかける。「試す」を押したときは、かならず出す。
 Codex（app-server）がコネクタを使えるかは、まだ確かめていない。
 
+AI に任せる作業の Codex（`codex exec`）と Antigravity は、途中で聞けない。フルアクセスモードでは、外への書き込みを頼み方の文でだけ止めている。
 Antigravity（agy）は道具の許可を聞いてこない。フルアクセスモードなら `--dangerously-skip-permissions` で全部許し、オフなら agy の既定のまま（許可の要る道具は断られる）。止めるときは CLI ごと終わらせる（[決定 031](../docs/decisions/031-antigravity-brain.md)）。
 
 ## 任せているあいだも PC を使う・全部のアプリを触る（#187）
@@ -406,6 +407,7 @@ nemu.send({ type: "setShadow", on: false }); // 影を消す（true でつける
 | `src-tauri/src/tasks.rs` | AI に任せた作業と「！」の知らせを `tasks.json` に残す。途中で終わった作業を続ける（画面は `src/tasks.ts`） |
 | `src-tauri/src/folder.rs` | NEMU. 専用フォルダ（ドキュメント\NEMU）の場所と、設定画面から開くコマンド |
 | `src-tauri/src/blocked.rs` | 触らせないアプリ（#187）を、アプリ・ファイルを開く前にも見る（ショートカットの先と、ファイルの既定のアプリ） |
+| `src-tauri/src/outward.rs` | 外への書き込み（GitHub・メッセージの送信など）の見分け。フルアクセスモードでも聞く |
 | `src-tauri/src/confirm.rs` | 取り消せない操作の前の確認（#164）と、フルアクセスモード。コネクタの道具が読むだけかの見分け（#183） |
 | `src-tauri/src/hand.rs` | NEMU.の手のパーツの MCP サーバー（AI が呼ぶ道具：ウィンドウを選ぶ・画面を読む・押す・文字を入れる・スクロール・キー・画像で見て座標で押す。操作のあとの画面と、NEMU. が言うセリフもいっしょに） |
 | `src-tauri/src/screen/` | NEMU.の手のパーツの Windows 部分。ウィンドウの画面を UI Automation で読み、CDP・UI Automation のパターンで操作する（できないときだけマウスとキーボード）。`mod.rs` に共通の型、`keys.rs` にキーの名前、`files.rs` にアプリ・ファイル探し、`windows_impl/` に Windows の中身（`open.rs` 開く・選ぶ、`read.rs` 読む・撮る、`act.rs` 押す・打つ、`input.rs` 裏で送る知らせ、`capture.rs` 撮る、`cursor.rs` カーソルを隠す、`system.rs` Win32 の小さな道具） |

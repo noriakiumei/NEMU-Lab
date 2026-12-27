@@ -10,7 +10,7 @@
 //! 名前が「読むだけ」の動詞（get・list・search など）で始まる道具は聞かずに使わせ、それ以外は聞く。
 //! 何を聞くかは、チャット・ルーティン・AI に任せる作業で共通の `policy.rs` が決める（このファイルは聞き方と設定）。
 //!
-//! 「全部任せる（フルアクセスモード）」がオンなら、聞かずに進む（はじめはオン。こうのすけ 12/7「いちいちユーザーに聞かなくていい」）。
+//! 「全部任せる（フルアクセスモード）」がオンなら、外への書き込み（`outward.rs`）のほかは聞かずに進む（はじめはオン。こうのすけ 12/7「いちいちユーザーに聞かなくていい」）。
 //! 「裏操作モード」（#187）がオンなら、本物のマウス・キーボードを使わずに裏で操作し、NEMU. はその場で透明なパネルを指で押す。
 //! オフなら、NEMU. が全身で動いて本物のマウスで押す（はじめはオン）。
 //! オンオフはアプリのデータのフォルダの `ai-settings.json` に残す。
@@ -123,11 +123,13 @@ pub fn ask(app: &AppHandle, question: &str, after: AgentState, stopped: impl Fn(
     if let Ok(mut pending) = PENDING.lock() {
         pending.push((id, question.to_string(), tx));
     }
-    show_state(app, AgentState::Waiting, Some(question));
-    crate::perform::say(app, &format!("{question} チャットで教えてね"), Emotion::Surprised);
+    // 2 行めから（外に書き込む中身など）は、カードにだけ出す。声と通知は 1 行め
+    let head = question.lines().next().unwrap_or(question);
+    show_state(app, AgentState::Waiting, Some(head));
+    crate::perform::say(app, &format!("{head} チャットで教えてね"), Emotion::Surprised);
     // ほかのアプリを使っていて気づかないかもしれないので、通知でも聞く（チャットを見ていれば出さない）
     let room = crate::chat::Room::with(crate::memory::active());
-    crate::notify::important(app, room, None, "確認してほしいこと", true, true, question);
+    crate::notify::important(app, room, None, "確認してほしいこと", true, true, head);
     // チャットのウィンドウを開いて、OK／やめる のカードを出す
     let opener = app.clone();
     tauri::async_runtime::spawn(async move {
