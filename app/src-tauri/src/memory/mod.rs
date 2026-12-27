@@ -857,13 +857,14 @@ pub(crate) fn ask_once(prompt: &str) -> Option<String> {
 /// `ask_once` を、頭脳を決めて呼ぶ
 pub(crate) fn ask_once_with(brain: crate::cli::Brain, exe: &std::path::Path, prompt: &str) -> Option<String> {
     use std::io::{Read, Write};
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
+    // AI との接続に同意していなければ、起こさない
+    let mut command = crate::cli::command(exe).ok()?;
     let work = crate::folder::work().ok()?;
     // 夢日記と箱庭が同時に呼んでも、答えのファイルが重ならないようにする
     static CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let out_file = crate::folder::logs().ok()?.join(format!("nemu-ask-{}-{call}.txt", std::process::id()));
-    let mut command = crate::chrome::hidden(Command::new(exe));
     match brain {
         crate::cli::Brain::Claude => {
             command.args(["-p", "--output-format", "text", "--tools", "", "--strict-mcp-config", "--no-session-persistence"]);
@@ -895,9 +896,9 @@ pub(crate) fn ask_once_with(brain: crate::cli::Brain, exe: &std::path::Path, pro
         text
     });
     let started = std::time::Instant::now();
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(status)) => break status,
             Ok(None) if started.elapsed() > Duration::from_secs(120) => {
                 crate::ai::kill_tree(&mut child);
                 return None;
@@ -905,8 +906,13 @@ pub(crate) fn ask_once_with(brain: crate::cli::Brain, exe: &std::path::Path, pro
             Ok(None) => std::thread::sleep(Duration::from_millis(200)),
             Err(_) => return None,
         }
-    }
+    };
     let printed = reader.join().ok()?;
+    // Claude Code は、失敗のわけ（「Not logged in」など）も標準出力に出す。答えとして日記や箱庭に残さない
+    if brain == crate::cli::Brain::Claude && !status.success() {
+        crate::login::expired_in_background(&printed);
+        return None;
+    }
     let text = match brain {
         crate::cli::Brain::Claude => printed,
         crate::cli::Brain::Antigravity => crate::chat::agy_last_result(&printed)
@@ -926,6 +932,21 @@ pub(crate) fn ask_once_with(brain: crate::cli::Brain, exe: &std::path::Path, pro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn asks_nothing_without_consent() {
+        let dir = std::env::temp_dir().join(format!("nemu-ask-consent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (exe, ran) = (dir.join("claude"), dir.join("ran"));
+        std::fs::write(&exe, format!("#!/bin/sh\ntouch '{}'\necho hi\n", ran.display())).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::consent::deny_in_this_thread();
+        assert_eq!(ask_once_with(crate::cli::Brain::Claude, &exe, "x"), None);
+        assert!(!ran.exists(), "同意していないのに CLI を起こした");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn words_gone_from_persona_also_leave_the_chat() {
