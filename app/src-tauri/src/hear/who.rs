@@ -1,12 +1,12 @@
 //! 聞こえた声が、登録した声とどれだけ似ているかを点数にして、この PC の中に記録する（NEMU-Lab #285。決定 082）。
-//! 点数を使って答えるかを決めるのは gate.rs（決定 083）。
+//! 点数を使って答えるかを決めるのは gate.rs（決定 083）。声の調子（決定 089）は、記録するだけで、答えるかにも頭脳にも使わない。
 //! 音声は残さない。聞き取ったセリフは、評価のために残す（決定 084。友達のことばも入る。設定でオフにできる）。
 //! セリフ・声の特徴・点数は、外へ送らない。ログにも書かない
 
 use super::over::{self, Act};
 use super::gate::{Limits, Verdict, Why};
 use super::pause::Span;
-use super::{call, engine, home};
+use super::{call, engine, gate, home, tone};
 use crate::download::{self, Trouble};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
@@ -255,6 +255,19 @@ pub enum Label {
     None,
 }
 
+/// 使う人が付ける、声の調子の印（決定 089）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mood {
+    /// ふだんどおり
+    Usual,
+    Lively,
+    Tired,
+    Irritated,
+    Laughing,
+    None,
+}
+
 /// 選んだ印と、選んだ時刻。閉じたら印なしに戻す
 static LABEL: Mutex<Option<(Label, Instant)>> = Mutex::new(None);
 
@@ -297,6 +310,14 @@ struct Row {
     loud: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pace: Option<f32>,
+    /// 声の高さ（Hz）と、抑揚（高さの幅。半音）。別の人の声と分かったもの・高さを決められないもの・前の版の記録は None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pitch: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    swing: Option<f32>,
+    /// 使う人が付けた、声の調子の印
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mood: Option<Mood>,
     /// 通話していたか
     #[serde(default)]
     call: bool,
@@ -344,11 +365,86 @@ impl Row {
         })
     }
 
+    /// 声の調子を比べてよい、本人の声だけの記録か。印があれば印で、なければ声の点数（`limit` 以上）で決める
+    fn own(&self, limit: f32) -> bool {
+        self.part == Part::Talk
+            && match self.label {
+                Label::None => self.voice.is_some_and(|voice| voice >= limit),
+                _ => self.labels().iter().all(|label| matches!(label, Label::Me | Label::Aside)),
+            }
+    }
+
+    /// 声の調子の 4 つの数：大きさ・高さ・抑揚・速さ。ことばを聞き取れなかった記録の速さは、0 ではなく、なし
+    fn tone(&self) -> Tone {
+        [self.loud, self.pitch, self.swing, self.pace.filter(|pace| *pace > 0.0)]
+    }
+
     /// 聞き取りの誤りの字数と、正しい文の字数。セリフを残していないか、正しい文がなければ None
     fn slips(&self) -> Option<(usize, usize)> {
         let (said, meant) = (letters(self.said.as_deref()?), letters(self.meant.as_deref()?));
         (!meant.is_empty()).then(|| (distance(&said, &meant), meant.len()))
     }
+}
+
+/// 大きさ（dB）・高さ（Hz）・抑揚（半音）・速さ（1 秒の字数）
+type Tone = [Option<f32>; 4];
+
+/// ふだんの値を出す、最近の記録の数と、これだけなければ出さない数
+const RECENT: usize = 50;
+const ENOUGH_ROWS: usize = 10;
+
+/// ふだんの値に使う記録か。ふだんと違う印を付けたものは使わない
+fn everyday(row: &Row, limit: f32) -> bool {
+    row.own(limit) && row.pitch.is_some() && matches!(row.mood, None | Some(Mood::Usual))
+}
+
+/// `before`（古い順）の最近の記録から出した、ふだんの値（真ん中の値）。数ごとに、足りなければ None
+fn usual(before: &[Row], limit: f32) -> Tone {
+    let recent: Vec<Tone> = before.iter().rev().filter(|row| everyday(row, limit)).take(RECENT).map(Row::tone).collect();
+    std::array::from_fn(|i| {
+        let numbers = || recent.iter().map(|tone| tone[i]);
+        spread(numbers()).filter(|_| numbers().flatten().count() >= ENOUGH_ROWS).map(|spread| spread.1)
+    })
+}
+
+/// 記録 1 つの、声の調子と、その前までのふだんとの差（大きさは dB、高さと抑揚は半音、速さは 1 秒の字数）
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+struct Heard {
+    tone: Tone,
+    apart: Tone,
+}
+
+/// `rows`（古い順）の `at` 番めの声の調子。本人の声と分からなければ None
+fn heard(rows: &[Row], at: usize, limit: f32) -> Option<Heard> {
+    let row = rows.get(at).filter(|row| row.own(limit))?;
+    let (tone, usual) = (row.tone(), usual(&rows[..at], limit));
+    let apart = std::array::from_fn(|i| tone[i].zip(usual[i]).map(|(now, usual)| if i == 1 { tone::semitones(now, usual) } else { now - usual }));
+    Some(Heard { tone, apart })
+}
+
+/// 調子の印ごとのまとめ：4 つの数の散らばりと、ふだんとの差の散らばり
+#[derive(Debug, PartialEq, Serialize)]
+struct MoodGroup {
+    mood: Mood,
+    count: usize,
+    tone: [Option<Spread>; 4],
+    apart: [Option<Spread>; 4],
+}
+
+fn moods(rows: &[Row], limit: f32) -> Vec<MoodGroup> {
+    let mut by: std::collections::BTreeMap<Mood, Vec<Heard>> = Default::default();
+    for (at, row) in rows.iter().enumerate() {
+        if let Some((mood, heard)) = row.mood.and_then(|mood| Some((mood, heard(rows, at, limit)?))) {
+            by.entry(mood).or_default().push(heard);
+        }
+    }
+    let group = |(mood, all): (Mood, Vec<Heard>)| MoodGroup {
+        mood,
+        count: all.len(),
+        tone: std::array::from_fn(|i| spread(all.iter().map(|heard| heard.tone[i]))),
+        apart: std::array::from_fn(|i| spread(all.iter().map(|heard| heard.apart[i]))),
+    };
+    by.into_iter().map(group).collect()
 }
 
 /// 比べる字だけにする（句読点・空白・全角と半角・大文字と小文字の違いは、誤りに数えない）
@@ -435,8 +531,20 @@ pub fn note(app: &AppHandle, clip: Option<Clip>, part: Part, did: Did, score: Op
     }
 }
 
+/// 声の高さを測るか。先に選んだ印があれば印で、なければ声の点数で決める。
+/// 別の人の声と分かったものは、測らない。はっきりしない声は、あとで本人の印が付くことがあるので測る
+fn worth_measuring(label: Label, limits: &Limits, score: Option<Option<f32>>, seconds: f32) -> bool {
+    match label {
+        Label::Me | Label::Aside => true,
+        Label::None => gate::voice(&Limits { voice_on: true, ..*limits }, score, seconds) != gate::Voice::Other,
+        _ => false,
+    }
+}
+
 fn record(job: Job) -> Result<(), String> {
     let score = job.score.or_else(|| score(&job.app, &job.clip.voice));
+    let measured = job.part == Part::Talk && worth_measuring(job.label, &limits(), score.map(|score| score.value), job.clip.seconds);
+    let pitch = measured.then(|| tone::pitch(&job.clip.voice, RATE)).flatten();
     let Some(profile) = lock(&PROFILE).clone() else { return Ok(()) };
     let dir = folder(&job.app)?;
     let turn = lock(&LOG);
@@ -457,6 +565,9 @@ fn record(job: Job) -> Result<(), String> {
         points: job.judged.and_then(|judged| judged.verdict.points),
         loud: loudness(&job.clip.voice),
         pace: job.judged.map(|judged| judged.letters as f32 / job.clip.seconds.max(0.1)),
+        pitch: pitch.map(|pitch| pitch.middle),
+        swing: pitch.map(|pitch| pitch.swing),
+        mood: None,
         call: job.call,
         said: job.said.filter(|_| ERASED.load(Ordering::SeqCst) == job.erased),
         meant: None,
@@ -655,6 +766,8 @@ struct Shown {
     row: Row,
     check: Option<Check>,
     slips: Option<(usize, usize)>,
+    /// 声の調子と、ふだんとの差。本人の声と分からなければ None
+    heard: Option<Heard>,
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize)]
@@ -724,6 +837,9 @@ pub struct State {
     /// 前の登録のものも合わせて、消せる記録があるか
     kept: bool,
     groups: Vec<Group>,
+    /// 調子の印ごとのまとめと、ふだんの値を出すのに足りない記録の数
+    moods: Vec<MoodGroup>,
+    lacking: usize,
     /// 新しいものから
     recent: Vec<Shown>,
     /// 消せるセリフ・正しい文があるか（前の登録のものも合わせて）
@@ -754,6 +870,10 @@ pub fn hear_who(app: AppHandle, limit: usize) -> Option<State> {
     let mut times: Vec<u64> = rows.iter().map(|row| row.ms).collect();
     times.sort_unstable();
     let (label, left) = labeled(*lock(&LABEL), Instant::now());
+    let mine = limits().voice;
+    // `RUN` は待ち受けの耳も見るので、取る前に計算しておく
+    let (moods, lacking) = (moods(&rows, mine), ENOUGH_ROWS.saturating_sub(rows.iter().filter(|row| everyday(row, mine)).count()));
+    let recent = rows.iter().enumerate().rev().take(limit).map(|(at, row)| Shown { check: row.check(), slips: row.slips(), heard: heard(&rows, at, mine), row: row.clone() }).collect();
     let run = lock(&RUN);
     Some(State {
         ready: model.is_file(),
@@ -769,7 +889,9 @@ pub fn hear_who(app: AppHandle, limit: usize) -> Option<State> {
         label_left: left.map(|left| left.as_secs()),
         kept: length(&log_file(&dir)) > 0,
         groups: groups(&rows),
-        recent: rows.iter().rev().take(limit).map(|row| Shown { check: row.check(), slips: row.slips(), row: row.clone() }).collect(),
+        moods,
+        lacking,
+        recent,
         words_kept,
         total: rows.len(),
         ms: times.get(times.len() / 2).copied(),
@@ -918,9 +1040,9 @@ pub fn hear_who_label(label: Label) {
 /// 使う人が入れる正しい文の、長さの上限（字）
 const MEANT: usize = 1000;
 
-/// もう残した記録に、使う人が書き足す：印（返事が来てから、動画の声だったと気づいたとき）と、正しい文（空なら消す）
+/// もう残した記録に、使う人が書き足す：印（返事が来てから、動画の声だったと気づいたとき）と、声の調子の印（`Mood::None` なら消す）と、正しい文（空なら消す）
 #[tauri::command(async)]
-pub fn hear_who_relabel(app: AppHandle, at: String, part: Part, labels: Option<Vec<Label>>, meant: Option<String>) -> Result<(), String> {
+pub fn hear_who_relabel(app: AppHandle, at: String, part: Part, labels: Option<Vec<Label>>, mood: Option<Mood>, meant: Option<String>) -> Result<(), String> {
     let meant = meant.map(|meant| meant.trim().chars().take(MEANT).collect::<String>());
     let dir = folder(&app)?;
     let _turn = lock(&LOG);
@@ -928,6 +1050,9 @@ pub fn hear_who_relabel(app: AppHandle, at: String, part: Part, labels: Option<V
         if row.at == at && row.part == part {
             if let Some(labels) = &labels {
                 row.mark(labels.clone());
+            }
+            if let Some(mood) = mood {
+                row.mood = (mood != Mood::None).then_some(mood);
             }
             if let Some(meant) = &meant {
                 row.meant = (!meant.is_empty()).then(|| meant.clone());
@@ -971,7 +1096,71 @@ mod tests {
     }
 
     fn row(label: Label, part: Part, voice: Option<f32>) -> Row {
-        Row { at: "2026-12-27T18:00:00+09:00".into(), registered: "a".into(), part, label, also: Vec::new(), voice, mic: None, seconds: 2.0, pc: false, reading: false, did: Did::Sent, ms: 60, why: None, points: None, loud: None, pace: None, call: false, said: None, meant: None }
+        Row { at: "2026-12-27T18:00:00+09:00".into(), registered: "a".into(), part, label, also: Vec::new(), voice, mic: None, seconds: 2.0, pc: false, reading: false, did: Did::Sent, ms: 60, why: None, points: None, loud: None, pace: None, pitch: None, swing: None, mood: None, call: false, said: None, meant: None }
+    }
+
+    /// 本人の声の記録
+    fn spoken(loud: f32, pitch: f32) -> Row {
+        Row { loud: Some(loud), pitch: Some(pitch), swing: Some(4.0), pace: Some(6.0), ..row(Label::None, Part::Talk, Some(0.6)) }
+    }
+
+    #[test]
+    fn the_usual_voice_needs_enough_records() {
+        let mut rows = vec![spoken(-30.0, 100.0); ENOUGH_ROWS - 1];
+        rows.push(spoken(-24.0, 200.0));
+        let last = |rows: &[Row]| heard(rows, rows.len() - 1, 0.36).unwrap();
+        assert_eq!(last(&rows), Heard { tone: [Some(-24.0), Some(200.0), Some(4.0), Some(6.0)], apart: [None; 4] }, "その記録より前が足りない");
+        rows.insert(0, spoken(-30.0, 100.0));
+        assert_eq!(last(&rows).apart, [Some(6.0), Some(12.0), Some(0.0), Some(0.0)]);
+        // 聞き取れなかった記録の速さは、0 とみない
+        rows.last_mut().unwrap().pace = Some(0.0);
+        assert_eq!((last(&rows).tone[3], last(&rows).apart[3]), (None, None));
+        // 古い記録は、ふだんの値に残らない
+        rows.extend(vec![spoken(-20.0, 200.0); RECENT + 1]);
+        assert_eq!(last(&rows).apart[0], Some(0.0));
+    }
+
+    #[test]
+    fn only_my_own_everyday_voice_makes_the_usual() {
+        let odd = |change: fn(&mut Row)| {
+            let mut row = spoken(0.0, 400.0);
+            change(&mut row);
+            row
+        };
+        let mut rows = vec![spoken(-30.0, 100.0); ENOUGH_ROWS];
+        for other in [odd(|r| r.voice = Some(0.3)), odd(|r| r.voice = None), odd(|r| r.label = Label::Friend), odd(|r| r.mark(vec![Label::Me, Label::Friend])), odd(|r| r.part = Part::Before)] {
+            assert_eq!(heard(std::slice::from_ref(&other), 0, 0.36), None);
+            rows.extend(vec![other; 20]);
+        }
+        rows.extend(vec![odd(|r| r.mood = Some(Mood::Irritated)); 20]);
+        rows.push(spoken(-30.0, 100.0));
+        assert_eq!(heard(&rows, rows.len() - 1, 0.36).unwrap().apart, [Some(0.0); 4]);
+        // 点数が低くても、本人の印があれば数を出す
+        assert!(heard(&[odd(|r| (r.voice, r.label) = (Some(0.2), Label::Me))], 0, 0.36).is_some());
+    }
+
+    #[test]
+    fn a_voice_known_to_be_someone_else_is_not_measured() {
+        let measured = |label, score, seconds| worth_measuring(label, &Limits { voice_on: false, ..Limits::default() }, score, seconds);
+        assert!(measured(Label::None, Some(Some(0.6)), 3.0));
+        assert!(measured(Label::None, Some(Some(0.25)), 3.0), "はっきりしない声");
+        assert!(measured(Label::None, Some(Some(0.1)), 1.0), "短い声");
+        assert!(!measured(Label::None, Some(Some(0.1)), 3.0));
+        assert!(measured(Label::Me, Some(Some(0.1)), 3.0), "先に本人の印を選んでいる");
+        assert!(!measured(Label::Friend, Some(Some(0.6)), 3.0));
+    }
+
+    #[test]
+    fn numbers_are_compared_by_mood() {
+        let marked = |loud, mood| Row { mood: Some(mood), ..spoken(loud, 100.0) };
+        let mut rows = vec![spoken(-30.0, 100.0); ENOUGH_ROWS];
+        rows.extend([marked(-20.0, Mood::Irritated), marked(-36.0, Mood::Tired), marked(-24.0, Mood::Irritated), Row { label: Label::Friend, ..marked(0.0, Mood::Tired) }]);
+        let found: Vec<_> = moods(&rows, 0.36).into_iter().map(|group| (group.mood, group.count, group.tone[0].as_ref().unwrap().1, group.apart[0].as_ref().map(|s| (s.0, s.2)))).collect();
+        assert_eq!(found, [(Mood::Tired, 1, -36.0, Some((-6.0, -6.0))), (Mood::Irritated, 2, -20.0, Some((6.0, 10.0)))]);
+        assert!(moods(&rows[..ENOUGH_ROWS], 0.36).is_empty());
+        let text = serde_json::to_string(&rows[ENOUGH_ROWS]).unwrap();
+        assert!(text.contains(r#""pitch":100.0,"swing":4.0,"mood":"irritated""#), "{text}");
+        assert_eq!(serde_json::from_str::<Row>(&text).unwrap().mood, Some(Mood::Irritated));
     }
 
     #[test]
