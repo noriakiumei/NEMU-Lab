@@ -242,8 +242,9 @@ fn a_clock_set_back_does_not_bar_her_forever() {
 #[test]
 fn her_lines_blame_and_ask_nothing() {
     let touched = [What::Pat, What::Click, What::Spin, What::Carry].map(enough);
-    for line in touched.iter().copied().flatten().chain(LINES) {
-        assert!(!["てよ", "ないで", "！", "あなた", "もっと"].iter().any(|w| line.contains(w)), "{line}");
+    let said = [What::Music, What::Back].map(|what| lines(what, 0)).into_iter().chain((0..24).map(hour_lines));
+    for line in touched.into_iter().chain(said).flatten() {
+        assert!(!["てよ", "ないで", "！", "あなた", "もっと", "寝", "さみし", "遅", "まだ"].iter().any(|w| line.contains(w)), "{line}");
     }
 }
 
@@ -335,4 +336,76 @@ fn touch_keeps_the_same_lines_not_to_cross() {
     for what in [What::Music, What::Talk, What::Other, What::Call] {
         assert!(often(&seen(what), &place()).iter().all(|a| !matches!(a.react, React::Usual | React::Mute | React::Enough)));
     }
+}
+
+const WORK: [What; 5] = [What::Window, What::Task, What::Back, What::Typed, What::Hour];
+
+#[test]
+fn work_and_news_keep_the_same_lines_not_to_cross() {
+    for what in WORK {
+        let by = |place: Place| often(&seen(what), &Place { now: at(12, 0), feeling: LIVELY, ..place });
+        let quiet = |r: React| r.passes() || (what == What::Task && r == React::Glance);
+        assert!(by(Place { typing: true, ..place() }).iter().all(|a| quiet(a.react)), "{what:?}");
+        assert!(by(Place { call: true, ..place() }).iter().all(|a| a.words.is_none() && (a.react.face_only() || (what == What::Window && a.react == React::Usual))), "{what:?}");
+        assert!(by(Place { heavy: true, ..place() }).iter().all(|a| !matches!(a.react, React::Say | React::Smile) && (what != What::Task || a.react == React::Glance)), "{what:?}");
+        if what != What::Back {
+            assert!(by(Place { scene: Scene::Beside, ..place() }).iter().all(|a| a.react.face_only() || a.react == React::Usual), "{what:?}");
+        }
+    }
+}
+
+#[test]
+fn news_is_never_ignored() {
+    let tired = Place { sleepy: 0.95, asleep: true, busy: true, feeling: WEARY, ..place() };
+    for place in [place(), tired.clone(), Place { typing: true, call: true, ..tired }] {
+        assert!(often(&seen(What::Task), &place).iter().all(|a| !a.react.passes()));
+    }
+}
+
+#[test]
+fn a_day_of_work_is_mostly_let_pass_but_not_always() {
+    let passed = |sleepy, feeling: Feeling| {
+        let all: Vec<Answer> = (0..60)
+            .flat_map(|seed| {
+                let mut heed = Heed::new(seed);
+                (9..24).flat_map(move |hour| [(0, What::Hour), (5, What::Window), (12, What::Window), (25, What::Typed), (33, What::Task), (40, What::Back), (50, What::Window)].map(|e| (hour, e)))
+                    .filter(|(hour, (_, what))| *what != What::Hour || !hour_lines(*hour).is_empty())
+                    .map(|(hour, (minute, what))| {
+                        let scene = if what == What::Hour { Scene::Alone } else { Scene::Beside };
+                        heed.choose(&seen(what), &Place { now: at(hour, minute), sleepy, feeling, scene, ..place() })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        share(&all, React::passes)
+    };
+    let (awake, drowsy) = (passed(0.2, LIVELY), passed(0.85, WEARY));
+    println!("作業の 1 日で流した割合：元気な日 {awake:.2}・眠い日 {drowsy:.2}");
+    assert!((0.5..=0.75).contains(&awake) && (0.6..=0.8).contains(&drowsy), "{awake:.2} {drowsy:.2}");
+}
+
+#[test]
+fn hours_without_words_say_nothing() {
+    for hour in 0..24 {
+        let all = often(&seen(What::Hour), &Place { now: at(hour, 0), feeling: LIVELY, ..place() });
+        assert_eq!(all.iter().any(|a| a.react == React::Say), !hour_lines(hour).is_empty(), "{hour}");
+        assert!(all.iter().all(|a| (a.react == React::Say) == a.words.is_some()));
+    }
+}
+
+#[test]
+fn stop_bars_what_was_shown_even_if_something_was_let_pass_since() {
+    for seed in 0..300 {
+        let mut heed = Heed::new(seed);
+        if heed.choose(&seen(What::Back), &place()).react != React::Say {
+            continue;
+        }
+        if !heed.choose(&seen(What::Window), &Place { now: at(21, 1), ..place() }).react.passes() {
+            continue;
+        }
+        heed.stopped(false, false, at(21, 2));
+        assert!(heed.barred.contains_key(&React::Say));
+        return;
+    }
+    panic!("試す組が見つからない");
 }
