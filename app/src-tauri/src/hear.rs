@@ -1109,7 +1109,7 @@ mod engine {
     use super::model::{self, Model};
     use crate::download::Trouble;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
@@ -1316,8 +1316,8 @@ mod engine {
         line: Arc<Mutex<echo::Line>>,
         /// いま鳴らした音を、終わりまで読めるか（開き直すまでに `NOD_ROOM` より長くある）
         steady: Arc<AtomicBool>,
-        /// 開けていない。鳴っていても分からない
-        blind: Arc<AtomicBool>,
+        /// 読めなくなった・また読めるようになった回数。奇数のあいだは読めていなくて、鳴っていても分からない
+        gaps: Arc<AtomicUsize>,
         stop: Arc<AtomicBool>,
     }
 
@@ -1330,21 +1330,27 @@ mod engine {
         const NOD_ROOM: Duration = Duration::from_millis(1500);
 
         /// 読めないとき（出力先がない・知らない形式）は、何も鳴っていないとみる。エコーは消えないが、聞き取りは続ける。
-        /// ただし、鳴っていたかもしれないので、声のまま外へは渡さない（`blind`。決定 092）
+        /// ただし、鳴っていたかもしれないので、声のまま外へは渡さない（`gaps`。決定 092）
         fn listen() -> Self {
             let (line, stop) = (Arc::new(Mutex::new(echo::Line::default())), Arc::new(AtomicBool::new(false)));
             let (to, ended) = (line.clone(), stop.clone());
             let steady = Arc::new(AtomicBool::new(false));
             let reading = steady.clone();
-            let blind = Arc::new(AtomicBool::new(true));
-            let unread = blind.clone();
+            let gaps = Arc::new(AtomicUsize::new(1));
+            let count = gaps.clone();
             std::thread::spawn(move || {
                 while !ended.load(Ordering::SeqCst) {
                     let opened = Loopback::open().and_then(|from| Some((Pace::new(from.rate() as u32).ok()?, from)));
-                    unread.store(opened.is_none(), Ordering::SeqCst);
+                    // 奇数（読めていない）のときだけ、読めるようになったと数える
+                    if opened.is_some() {
+                        count.fetch_add(count.load(Ordering::SeqCst) % 2, Ordering::SeqCst);
+                    }
                     let mut heard = Instant::now();
+                    // 鳴っていないので開き直すだけ。あいだに鳴りはじめても、すぐ続きを読める
+                    let mut quiet = false;
                     if let Some((pace, mut from)) = opened {
                         let mut alive = true;
+                        let mut moved = false;
                         let mut checked = Instant::now();
                         while alive && heard.elapsed() < Self::REOPEN && !ended.load(Ordering::SeqCst) {
                             std::thread::sleep(Self::EVERY);
@@ -1352,6 +1358,7 @@ mod engine {
                             if checked.elapsed() > Duration::from_secs(2) {
                                 checked = Instant::now();
                                 if !from.is_default() {
+                                    moved = true;
                                     break;
                                 }
                             }
@@ -1368,15 +1375,19 @@ mod engine {
                             }
                             reading.store(alive && heard.elapsed() + Self::NOD_ROOM < Self::REOPEN, Ordering::SeqCst);
                         }
+                        quiet = alive && !moved;
+                        if !quiet {
+                            count.fetch_add(1, Ordering::SeqCst);
+                        }
                     }
                     reading.store(false, Ordering::SeqCst);
                     // 開けないとき・すぐ読めなくなるときに、休まず開き直し続けない
-                    if !ended.load(Ordering::SeqCst) {
+                    if !quiet && !ended.load(Ordering::SeqCst) {
                         std::thread::sleep(Duration::from_millis(300));
                     }
                 }
             });
-            Self { line, steady, blind, stop }
+            Self { line, steady, gaps, stop }
         }
     }
 
@@ -1581,21 +1592,13 @@ mod engine {
             Audio { samples: tape.voice(from, to).to_vec(), rate: VAD_RATE, played: tape.played(from, to), ended: Instant::now().checked_sub(ago).unwrap_or_else(Instant::now) }
         };
         // 声の点数を出す音（who.rs）。登録していなければ、取り分けない
-        let clip = |tape: &echo::Tape, from: usize, to: usize, gaps: &[Span], reading: bool, unread: usize| {
+        let clip = |tape: &echo::Tape, from: usize, to: usize, gaps: &[Span], reading: bool| {
             let parts = if who::watching() { who::without(from, to, gaps) } else { Vec::new() };
             (!parts.is_empty()).then(|| {
-                let mut clip = Clip::new(parts.iter().flat_map(|&(from, to)| tape.voice(from, to).to_vec()).collect(), tape.leaked(from, to), reading);
-                clip.unread = unread > from;
+                let mut clip = Clip::new(parts.iter().flat_map(|&(from, to)| tape.voice(from, to).to_vec()).collect(), tape.played(from, to).is_some(), reading);
+                clip.clean = who::sends() && tape.clean(from, to);
                 clip
             })
-        };
-        // 話の区切り 1 つ：文字にする音と、点数を出す音。消しきれなかった PC の音も、PC のことばと比べて捨てられるように渡す
-        let piece = |tape: &echo::Tape, from: usize, to: usize, gaps: &[Span], reading: bool, unread: usize| {
-            let (mut audio, clip) = (cut(tape, from, to), clip(tape, from, to, gaps, reading, unread));
-            if audio.played.is_none() && clip.as_ref().map_or_else(|| tape.leaked(from, to), |clip| clip.pc) {
-                audio.played = Some(tape.sound(from, to).to_vec());
-            }
-            (audio, clip)
         };
         let mut cuts = who::Cuts::default();
         // 途中の文字を次に出す位置
@@ -1608,17 +1611,17 @@ mod engine {
         // PC から出ている音を、最後に読めた時刻
         let mut read_at: Option<std::time::Instant> = None;
         let mut forget = false;
-        // ここまでは、PC から出ている音を読めていなかった
-        let mut unread_to = 0;
+        // `Speakers::gaps` を最後に見たときの数
+        let mut gaps_seen = 0;
         // ここまでのことばの音
-        let words = |tape: &echo::Tape, talk: &Talk, cut_in: bool, unread: usize| {
+        let words = |tape: &echo::Tape, talk: &Talk, cut_in: bool| {
             talk.said().map(|((from, to), gaps)| {
-                let (mut audio, clip) = piece(tape, from, to, gaps, cut_in, unread);
+                let mut audio = cut(tape, from, to);
                 // 間に PC の音の消し残りだけがあれば、文字にしない
                 for &(a, b) in gaps.iter().filter(|gap| tape.only_played(gap.0, gap.1)) {
                     audio.samples.iter_mut().take(b.saturating_sub(from)).skip(a.saturating_sub(from)).for_each(|x| *x = 0.0);
                 }
-                (audio, clip)
+                (audio, clip(tape, from, to, gaps, cut_in))
             })
         };
         let mut follow = super::gain::Follow::new();
@@ -1658,7 +1661,6 @@ mod engine {
                     near.reset();
                     // VAD の数える位置も 0 に戻る
                     tape = echo::Tape::new(TAPE);
-                    unread_to = 0;
                     last = None;
                     cuts = who::Cuts::default();
                     breaths = super::nod::Breaths::default();
@@ -1691,8 +1693,11 @@ mod engine {
             }
             pending.drain(..whole);
             let now = tape.end();
-            if mic.speakers.blind.load(Ordering::SeqCst) {
-                unread_to = now;
+            // 見ていないあいだに、読めなくなって戻ったことも数で分かる
+            let gaps = mic.speakers.gaps.load(Ordering::SeqCst);
+            if gaps % 2 == 1 || gaps != gaps_seen {
+                gaps_seen = gaps;
+                tape.unread();
             }
             // PC の音の消し残りは、使う人の声に数えない。話しているあいだは、区切れてから見る
             let mine = |length: usize| !tape.only_played(now.saturating_sub(length), now);
@@ -1728,7 +1733,7 @@ mod engine {
                 over.handed(now);
             }
             if let Some(judged) = cuts.step(act, now, own, VAD_RATE as usize) {
-                let clip = |(from, to): Span| clip(&tape, from, to, &[], true, unread_to);
+                let clip = |(from, to): Span| clip(&tape, from, to, &[], true);
                 on_over(super::Overlap::Judged { before: clip(judged.before), after: judged.after.and_then(clip), stopped: judged.stopped });
             }
             match act {
@@ -1738,15 +1743,14 @@ mod engine {
                 Some(Act::GoOn) => on_over(super::Overlap::Hush(false)),
                 Some(Act::Taken(from)) => {
                     talk.start_at(from);
-                    last = words(&tape, &talk, cuts.cut_in, unread_to);
+                    last = words(&tape, &talk, cuts.cut_in);
                     next_words = now;
                     // 鳴り終わりで決めたのは、声がまだ続いているというだけ。次の文の声を作っている途中のこともある
                     on_over(super::Overlap::Taken { stop: own || resting || !who::wary() });
                     if !talk.talking() && !found.voiced {
                         // 比べているあいだに、もう言い終えていた
                         on_voice(false);
-                        let (audio, clip) = piece(&tape, from, now, &[], true, unread_to);
-                        on_segment(audio, clip);
+                        on_segment(cut(&tape, from, now), clip(&tape, from, now, &[], true));
                         cuts.cut_in = false;
                     }
                 }
@@ -1755,8 +1759,7 @@ mod engine {
                         talk = Talk::default();
                         on_pause(None);
                         on_voice(false);
-                        let (audio, clip) = piece(&tape, from, to, &[], true, unread_to);
-                        on_segment(audio, clip);
+                        on_segment(cut(&tape, from, to), clip(&tape, from, to, &[], true));
                     } else {
                         on_nothing();
                     }
@@ -1770,7 +1773,7 @@ mod engine {
             let aloud = read_at.is_some() && mic.speakers.steady.load(Ordering::SeqCst) && !own && !unsure;
             if breaths.step(now, VAD_RATE as usize, (aloud && talk.talking() && !talk.quiet()).then(|| talk.began()), found.near) {
                 let from = talk.began().max(now.saturating_sub(NOD_VOICE));
-                on_breath((now - talk.began()) as f32 / VAD_RATE as f32, cut(&tape, from, now), clip(&tape, from, now, &[], false, unread_to));
+                on_breath((now - talk.began()) as f32 / VAD_RATE as f32, cut(&tape, from, now), clip(&tape, from, now, &[], false));
             }
             if !unsure && found.voiced && going && now >= next_words && !tape.only_played(talk.began(), now) {
                 next_words = now + WORDS_EVERY;
@@ -1781,11 +1784,10 @@ mod engine {
                     // NEMU. の声かもしれないあいだは、聞いていることを出さず、用意も始めない
                     Event::Began if unsure => next_words = talk.began() + WORDS_FIRST,
                     Event::Paused if unsure => {
-                        last = words(&tape, &talk, cuts.cut_in, unread_to);
+                        last = words(&tape, &talk, cuts.cut_in);
                         on_pause(None);
                         if let Some((from, to)) = over.said(talk.said().map_or(now, |said| said.0.1)) {
-                            let (audio, clip) = piece(&tape, from, to, &[], true, unread_to);
-                            on_segment(audio, clip);
+                            on_segment(cut(&tape, from, to), clip(&tape, from, to, &[], true));
                         }
                     }
                     Event::Over | Event::Nothing if unsure => {
@@ -1802,7 +1804,7 @@ mod engine {
                     }
                     Event::Resumed => on_pause(None),
                     Event::Paused => {
-                        last = words(&tape, &talk, cuts.cut_in, unread_to);
+                        last = words(&tape, &talk, cuts.cut_in);
                         on_pause(last.clone());
                     }
                     Event::Over => {
