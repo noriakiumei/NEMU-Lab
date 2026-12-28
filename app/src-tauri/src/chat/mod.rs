@@ -776,6 +776,10 @@ fn answer(
             voice = heard;
             let prompt = if request.is_some() && VOICE_TURN.swap(false, Ordering::SeqCst) {
                 tone = *VOICE_TOLD.lock().unwrap_or_else(|e| e.into_inner());
+                // 「見せるもの」でオンにしたときだけ伝える（決定 095・096）
+                if !tone.is_empty() && !(crate::see::may(app, crate::see::Kind::Voice) && crate::see::sent(app, crate::see::Kind::Voice, crate::see::Why::Talked).is_ok()) {
+                    tone = "";
+                }
                 // 声のまま渡すときは、頭脳が自分で聞く
                 without_voice = voice_prompt(text, tone);
                 if heard.is_none() { without_voice.clone() } else { voice_prompt(text, "") }

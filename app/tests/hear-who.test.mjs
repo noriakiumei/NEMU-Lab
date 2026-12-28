@@ -64,7 +64,7 @@ test("only a mixed record takes two labels", () => {
 });
 
 test("the note says how voices are told apart now", () => {
-  const limits = { voice_on: true, words_on: true, voice: 0.36, words: 0.5, keep_words: true, feel_on: true, send_voice: false, tell_feel: false };
+  const limits = { voice_on: true, words_on: true, voice: 0.36, words: 0.5, keep_words: true, feel_on: true, send_voice: false };
   assert.match(limitsNote({ limits, registered: null, call: true }), /声を登録するまでは.*通話中とみています/);
   assert.equal(limitsNote({ limits, registered: "2026-12-27T18:00:00+09:00", call: false }), "いまは、通話していないとみています。");
   assert.equal(limitsNote({ limits: { ...limits, voice_on: false, words_on: false }, registered: null, call: true }), "");
