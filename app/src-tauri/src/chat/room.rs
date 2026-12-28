@@ -65,6 +65,8 @@ impl Room {
 pub struct Origin {
     pub conversation: u64,
     pub room: Room,
+    /// どの話しかけで頼まれたか（`diary::secret`。内緒の話なら、結果の知らせも残さない）
+    pub asked: u64,
 }
 
 /// 画面に渡す、話した子の id（`app/src/characters/list.json` の id と同じ）

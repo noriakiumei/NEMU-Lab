@@ -127,7 +127,7 @@ impl Agent {
             conversation: 0,
             room: None,
             group_seen: 0,
-            transcript: Vec::new(),
+            transcript: Default::default(),
             light: false,
             context_tokens: 0,
             context_window: DEFAULT_CONTEXT_WINDOW,
