@@ -6,7 +6,6 @@ use std::collections::VecDeque;
 /// 何か
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
-#[allow(dead_code)] // 本人の声・ほかの声は、マイクの札（#313 の段階 2）で使う
 pub enum What {
     Music,
     Talk,
@@ -19,7 +18,7 @@ pub enum What {
     Unknown,
 }
 
-/// どれだけ確かか。測った割合で分ける（決定 096）。点数は、外に見せない
+/// どれだけ確かか。測った割合で分ける（決定 097）。点数は、外に見せない
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Sure {
@@ -31,7 +30,6 @@ pub enum Sure {
 /// 出どころ
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
-#[allow(dead_code)] // マイクは、段階 2 で使う
 pub enum Source {
     Pc,
     Mic,
@@ -105,24 +103,46 @@ const LATELY: f64 = 600.0;
 pub struct Shelf {
     now: Vec<Notice>,
     past: VecDeque<Notice>,
+    /// 重なりを見るための、ひとことごとの始まり・終わり・本人の声か（1 件には、黙っていた間も入る）
+    voices: VecDeque<(f64, f64, bool)>,
     /// 題名を消した回数
     forgets: u32,
 }
 
 impl Shelf {
     pub const fn new() -> Self {
-        Self { now: Vec::new(), past: VecDeque::new(), forgets: 0 }
+        Self { now: Vec::new(), past: VecDeque::new(), voices: VecDeque::new(), forgets: 0 }
     }
 
     /// 気づいた。同じ出どころの同じ札が続いていれば 1 件にまとめる。`gap` は、あいだがあいても続きとみる長さ（秒）。
-    /// 札・確かさが変わった（新しい 1 件になった）ら true
+    /// マイクの声は、確かさが違えば別の 1 件にする（ひとこと前がはっきり本人でも、次が本人とは限らない）。
+    /// 札・確かさ・重なりが変わった（新しい 1 件になった）ら true
     pub fn see(&mut self, notice: Notice, gap: f64) -> bool {
+        if notice.from == Source::Mic {
+            self.voices.push_front((notice.began, notice.ended, notice.what == What::Me));
+            self.voices.truncate(4 * KEEP);
+        }
+        // 重なりの両方を見直すので、|| で省かない
+        self.put_in(notice, gap) | self.cross()
+    }
+
+    fn put_in(&mut self, notice: Notice, gap: f64) -> bool {
+        // 声は言い終えてから届くので、長く話すあいだに、前の声が「少し前」に移っていることがある
+        if notice.from == Source::Mic && !self.now.iter().any(|now| now.from == Source::Mic) {
+            let last = self.past.iter().position(|old| old.from == Source::Mic);
+            if let Some(old) = last.filter(|&at| notice.began - self.past[at].ended <= gap).and_then(|at| self.past.remove(at)) {
+                self.now.push(Notice { going: true, ..old });
+            }
+        }
         let at = self.now.iter().position(|now| now.from == notice.from);
-        if let Some(now) = at.map(|at| &mut self.now[at]).filter(|now| now.what == notice.what && notice.began - now.ended <= gap) {
+        if let Some(now) = at.map(|at| &mut self.now[at]).filter(|now| now.what == notice.what && (now.sure == notice.sure || now.from == Source::Pc) && notice.began - now.ended <= gap) {
             let surer = notice.sure > now.sure;
             now.sure = now.sure.max(notice.sure);
             now.ended = now.ended.max(notice.ended);
+            // マイクの声の「一緒に鳴っている音」は、`cross` が書いたものを残す
+            let with = now.cues.with.filter(|_| now.from == Source::Mic);
             now.cues.add(notice.cues);
+            now.cues.with = now.cues.with.or(with);
             return surer;
         }
         if let Some(at) = at {
@@ -142,6 +162,25 @@ impl Shelf {
         let old = self.now.remove(at);
         self.put(old);
         true
+    }
+
+    /// マイクの声と PC の音の重なりを、両方に書く。PC の音は遅れて分かるので、どちらが増えたときにも見直す。変わったら true
+    fn cross(&mut self) -> bool {
+        let (pc, mut mic): (Vec<_>, Vec<_>) = self.now.iter_mut().chain(&mut self.past).partition(|notice| notice.from == Source::Pc);
+        let mut changed = false;
+        for sound in pc {
+            for &(began, ended, me) in self.voices.iter().filter(|voice| voice.0 < sound.ended && sound.began < voice.1) {
+                changed |= me && !sound.cues.over_me;
+                sound.cues.over_me |= me;
+                // はじめ分からなかった音が、あとで分かることがある
+                let voice = mic.iter_mut().find(|voice| voice.began <= began && ended <= voice.ended);
+                if let Some(voice) = voice.filter(|voice| matches!(voice.cues.with, None | Some(What::Unknown)) && voice.cues.with != Some(sound.what)) {
+                    voice.cues.with = Some(sound.what);
+                    changed = true;
+                }
+            }
+        }
+        changed
     }
 
     /// 題名を消す（曲を忘れるよう言われたとき）

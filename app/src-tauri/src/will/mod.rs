@@ -6,7 +6,7 @@
 //! 昔の 50 話（`episodes.rs`）と毎日の出来事は、きっかけで浮かんで意思を傾け（`past.rs`）、聞かれたらチャットの頭脳に渡す。
 //! 体が空いていないあいだは、ここの時計が代わりに考える（`ponder`。思うだけ）。出た意思は全部、`log.rs` が記録に残す（決定 075）。
 //! 楽しかったことは少しずつ好きになり、毎晩の整理で「このごろの自分」になる（`grow.rs`。決定 077）。
-//! 曲・通話などに気づいて、流す・聞く・乗るなどを選ぶのは `heed.rs`（決定 096）。
+//! 曲・通話などに気づいて、流す・聞く・乗るなどを選ぶのは `heed.rs`（決定 098）。
 //! 状態は `will.json`（アプリのデータのフォルダ）。ネムがしたこと・思い出したことだけで、使う人のことばは入れない。
 
 pub mod body;
@@ -319,7 +319,7 @@ pub struct Body {
     free: bool,
 }
 
-/// `seen` に気づいて、どう反応するかを選ぶ（決定 096）。ネムがデスクトップにいなければ None
+/// `seen` に気づいて、どう反応するかを選ぶ（決定 098）。ネムがデスクトップにいなければ None
 #[tauri::command(async)]
 pub fn heed_choose(seen: heed::Seen, senses: Senses, body: Body) -> Option<heed::Answer> {
     if crate::place::out() != Some(Who::Nemu) {

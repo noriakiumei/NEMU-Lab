@@ -291,7 +291,7 @@ export type GrooveKind = "twist" | "swing" | "march" | "clap" | "jump" | "rock" 
  */
 export type SongChoice = "dance" | "groove" | "still";
 
-/** 曲にどれだけ乗るか（heed.ts。決定 096）。still：乗らない。faint：控えめにうなずくだけ。full：いつものように乗る */
+/** 曲にどれだけ乗るか（heed.ts。決定 098）。still：乗らない。faint：控えめにうなずくだけ。full：いつものように乗る */
 export type Ride = "still" | "faint" | "full";
 
 export class GrooveClock {

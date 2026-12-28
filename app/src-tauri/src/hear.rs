@@ -444,6 +444,11 @@ fn start_listening(app: &AppHandle) {
                         None => return who::note(&app, clip, who::Part::Talk, who::Did::Dropped, None, Some(who::Judgement::NO_WORDS), None),
                     },
                 };
+                let voice = whose(score, clip.as_ref(), &audio);
+                // ことばにならない声は、本人の声のとき（笑い声など）だけ。ほかは、物音かもしれない
+                if !text.trim().is_empty() || voice == gate::Voice::Mine {
+                    notice_voice(&app, voice, score, clip.as_ref(), &audio);
+                }
                 if text.trim().is_empty() {
                     // ゲームの音の消し残りなど。考えている・読み上げている返事に触らない
                     forget_early();
@@ -451,7 +456,6 @@ fn start_listening(app: &AppHandle) {
                     waiting(&app);
                     return who::note(&app, clip, who::Part::Talk, who::Did::Dropped, score, Some(who::Judgement::NO_WORDS), Some(""));
                 }
-                let voice = whose(score, clip.as_ref(), &audio);
                 let judged = {
                     let around = match cut_in {
                         // 止めたあとは、NEMU. に話しているところ
@@ -658,6 +662,43 @@ fn around_since(seconds: f32) -> gate::Around {
 /// 待ち受けで聞いた声は、だれのものか
 fn whose(score: Option<who::Score>, clip: Option<&who::Clip>, audio: &engine::Audio) -> gate::Voice {
     gate::voice(&who::limits(), score.map(|score| score.value), clip.map_or(audio.seconds(), |clip| clip.seconds))
+}
+
+/// 使う人が話している途中か
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn talking() -> bool {
+    TALKING.load(Ordering::SeqCst)
+}
+
+/// 言い終えた声に、本人か・ほかの声かの札を付ける（決定 097）。返事をするかには使わない
+fn notice_voice(app: &AppHandle, voice: gate::Voice, score: Option<who::Score>, clip: Option<&who::Clip>, audio: &engine::Audio) {
+    use crate::notice::{change, mic, seconds_at};
+    let ended = seconds_at(audio.ended());
+    let mut said = said(voice, score.and_then(|score| score.value), clip, ended - f64::from(audio.seconds()), ended);
+    // 長い声の前のほうの点数と、画面への知らせで、返事を待たせない
+    let (app, clip) = (app.clone(), clip.filter(|_| mic::is_clear(&said)).cloned());
+    std::thread::spawn(move || {
+        if let Some(clip) = clip {
+            said.before = who::scores_before(&app, &clip);
+        }
+        change(&app, |shelf| mic::hear(shelf, &said));
+    });
+}
+
+/// 札を付けるのに使うこと。`began`・`ended` は、アプリを開いてからの秒
+fn said(voice: gate::Voice, score: Option<f32>, clip: Option<&who::Clip>, began: f64, ended: f64) -> crate::notice::mic::Said {
+    let (laughed, sang) = who::laughs_or_sings(clip);
+    crate::notice::mic::Said {
+        voice,
+        score,
+        before: Vec::new(),
+        began,
+        ended,
+        seconds: clip.map_or(0.0, |clip| clip.seconds),
+        doubtful: clip.is_none_or(|clip| !clip.clean || clip.reading),
+        laughed,
+        sang,
+    }
 }
 
 /// 言い終えた声を文字にするのと並べて、点数を出し、調子を測る（`Clip::measured` に入れる）。文字にできなければ None
@@ -1820,6 +1861,10 @@ mod engine {
                     Event::Paused => {
                         last = words(&tape, &talk, cuts.cut_in);
                         on_pause(last.clone());
+                        // 札を付けるとき（決定 097）に使う。返事の用意を始めてから調べる
+                        if let (Some((_, Some(clip))), Some(((from, to), _))) = (&mut last, talk.said()) {
+                            clip.clean = !clip.reading && tape.clean(from, to);
+                        }
                     }
                     Event::Over => {
                         on_voice(false);
@@ -2129,6 +2174,23 @@ mod engine {
     }
     pub fn transcribe(_: &AppHandle, _: &Audio) -> Result<String, String> {
         Err("声で話しかけるのは Windows だけ".into())
+    }
+}
+
+#[cfg(test)]
+mod said_tests {
+    use super::*;
+
+    #[test]
+    fn a_voice_that_may_hold_other_sounds_is_doubtful() {
+        let of = |clean, reading| {
+            let mut clip = who::Clip::new(vec![0.1; 48_000], false, reading);
+            clip.clean = clean;
+            said(gate::Voice::Mine, Some(0.6), Some(&clip), 1.0, 4.0).doubtful
+        };
+        assert!(!of(true, false));
+        assert!(of(false, false) && of(true, true), "PC の音が混ざっていないと確かめていない・読み上げに重なった");
+        assert!(said(gate::Voice::Mine, Some(0.6), None, 1.0, 4.0).doubtful, "点数を出す音がない");
     }
 }
 

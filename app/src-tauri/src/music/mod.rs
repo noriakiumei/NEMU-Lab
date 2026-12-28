@@ -907,7 +907,7 @@ pub fn watch(window: tauri::WebviewWindow) {
         let mut asked: Option<(u32, String, String)> = None;
         let mut calm = Calm::default();
         let mut told_quiet = None;
-        // 曲・話し声・そのほかの札を付ける係（決定 096）。読んだ波形を分けるだけで、新しくは開かない
+        // 曲・話し声・そのほかの札を付ける係（決定 097）。読んだ波形を分けるだけで、新しくは開かない
         let mut ear = crate::notice::ear::Ear::new(window.app_handle().clone());
         let mut tempo = (None, None);
         let start = Instant::now();

@@ -137,7 +137,7 @@ pub struct Clip {
     pub seconds: f32,
     /// PC の音がマイクに入っていたか
     pub pc: bool,
-    /// PC の音が、小さくても混ざっていないと確かめた（`echo::Tape::clean`）。声のまま渡すときだけ確かめる
+    /// PC の音が、小さくても混ざっていないと確かめた（`echo::Tape::clean`）。声のまま渡すときと、札を付けるとき（決定 097）に使う
     pub clean: bool,
     /// NEMU. の読み上げに重なって聞こえた声か
     pub reading: bool,
@@ -732,6 +732,11 @@ pub fn may_send(app: &AppHandle, clip: Option<&Clip>, score: Option<Score>) -> b
         && clip.is_some_and(|clip| clip.earlier.iter().all(|sound| self::score(app, sound).and_then(|score| score.value).is_some_and(|score| score >= limits.voice)))
 }
 
+/// 点数を出した終わりの `SCORED` 秒より前の声の、点数。その前がなければ空
+pub fn scores_before(app: &AppHandle, clip: &Clip) -> Vec<Option<f32>> {
+    clip.earlier.iter().map(|sound| score(app, sound).and_then(|score| score.value)).collect()
+}
+
 fn sendable(limits: &Limits, clip: Option<&Clip>, score: Option<f32>) -> bool {
     limits.send_voice && clip.is_some_and(|clip| clip.clean && !clip.reading) && score.is_some_and(|score| score >= limits.voice)
 }
@@ -739,6 +744,12 @@ fn sendable(limits: &Limits, clip: Option<&Clip>, score: Option<f32>) -> bool {
 /// 登録した本人の声と分かったときだけの、はっきりした調子（決定 091）。`said` は聞き取ったことば
 pub fn feel(clip: Option<&Clip>, score: Option<Score>, said: &str) -> Option<Feel> {
     felt(&limits(), clip?, score?.value, said)
+}
+
+/// はっきり笑ったか・歌ったか。だれの声かは見ない
+pub fn laughs_or_sings(clip: Option<&Clip>) -> (bool, bool) {
+    let feel = clip.and_then(|clip| clip.measured?.kinds).as_ref().and_then(feel::laughs_or_sings);
+    (feel == Some(Feel::Laughing), feel == Some(Feel::Singing))
 }
 
 fn felt(limits: &Limits, clip: &Clip, score: Option<f32>, said: &str) -> Option<Feel> {
