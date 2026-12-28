@@ -14,8 +14,9 @@ interface CommandActivities {
 export function interruptForCommand(command: BodyCommand, { stopScript, nemu, stroll, will }: CommandActivities) {
   const { type } = command;
   // 影と動きの名前の表示を変えても、進行中の動きは続ける。
+  // 会話の中で決めた踊り（choose）も、始めるときに自分でゆずる。
   // 話しかけられた知らせも、ここでは何も止めない（ヘッドホンを着けているときだけ、体が自分で外す）。
-  if (type === "setShadow" || type === "motionLabel" || type === "spokenTo" || type === "spokenOver" || type === "feel") return;
+  if (type === "setShadow" || type === "motionLabel" || type === "spokenTo" || type === "spokenOver" || type === "feel" || type === "choose") return;
 
   stopScript();
   will.stop();

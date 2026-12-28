@@ -18,7 +18,7 @@
 //! - チャット（#435）はネムとネルカの頭脳を別々に起動するので、道具のサーバーもキャラごとに立て（URL が別）、
 //!   道具はそのキャラの記憶を読み書きする。会話のはじめに渡す長期記憶・日記も、話す相手のもの
 //!
-//! 道具：`memory_search`・`memory_get`・`memory_write`・`memory_edit`・`forget`・`use_pc`。
+//! 道具：`memory_search`・`memory_get`・`memory_write`・`memory_edit`・`forget`・`use_pc`・`dance`（ネムの体を動かす。`will/body.rs`）など。
 //! 設定画面では、覚えていることを一覧で見て、1 つずつ消せる（#165）。チャットで「忘れて」と言うと、頭脳が `forget` で消す。
 
 mod dreaming;
@@ -462,8 +462,20 @@ struct TellArgs {
     text: String,
 }
 
+#[derive(Deserialize, schemars::JsonSchema)]
+struct DanceArgs {
+    /// どうするか
+    what: crate::will::body::What,
+}
+
 #[tool_router(server_handler)]
 impl Tools {
+    #[tool(description = "ネムが、自分の体で踊る(dance)・踊らずに流れている曲に乗る(groove)・やめて止まる(stop)・踊るのを断る(decline)を、自分で決めて、そのとおりに体を動かす。「踊って」「曲に乗って」と頼まれたとき、やめてと言われたとき、自分で気が向いたときに使う。できたか、できない理由が返る。踊りは、返事を言い終えてから始まる。使えるのはネムだけ。")]
+    async fn dance(&self, Parameters(args): Parameters<DanceArgs>) -> Result<String, ErrorData> {
+        let owner = self.owner;
+        acting(move || dance(owner, args.what)).await
+    }
+
     #[tool(description = "使う人からの複数工程の依頼全体を、専用の作業セッションに渡す。原文は自動で渡る。チャットは待たずに作業番号を伝えて返答する。うまくいかなかった・止めた作業をやり直すときは、その作業番号を retry_of に入れる。使う人のフォルダの中で進める頼み（「〇〇のフォルダで、テストを直して」など）は、folder にその場所を入れる。Claude のプロジェクトに頼む・投げる・送るという頼みには使わない（ask_project を使う）。動くのは、このチャットで選ばれている AI。別の AI を名指しされていたら、始めずに、チャットの右下で切り替えられると伝える。")]
     async fn start_task(&self, Parameters(args): Parameters<StartTaskArgs>) -> Result<String, ErrorData> {
         acting(move || start_task(&args.brief, args.retry_of, args.folder.as_deref())).await
@@ -528,6 +540,18 @@ impl Tools {
     async fn tell_sibling(&self, Parameters(args): Parameters<TellArgs>) -> Result<String, ErrorData> {
         let owner = self.owner;
         acting(move || tell_sibling(owner, args.text.trim())).await
+    }
+}
+
+fn dance(owner: Owner, what: crate::will::body::What) -> String {
+    if owner != Owner::Nemu {
+        return "使えるのはネムだけ".into();
+    }
+    // 鍵を持ったまま体の答えを待たない
+    let asked = CHAT_SETUP.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|c| c.request.clone());
+    match APP.get() {
+        Some(app) => crate::will::body::choose(app, what, asked.as_deref()),
+        None => "できなかった。アプリの準備がまだ".into(),
     }
 }
 

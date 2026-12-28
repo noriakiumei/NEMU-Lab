@@ -4,6 +4,7 @@
 import type { EffectKind } from "./effects";
 
 import type { IdleAct } from "./character";
+import type { DanceWhat } from "./dance-choice";
 
 /** 気持ち。VRM の表情の名前と同じ */
 export type Emotion = "neutral" | "happy" | "angry" | "sad" | "relaxed" | "surprised";
@@ -120,6 +121,8 @@ export type BodyCommand =
   | { type: "feel"; mood?: string }
   /** 話しかけられたが、返すことがなかった。聞いているのをやめて、曲に戻る */
   | { type: "spokenOver" }
+  /** ネムが会話の中で、踊る・曲に乗る・やめる・踊らないを決めた（dance-choice.ts、決定 093）。id があれば、できるかを body_chose で返す */
+  | { type: "choose"; id?: number; what: DanceWhat }
   /** デバッグ：待たずに今すぐ散歩して、気になるものを眺める（指示書 D） */
   | { type: "strollNow" }
   /** 吹き出しにセリフを出し、そのあいだ表情を変える */

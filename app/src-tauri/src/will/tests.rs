@@ -744,3 +744,24 @@ fn half_a_year_makes_her_a_little_different_but_still_nemu() {
     let most = KINDS.iter().map(|k| count(&wills, k.id)).max().unwrap();
     assert!(most * 4 <= wills.len(), "{most} / {}", wills.len());
 }
+
+#[test]
+fn asked_to_dance_she_answers_from_how_she_feels() {
+    let now = at(21);
+    let urge = |mind: &Mind, life: [f64; 6]| mind.dance_urge(&life, Feeling::default(), now).0;
+    let mut mind = Mind::new(1);
+    mind.pass(now);
+    assert_eq!(urge(&mind, CALM), Urge::Mid);
+    let mut wants = CALM;
+    wants[2] = 1.0;
+    assert_eq!(urge(&mind, wants), Urge::High);
+    // 眠ければ、刺激がほしくても気が乗らない
+    wants[0] = 1.0;
+    assert_eq!(mind.dance_urge(&wants, Feeling::default(), now), (Urge::Low, "眠い"));
+    // 会話で決めて踊ったあとは、しばらく疲れている。1 時間もすれば戻る
+    mind.danced(now);
+    assert_eq!(mind.dance_urge(&CALM, Feeling::default(), now), (Urge::Low, "さっき踊ったばかりで、疲れた"));
+    let later = now + Duration::minutes(60);
+    mind.pass(later);
+    assert_ne!(mind.dance_urge(&CALM, Feeling::default(), later).1, "さっき踊ったばかりで、疲れた");
+}

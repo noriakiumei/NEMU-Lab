@@ -34,6 +34,7 @@ import { allDances } from "./dance/dance";
 import { builtInDances } from "./dance/built-in";
 import { practiceDances } from "./dance/practice";
 import { resolveDances, watchDances } from "./dance/watch";
+import { DanceChoice } from "./dance-choice";
 import type { BodyCommand, Emotion, SampleMotion } from "./messages";
 import { asFeeling } from "./characters/feelings";
 import { setupMotionDemo } from "./motion-demo";
@@ -175,6 +176,66 @@ function hush(ms: number) {
   hushedUntil = performance.now() + ms;
   will.stop();
 }
+/** 会話の中で決めた踊り・曲の乗り方（決定 093） */
+const danceChoice = new DanceChoice({
+  get music() {
+    return nemu.hearsMusic;
+  },
+  get round() {
+    return nemu.songRound;
+  },
+  get songDance() {
+    return nemu.knowsSongDance;
+  },
+  get dances() {
+    return dances.length;
+  },
+  get song() {
+    return nemu.chosenSong;
+  },
+  chooseSong: (what) => nemu.chooseSong(what),
+  get doing() {
+    if (nemu.holding) return "held";
+    const move = nemu.musicMove;
+    if (move) return move === "dance" && nemu.sampling ? "danceAlone" : move;
+    if (stroll.phase !== "off") return "walk";
+    const act = nemu.idleMotion?.act;
+    return act === "doze" ? "nap" : act === "phone" ? "phone" : nemu.seated ? "sit" : "stand";
+  },
+  get talking() {
+    return nemu.talking || nemu.lipSync.active;
+  },
+  alone: () => {
+    if (quitting || inRoom || nemu.holding || nemu.patted || script !== null || dances.length === 0) return false;
+    // 自分で座ったところなら、先に立つ。使う人が座らせたところでは、座ったまま上半身で踊る
+    if (nemu.mayStandUp) {
+      nemu.seatSelf(false);
+      return false;
+    }
+    if (stroll.phase !== "off") stroll.cancel("踊ると決めた");
+    nemu.wake();
+    nemu.sampleDance(dances[Math.floor(Math.random() * dances.length)]!);
+    return true;
+  },
+  get dancingAlone() {
+    return nemu.sampling;
+  },
+  endAlone: () => nemu.leaveSample(),
+});
+/** 体の様子を、変わったときだけ Rust に知らせる（頭脳が「いま何してる？」に本当のことを答えるため） */
+const BODY_EVERY = 0.5;
+let bodyWait = 0;
+let bodySent = "";
+function tellBody(dt: number) {
+  bodyWait -= dt;
+  if (backend.name !== "tauri" || bodyWait > 0) return;
+  bodyWait = BODY_EVERY;
+  const body = danceChoice.now();
+  const text = JSON.stringify(body);
+  if (text === bodySent) return;
+  bodySent = text;
+  void invoke("body_now", { body }).catch(console.error);
+}
 const will = new WillRunner(
   backend.name === "tauri"
     ? {
@@ -194,7 +255,7 @@ const will = new WillRunner(
       return quitting || inRoom || nemu.holding || nemu.patted || (work.typing && (nemu.sampling || stroll.phase !== "off"));
     },
     get senses() {
-      return { scene: nemu.scene, sitting: nemu.seated, canSit: nemu.canSitHere, standUp: nemu.mayStandUp, walk: strollLevel !== "off" && !nemu.seated, dance: dances.length > 0 && !nemu.hearsMusic };
+      return { scene: nemu.scene, sitting: nemu.seated, canSit: nemu.canSitHere, standUp: nemu.mayStandUp, walk: strollLevel !== "off" && !nemu.seated, dance: dances.length > 0 && !nemu.hearsMusic && danceChoice.mayDance };
     },
     say: (words) => bubble.show(words),
     idle: (act) => nemu.chooseIdle(act),
@@ -793,6 +854,7 @@ function handle(command: BodyCommand) {
       else nemu.headphones(command.action);
       break;
     case "spokenTo":
+      danceChoice.spokenTo();
       hush(HUSH_ASKED);
       // 曲を聞いている途中で話しかけられたら、ヘッドホンを外しながら聞き返す。返事が来たら、その吹き出しに替わる
       if (nemu.askBack()) speak([ASK_BACK_LINE], undefined, () => {});
@@ -800,7 +862,13 @@ function handle(command: BodyCommand) {
     case "feel":
       nemu.feelAlong(asFeeling(command.mood));
       break;
+    case "choose": {
+      const answer = danceChoice.choose(command.what);
+      if (command.id != null) void invoke("body_chose", { id: command.id, answer }).catch(console.error);
+      break;
+    }
     case "spokenOver":
+      danceChoice.replied();
       nemu.stopListening();
       break;
     case "strollNow":
@@ -811,6 +879,7 @@ function handle(command: BodyCommand) {
       speak([command.text], command.emotion, done);
       break;
     case "chatReply":
+      danceChoice.replied();
       hushedUntil = 0; // このあとは、待機の場面（together）が止める
       if (isNemu()) will.cared(0.4, true);
       if (nemu.panelAmount > 0.02) panel.step(command.text);
@@ -1881,6 +1950,8 @@ function frame(now: number) {
   if (!quitting && !entering()) keepClear(dt);
   if (!quitting) stroll.tick(dt);
   will.tick(dt);
+  danceChoice.tick(dt);
+  tellBody(dt);
   stepGoingHome(dt);
   nemu.update(dt, cuePose);
   if (nemu.typedThisFrame) {

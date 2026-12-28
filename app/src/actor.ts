@@ -57,7 +57,7 @@ import { FollowActor } from "./actor/follow";
 import type { WalkPace } from "./actor/base";
 import { CursorWatch } from "./actor/watch";
 import type { GroovePart } from "./actor/groove-parts";
-import { GrooveClock, type GrooveKind, type GrooveMix } from "./actor/groove";
+import { GrooveClock, type GrooveKind, type GrooveMix, type SongChoice } from "./actor/groove";
 import { Links } from "./actor/links";
 import { linkNumber, SETTINGS } from "./behavior-record";
 import type { DeskWindow } from "./desk";
@@ -304,8 +304,32 @@ export class Actor extends FollowActor {
   /** 使う人が聞いている曲の様子（#204）。Rust から 0.1 秒ごとに届く */
   setMusic(music: Music) {
     this.liveMusic = music;
+    // 別の曲になったら、前の曲で決めたことは忘れる（同じ曲を止めて戻したときは、続ける）
+    if (music.playing && this.songChoice && music.round !== this.songChoice.round) this.songChoice = null;
     // 見本を踊っているあいだは、本物の曲と入れかわり続けないよう、最後の様子だけ持っておく
     if (!this.grooveSample) this.grooveClock.setMusic(music);
+  }
+
+  private songChoice: { what: SongChoice; round: number | undefined } | null = null;
+  /** ネムが、いま流れている曲をどうするか決めた（dance-choice.ts）。その曲が終わるまで続く。null で、曲の設定のとおりに戻す */
+  chooseSong(what: SongChoice | null) {
+    this.songChoice = what && this.liveMusic ? { what, round: this.liveMusic.round } : null;
+  }
+  /** いまの曲で決めてあること */
+  get chosenSong(): SongChoice | null {
+    return this.songChoice?.what ?? null;
+  }
+  /** 流れている曲が、何回めに聞く曲か（曲が替わったかを見る） */
+  get songRound(): number | undefined {
+    return this.liveMusic?.round;
+  }
+  /** 流れている曲に、覚えている踊りがあるか */
+  get knowsSongDance(): boolean {
+    return this.hearsMusic && this.grooveClock.find(this.liveMusic?.dance) !== null;
+  }
+  /** 曲に合わせて、いま何をしているか */
+  get musicMove(): "dance" | "groove" | null {
+    return this.grooveClock.inDance ? "dance" : this.grooveClock.moving ? "groove" : null;
   }
 
   /** 覚えた踊り（設定の「ネムの踊り」） */
@@ -1889,6 +1913,8 @@ export class Actor extends FollowActor {
     // 跳んでいる途中で別の動きが始まったら、宙の高さと形からなめらかにつなぐ（一瞬で床へ落ちないように）
     if (this.grooveWasOk && !grooveOk && this.grooveClock.hopping) this.beginTransition();
     this.grooveWasOk = grooveOk;
+    // 見本（曲なしの踊り）には、曲で決めたことを当てはめない
+    this.grooveClock.choice = this.grooveSample ? null : this.chosenSong;
     const groove = this.grooveClock.update(dt, grooveOk, !this.talking);
     // 腰かけきっているときは、脚を使わずに上半身だけで揺れる（腰かける・立つ途中は揺れない）。
     // 立ち上がるときは、揺れが収まりきるまで上半身だけのままにする（手が、ふちから乗り方の形へ一瞬で飛ばないように）

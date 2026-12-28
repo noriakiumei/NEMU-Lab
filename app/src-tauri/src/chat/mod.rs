@@ -469,6 +469,10 @@ async fn send(
         voice::send(&app, VoiceRequest::ChatStart);
         // ヘッドホンで曲を聞いている途中なら、外して聞き返す（体が決める。聞いていなければ何もしない）
         send_to_body(&app, BodyCommand::SpokenTo);
+        // 踊っている途中の「やめて」は、頭脳を待たずに体を止める
+        if room != Room::Nelka {
+            crate::will::body::heard(&app, &text);
+        }
     }
     let felt = felt_mood(room, memory::active(), feel);
     if felt.is_some() {
@@ -1475,7 +1479,7 @@ fn compose(app: &AppHandle, agent: &mut Agent, room: Room, prompt: &str, request
     // 性格のつまみ（設定）：ネムだけ。ふだんのまま・前に渡したのと同じなら空
     let inner = if owner == Owner::Nemu { inner + &crate::dials::for_chat(app, agent.conversation) } else { inner };
     // ネムが自分からしたこと（意思）と、話に出てきた昔のこと。前に渡したのと同じなら空
-    let inner = if owner == Owner::Nemu && !agent.light { inner + &crate::will::for_chat(room, agent.conversation, request, !matches!(when, When::Ahead(_))) } else { inner };
+    let inner = if owner == Owner::Nemu && !agent.light { inner + &crate::will::for_chat(room, agent.conversation, request, !matches!(when, When::Ahead(_))) + &crate::will::body::for_chat(agent.conversation, request) } else { inner };
     let unheard = if std::mem::take(&mut agent.unheard) { UNHEARD } else { "" };
     let sent = match (agent.fresh, memory::startup_context(owner)) {
         (true, Some(context)) => format!("{context}{told}{note}{inner}{unheard}{prompt}"),
@@ -1534,7 +1538,7 @@ fn speak(app: &AppHandle, slot: &mut Option<Agent>, room: Room, prompt: &str, sa
 /// 頭脳への指示：`owner` の性格・口調と、記憶の使い方と長期記憶の中身（会話を始めるときに 1 回読む）
 fn instructions(owner: Owner, desktop: bool) -> String {
     let persona = match owner {
-        Owner::Nemu => format!("{PERSONA}\n\n{CHARACTER}"),
+        Owner::Nemu => format!("{PERSONA}\n\n{CHARACTER}\n{}", crate::will::body::GUIDE),
         Owner::Nelka => PERSONA_NELKA.to_string(),
     };
     let routing = if desktop {
