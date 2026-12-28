@@ -197,7 +197,7 @@ AI に任せた作業は `tasks.json` に残る（`src-tauri/src/tasks.rs`）。
 Codex（app-server）がコネクタを使えるかは、まだ確かめていない。
 
 AI に任せる作業の Codex（`codex exec`）と Antigravity は、途中で聞けない。フルアクセスモードでは、外への書き込みを頼み方の文でだけ止めている。
-Antigravity（agy）は道具の許可を聞いてこない（声のまま渡す設定をオンにしたときの `agy acp` は聞いてくるので、Claude Code と同じ決まりで決める。決定 092）。フルアクセスモードなら `--dangerously-skip-permissions` で全部許し、オフなら agy の既定のまま（許可の要る道具は断られる）。止めるときは CLI ごと終わらせる（[決定 031](../docs/decisions/031-antigravity-brain.md)）。
+Antigravity（agy）は道具の許可を聞いてこない（声のまま渡す設定をオンにしたときの `agy acp` は聞いてくるので、フルアクセスモードなら Claude Code と同じ決まりで決め、オフなら NEMU. の道具のほかは断る。決定 092）。フルアクセスモードなら `--dangerously-skip-permissions` で全部許し、オフなら agy の既定のまま（許可の要る道具は断られる）。止めるときは CLI ごと終わらせる（[決定 031](../docs/decisions/031-antigravity-brain.md)）。
 
 ## 任せているあいだも PC を使う・全部のアプリを触る（#187）
 

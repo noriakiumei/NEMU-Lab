@@ -480,7 +480,7 @@ fn start_listening(app: &AppHandle) {
                     crate::voice::send(&app, crate::voice::VoiceRequest::Stop);
                 }
                 let felt = who::feel(clip.as_ref(), score, &text);
-                if who::may_send(&app, clip.as_ref(), score) {
+                if crate::chat::sound::fits(audio.samples(), audio.rate()) && who::may_send(&app, clip.as_ref(), score) {
                     crate::chat::sound::offer(heard_at, &text, audio.samples(), audio.rate());
                 } else {
                     crate::chat::sound::forget();

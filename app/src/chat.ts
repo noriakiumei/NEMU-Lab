@@ -64,6 +64,8 @@ type Turn = {
   files?: FileCard[];
   /** 話した声と、文字にしたことばが食い違った（決定 092）。声で聞こえたことば（分からなければ空） */
   misheard?: string;
+  /** 声で話しかけられたことばの番号（食い違いの印を付ける発言を見分ける） */
+  heard?: number;
 };
 /** chat/ の Answer と同じ。reaction は、その部屋でこの子でない人の最後の発言に付ける（本文が空ならリアクションだけ） */
 type Answer = {
@@ -88,9 +90,9 @@ type ChatStatus = {
   partial: string;
   done: Answer[];
   forgot: string[];
-  heard: { room: Room; text: string }[];
-  /** 話した声と文字が食い違った（決定 092）。text は文字にしたことば、voice は声で聞こえたことば */
-  misheard?: { room: Room; text: string; voice: string }[];
+  heard: { id: number; room: Room; text: string }[];
+  /** 話した声と文字が食い違った（決定 092）。id は heard と同じ番号、voice は声で聞こえたことば */
+  misheard?: { id: number; room: Room; voice: string }[];
 };
 
 const ROOMS: Room[] = ["nemu", "nelka", "group"];
@@ -1207,14 +1209,14 @@ async function collect() {
   // 声で話しかけられたことばは、返事より先に出す
   for (const heard of status.heard ?? []) {
     const to = ROOMS.includes(heard.room) ? heard.room : "nemu";
-    push(to, { from: "user", text: heard.text });
+    push(to, { from: "user", text: heard.text, heard: heard.id });
     // 声で話しかけたことばも、失敗したらもう一度頼める（前に失敗した文と取り違えない）
     retryable = null;
     lastSent = lastHeard = { to, text: heard.text, photo: null, files: [], filed: true };
   }
-  // 声と文字が食い違ったら、そのことばに印を付ける。確認カードの答えは、発言のうしろに足される
-  for (const { room: to, text, voice } of status.misheard ?? []) {
-    const said = [...turns(to)].reverse().find((turn) => turn.from === "user" && turn.text.startsWith(text));
+  // 声と文字が食い違ったら、その発言に印を付ける
+  for (const { id, room: to, voice } of status.misheard ?? []) {
+    const said = [...turns(to)].reverse().find((turn) => turn.heard === id);
     if (said) said.misheard = voice;
   }
   for (const answer of status.done) {

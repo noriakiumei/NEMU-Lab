@@ -73,9 +73,14 @@ pub fn refuse(on: bool) {
     REFUSED.store(on, Ordering::SeqCst);
 }
 
+/// 渡せる長さの声か
+pub fn fits(samples: &[f32], rate: u32) -> bool {
+    !samples.is_empty() && samples.len() <= LONGEST * rate as usize
+}
+
 /// 登録した本人の声と分かった声を、`text` を送るときのために置く。送るときに使わなければ、次の声で消える
 pub fn offer(closed: Instant, text: &str, samples: &[f32], rate: u32) {
-    let kept = !samples.is_empty() && samples.len() <= LONGEST * rate as usize;
+    let kept = fits(samples, rate);
     *lock(&HEARD) = kept.then(|| Heard { closed, text: text.trim().into(), sound: base64::engine::general_purpose::STANDARD.encode(wav(samples, rate)) });
 }
 

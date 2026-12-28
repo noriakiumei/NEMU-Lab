@@ -26,8 +26,8 @@ use std::path::PathBuf;
 use std::process::{Child, ChildStdin};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -221,6 +221,8 @@ struct Inbox {
 /// 話した声と、文字にしたことば `text` が食い違った。`voice` は、声で聞こえたことば。画面は、その発言に印を付ける
 #[derive(Debug, Clone, Serialize)]
 pub struct Misheard {
+    /// `Heard` と同じ番号
+    id: u64,
     room: Room,
     text: String,
     voice: String,
@@ -229,6 +231,7 @@ pub struct Misheard {
 /// 声で話しかけられたことば。チャットの画面は、使う人の発言として出す（#569）
 #[derive(Debug, Clone, Serialize)]
 pub struct Heard {
+    id: u64,
     room: Room,
     text: String,
 }
@@ -477,6 +480,7 @@ async fn send(
     if let Ok(mut inbox) = INBOX.lock() {
         inbox.partial.clear();
     }
+    let id = voiced.map_or(0, |said| heard_id(said.closed));
     let sound = voiced.and_then(|said| sound::take(said.closed, &spoken));
     let worker = app.clone();
     let setup = Setup { model, effort };
@@ -487,7 +491,7 @@ async fn send(
         let (brain, exe) = pick(brain).map_err(|e| (first, e))?;
         let setup = setup.resolved(brain);
         let hint = crate::tasks::toasted(room).map(|(c, _)| c.keys).unwrap_or_default();
-        let heard = Voiced { spoken, hint, sound: sound.filter(|_| brain == Brain::Antigravity && room != Room::Group), done: Cell::new(false) };
+        let heard = Voiced { id, spoken, hint, sound: sound.filter(|_| brain == Brain::Antigravity && room != Room::Group), done: Cell::new(false) };
         if heard.sound.is_none() {
             heard.keep(&worker, room);
         }
@@ -663,8 +667,16 @@ enum Ask<'a> {
     Group { turn: usize, request: Option<&'a str> },
 }
 
+/// `closed` に話し終わったことばの番号。チャットの画面が、食い違いの印を付ける発言を見分ける
+fn heard_id(closed: Instant) -> u64 {
+    static FROM: LazyLock<Instant> = LazyLock::new(|| Instant::now() - Duration::from_secs(1));
+    closed.saturating_duration_since(*FROM).as_micros() as u64
+}
+
 /// 使う人の話したことばと、添える声
 struct Voiced {
+    /// 声で話しかけられたことばの番号（`heard_id`。文字なら 0）
+    id: u64,
     spoken: String,
     /// 通知で見せたひとことの手がかり（`talk::heard`）
     hint: Vec<String>,
@@ -765,7 +777,7 @@ fn answer(
     if let (Some(heard), Some(words)) = (voice, &misheard) {
         heard.done.set(true);
         if let Ok(mut inbox) = INBOX.lock() {
-            inbox.misheard.push(Misheard { room, text: heard.spoken.clone(), voice: words.clone() });
+            inbox.misheard.push(Misheard { id: heard.id, room, text: heard.spoken.clone(), voice: words.clone() });
         }
         // 食い違ったのに黙っていると、無視したように見える
         if let Some(reply) = result.as_mut().ok().filter(|r| !r.stopped && (r.text.trim().is_empty() || room::is_pass(&r.text))) {
@@ -933,7 +945,7 @@ pub async fn send_heard(app: AppHandle, text: String, said: Said) -> Result<(), 
     let room = Room::with(memory::active());
     let (brain, setup) = LAST_CHOICE.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
     if let Ok(mut inbox) = INBOX.lock() {
-        inbox.heard.push(Heard { room, text: text.clone() });
+        inbox.heard.push(Heard { id: heard_id(said.closed), room, text: text.clone() });
     }
     // チャットの画面が開いていれば、すぐ使う人の発言として出してもらう
     let _ = app.emit_to("settings", "chat-done", ());
@@ -1313,6 +1325,8 @@ pub fn chat_forget(app: AppHandle) -> Result<(), String> {
         inbox.partial.clear();
         inbox.done.clear();
         inbox.forgot.clear();
+        inbox.heard.clear();
+        inbox.misheard.clear();
     }
     if let Ok(mut forgot) = FORGOT.lock() {
         *forgot = None;
@@ -1402,6 +1416,8 @@ fn settle_forgotten(app: &AppHandle) {
     }
     if let Ok(mut inbox) = INBOX.lock() {
         inbox.done.retain(|a| !has(&a.text));
+        inbox.heard.retain(|h| !has(&h.text));
+        inbox.misheard.retain(|h| !has(&h.text) && !has(&h.voice));
         inbox.forgot.extend(words.iter().cloned());
     }
     crate::routine::forget_told(&words);

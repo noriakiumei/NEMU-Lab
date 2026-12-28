@@ -332,7 +332,7 @@ mod tests {
                     Some("session/prompt") => {
                         let prompt = &j["params"]["prompt"];
                         if kind == "acp-out" {
-                            said(json!({ "jsonrpc": "2.0", "id": j["id"], "error": { "code": -32000, "message": "quota" } }));
+                            said(json!({ "jsonrpc": "2.0", "id": j["id"], "error": { "code": -32000, "message": if prompt[1]["type"] == "audio" { "audio" } else { "quota" } } }));
                             continue;
                         }
                         if prompt[1]["type"] != "audio" {
@@ -559,6 +559,8 @@ mod tests {
         let mut done = acp("acp", "［同じ］|黙って：nemu_memory/memory_write|断る");
         done.acp_open("").unwrap();
         assert!(done.acp_turn(None, "7時に起こして", Some("UklGRg==")).is_err() && !sound::may_retry() && !sound::refused());
+        drop(_turn);
+        let _turn = sound::Turn::begin();
         // 文字でも断られたら、声のせいにしない（次も声で渡す）
         let mut out = acp("acp-out", "");
         out.acp_open("").unwrap();
