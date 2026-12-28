@@ -5,7 +5,7 @@ import { createServer } from "vite";
 
 const vite = await createServer({ root: fileURLToPath(new URL("../", import.meta.url)), configFile: false, server: { middlewareMode: true, ws: false }, appType: "custom" });
 after(() => vite.close());
-const { checkNote, didText, groupRows, kindModelNote, kindNote, kindRows, labelNote, limitsNote, mineNote, moodRows, needsKinds, pressed, rowNote, slipNote, toneNote, usualNote, whoNote } = await vite.ssrLoadModule("/src/hear-who.ts");
+const { canMood, checkNote, didText, groupRows, kindModelNote, kindNote, kindRows, labelNote, limitsNote, mineNote, moodRows, needsKinds, pressed, rowNote, slipNote, toneNote, usualNote, whoNote } = await vite.ssrLoadModule("/src/hear-who.ts");
 
 const MB = 1024 ** 2;
 const state = (over = {}) => ({ ready: true, size: 25 * MB, got: 0, phase: "idle", seconds: null, registered: null, error: null, label: "none", label_left: null, total: 0, kept: false, groups: [], recent: [], ms: null, ...over });
@@ -102,7 +102,15 @@ test("each record says whether it sounded like talk, a laugh or a song, and mark
   assert.deepEqual([[false, false, null], [true, false, "読み込めない"], [true, true, null], [true, false, null]].map(([ready, fetching, error]) => needsKinds({ ready, fetching, error })), [true, true, false, false]);
 });
 
+test("a mood can be put on anyone's voice, even one that scored low", () => {
+  const row = { part: "talk", label: "none", voice: 0.1, heard: null };
+  assert.ok(canMood(row));
+  assert.ok(canMood({ ...row, label: "friend" }));
+  assert.ok(canMood({ ...row, voice: null }));
+  for (const part of ["before", "after"]) assert.ok(!canMood({ ...row, part }));
+});
+
 test("a mood on a voice nobody claimed says how to compare its numbers", () => {
-  assert.match(mineNote({ mood: "singing", label: "none", heard: null }), /「ほかに話した」も押して/);
+  assert.match(mineNote({ mood: "singing", label: "none", heard: null }), /「ほかに話した」も押すと/);
   for (const row of [{ label: "none", heard: null }, { mood: "singing", label: "game", heard: null }, { mood: "singing", label: "none", heard: {} }]) assert.equal(mineNote(row), "");
 });

@@ -178,9 +178,12 @@ export function kindNote(row: Pick<Row, "kind" | "kinds">): string {
 /** 「用意する」を出すか。あるのに使えなかったときも、取り直せるように出す */
 export const needsKinds = (model: KindModel) => !model.fetching && (!model.ready || model.error !== null);
 
-/** 調子の印はあるのに、だれの声か分からず、大きさなどの数を比べていない記録の案内 */
+/** 調子の印を付けられるか。だれの声でも、見立てが合っていたかを確かめられるように、話の区切りならいつも付けられる */
+export const canMood = (row: Pick<Row, "part">) => row.part === "talk";
+
+/** 調子の印はあるのに、だれの声か分からず、調子の表に入れていない記録の案内 */
 export const mineNote = (row: Pick<Row, "mood" | "label" | "heard">) =>
-  (row.mood && row.label === "none" && !row.heard ? "だれの声か分からないので、大きさや高さは比べていません。あなたの声なら、「NEMU. に話した」か「ほかに話した」も押してください。" : "");
+  (row.mood && row.label === "none" && !row.heard ? "だれの声か分からないので、調子の表には入れていません。あなたの声なら、「NEMU. に話した」か「ほかに話した」も押すと、測れた数だけ入ります。" : "");
 
 /** 話・笑い・歌を見分けるモデルの、いまの状態 */
 export function kindModelNote(model: KindModel): string {
@@ -306,8 +309,7 @@ function recordItem(first: Row, send: (row: Row, change: Change) => Promise<stri
       // 笑い方を分ける前の印は、付いていた記録でだけ出す（外したり、まちがえて外したのを戻したりできるように）
       if (mood === "laughing") button.hidden = !(older ||= moodsOf(row).includes(mood));
     }
-    // だれの声でも、見立てが合っていたかを確かめられるように、印を付けられる
-    moods.hidden = row.part !== "talk";
+    moods.hidden = !canMood(row);
     mine.textContent = mineNote(row);
     mine.hidden = !mine.textContent;
     kind.textContent = kindNote(row);
