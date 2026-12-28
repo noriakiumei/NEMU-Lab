@@ -1053,7 +1053,8 @@ fn heard_text(app: &AppHandle, text: String, key: bool, said: pace::Said) -> boo
         return false;
     }
     let app = app.clone();
-    if !key {
+    // 「見ないで」は、ためずに、すぐ止める（決定 095）
+    if !key && !crate::see::eyes::refuses(&text) {
         let mut later = LATER.lock().unwrap_or_else(|e| e.into_inner());
         if !later.is_empty() || crate::chat::is_answering() || crate::voice::speaking() {
             later.push((text, said));

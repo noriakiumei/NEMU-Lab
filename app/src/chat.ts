@@ -26,7 +26,7 @@ import { icon, type IconName } from "./icons";
 import { improved, watchImprovements } from "./improvements";
 import { afterLogin, setupLogin } from "./login";
 import { renderMarkdown } from "./markdown";
-import { dropTold, loadTold, shownText } from "./seen-told";
+import { KEPT, dropTold, loadTold, shownText } from "./seen-told";
 import { setupTasks } from "./tasks";
 import { CHAT_TYPING_KEY } from "./will";
 
@@ -412,13 +412,16 @@ function bubble(turn: Turn, prev?: Turn, live = false): HTMLLIElement {
     text.textContent = words;
   }
   // 見たものの話は、いつもの頭脳に渡っていない。保存や作業を頼むときは、渡す文を入力欄に出し、使う人が読んで送ったものだけを渡す
-  if (turn.seen && words !== turn.text) {
+  if (turn.seen && turn.text === KEPT && words !== turn.text) {
     const ask = document.createElement("button");
     ask.type = "button";
     ask.className = "button is-tonal is-small retry";
     ask.textContent = "この内容で頼む";
     ask.addEventListener("click", () => {
       input.value = `${input.value.trim() || "次の内容で、お願い。（してほしいことに書きかえてね）"}\n「${words}」`;
+      // 見た中身が入ったので、書きかけをファイルに残さない
+      drafts.hold(room);
+      drafts.set(room, input.value);
       fitInput();
       input.focus();
     });
@@ -1141,9 +1144,20 @@ function restoreQueued() {
 }
 
 /** 入力欄の文を、返事が終わるまで取っておく */
-function queueInput() {
+async function queueInput() {
   const text = input.value.trim();
   if (!text || composing || pending !== null || pendingFiles.length > 0) return;
+  if (desktop && room === "nemu" && text.length <= 20 && (await invoke<boolean>("chat_refuse", { text }).catch(() => false))) {
+    push("nemu", { from: "user", text });
+    if (input.value.trim() === text) input.value = "";
+    drafts.set("nemu", "");
+    fitInput();
+    save();
+    render();
+    return;
+  }
+  // 聞いているあいだに書き足していたら、ためずに、もう一度送ってもらう
+  if (input.value.trim() !== text) return;
   queued.push({ to: room, text });
   keepQueued();
   input.value = "";
@@ -1407,7 +1421,7 @@ form.addEventListener("submit", async (event) => {
   if (submitting) return;
   // Enter で送ったとき（ボタンでは送っていない）は、返事を止めずに、終わるまで取っておく（queue）
   if (waiting && improved("queue") && event instanceof SubmitEvent && event.submitter !== sendButton) {
-    queueInput();
+    void queueInput();
     return;
   }
   if (waiting) {

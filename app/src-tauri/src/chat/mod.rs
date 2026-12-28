@@ -413,6 +413,22 @@ pub async fn chat_send(
     send(app, room, brain, model, effort, text, photo, files, None).await
 }
 
+/// 「見ないで」と言われたら、返事を考えている途中でも、その場で止めて true
+fn refuse(app: &AppHandle, text: &str) -> bool {
+    if !crate::see::eyes::refuses(text) || !crate::see::refused(app) {
+        return false;
+    }
+    say_plainly(app, "わかった。1 時間、何も見ないでおくね。");
+    let _ = app.emit_to("settings", "chat-done", ());
+    true
+}
+
+/// チャットの画面から：返事を待っているあいだに書いたことばが「見ないで」なら、ためずに、すぐ止める
+#[tauri::command]
+pub fn chat_refuse(app: AppHandle, text: String) -> bool {
+    refuse(&app, &text)
+}
+
 /// チャットの「見せる」が押された：書いてあることばと一緒に、いま使っているウィンドウを見る係に見せる
 #[tauri::command]
 pub async fn chat_look(app: AppHandle, brain: Option<Brain>, model: Option<String>, effort: Option<String>, text: String) -> Result<(), String> {
@@ -466,6 +482,8 @@ async fn look(app: AppHandle, brain: Option<Brain>, setup: Setup, asked: Option<
         crate::talk::arrive(Room::Nemu);
         wait_for_quiet().await?;
     }
+    // このあとに止められたら、見せるものを集めている途中でも、渡さない
+    let ticket = crate::see::look::ticket();
     if BUSY.swap(true, Ordering::SeqCst) {
         return Err("いま考えているところだよ。ちょっと待ってね".into());
     }
@@ -483,14 +501,17 @@ async fn look(app: AppHandle, brain: Option<Brain>, setup: Setup, asked: Option<
     let worker = app.clone();
     let answer = tauri::async_runtime::spawn_blocking(move || {
         // 声では、前に話した頭脳が来る。いま選んでいるものを先にし、分からなければ見せない（選んでいない会社の AI に送らない）
-        let brain = chosen_brain().or(brain).ok_or("どの頭脳に見せるか分からない。チャットを一度開いてから、もう一回言って。")?;
+        let chosen = chosen_brain().or(brain).ok_or("どの頭脳に見せるか分からない。チャットを一度開いてから、もう一回言って。")?;
+        // モデルの名前は、頭脳ごとに違う
+        let setup = if brain == Some(chosen) { setup } else { Setup::default() };
+        let brain = chosen;
         let (brain, exe) = pick(Some(brain))?;
         // 返事まで数秒かかるので、先にひとこと。何も見せられないときは、すぐあとにわけを言う
         if !wanted && memory::active() == Owner::Nemu {
             let short = "見るね。".to_string();
             send_to_body(&worker, BodyCommand::ChatReply { text: short.clone(), said: short, mood: None, felt: false, seen: true });
         }
-        crate::see::show_and_ask(&worker, brain, &exe, &setup, asked.as_deref())
+        crate::see::show_and_ask(&worker, ticket, brain, &exe, &setup, asked.as_deref())
     })
     .await
     .unwrap_or_else(|e| Err(e.to_string()));
@@ -498,13 +519,13 @@ async fn look(app: AppHandle, brain: Option<Brain>, setup: Setup, asked: Option<
         // 使う人が止めたとき・話しかけられて譲ったときは、何も言わない
         _ if STOP.load(Ordering::SeqCst) => {}
         Ok(text) => {
-            post_seen(&app, &text, crate::see::told::FOR_BRAIN);
+            post_seen(&app, &text, true);
             // 続きのことばを、名前を呼ばなくても聞く。見たものの話は渡さない
             crate::hear::gate::told(crate::see::told::KEPT);
         }
-        Err(_) if wanted => {}
+        Err(why) if wanted || why.is_empty() => {}
         // わけから、どんな画面だったかが分かることがあるので、返事と同じように残さない
-        Err(why) => post_seen(&app, &why, crate::see::told::NOT_SEEN),
+        Err(why) => post_seen(&app, &why, false),
     }
     *YIELDS.lock().unwrap_or_else(|e| e.into_inner()) = false;
     QUIET.store(false, Ordering::SeqCst);
@@ -565,13 +586,11 @@ async fn send(
     let room = room.unwrap_or_else(|| Room::with(memory::active()));
     // 「画面見て」は、いつもの頭脳に渡さずに、見る係に見せる（決定 095）。「見ないで」は、その場で止めて、決まった文で答える
     if room == Room::Nemu && text == spoken {
-        if crate::see::eyes::refuses(&spoken) && crate::see::refused(&app) {
-            if voiced.is_some() {
+        if refuse(&app, &spoken) {
+            if voiced.is_some() && !is_answering() {
                 early::decide(None);
                 voice::stage(&app, "終わり");
             }
-            say_plainly(&app, "わかった。1 時間、何も見ないでおくね。");
-            let _ = app.emit_to("settings", "chat-done", ());
             return Ok(());
         }
         if crate::see::eyes::asks(&spoken) && crate::see::eyes::on(&app) {
@@ -1135,7 +1154,7 @@ pub fn is_answering() -> bool {
 /// 部屋は、いまデスクトップにいる子との個チャ。頭脳は、チャットの画面で最後に使ったもの（まだなら入っているものの最初）
 pub async fn send_heard(app: AppHandle, text: String, said: Said) -> Result<(), String> {
     // ルーティンを考えているだけなら、`chat_send` が終わるのを待つ
-    if is_answering() {
+    if is_answering() && !crate::see::eyes::refuses(&text) {
         return Err("いま考えているところだよ。ちょっと待ってね".into());
     }
     let room = Room::with(memory::active());
@@ -1438,19 +1457,20 @@ pub fn add_line(app: &AppHandle, text: &str) {
 }
 
 /// 見たものの話の、チャットの記録に足す分。返事そのものは入れず、読みにいく番号だけを入れる
-fn seen_answer(owner: Owner, text: &str) -> Answer {
-    Answer { seen: Some(crate::see::told::keep(text)), ..Answer::new(Room::with(owner), owner, crate::see::told::KEPT.into(), false, false) }
+fn seen_answer(owner: Owner, text: &str, seen: bool) -> Answer {
+    use crate::see::told::{KEPT, KEPT_NOT_SEEN};
+    Answer { seen: Some(crate::see::told::keep(text)), ..Answer::new(Room::with(owner), owner, if seen { KEPT } else { KEPT_NOT_SEEN }.into(), false, false) }
 }
 
 /// 見る係の返事（`see::look`）を、チャットと吹き出しに出す。返事には見せたものの中身が入るので、いつもの出し方
 /// （`add_to_history`・`answer`）は使わない：チャットの記録・短期記憶・日記・頭脳・同期・通知には、決まった文だけが残る。
 /// 声も出さない（ElevenLabs を使っていると、返事が外へ送られるため）
-fn post_seen(app: &AppHandle, text: &str, for_brain: &str) {
+fn post_seen(app: &AppHandle, text: &str, seen: bool) {
     let owner = Owner::Nemu;
     if let Ok(mut inbox) = INBOX.lock() {
-        inbox.done.push(seen_answer(owner, text));
+        inbox.done.push(seen_answer(owner, text, seen));
     }
-    note(owner, for_brain);
+    note(owner, if seen { crate::see::told::FOR_BRAIN } else { crate::see::told::NOT_SEEN });
     let short = clip(text, BUBBLE_CHARS);
     // デスクトップにネルカがいるときは、ネムのことばを言わせない
     if memory::active() == owner {
@@ -2112,7 +2132,7 @@ mod note_tests {
 
     #[test]
     fn what_was_seen_is_not_in_the_history_or_the_note() {
-        let answer = seen_answer(Owner::Nemu, "めじるし-9731 が見えた");
+        let answer = seen_answer(Owner::Nemu, "めじるし-9731 が見えた", true);
         let sent = serde_json::to_string(&answer).unwrap();
         assert!(!sent.contains("めじるし"), "{sent}");
         assert_eq!(answer.text, crate::see::told::KEPT);

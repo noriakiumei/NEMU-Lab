@@ -225,12 +225,11 @@ fn wanted_left(app: &AppHandle) -> u32 {
 }
 
 /// 中身を見せる。`asked` は使う人のことば（ネムが自分から見るときは None）。
-/// 見せられないときは Err にわけ（NEMU. が言う文。中身は入らない）
-pub fn show_and_ask(app: &AppHandle, brain: Brain, exe: &std::path::Path, setup: &Setup, asked: Option<&str>) -> Result<String, String> {
+/// 見せられないときは Err にわけ（NEMU. が言う文。中身は入らない）。途中で止められたときは、わけも空。
+/// `ticket` は、頼まれたときの `look::ticket`
+pub fn show_and_ask(app: &AppHandle, ticket: u64, brain: Brain, exe: &std::path::Path, setup: &Setup, asked: Option<&str>) -> Result<String, String> {
     look::usable(brain).map_err(|_| format!("いまの頭脳（{}）では、見せてもらえないんだ。Claude Code にすると見られるよ。", brain.label()))?;
-    // 見せるものを集めているあいだに止められたら、渡さない
-    let ticket = look::ticket();
-    let mut taken = eyes::take_in_time(app)?;
+    let mut taken = eyes::take_in_time(app, ticket)?;
     if asked.is_some() {
         taken.shown.words.extend(eyes::earlier());
     }
@@ -238,7 +237,10 @@ pub fn show_and_ask(app: &AppHandle, brain: Brain, exe: &std::path::Path, setup:
     let why = if asked.is_some() { Why::Asked } else { Why::Wanted };
     // 記録に残せないものは、渡さない
     change(app, false, |s| {
-        // 集めているあいだに、オフにされていないか
+        // 集めているあいだに、止められていないか・オフにされていないか
+        if look::ticket() != ticket {
+            return Err(String::new());
+        }
         if !taken.kinds.iter().all(|kind| s.may(*kind, READY, at)) {
             return Err("見ないでおくね。".into());
         }
@@ -257,7 +259,7 @@ pub fn show_and_ask(app: &AppHandle, brain: Brain, exe: &std::path::Path, setup:
     })?;
     eyes::looking();
     let started = std::time::Instant::now();
-    let answer = look::look(ticket, brain, exe, setup, &taken.shown, asked.unwrap_or("")).map_err(|_| "うまく見られなかった…".to_string())?;
+    let answer = look::look(ticket, brain, exe, setup, &taken.shown, asked.unwrap_or("")).map_err(|_| if look::ticket() == ticket { "うまく見られなかった…".to_string() } else { String::new() })?;
     let took = (started.elapsed().as_secs_f32(), eyes::size(&taken.shown));
     // 測った値は、残せなくても困らない
     let _ = change(app, false, |s| {

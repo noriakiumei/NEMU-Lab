@@ -60,6 +60,14 @@ fn eyes() -> std::sync::MutexGuard<'static, Eyes> {
 }
 
 impl Eyes {
+    /// いま前にあるもの。ウィンドウも題名も同じなら、タブだけを新しくする
+    fn sat(&mut self, seat: Seat, at: Instant) {
+        match &mut self.now {
+            Some(now) if now.seat.window == seat.window => now.seat = seat,
+            _ => self.moved(seat, at),
+        }
+    }
+
     /// 前にあるウィンドウか、その題名が替わった
     fn moved(&mut self, seat: Seat, at: Instant) {
         let same_app = self.now.as_ref().filter(|old| old.seat.exe == seat.exe).map(|old| old.app_since);
@@ -106,13 +114,14 @@ pub fn watch(app: &AppHandle) {
                 continue;
             }
             if let Some(window) = super::front::window() {
-                let known = eyes().now.as_ref().is_some_and(|now| now.seat.window == window);
+                let known = eyes().now.as_ref().is_some_and(|now| now.seat.window == window && !super::front::is_chrome(&now.seat.exe));
+                // Chrome は、同じ題名のまま別のタブに替わったり、はじめに拡張が答えなかったりするので、毎回聞く
                 if !known {
                     let seat = super::front::sit(window);
                     // 調べているあいだに止められていたら、覚えない
                     let mut eyes = eyes();
                     if on(&app) {
-                        eyes.moved(seat, Instant::now());
+                        eyes.sat(seat, Instant::now());
                     }
                 }
             }
@@ -187,12 +196,7 @@ pub fn take(app: &AppHandle) -> Result<Taken, &'static str> {
         }
     }
     if may(app, Kind::Screen) {
-        let picture = super::front::picture(&seat).map_err(|()| "画面をうまく撮れなかった。もう一回言って。")?;
-        // 撮るあいだに、ページや題名が替わっていたら捨てる
-        match check() {
-            Seen::Show => {}
-            seen => return Err(why_not(seen)),
-        }
+        let picture = same_after(|| super::front::picture(&seat).map_err(|()| "画面をうまく撮れなかった。もう一回言って。"), check)?;
         taken.kinds.push(Kind::Screen);
         taken.shown.picture = Some(("image/jpeg", picture));
     }
@@ -202,14 +206,38 @@ pub fn take(app: &AppHandle) -> Result<Taken, &'static str> {
     Ok(taken)
 }
 
-/// `take` を、`TAKE_LIMIT` までで切り上げる。相手のアプリや拡張が答えないと、いつまでも戻らないことがあるため
-pub fn take_in_time(app: &AppHandle) -> Result<Taken, &'static str> {
+/// 撮ったあとに、もう一度見分ける。撮るあいだにページや題名が替わっていたら捨てる
+fn same_after<T>(shoot: impl FnOnce() -> Result<T, &'static str>, check: impl FnOnce() -> Seen) -> Result<T, &'static str> {
+    let taken = shoot()?;
+    match check() {
+        Seen::Show => Ok(taken),
+        seen => Err(why_not(seen)),
+    }
+}
+
+/// `take` を、`TAKE_LIMIT` までで切り上げる。相手のアプリや拡張が答えないと、いつまでも戻らないことがあるため。
+/// 途中で止められたら（`ticket` から変わったら）、わけも言わずにやめる
+pub fn take_in_time(app: &AppHandle, ticket: u64) -> Result<Taken, &'static str> {
     let (send, taken) = std::sync::mpsc::channel();
     let app = app.clone();
     std::thread::spawn(move || {
         let _ = send.send(take(&app));
     });
-    taken.recv_timeout(TAKE_LIMIT).unwrap_or(Err("画面がなかなか返事をしなくて、見られなかった。"))
+    wait(&taken, TAKE_LIMIT, || super::look::ticket() != ticket)
+}
+
+fn wait<T>(taken: &std::sync::mpsc::Receiver<Result<T, &'static str>>, limit: Duration, stopped: impl Fn() -> bool) -> Result<T, &'static str> {
+    let since = Instant::now();
+    loop {
+        if stopped() {
+            return Err("");
+        }
+        match taken.recv_timeout(Duration::from_millis(100)) {
+            Ok(answer) => return answer,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) if since.elapsed() < limit => {}
+            Err(_) => return Err("画面がなかなか返事をしなくて、見られなかった。"),
+        }
+    }
 }
 
 /// 渡す大きさ（バイト）
@@ -327,6 +355,38 @@ mod tests {
         assert_eq!(before(&eyes).as_deref(), Some("b.rs"));
         eyes.moved(seat(1, "Code.exe", "c.rs"), at(21));
         assert_eq!(before(&eyes).as_deref(), Some("b.rs"), "少し前に出ただけのものは、数えない");
+    }
+
+    #[test]
+    fn the_same_title_only_renews_the_tab() {
+        let mut eyes = Eyes::default();
+        let start = Instant::now();
+        eyes.sat(seat(1, "chrome.exe", "例"), start);
+        let tab = super::super::except::Tab { id: 7, ..Default::default() };
+        eyes.sat(Seat { tab: Some(tab), ..seat(1, "chrome.exe", "例") }, start + Duration::from_secs(9));
+        let now = eyes.now.as_ref().unwrap();
+        assert_eq!((now.seat.tab.as_ref().unwrap().id, now.since), (7, start));
+    }
+
+    #[test]
+    fn a_picture_is_thrown_away_when_the_window_changed_meanwhile() {
+        assert_eq!(same_after(|| Ok(1), || Seen::Show), Ok(1));
+        for seen in [Seen::Talking, Seen::Hidden(Hide::Unread), Seen::Hidden(Hide::Password)] {
+            assert!(same_after(|| Ok(1), || seen).is_err());
+        }
+    }
+
+    #[test]
+    fn waiting_ends_when_stopped_or_too_long() {
+        let (_send, never) = std::sync::mpsc::channel::<Result<u8, &str>>();
+        let started = Instant::now();
+        assert_eq!(wait(&never, Duration::from_secs(60), || started.elapsed() > Duration::from_millis(50)), Err(""));
+        assert!(wait(&never, Duration::from_millis(50), || false).unwrap_err().contains("返事をしなくて"));
+        let (send, soon) = std::sync::mpsc::channel();
+        send.send(Ok(3)).unwrap();
+        assert_eq!(wait(&soon, Duration::from_secs(1), || false), Ok(3));
+        assert_eq!(wait(&soon, Duration::from_secs(1), || true), Err(""), "止めたあとに届いても、使わない");
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     #[test]

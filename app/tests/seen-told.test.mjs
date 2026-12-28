@@ -32,6 +32,12 @@ test("what NEMU. said about the screen is shown but never put in the turn", asyn
   assert.equal(shownText(late), "（見たものの話）", "読んでいるあいだに消したら、出さない");
 });
 
+test("the words left in the history are the same on both sides", async () => {
+  const rust = readFileSync(new URL("../src-tauri/src/see/told.rs", import.meta.url), "utf8");
+  const chat = readFileSync(new URL("../src/seen-told.ts", import.meta.url), "utf8");
+  assert.equal(chat.match(/KEPT = "([^"]+)"/)[1], rust.match(/KEPT: &str = "([^"]+)"/)[1]);
+});
+
 test("the chat history copies only the number", () => {
   // 記録に入る発言（push）に、返事そのものを足していないか
   const chat = readFileSync(new URL("../src/chat.ts", import.meta.url), "utf8");

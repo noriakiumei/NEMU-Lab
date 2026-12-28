@@ -65,8 +65,7 @@ pub fn sit(window: Window) -> Seat {
     Seat { window, exe, tab }
 }
 
-#[cfg(windows)]
-fn is_chrome(exe: &str) -> bool {
+pub fn is_chrome(exe: &str) -> bool {
     exe.eq_ignore_ascii_case("chrome.exe")
 }
 
@@ -115,9 +114,14 @@ pub fn check(seat: &Seat) -> Front {
 /// ブラウザは、ほかのタブの題名が写らないように、ページの所だけに切り取る。切り取れなければ撮らない
 #[cfg(windows)]
 pub fn picture(seat: &Seat) -> Result<Vec<u8>, ()> {
-    let page = is_chrome(&seat.exe);
-    let area = if page { Some(win::page_area(seat.window.hwnd).ok_or(())?) } else { None };
-    crate::screen::window_picture(seat.window.hwnd, area).map_err(|_| ())
+    // 撮る前と後で、ウィンドウとページの場所が同じか。全画面をやめたときなどに、古い場所で切り取ると、タブの列が写る
+    let place = || {
+        let area = if is_chrome(&seat.exe) { Some(win::page_area(seat.window.hwnd, &seat.tab.as_ref()?.title)?) } else { None };
+        Some((win::frame(seat.window.hwnd)?, area))
+    };
+    let before = place().ok_or(())?;
+    let picture = crate::screen::window_picture(seat.window.hwnd, before.1).map_err(|_| ())?;
+    (place() == Some(before)).then_some(picture).ok_or(())
 }
 
 #[cfg(not(windows))]
@@ -148,7 +152,7 @@ mod win {
     use super::Window;
     use windows::core::BOOL;
     use windows::Win32::Foundation::{HWND, LPARAM};
-    use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows, GetClassNameW, GetForegroundWindow, GetTopWindow, GetWindow, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindowVisible, GWL_EXSTYLE, GW_HWNDNEXT, WS_EX_TOOLWINDOW, WS_EX_TOPMOST};
+    use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows, GetClassNameW, GetForegroundWindow, GetTopWindow, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindowVisible, GWL_EXSTYLE, GW_HWNDNEXT, WS_EX_TOOLWINDOW, WS_EX_TOPMOST};
 
     pub fn front() -> Option<Window> {
         // SAFETY: いま前にあるウィンドウの番号・持ち主・題名を読むだけ。ウィンドウがなくなっていれば 0 が返る
@@ -192,12 +196,24 @@ mod win {
         unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() && !IsHungAppWindow(hwnd).as_bool() && read(hwnd).as_ref() == Some(window) }
     }
 
-    /// ページが見えている所（画面の本当の画素で。左, 上, 右, 下）
-    pub fn page_area(hwnd: isize) -> Option<[i32; 4]> {
+    /// ウィンドウの四角（左, 上, 右, 下）
+    pub fn frame(hwnd: isize) -> Option<[i32; 4]> {
+        let mut rect = windows::Win32::Foundation::RECT::default();
+        // SAFETY: ウィンドウの四角を受け取るだけ
+        unsafe { GetWindowRect(HWND(hwnd as _), &mut rect) }.ok()?;
+        Some([rect.left, rect.top, rect.right, rect.bottom])
+    }
+
+    /// 題名が `title` のページが見えている所（画面の本当の画素で。左, 上, 右, 下）。
+    /// 横のパネルなど、ほかのページのものを取らないように、題名で選ぶ。1 つに決まらなければ None
+    pub fn page_area(hwnd: isize, title: &str) -> Option<[i32; 4]> {
         let automation = UIAutomation::new().ok()?;
         let window = automation.element_from_handle(HWND(hwnd as _).into()).ok()?;
         let document = automation.create_property_condition(UIProperty::ControlType, Variant::from(uiautomation::types::ControlType::Document as i32), None).ok()?;
-        let area = window.find_first(TreeScope::Descendants, &document).ok()?.get_bounding_rectangle().ok()?;
+        let documents = window.find_all(TreeScope::Descendants, &document).ok()?;
+        let mut named = documents.iter().filter(|d| d.get_name().is_ok_and(|name| name.trim() == title.trim()));
+        let (page, None) = (named.next()?, named.next()) else { return None };
+        let area = page.get_bounding_rectangle().ok()?;
         Some([area.get_left(), area.get_top(), area.get_right(), area.get_bottom()])
     }
 
