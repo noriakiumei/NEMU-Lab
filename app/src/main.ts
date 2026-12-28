@@ -35,6 +35,7 @@ import { builtInDances } from "./dance/built-in";
 import { practiceDances } from "./dance/practice";
 import { resolveDances, watchDances } from "./dance/watch";
 import { DanceChoice } from "./dance-choice";
+import { Hum, HUM_KEY, readHumOn } from "./hum";
 import type { BodyCommand, Emotion, SampleMotion } from "./messages";
 import { asFeeling } from "./characters/feelings";
 import { setupMotionDemo } from "./motion-demo";
@@ -48,7 +49,7 @@ import { deskWindows, setDesk, type DeskWindow } from "./desk";
 import { GroundView } from "./ground-view";
 import { Shadow } from "./shadow";
 import { PX_PER_METER, SIZE, SIZE_DEFAULT, Stage } from "./stage";
-import { configureVoice, isNight, sayBubble, speakText, VOICE_KEYS, voiceOn, type BubbleQueue } from "./voice";
+import { checkHumVoice, configureVoice, isNight, sayBubble, speakText, VOICE_KEYS, voiceOn, type BubbleQueue } from "./voice";
 import { lipSpeakerFits, type LipReport } from "./lip-sync";
 import { placeVoiceLabel, setupVoiceLabel, voiceLabelBottom } from "./voice-label";
 import { placeHeardWords, watchHeardWords } from "./heard-words";
@@ -176,7 +177,27 @@ function hush(ms: number) {
   hushedUntil = performance.now() + ms;
   will.stop();
 }
-/** 会話の中で決めた踊り・曲の乗り方（決定 093） */
+/** 短い鼻歌（決定 094） */
+let humOn = readHumOn(localStorage.getItem(HUM_KEY));
+window.addEventListener("storage", (event) => {
+  if (event.key === HUM_KEY || event.key === null) humOn = readHumOn(localStorage.getItem(HUM_KEY));
+});
+const hum = new Hum({
+  get on() {
+    return humOn;
+  },
+  get music() {
+    return nemu.hearsMusic;
+  },
+  get sounding() {
+    return nemu.lipSync.active;
+  },
+  show: (text, seconds) => bubble.show(text, undefined, Math.max(0, seconds * 1000 - bubbleMs(text))),
+  hide: (text) => bubble.cut(text),
+});
+/** 会話の中で決めた踊り・曲の乗り方・鼻歌（決定 093・094） */
+let voicing = false;
+if (backend.name === "tauri") void listen<boolean>("voice-voicing", (event) => (voicing = event.payload));
 const danceChoice = new DanceChoice({
   get music() {
     return nemu.hearsMusic;
@@ -197,6 +218,7 @@ const danceChoice = new DanceChoice({
   get doing() {
     if (nemu.holding) return "held";
     if (nemu.sampling) return "danceAlone";
+    if (hum.active) return "hum";
     const move = nemu.musicMove;
     if (move) return move;
     if (stroll.phase !== "off") return "walk";
@@ -204,7 +226,7 @@ const danceChoice = new DanceChoice({
     return act === "doze" ? "nap" : act === "phone" ? "phone" : nemu.seated ? "sit" : "stand";
   },
   get talking() {
-    return nemu.talking || nemu.lipSync.active;
+    return nemu.talking || nemu.lipSync.active || voicing;
   },
   alone: () => {
     if (quitting || inRoom || nemu.holding || nemu.patted || script !== null || dances.length === 0) return false;
@@ -222,6 +244,14 @@ const danceChoice = new DanceChoice({
     return nemu.sampling;
   },
   endAlone: () => nemu.leaveSample(),
+  get humWhy() {
+    return hum.why;
+  },
+  get humming() {
+    return hum.active;
+  },
+  hum: () => !quitting && !inRoom && !nemu.holding && script === null && hum.start(),
+  endHum: () => hum.stop(),
 });
 /** 体の様子を、変わったときだけ Rust に知らせる（頭脳が「いま何してる？」に本当のことを答えるため） */
 const BODY_EVERY = 0.5;
@@ -256,7 +286,7 @@ const will = new WillRunner(
       return quitting || inRoom || nemu.holding || nemu.patted || (work.typing && (nemu.sampling || stroll.phase !== "off"));
     },
     get senses() {
-      return { scene: nemu.scene, sitting: nemu.seated, canSit: nemu.canSitHere, standUp: nemu.mayStandUp, walk: strollLevel !== "off" && !nemu.seated, dance: dances.length > 0 && !nemu.hearsMusic && danceChoice.mayDance };
+      return { scene: nemu.scene, sitting: nemu.seated, canSit: nemu.canSitHere, standUp: nemu.mayStandUp, walk: strollLevel !== "off" && !nemu.seated, dance: dances.length > 0 && !nemu.hearsMusic && danceChoice.mayDance, hum: hum.mayStart && !work.typing && danceChoice.mayDance };
     },
     say: (words) => bubble.show(words),
     idle: (act) => nemu.chooseIdle(act),
@@ -278,6 +308,11 @@ const will = new WillRunner(
       return nemu.sampling;
     },
     endDance: () => nemu.leaveSample(),
+    hum: () => void hum.start(),
+    get humming() {
+      return hum.active;
+    },
+    endHum: () => hum.stop(),
     get music() {
       return nemu.hearsMusic;
     },
@@ -630,7 +665,10 @@ function sayFarewell(line: string): number {
   return 800;
 }
 window.addEventListener("storage", (event) => {
-  if (event.key === null || VOICE_KEYS.includes(event.key)) void configureVoice();
+  if (event.key === null || VOICE_KEYS.includes(event.key)) {
+    void configureVoice();
+    void checkHumVoice();
+  }
 });
 // 改善の切り替え：バックエンドで使うものを渡す。夜だけ声を小さくする改善は、時刻をまたいだら渡し直す
 let nightVoice = improved("night-voice") && isNight();
@@ -645,6 +683,8 @@ watchImprovements(() => {
   if (backend.name === "tauri") void invoke("improvements_set", { ids: improvementsOn() }).catch(console.error);
 });
 window.setInterval(useNightVoice, 60_000);
+void checkHumVoice();
+window.setInterval(checkHumVoice, 60_000);
 
 // ---- 声に合わせて口を動かす（リップシンク。lip-sync.ts）----
 // 声のワーカーが、鳴らし始めに口の形を、鳴っているあいだは場所を、止めたら null を送ってくる（src-tauri/src/voice.rs）。
@@ -687,6 +727,8 @@ const ASK_BACK_LINE = "……ん、何？";
 /** セリフを 1 つずつ吹き出しに出す。全部言い終えたら onEnd(false)、途中でほかのセリフに替わったら onEnd(true) */
 function speak(lines: string[], emotion: Emotion | undefined, onEnd: (interrupted: boolean) => void, aloud = true) {
   const turn = ++speech;
+  // 言うことがあれば、鼻歌はやめる（セリフの声が、鼻歌の終わりを待たないように）
+  hum.stop();
   const next = (i: number) => {
     // 前のセリフの終わりの処理（表情を戻す）が先に走るので、表情は show のあとで変える
     bubble.show(lines[i], (interrupted) => {
@@ -856,6 +898,7 @@ function handle(command: BodyCommand) {
       break;
     case "spokenTo":
       danceChoice.spokenTo();
+      hum.stop();
       hush(HUSH_ASKED);
       // 曲を聞いている途中で話しかけられたら、ヘッドホンを外しながら聞き返す。返事が来たら、その吹き出しに替わる
       if (nemu.askBack()) speak([ASK_BACK_LINE], undefined, () => {});
@@ -1969,6 +2012,9 @@ function frame(now: number) {
   if (!quitting) stroll.tick(dt);
   will.tick(dt);
   danceChoice.tick(dt);
+  // 帰る・つかまれたら、口ずさむのもやめる
+  if (hum.active && (quitting || inRoom || nemu.holding)) hum.stop();
+  hum.tick(dt);
   tellBody(dt);
   stepGoingHome(dt);
   nemu.update(dt, cuePose);

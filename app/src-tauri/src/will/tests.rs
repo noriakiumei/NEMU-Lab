@@ -6,7 +6,7 @@ fn at(hour: u32) -> NaiveDateTime {
 
 /// 夜 9 時、ひとりで立っている。箱庭の欲求は `life`
 fn around(life: [f64; 6]) -> Around {
-    Around { now: at(21), life, heavy: false, scene: Scene::Alone, weather: Weather::Sunny, talk: Feeling::default(), body: true, sitting: false, can_sit: true, stand_up: false, walk: true, dance: true, pace: Pace::Mid }
+    Around { now: at(21), life, heavy: false, scene: Scene::Alone, weather: Weather::Sunny, talk: Feeling::default(), body: true, sitting: false, can_sit: true, stand_up: false, walk: true, dance: true, hum: true, pace: Pace::Mid }
 }
 
 const CALM: [f64; 6] = [0.2; 6];
@@ -278,7 +278,8 @@ fn a_memory_is_said_once_and_never_to_a_heavy_heart() {
 
 #[test]
 fn what_she_was_told_to_forget_leaves_no_wish_behind() {
-    let mut mind = Mind::new(1);
+    // 1 時間のうちに思い出す種（思い出すのは、20 個の種のうち半分ほど）
+    let mut mind = Mind::new(0);
     let mut a = around(CALM);
     a.now += Duration::days(1);
     mind.past.learn(&[(at(12), "ドリームリンクの 10 連で爆死".into())], a.now);
@@ -340,7 +341,8 @@ fn the_same_situation_brings_out_the_same_nemu() {
 fn half_a_year_of_ups_and_downs_leaves_her_herself() {
     let mut tones = BTreeMap::new();
     let mut halves = [BTreeMap::<String, f64>::new(), BTreeMap::new()];
-    let mut mind = Mind::new(11);
+    // 5 つの気分がすべて出る種（「だるい」はめったに出ず、出るのは、どの版でも種の半分ほど）
+    let mut mind = Mind::new(3);
     let mut dice = 5;
     let start = at(0);
     for day in 0..180 {

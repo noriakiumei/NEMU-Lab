@@ -20,6 +20,9 @@ function stand(over = {}) {
     chooseSong(what) { stage.song = what; },
     alone() { if (stage.canStart) stage.dancingAlone = true; return stage.canStart; },
     endAlone() { stage.dancingAlone = false; },
+    humWhy: null, humming: false,
+    hum() { stage.humming = true; return true; },
+    endHum() { stage.humming = false; },
     ...over,
   };
   return { stage, choice: new DanceChoice(stage) };
@@ -128,9 +131,31 @@ test("返事を止めた・失敗したら、次の話のあとで踊り出さ�
   assert.equal(alone.stage.dancingAlone, false);
 });
 
+test("口ずさむのも、返事を言い終えてから。「やめて」と通話で止まり、できないときは理由が返る", () => {
+  const { stage, choice } = stand({ music: false });
+  choice.spokenTo();
+  assert.equal(choice.choose("hum"), "hum");
+  pass(choice, 3);
+  assert.equal(stage.humming, false);
+  choice.replied();
+  pass(choice, 2);
+  assert.equal(stage.humming, true);
+  choice.choose("stop");
+  assert.equal(stage.humming, false);
+  stage.humming = true;
+  choice.settle(true);
+  assert.equal(stage.humming, false);
+  assert.equal(stand({ humWhy: "humOff" }).choice.choose("hum"), "humOff");
+  // 踊ると決め直したら、口ずさまない
+  choice.choose("hum");
+  choice.choose("dance");
+  pass(choice, 2);
+  assert.deepEqual([stage.humming, stage.dancingAlone], [false, true]);
+});
+
 test("話しかけられて止まっても、していたことを伝える", () => {
   const { stage, choice } = stand({ doing: "dance" });
-  assert.deepEqual(choice.now(), { doing: "dance", paused: false, music: true, round: 1, songDance: true, dances: 3, choice: null, pending: false });
+  assert.deepEqual(choice.now(), { doing: "dance", paused: false, music: true, round: 1, songDance: true, dances: 3, canHum: true, choice: null, pending: false });
   choice.spokenTo();
   stage.doing = "stand";
   assert.equal(choice.now().doing, "dance");

@@ -22,6 +22,8 @@ pub enum Act {
     Stand,
     /// 覚えている踊りを、曲なしで少し踊る
     Dance,
+    /// 録音してある短い鼻歌を口ずさむ（`hum.ts`。決定 094）
+    Hum,
     /// 使う人のほうを見て、声をかける
     Call,
     /// 動き・機能がまだない（つぶやくだけ）
@@ -243,6 +245,19 @@ pub const KINDS: &[Kind] = &[
         maybe: &["踊ろうかな。だれも見てないし"],
         want: &["なんか踊りたい", "頭の中で曲が鳴ってる。踊りたい"],
         go: &["踊る。ちょっとだけ", "体動かす。踊る"],
+    },
+    Kind {
+        id: "hum",
+        name: "口ずさむ",
+        eases: &[(Quiet, 0.2), (Thrill, 0.15)],
+        effort: 0.1,
+        big: false,
+        lively: true,
+        pose: Pose::Any,
+        act: Act::Hum,
+        maybe: &["……なんか、口ずさみたいかも"],
+        want: &["なんか、口ずさみたい"],
+        go: &["ちょっとだけ、口ずさむ"],
     },
     Kind {
         id: "code",

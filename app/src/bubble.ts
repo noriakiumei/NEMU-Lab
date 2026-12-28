@@ -43,6 +43,11 @@ export class Bubble {
     else this.finish(false);
   }
 
+  /** このセリフが出ていれば、消す */
+  cut(text: string) {
+    if (this.shown && this.el.textContent === text) this.finish(true);
+  }
+
   /** 頭の上に出す。上に収まらず横に clearance の余白を取れるときは、顔を隠さないよう横に出す */
   place(x: number, y: number, clearance = 0) {
     if (this.el.hidden) return;
