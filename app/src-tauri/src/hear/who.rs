@@ -265,7 +265,6 @@ pub enum Mood {
     Tired,
     Irritated,
     Laughing,
-    None,
 }
 
 /// 選んだ印と、選んだ時刻。閉じたら印なしに戻す
@@ -318,6 +317,9 @@ struct Row {
     /// 使う人が付けた、声の調子の印
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mood: Option<Mood>,
+    /// 調子が途中で変わったとき、`mood` のほかに付けた印
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    mood_also: Vec<Mood>,
     /// 通話していたか
     #[serde(default)]
     call: bool,
@@ -355,6 +357,19 @@ impl Row {
         self.also = labels.collect();
     }
 
+    fn moods(&self) -> Vec<Mood> {
+        self.mood.iter().chain(&self.mood_also).copied().collect()
+    }
+
+    /// 調子の印を付ける。2 つ以上なら、途中で変わっている。選んだ順によらず同じにする
+    fn feel(&mut self, mut moods: Vec<Mood>) {
+        moods.sort_unstable();
+        moods.dedup();
+        let mut moods = moods.into_iter();
+        self.mood = moods.next();
+        self.mood_also = moods.collect();
+    }
+
     /// 答えるかを決めていない記録（割り込みの前後・1 段目）と、印のない記録は None。混ざっていても、NEMU. に話しかけていれば答えるのが正しい
     fn check(&self) -> Option<Check> {
         self.why.filter(|_| self.part == Part::Talk && self.label != Label::None)?;
@@ -381,8 +396,14 @@ impl Row {
 
     /// 聞き取りの誤りの字数と、正しい文の字数。セリフを残していないか、正しい文がなければ None
     fn slips(&self) -> Option<(usize, usize)> {
-        let (said, meant) = (letters(self.said.as_deref()?), letters(self.meant.as_deref()?));
-        (!meant.is_empty()).then(|| (distance(&said, &meant), meant.len()))
+        let (said, meant) = (self.said.as_deref()?, self.meant.as_deref()?);
+        let slips = |letters: fn(&str) -> Vec<char>| {
+            let (said, meant) = (letters(said), letters(meant));
+            (!meant.is_empty()).then(|| (distance(&said, &meant), meant.len()))
+        };
+        // 笑いの印と見分けにくいことば（「wキー」と「Wキー」）を誤りにしないように、除かないほうが合っていれば、そちらを使う
+        let without = slips(spoken_letters)?;
+        Some(slips(letters).filter(|with| with.0 < without.0).unwrap_or(without))
     }
 }
 
@@ -395,7 +416,7 @@ const ENOUGH_ROWS: usize = 10;
 
 /// ふだんの値に使う記録か。ふだんと違う印を付けたものは使わない
 fn everyday(row: &Row, limit: f32) -> bool {
-    row.own(limit) && row.pitch.is_some() && matches!(row.mood, None | Some(Mood::Usual))
+    row.own(limit) && row.pitch.is_some() && row.moods().iter().all(|mood| *mood == Mood::Usual)
 }
 
 /// `before`（古い順）の最近の記録から出した、ふだんの値（真ん中の値）。数ごとに、足りなければ None
@@ -422,35 +443,79 @@ fn heard(rows: &[Row], at: usize, limit: f32) -> Option<Heard> {
     Some(Heard { tone, apart })
 }
 
-/// 調子の印ごとのまとめ：4 つの数の散らばりと、ふだんとの差の散らばり
+/// 調子の印ごとのまとめ：4 つの数の散らばりと、ふだんとの差の散らばり。数は 1 件の全体のものなので、印が 2 つ以上の記録は、組み合わせごとに分ける
 #[derive(Debug, PartialEq, Serialize)]
 struct MoodGroup {
-    mood: Mood,
+    moods: Vec<Mood>,
     count: usize,
     tone: [Option<Spread>; 4],
     apart: [Option<Spread>; 4],
 }
 
 fn moods(rows: &[Row], limit: f32) -> Vec<MoodGroup> {
-    let mut by: std::collections::BTreeMap<Mood, Vec<Heard>> = Default::default();
+    let mut by: std::collections::BTreeMap<Vec<Mood>, Vec<Heard>> = Default::default();
     for (at, row) in rows.iter().enumerate() {
-        if let Some((mood, heard)) = row.mood.and_then(|mood| Some((mood, heard(rows, at, limit)?))) {
-            by.entry(mood).or_default().push(heard);
+        if let Some(heard) = row.mood.and_then(|_| heard(rows, at, limit)) {
+            by.entry(row.moods()).or_default().push(heard);
         }
     }
-    let group = |(mood, all): (Mood, Vec<Heard>)| MoodGroup {
-        mood,
+    let group = |(moods, all): (Vec<Mood>, Vec<Heard>)| MoodGroup {
+        moods,
         count: all.len(),
         tone: std::array::from_fn(|i| spread(all.iter().map(|heard| heard.tone[i]))),
         apart: std::array::from_fn(|i| spread(all.iter().map(|heard| heard.apart[i]))),
     };
-    by.into_iter().map(group).collect()
+    // 印が 1 つのものを先に出す
+    let (alone, several): (Vec<_>, Vec<_>) = by.into_iter().partition(|(moods, _)| moods.len() < 2);
+    alone.into_iter().chain(several).map(group).collect()
+}
+
+fn half(c: char) -> char {
+    if ('！'..='～').contains(&c) { char::from_u32(c as u32 - 0xFEE0).unwrap_or(c) } else { c }
+}
+
+/// 笑いの印を除いた、比べる字
+fn spoken_letters(text: &str) -> Vec<char> {
+    letters(&without_laughs(&text.chars().map(half).collect::<Vec<_>>()))
 }
 
 /// 比べる字だけにする（句読点・空白・全角と半角・大文字と小文字の違いは、誤りに数えない）
 fn letters(text: &str) -> Vec<char> {
-    let half = |c: char| if ('！'..='～').contains(&c) { char::from_u32(c as u32 - 0xFEE0).unwrap_or(c) } else { c };
     text.chars().map(half).filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// 使う人が正しい文に書き足した、笑いの印を除く：「w」「www」「（笑）」「（笑ってる）」、文の終わりの「笑」。
+/// 英単語の中の w・大文字 1 つの W（「Wキー」）・「www.」・「笑って」「爆笑」のことばは残す。`text` は半角にそろえたもの
+fn without_laughs(text: &[char]) -> String {
+    /// かっこの中が、これだけなら笑いの印とみる
+    const ASIDES: [&str; 13] = ["笑", "笑笑", "笑い", "笑う", "笑って", "笑ってる", "笑っている", "笑い声", "爆笑", "大笑い", "苦笑", "苦笑い", "失笑"];
+    /// 「笑」の前にあれば、ひとつのことば（爆笑・苦笑など）
+    const JOINED: &str = "爆苦微失談冷嘲大一哄朗";
+    let is = |at: Option<usize>, test: fn(char) -> bool| at.and_then(|at| text.get(at)).is_some_and(|c| test(*c));
+    let word = |c: char| c.is_ascii_alphanumeric();
+    let (mut left, mut at) = (String::new(), 0);
+    while at < text.len() {
+        let run = |same: fn(char) -> bool| text[at..].iter().take_while(|c| same(**c)).count();
+        let (before, w, laughs) = (at.checked_sub(1), run(|c| matches!(c, 'w' | 'W')), run(|c| c == '笑'));
+        let after = at + w.max(laughs);
+        let (length, laugh) = if w > 0 {
+            let dot = usize::from(is(Some(after), |c| c == '.'));
+            // 英数字のすぐあとの 1 つは、「now」と見分けられないので残す
+            let inside = is(Some(after + dot), word) || w == 1 && is(before, word);
+            (w, !inside && text[at..after] != ['W'])
+        } else if laughs > 0 {
+            let ends = !is(Some(after), |c| c.is_alphanumeric() && !matches!(c, 'w' | 'W'));
+            (laughs, ends && !is(before, |c| JOINED.contains(c)))
+        } else {
+            let aside = ASIDES.iter().find(|aside| text[at] == '(' && text[at + 1..].iter().copied().take(aside.chars().count() + 1).eq(aside.chars().chain([')'])));
+            (aside.map_or(1, |aside| aside.chars().count() + 2), aside.is_some())
+        };
+        if !laugh {
+            left.extend(&text[at..at + length]);
+        }
+        at += length;
+    }
+    left
 }
 
 /// 足りない・余分な・違う字の数（編集距離）
@@ -568,6 +633,7 @@ fn record(job: Job) -> Result<(), String> {
         pitch: pitch.map(|pitch| pitch.middle),
         swing: pitch.map(|pitch| pitch.swing),
         mood: None,
+        mood_also: Vec::new(),
         call: job.call,
         said: job.said.filter(|_| ERASED.load(Ordering::SeqCst) == job.erased),
         meant: None,
@@ -1040,9 +1106,9 @@ pub fn hear_who_label(label: Label) {
 /// 使う人が入れる正しい文の、長さの上限（字）
 const MEANT: usize = 1000;
 
-/// もう残した記録に、使う人が書き足す：印（返事が来てから、動画の声だったと気づいたとき）と、声の調子の印（`Mood::None` なら消す）と、正しい文（空なら消す）
+/// もう残した記録に、使う人が書き足す：印（返事が来てから、動画の声だったと気づいたとき）と、声の調子の印（空なら消す）と、正しい文（空なら消す）
 #[tauri::command(async)]
-pub fn hear_who_relabel(app: AppHandle, at: String, part: Part, labels: Option<Vec<Label>>, mood: Option<Mood>, meant: Option<String>) -> Result<(), String> {
+pub fn hear_who_relabel(app: AppHandle, at: String, part: Part, labels: Option<Vec<Label>>, moods: Option<Vec<Mood>>, meant: Option<String>) -> Result<(), String> {
     let meant = meant.map(|meant| meant.trim().chars().take(MEANT).collect::<String>());
     let dir = folder(&app)?;
     let _turn = lock(&LOG);
@@ -1051,8 +1117,8 @@ pub fn hear_who_relabel(app: AppHandle, at: String, part: Part, labels: Option<V
             if let Some(labels) = &labels {
                 row.mark(labels.clone());
             }
-            if let Some(mood) = mood {
-                row.mood = (mood != Mood::None).then_some(mood);
+            if let Some(moods) = &moods {
+                row.feel(moods.clone());
             }
             if let Some(meant) = &meant {
                 row.meant = (!meant.is_empty()).then(|| meant.clone());
@@ -1096,7 +1162,7 @@ mod tests {
     }
 
     fn row(label: Label, part: Part, voice: Option<f32>) -> Row {
-        Row { at: "2026-12-27T18:00:00+09:00".into(), registered: "a".into(), part, label, also: Vec::new(), voice, mic: None, seconds: 2.0, pc: false, reading: false, did: Did::Sent, ms: 60, why: None, points: None, loud: None, pace: None, pitch: None, swing: None, mood: None, call: false, said: None, meant: None }
+        Row { at: "2026-12-27T18:00:00+09:00".into(), registered: "a".into(), part, label, also: Vec::new(), voice, mic: None, seconds: 2.0, pc: false, reading: false, did: Did::Sent, ms: 60, why: None, points: None, loud: None, pace: None, pitch: None, swing: None, mood: None, mood_also: Vec::new(), call: false, said: None, meant: None }
     }
 
     /// 本人の声の記録
@@ -1133,6 +1199,7 @@ mod tests {
             rows.extend(vec![other; 20]);
         }
         rows.extend(vec![odd(|r| r.mood = Some(Mood::Irritated)); 20]);
+        rows.extend(vec![odd(|r| r.feel(vec![Mood::Usual, Mood::Irritated])); 20]);
         rows.push(spoken(-30.0, 100.0));
         assert_eq!(heard(&rows, rows.len() - 1, 0.36).unwrap().apart, [Some(0.0); 4]);
         // 点数が低くても、本人の印があれば数を出す
@@ -1155,12 +1222,43 @@ mod tests {
         let marked = |loud, mood| Row { mood: Some(mood), ..spoken(loud, 100.0) };
         let mut rows = vec![spoken(-30.0, 100.0); ENOUGH_ROWS];
         rows.extend([marked(-20.0, Mood::Irritated), marked(-36.0, Mood::Tired), marked(-24.0, Mood::Irritated), Row { label: Label::Friend, ..marked(0.0, Mood::Tired) }]);
-        let found: Vec<_> = moods(&rows, 0.36).into_iter().map(|group| (group.mood, group.count, group.tone[0].as_ref().unwrap().1, group.apart[0].as_ref().map(|s| (s.0, s.2)))).collect();
-        assert_eq!(found, [(Mood::Tired, 1, -36.0, Some((-6.0, -6.0))), (Mood::Irritated, 2, -20.0, Some((6.0, 10.0)))]);
+        let found: Vec<_> = moods(&rows, 0.36).into_iter().map(|group| (group.moods, group.count, group.tone[0].as_ref().unwrap().1, group.apart[0].as_ref().map(|s| (s.0, s.2)))).collect();
+        assert_eq!(found, [(vec![Mood::Tired], 1, -36.0, Some((-6.0, -6.0))), (vec![Mood::Irritated], 2, -20.0, Some((6.0, 10.0)))]);
         assert!(moods(&rows[..ENOUGH_ROWS], 0.36).is_empty());
         let text = serde_json::to_string(&rows[ENOUGH_ROWS]).unwrap();
         assert!(text.contains(r#""pitch":100.0,"swing":4.0,"mood":"irritated""#), "{text}");
-        assert_eq!(serde_json::from_str::<Row>(&text).unwrap().mood, Some(Mood::Irritated));
+        assert_eq!(serde_json::from_str::<Row>(&text).unwrap().moods(), [Mood::Irritated], "印が 1 つだけの、前の版の記録と同じ形");
+    }
+
+    #[test]
+    fn a_mood_that_changed_midway_is_counted_apart() {
+        let mut changed = spoken(-25.0, 100.0);
+        changed.feel(vec![Mood::Laughing, Mood::Tired, Mood::Laughing]);
+        let text = serde_json::to_string(&changed).unwrap();
+        assert!(text.contains(r#""mood":"tired","mood_also":["laughing"]"#), "{text}");
+        assert_eq!(serde_json::from_str::<Row>(&text).unwrap().moods(), [Mood::Tired, Mood::Laughing]);
+        let alone = Row { mood: Some(Mood::Laughing), ..spoken(-20.0, 100.0) };
+        let found: Vec<_> = moods(&[changed.clone(), alone], 0.36).into_iter().map(|group| (group.moods, group.count)).collect();
+        assert_eq!(found, [(vec![Mood::Laughing], 1), (vec![Mood::Tired, Mood::Laughing], 1)]);
+        changed.feel(Vec::new());
+        assert_eq!((changed.mood, changed.moods().len()), (None, 0));
+    }
+
+    #[test]
+    fn laugh_marks_are_not_words() {
+        let kept = |text: &str| spoken_letters(text).into_iter().collect::<String>();
+        for text in ["それなw", "それなｗｗｗ", "それなWW", "wそれな", "それｗな", "それな（笑）", "それな(笑)", "それな（爆笑）ww", "それな（笑ってる）", "それな笑", "それな笑笑。", "それな、笑w", "それな（笑", "それな(ww)"] {
+            assert_eq!(kept(text), "それな", "{text}");
+        }
+        for (text, same) in [("windowとnow", "windowとnow"), ("WiFi", "wifi"), ("Wキー", "wキー"), ("www.example", "wwwexample"), ("w3c", "w3c"), ("笑って", "笑って"), ("爆笑した", "爆笑した"), ("最高笑", "最高"), ("大丈夫笑笑", "大丈夫"), ("OKww", "ok"), ("100www", "100"), ("now", "now"), ("（笑えないけど本当）", "笑えないけど本当"), ("それな（笑 明日（土）行く", "それな明日土行く"), ("大爆笑", "大爆笑"), ("（右）です", "右です")] {
+            assert_eq!(kept(text), same, "{text}");
+        }
+        assert_eq!(kept("ww"), "");
+        let slips = |said: &str, meant: &str| Row { said: Some(said.into()), meant: Some(meant.into()), ..row(Label::Me, Part::Talk, None) }.slips();
+        assert_eq!(slips("それな。", "それなww"), Some((0, 3)));
+        assert_eq!(slips("それだ。", "それな（笑）"), Some((1, 3)));
+        assert_eq!(slips("Wキー", "wキー"), Some((0, 3)), "大文字と小文字の違いは数えない");
+        assert_eq!(slips("うん", "www"), None, "笑いだけの文とは比べない");
     }
 
     #[test]

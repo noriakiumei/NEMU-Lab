@@ -83,6 +83,7 @@ test("the tone of one voice is shown with how far it is from the usual", () => {
 
 test("moods are compared by their distance from the usual", () => {
   assert.deepEqual(moodRows([
-    { mood: "tired", count: 4, tone: [[-40, -36, -30], [90, 101.6, 110], null, [3, 4, 5]], apart: [[-8, -5, 1], [-3, -1, 0], null, null] },
+    { moods: ["tired"], count: 4, tone: [[-40, -36, -30], [90, 101.6, 110], null, [3, 4, 5]], apart: [[-8, -5, 1], [-3, -1, 0], null, null] },
   ]), [["疲れている", "4 件", "−5.0 dB（−8.0〜＋1.0）／−36.0 dB", "−1.0 半音（−3.0〜±0.0）／102 Hz", "—", "差はまだ出せない／4.0 字/秒"]]);
+  assert.equal(moodRows([{ moods: ["tired", "laughing"], count: 1, tone: [null, null, null, null], apart: [null, null, null, null] }])[0][0], "疲れている＋笑っている");
 });
