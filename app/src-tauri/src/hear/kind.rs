@@ -10,12 +10,17 @@ use serde::{Deserialize, Serialize};
 use std::{
     ops::RangeInclusive,
     path::Path,
-    sync::{atomic::AtomicBool, Mutex},
+    sync::{
+        atomic::{AtomicBool, AtomicU32, Ordering},
+        Mutex,
+    },
 };
 use tauri::AppHandle;
 
 #[cfg(windows)]
 pub mod tagger;
+#[cfg(windows)]
+pub use engine::Tagger;
 
 /// 取るファイル 1 つ：名前・大きさ・SHA-256
 struct File(&'static str, u64, &'static str);
@@ -34,6 +39,11 @@ const RATE: usize = 16_000;
 const LAUGHS: RangeInclusive<i32> = 16..=21;
 const SONGS: RangeInclusive<i32> = 27..=37;
 const SPEECH: RangeInclusive<i32> = 0..=6;
+#[cfg(windows)]
+const MUSIC: RangeInclusive<i32> = 137..=137;
+/// ざわめき・人ごみ・遊ぶ子どもたち
+#[cfg(windows)]
+const CROWD: RangeInclusive<i32> = 68..=71;
 
 /// 境（仮の値。調査の録音で選んだもの。決定 090）
 const LAUGH: f32 = 0.2;
@@ -64,6 +74,11 @@ pub enum Kind {
     Song,
 }
 
+/// `kinds` のうち、いちばん高い点数
+fn best(tags: &[(i32, f32)], kinds: RangeInclusive<i32>) -> f32 {
+    tags.iter().filter(|(kind, _)| kinds.contains(kind)).map(|(_, score)| *score).fold(0.0, f32::max)
+}
+
 #[cfg_attr(not(windows), allow(dead_code))]
 impl Kinds {
     /// `tag` は、音の種類の番号と点数を出すもの。短い笑いが長い話に埋もれないように、笑いは 1 秒ずつ見て、いちばん高いものを使う
@@ -72,7 +87,6 @@ impl Kinds {
         if (sound.len() as f32) < SHORTEST * RATE as f32 {
             return None;
         }
-        let best = |tags: &[(i32, f32)], kinds: RangeInclusive<i32>| tags.iter().filter(|(kind, _)| kinds.contains(kind)).map(|(_, score)| *score).fold(0.0, f32::max);
         let whole = tag(&sound);
         if whole.is_empty() {
             return None;
@@ -140,6 +154,8 @@ enum Loaded {
 static TAGGER: Mutex<Loaded> = Mutex::new(Loaded::NotYet);
 /// 取っているか・取れなかった（読み込めなかった）わけ
 static FETCH: Mutex<(bool, Option<String>)> = Mutex::new((false, None));
+/// モデルを取った回数（取り直したら、`another` で読み込み直す）
+static FETCHED: AtomicU32 = AtomicU32::new(0);
 static NEVER: AtomicBool = AtomicBool::new(false);
 
 /// 設定の画面に返す状態
@@ -175,6 +191,7 @@ pub fn may_fetch() -> bool {
 pub fn fetch(dir: &Path) {
     let got = [LABELS, MODEL].iter().try_for_each(|File(name, _, hash)| download::fetch(&format!("{FROM}/{name}"), &dir.join(name), hash, &NEVER));
     *lock(&TAGGER) = Loaded::NotYet;
+    FETCHED.fetch_add(1, Ordering::SeqCst);
     *lock(&FETCH) = (false, got.err().map(why));
 }
 
@@ -214,6 +231,32 @@ fn check(dir: &Path, files: &[File]) -> Result<(), String> {
 fn open(app: &AppHandle, dir: &Path) -> Result<engine::Tagger, String> {
     check(dir, &[MODEL, LABELS])?;
     engine::Tagger::open(app, &dir.join(MODEL.0), &dir.join(LABELS.0))
+}
+
+/// まわりの音を見分けるため（notice/ear.rs）の、もう 1 つの道具。`hear` のものと分けて、返事の前の見分けを待たせない。モデルを用意していなければ None、読み込めなければ Some(None)
+#[cfg(windows)]
+pub fn another(app: &AppHandle) -> Option<Option<engine::Tagger>> {
+    let dir = super::who::folder(app).ok()?;
+    ready(&dir).then(|| {
+        open(app, &dir)
+            .map_err(|e| {
+                eprintln!("まわりの音を見分けられない: {e}");
+                lock(&FETCH).1 = Some(e);
+            })
+            .ok()
+    })
+}
+
+#[cfg(windows)]
+pub fn fetched() -> u32 {
+    FETCHED.load(Ordering::SeqCst)
+}
+
+/// 話し声・曲・人ごみの点数。`sound` は、1 秒に `rate` 個
+#[cfg(windows)]
+pub fn around(tagger: &engine::Tagger, rate: i32, sound: &[f32]) -> Option<(f32, f32, f32)> {
+    let tags = tagger.at(rate, &level(sound));
+    (!tags.is_empty()).then(|| (best(&tags, SPEECH), best(&tags, MUSIC), best(&tags, CROWD)))
 }
 
 #[cfg(test)]

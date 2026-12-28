@@ -130,6 +130,7 @@ AI に任せた作業は `tasks.json` に残る（`src-tauri/src/tasks.rs`）。
 - まだ動きのないこと（`Act::NotYet`）も思う。設定の「見た目」の「ネムの意思」で、最近したかったことと、まだできないことを見られる。設定のデバッグの「意思を試す」で、待たずに出せる
 - 少し前に自分からしたことは、次に話しかけたとき、「（内側）」の短い文で頭脳に渡す
 - 会話の中では、踊る・曲に乗る・やめる・断るを、頭脳が道具 `dance` で決める（決めた理由は [`docs/decisions/093-nemu-chooses-to-dance.md`](../docs/decisions/093-nemu-chooses-to-dance.md)）。体の様子を渡す・外側の決まりで止めるのは `will/body.rs`、始めどき・ぶつかったときの順は `src/dance-choice.ts`、曲の途中での切りかえは `src/actor/groove.ts` の `choice`
+- 曲や通話に気づいて、流す・聞く・乗るなどを選ぶ（決めた理由は [`docs/decisions/096-nemu-notices-and-chooses.md`](../docs/decisions/096-nemu-notices-and-chooses.md)）。選ぶのは `will/heed.rs`（反応を増やすときは、`ROWS` に 1 行足す）、いつ聞くか・見せ方は `src/heed.ts`、曲に乗る強さは `src/actor/groove.ts` の `ride`
 - 短い鼻歌を口ずさむのは `src/hum.ts`（決めた理由は [`docs/decisions/094-nemu-hums.md`](../docs/decisions/094-nemu-hums.md)）。音は、前もって作った録音（`src-tauri/voice/hum-*.wav`）だけを、声のワーカーが鳴らす。鼻歌を足すときは、録音・`presets.json`・`HUMS` の 3 つをそろえる
 - 昔の 50 話（`will/episodes.rs`）と毎日の出来事（箱庭の日記から）は、きっかけ（時刻・天気・したことなど）で 1 つずつ浮かび、したさを少し増やしたり減らしたりする（`will/past.rs`。決めた理由は [`docs/decisions/072-nemu-memory.md`](../docs/decisions/072-nemu-memory.md)）。毎日の出来事は、思い出さないと薄れて消える
 - 使う人のことばに昔の話が出てきたら、ネムの中に残っている形だけを頭脳に渡す。忘れた話は「知らない」と渡す。話を足す・直すときは `will/episodes.rs`
@@ -403,6 +404,7 @@ nemu.send({ type: "setShadow", on: false }); // 影を消す（true でつける
 | `src-tauri/src/cursor.rs` | マウスの位置をフロントエンドに送る |
 | `src-tauri/src/voice.rs`・`src-tauri/voice/`・`src/voice.ts` | NEMU. の声（#343）。吹き出しのセリフとチャットの返事を、この PC の Irodori-TTS で読み上げる。[`docs/voice.md`](../docs/voice.md) |
 | `src-tauri/src/music/` | 使う人が曲を聞いているか（SMTC と音量メーター）と、テンポ・拍の位置（曲が流れているあいだだけ、出力先の音の波形から測る。決定 050）、聞いた曲の記憶（`heard.rs`）をフロントエンドに送る（#204）。`beat.rs` にテンポと拍の推定、`section.rs` に曲の区切りの手がかり（左右の広がり・低音・明るさ。決定 067・068）と曲の中の手拍子（決定 067）、`windows.rs` に Windows の中身。`print.rs` は、踊りに置いてあるサビの音の特徴と、流れている曲を照らし合わせて、サビのどこかを聞き分ける（決定 058）。`sense.rs` は、出ている音が音楽か、話し声・効果音かを聞き分ける（決定 066） |
+| `src-tauri/src/notice.rs`・`notice/` | まわりで気づいたことを、「何か・どれだけ確かか・出どころ・いつ・手がかり」の同じ形で 1 か所にまとめる（決定 096）。`shelf.rs` に形と、いまのもの・少し前のもの。`pc.rs` に PC の音を曲・話し声・そのほかに分ける判断、`ear.rs` に `music/` から波形を分けてもらうところ。メモリーにだけ置く |
 | `src-tauri/src/dances/practice.rs` | 自分から踊りを覚える：使っていないあいだに、よく聞く曲へ踊りを付け、練習のフォルダのファイルを読ませる（決定 055） |
 | `src-tauri/src/dances/watch.rs`・`src/dance/watch.ts` | 見て覚える：使う人が再生している踊りの動画のウィンドウと、PC から出ている音から、踊りを覚える。動画サイトには何も頼まない（決定 062） |
 | `src/dance/merge.ts` | 同じ曲・同じ振り付けの動画を何本か見たとき、前に覚えた踊りに混ぜる（音でそろえる・反転を直す・別の振り付けは混ぜない。決定 062 の追記） |

@@ -137,6 +137,8 @@ fn main() {
             "will_cared",
             "body_now",
             "body_chose",
+            "heed_choose",
+            "heed_call",
             "will_view",
             "will_log_open",
             "dances_list",
@@ -189,6 +191,7 @@ fn main() {
             "see_app",
             "see_clear",
             "see_look",
+            "see_told",
         ]),
     ))
     .expect("tauri-build に失敗した");

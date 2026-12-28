@@ -125,6 +125,8 @@ export type BodyCommand =
   | { type: "choose"; id?: number; what: DanceWhat; own?: boolean }
   /** 会話で決めた踊りを、まだ始めていなければ取り消す。dancing なら、踊っている途中でもやめる */
   | { type: "settle"; dancing: boolean }
+  /** 使う人に「やめて」「待って」と言われた：自分で選んだ反応（heed.ts、決定 096）をやめる。quiet（「静かに」）なら、歩く・曲に乗るなどもやめる */
+  | { type: "hush"; quiet: boolean }
   /** デバッグ：待たずに今すぐ散歩して、気になるものを眺める（指示書 D） */
   | { type: "strollNow" }
   /** 吹き出しにセリフを出し、そのあいだ表情を変える */
@@ -133,7 +135,7 @@ export type BodyCommand =
    * チャットの返事を吹き出しに出す（読み上げはチャットの側でするので、体は声を出さない）。
    * 顔は、文ごとのことばの気持ちに合わせる。said は吹き出しと同じところまでの本文（改行つき）、mood は NEMU. のいまの気分（声の感情の名前。characters/feelings.ts）で、平常なら省く
    */
-  | { type: "chatReply"; text: string; said: string; mood?: string; felt: boolean }
+  | { type: "chatReply"; text: string; said: string; mood?: string; felt: boolean; seen: boolean }
   /** 吹き出しにセリフを 1 つずつ続けて出す（「！」にたまった知らせを全部話す、#418）。途中でほかのセリフが来たら、残りは出さない */
   | { type: "sayLines"; lines: string[]; emotion?: Emotion }
   /**
