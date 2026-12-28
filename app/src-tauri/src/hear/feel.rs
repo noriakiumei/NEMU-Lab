@@ -33,7 +33,7 @@ impl Feel {
     pub fn told(self) -> Option<&'static str> {
         match self {
             Feel::Laughing => Some("（NEMU. のアプリから：いまのことばは、笑いながら話しているように聞こえた。わけは決めつけずに、笑いに合った返事をする）\n\n"),
-            Feel::Singing => Some("（NEMU. のアプリから：いまのことばは、歌っているように聞こえた。文字は、歌を聞き取ったもの。PASS にせず、歌ったことに触れて、ひとことだけ返す）\n\n"),
+            Feel::Singing => Some("（NEMU. のアプリから：いまのことばは、歌っているように聞こえた。文字は、歌を聞き取ったもの。ほかの人に向けたことばのときと、黙っていてと言われているときのほかは、PASS にせず、歌ったことに触れて、ひとことだけ返す。頼みや質問があれば、それに答える）\n\n"),
             Feel::Lively | Feel::Quiet => None,
         }
     }

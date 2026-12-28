@@ -39,16 +39,18 @@ pub struct Said {
     stt: Option<f32>,
     /// はっきり分かった、声の調子（決定 091）
     pub feel: Option<Feel>,
+    /// そのうち、頭脳に文字で伝えるもの（決定 095）
+    pub told: Option<Feel>,
 }
 
 impl Said {
     /// いま、ことばが決まった
     pub fn now(ended: Option<Instant>, closed: Instant) -> Self {
-        Self { ended, closed, texted: Instant::now(), stt: lock(&NOW).ahead.stt, feel: None }
+        Self { ended, closed, texted: Instant::now(), stt: lock(&NOW).ahead.stt, feel: None, told: None }
     }
 
-    pub fn feeling(self, feel: Option<Feel>) -> Self {
-        Self { feel, ..self }
+    pub fn feeling(self, feel: Option<Feel>, told: Option<Feel>) -> Self {
+        Self { feel, told, ..self }
     }
 }
 
@@ -540,7 +542,7 @@ mod tests {
 
     /// 話し終えて 1.2 秒で決まり、0.1 秒で文字になって、すぐ送った
     fn now(start: Instant, ahead: Ahead) -> Now {
-        let said = Said { ended: Some(start), closed: at(start, 1200), texted: at(start, 1300), stt: Some(0.4), feel: None };
+        let said = Said { ended: Some(start), closed: at(start, 1200), texted: at(start, 1300), stt: Some(0.4), feel: None, told: None };
         Now { ahead, turn: Some(Turn::new(said, "おはよう", at(start, 1300))) }
     }
 
