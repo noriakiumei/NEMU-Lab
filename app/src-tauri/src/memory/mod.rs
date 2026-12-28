@@ -547,10 +547,8 @@ fn dance(owner: Owner, what: crate::will::body::What) -> String {
     if owner != Owner::Nemu {
         return "使えるのはネムだけ".into();
     }
-    // 鍵を持ったまま体の答えを待たない
-    let asked = CHAT_SETUP.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|c| c.request.clone());
     match APP.get() {
-        Some(app) => crate::will::body::choose(app, what, asked.as_deref()),
+        Some(app) => crate::will::body::choose(app, what),
         None => "できなかった。アプリの準備がまだ".into(),
     }
 }

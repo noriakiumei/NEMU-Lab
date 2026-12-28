@@ -123,6 +123,8 @@ export type BodyCommand =
   | { type: "spokenOver" }
   /** ネムが会話の中で、踊る・曲に乗る・やめる・踊らないを決めた（dance-choice.ts、決定 093）。id があれば、できるかを body_chose で返す */
   | { type: "choose"; id?: number; what: DanceWhat }
+  /** 会話で決めた踊りを、まだ始めていなければ取り消す。dancing なら、踊っている途中でもやめる */
+  | { type: "settle"; dancing: boolean }
   /** デバッグ：待たずに今すぐ散歩して、気になるものを眺める（指示書 D） */
   | { type: "strollNow" }
   /** 吹き出しにセリフを出し、そのあいだ表情を変える */

@@ -170,6 +170,8 @@ pub enum BodyCommand {
         id: Option<u32>,
         what: crate::will::body::What,
     },
+    /// 会話で決めた踊りを、まだ始めていなければ取り消す（返事を止めた・失敗した）。`dancing` なら、踊っている途中でもやめる（通話が始まった・使う人の気持ちが重い）
+    Settle { dancing: bool },
     /// 吹き出しにセリフを出し、そのあいだ表情を変える
     Say {
         #[serde(skip_serializing_if = "Option::is_none")]

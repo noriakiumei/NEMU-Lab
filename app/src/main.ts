@@ -196,8 +196,9 @@ const danceChoice = new DanceChoice({
   chooseSong: (what) => nemu.chooseSong(what),
   get doing() {
     if (nemu.holding) return "held";
+    if (nemu.sampling) return "danceAlone";
     const move = nemu.musicMove;
-    if (move) return move === "dance" && nemu.sampling ? "danceAlone" : move;
+    if (move) return move;
     if (stroll.phase !== "off") return "walk";
     const act = nemu.idleMotion?.act;
     return act === "doze" ? "nap" : act === "phone" ? "phone" : nemu.seated ? "sit" : "stand";
@@ -867,6 +868,9 @@ function handle(command: BodyCommand) {
       if (command.id != null) void invoke("body_chose", { id: command.id, answer }).catch(console.error);
       break;
     }
+    case "settle":
+      danceChoice.settle(command.dancing);
+      break;
     case "spokenOver":
       danceChoice.replied();
       nemu.stopListening();

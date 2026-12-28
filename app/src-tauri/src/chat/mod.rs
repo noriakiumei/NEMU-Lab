@@ -469,10 +469,8 @@ async fn send(
         voice::send(&app, VoiceRequest::ChatStart);
         // ヘッドホンで曲を聞いている途中なら、外して聞き返す（体が決める。聞いていなければ何もしない）
         send_to_body(&app, BodyCommand::SpokenTo);
-        // 踊っている途中の「やめて」は、頭脳を待たずに体を止める
-        if room != Room::Nelka {
-            crate::will::body::heard(&app, &text);
-        }
+        // 踊っている途中の「やめて」は、頭脳を待たずに体を止める。前置きや印の付かない、話したことばだけで見る
+        crate::will::body::heard(&app, room, &spoken);
     }
     let felt = felt_mood(room, memory::active(), feel);
     if felt.is_some() {
@@ -530,6 +528,10 @@ async fn send(
             Ok(lines) => lines.last().map_or((End::Silent, ""), |(_, reply)| (if reply.stopped { End::Stopped } else { End::Said }, reply.text.as_str())),
         };
         pace::done(&app, end, reply, voice::enabled(&app));
+    }
+    if announces_answer(room) {
+        let answered = result.as_ref().is_ok_and(|lines| lines.iter().any(|(owner, reply)| *owner == Owner::Nemu && !reply.stopped));
+        crate::will::body::turn_over(&app, passed || answered);
     }
     // 声を出さないときは、ここで終わり（声を出すときは、声のワーカーが「読み上げ中」「終わり」を送る）
     if passed || !voice::enabled(&app) {

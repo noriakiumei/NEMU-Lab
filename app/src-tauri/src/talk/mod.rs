@@ -931,7 +931,12 @@ pub fn clear() {
 
 /// 使う人の気持ちがつらそうか（話しかけるときの表情を合わせる）
 pub fn heavy(owner: Owner) -> bool {
-    with(|t| t.room(Room::with(owner)).feeling(now()).is_some_and(|(f, _)| f.heavy()))
+    heavy_in(Room::with(owner))
+}
+
+/// 部屋 `room` の話で、使う人の気持ちがつらそうか
+pub fn heavy_in(room: Room) -> bool {
+    with(|t| t.room(room).feeling(now()).is_some_and(|(f, _)| f.heavy()))
 }
 
 /// チャットの頭脳に話しかける前に渡す文。同じ会話で前に渡したのと同じか、伝えることがなければ空。

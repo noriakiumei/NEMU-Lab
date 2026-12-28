@@ -37,7 +37,7 @@ test("踊ると決めても、返事を言い終えてから始める", () => {
   pass(choice, 5);
   assert.equal(stage.song, null, "話している");
   stage.talking = false;
-  pass(choice, 1);
+  pass(choice, 2);
   assert.equal(stage.song, "dance");
 });
 
@@ -57,7 +57,7 @@ test("使う人の「やめて」は、決めたことにも、意思にも勝�
   assert.equal(alone.stage.dancingAlone, false);
   // やめたあとで、また頼まれて踊ると決めたら踊る
   choice.choose("dance");
-  pass(choice, 1);
+  pass(choice, 2);
   assert.equal(stage.song, "dance");
 });
 
@@ -82,7 +82,7 @@ test("できないときは、理由が返る", () => {
 test("曲がなければ、覚えている踊りを踊る。待つあいだに曲が替わったら、踊らない", () => {
   const { stage, choice } = stand({ music: false });
   assert.equal(choice.choose("dance"), "danceAlone");
-  pass(choice, 1);
+  pass(choice, 2);
   assert.equal(stage.dancingAlone, true);
   const changed = stand();
   changed.choice.choose("dance");
@@ -108,9 +108,29 @@ test("返事が来なければ、あとから急に踊り出さない", () => {
   assert.equal(stage.song, null);
 });
 
+test("返事を止めた・失敗したら、次の話のあとで踊り出さない。通話が始まったら、途中でもやめる", () => {
+  const { stage, choice } = stand();
+  choice.spokenTo();
+  choice.choose("dance");
+  assert.equal(choice.now().pending, true);
+  choice.settle(false);
+  choice.spokenTo();
+  choice.replied();
+  pass(choice, 5);
+  assert.equal(stage.song, null);
+  choice.choose("dance");
+  pass(choice, 2);
+  assert.equal(stage.song, "dance");
+  choice.settle(true);
+  assert.equal(stage.song, "groove");
+  const alone = stand({ music: false, dancingAlone: true });
+  alone.choice.settle(true);
+  assert.equal(alone.stage.dancingAlone, false);
+});
+
 test("話しかけられて止まっても、していたことを伝える", () => {
   const { stage, choice } = stand({ doing: "dance" });
-  assert.deepEqual(choice.now(), { doing: "dance", paused: false, music: true, songDance: true, dances: 3, choice: null });
+  assert.deepEqual(choice.now(), { doing: "dance", paused: false, music: true, round: 1, songDance: true, dances: 3, choice: null, pending: false });
   choice.spokenTo();
   stage.doing = "stand";
   assert.equal(choice.now().doing, "dance");

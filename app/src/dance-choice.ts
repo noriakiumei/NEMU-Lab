@@ -19,10 +19,14 @@ export interface BodyNow {
   /** 話を聞くために止まっている（doing は、止まる前にしていたこと） */
   paused: boolean;
   music: boolean;
+  /** 何回めに聞く曲か */
+  round: number | null;
   /** 流れている曲に、覚えている踊りがあるか */
   songDance: boolean;
   dances: number;
   choice: SongChoice | null;
+  /** 踊ると決めて、返事を言い終えるのを待っている */
+  pending: boolean;
 }
 
 /** 体に頼むこと */
@@ -46,7 +50,7 @@ export interface DanceStage {
 }
 
 /** 話し終えてから動き出すまで（秒） */
-const AFTER = 0.6;
+const AFTER = 1.2;
 /** 返事を待つのは、長くてここまで（秒）。返事が来なければ、踊らずに終わる */
 const REPLY_LIMIT = 180;
 /** やめてと言われたら、これだけのあいだ、意思でも踊らない（秒。途中で止まったことの続きをしたくなる長さ＝will/core.rs の RESUME_FOR と同じ） */
@@ -84,6 +88,15 @@ export class DanceChoice {
   replied() {
     this.reply = 0;
     this.before = null;
+  }
+
+  /** 返事を止めた・失敗した：まだ始めていない踊りを取り消す。dancing なら（通話が始まった・使う人の気持ちが重い）、踊っている途中でもやめる */
+  settle(dancing: boolean) {
+    const { stage } = this;
+    this.pending = null;
+    if (!dancing) return this.replied();
+    if (stage.dancingAlone) stage.endAlone();
+    if (stage.song === "dance") stage.chooseSong("groove");
   }
 
   choose(what: DanceWhat): DanceAnswer {
@@ -153,6 +166,6 @@ export class DanceChoice {
   now(): BodyNow {
     const { stage } = this;
     const paused = this.before !== null && this.before !== stage.doing;
-    return { doing: paused ? this.before! : stage.doing, paused, music: stage.music, songDance: stage.songDance, dances: stage.dances, choice: stage.song };
+    return { doing: paused ? this.before! : stage.doing, paused, music: stage.music, round: stage.round ?? null, songDance: stage.songDance, dances: stage.dances, choice: stage.song, pending: this.pending !== null };
   }
 }
