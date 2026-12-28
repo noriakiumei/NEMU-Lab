@@ -55,7 +55,8 @@ import { placeVoiceLabel, setupVoiceLabel, voiceLabelBottom } from "./voice-labe
 import { placeHeardWords, watchHeardWords } from "./heard-words";
 import { GoingHome } from "./going-home";
 import { readStrollLevel, STROLL_KEY, StrollDirector } from "./stroll";
-import { HEED_MUSIC_KEY, HEED_SOUND_KEY, HeedEars, Heeder, heeds, mockHeed, type HeedAnswer } from "./heed";
+import { HEED_MUSIC_KEY, HEED_SOUND_KEY, HEED_TOUCH_KEY, HeedEars, Heeder, heeds, mockHeed, type HeedAnswer, type HeedSeen } from "./heed";
+import { Touch } from "./touch";
 import { CHAT_TYPING_KEY, mockWillMind, readWillLevel, WILL_KEY, WILL_TRY_KEY, WillRunner, type Will } from "./will";
 import { READ_AFTER, UserWork } from "./user-work";
 
@@ -329,9 +330,10 @@ window.addEventListener("storage", (event) => {
   // 「意思を試す」：書いた時刻が付いているので、同じ種類を続けて頼んでも届く
   if (event.key === WILL_TRY_KEY && event.newValue && isNemu() && !inRoom) will.try(event.newValue.split("@")[0]);
 });
-// ---- 気づいて、反応を選ぶ（heed.ts、決定 096）。「ネムが決める」「前のまま」は設定の画面（localStorage） ----
+// ---- 気づいて、反応を選ぶ（heed.ts、決定 098）。「ネムが決める」「前のまま」は設定の画面（localStorage） ----
 let heedMusic = heeds(localStorage.getItem(HEED_MUSIC_KEY));
 let heedSound = heeds(localStorage.getItem(HEED_SOUND_KEY));
+let heedTouch = heeds(localStorage.getItem(HEED_TOUCH_KEY));
 /** 打ち終えてから、これだけは、新しい反応を始めない（ミリ秒） */
 const HEED_AFTER_TYPING = 5000;
 /** 通話しているかを見る間隔（秒） */
@@ -343,15 +345,18 @@ const heedFree = () => !notice.shown && stroll.phase === "off" && nemu.canReact;
 let heedLook = 0;
 let heedNap = 0;
 const HEED_NAP = 120;
-const heed = new Heeder(
+/** `free` は、待機の動き・歩くことを始めてよいか */
+const chooseReact = (free: (seen: HeedSeen) => boolean) =>
   backend.name === "tauri"
-    ? (seen) =>
+    ? (seen: HeedSeen) =>
         invoke<HeedAnswer | null>("heed_choose", {
           seen,
           senses: { scene: nemu.scene, sitting: nemu.seated, canSit: nemu.canSitHere, standUp: nemu.mayStandUp, walk: strollLevel !== "off" && !nemu.seated, dance: false, pace: willLevel === "off" ? "low" : willLevel },
-          body: { typing: heedTyping(), busy: stroll.phase !== "off" || nemu.idleMotion !== null || will.active, asleep: nemu.idleMotion?.act === "doze", free: heedFree() },
+          body: { typing: heedTyping(), busy: stroll.phase !== "off" || nemu.idleMotion !== null || will.active, asleep: nemu.idleMotion?.act === "doze", free: free(seen) },
         })
-    : mockHeed,
+    : mockHeed;
+const heed = new Heeder(
+  chooseReact(heedFree),
   {
     get ready() {
       return heedPresent() && nemu.atEase && !heedTyping() && script === null && !bubble.shown && !nemu.talking && !nemu.lipSync.active && !nemu.holding && !nemu.patted && performance.now() >= hushedUntil;
@@ -379,7 +384,7 @@ const heed = new Heeder(
     face: (emotion) => nemu.setEmotion(emotion),
     say: (words) => bubble.show(words),
     leave: () => {
-      if (strollLevel !== "off" && !nemu.seated) stroll.startSelf();
+      if (strollLevel !== "off") nemu.stepAway();
     },
     halt: () => {
       if (heedLook > 0) nemu.lookAt(null);
@@ -390,6 +395,33 @@ const heed = new Heeder(
   },
 );
 const ears = new HeedEars(heed);
+const touch = new Touch(
+  // なでられているあいだは動けないので、離れるかは、手が離れたあとに動けそうかで見る
+  chooseReact((seen) => (seen.what === "pat" ? !notice.shown && !nemu.seated && nemu.onFloor && !nemu.inMusic : heedFree())),
+  {
+    get decides() {
+      return heedTouch && heedPresent();
+    },
+    get ready() {
+      return heed.stage.ready;
+    },
+    get free() {
+      return heed.stage.free;
+    },
+    face: (emotion) => nemu.setEmotion(emotion),
+    calling: async () => backend.name === "tauri" && invoke<boolean>("heed_call"),
+    say: (words, over) => {
+      if (over || !bubble.shown) speak([words], "neutral", () => {});
+    },
+    look: (head) => {
+      heedLook = 1.6;
+      nemu.lookAt({ ...lastDragPoint, weight: head ? 0.8 : 0 });
+    },
+    tilt: () => heed.stage.act("crossLookUp"),
+    leave: () => heed.stage.leave(),
+    enough: (on) => nemu.patEnough(on),
+  },
+);
 /** 設定・キャラが変わった：ネムが決めない種類は、前のままに戻す */
 let heedDecided = true;
 function tickHeed(dt: number) {
@@ -403,6 +435,7 @@ function tickHeed(dt: number) {
   if (heedLook > 0 && (heedLook -= dt) <= 0 && stroll.phase === "off") nemu.lookAt(null);
   watchCall(dt);
   heed.tick(dt);
+  touch.tick(dt);
 }
 let callWait = CALL_EVERY;
 function watchCall(dt: number) {
@@ -414,12 +447,13 @@ function watchCall(dt: number) {
   }).catch(console.error);
 }
 window.addEventListener("storage", (event) => {
-  if (event.key !== HEED_MUSIC_KEY && event.key !== HEED_SOUND_KEY && event.key !== null) return;
-  const [music, sound] = [HEED_MUSIC_KEY, HEED_SOUND_KEY].map((key) => heeds(localStorage.getItem(key)));
+  if (event.key !== HEED_MUSIC_KEY && event.key !== HEED_SOUND_KEY && event.key !== HEED_TOUCH_KEY && event.key !== null) return;
+  const [music, sound, touched] = [HEED_MUSIC_KEY, HEED_SOUND_KEY, HEED_TOUCH_KEY].map((key) => heeds(localStorage.getItem(key)));
   // 「ネムが決める」に戻したら、いま続いているものから、また気づく
   if (music !== heedMusic) ears.again("music");
   if (sound !== heedSound) ears.again("call");
-  [heedMusic, heedSound] = [music!, sound!];
+  if (touched !== heedTouch) touch.settings();
+  [heedMusic, heedSound, heedTouch] = [music!, sound!, touched!];
   heed.settings();
 });
 function useDynamicIdle() {
@@ -853,6 +887,8 @@ function handle(command: BodyCommand) {
   // 指示が来たら、すぐ動けるように描く回数を上げる（家にいて休んでいるあいだも、ここで起きる）
   keepBusy(COMMAND_BUSY);
   interruptForCommand(command, commandActivities);
+  // ほかのセリフ・いなくなる指示のあとに、触られたことへの返しを出さない
+  if (command.type !== "poked" && command.type !== "task") touch.cancel();
   const id = "id" in command ? command.id : undefined;
   const done = (interrupted: boolean) => {
     if (id != null) void backend.send({ type: "done", id, interrupted });
@@ -1010,6 +1046,7 @@ function handle(command: BodyCommand) {
       break;
     case "hush":
       heed.stop();
+      touch.stop();
       will.stop();
       hum.stop();
       if (command.quiet) danceChoice.choose("stop");
@@ -1020,6 +1057,12 @@ function handle(command: BodyCommand) {
       break;
     case "strollNow":
       stroll.startNow();
+      break;
+    case "poked":
+      void touch.clicked(() => {
+        if (nemu.panelAmount > 0.02) panel.step("！");
+        speak(["！"], "surprised", done);
+      });
       break;
     case "say":
       if (nemu.panelAmount > 0.02) panel.step(command.text);
@@ -1164,6 +1207,7 @@ function handle(command: BodyCommand) {
 await backend.onCommand(receive);
 await backend.onPlace((place) => {
   inRoom = place === "room";
+  touch.cancel();
   keepBusy(COMMAND_BUSY);
 });
 window.nemu = { send: receive };
@@ -1204,7 +1248,7 @@ function heart(x: number, y: number, kind: "heart" | "spark" = "heart") {
 
 function patLine(kind: keyof PatLines) {
   // ほかのセリフ（チャットの返事など）のじゃまはしない
-  if (bubble.shown || quitting) return;
+  if (bubble.shown || quitting || !touch.chatty) return;
   lastPatLine = chooseLine((activeCharacter?.patLines ?? GENERIC_PAT_LINES)[kind], lastPatLine);
   patLineAt = performance.now();
   showReactionLine(lastPatLine);
@@ -1232,8 +1276,10 @@ nemu.onPat = (event) => {
   switch (event.type) {
     case "start":
       if (isNemu()) will.cared(0.4);
+      touch.patBegan(fakeCursor === null);
       break;
     case "stroke":
+      if (event.mood === "enough") break;
       heart(event.x + (Math.random() * 2 - 1) * 10, event.y - 8, event.mood === "tickled" ? "spark" : "heart");
       break;
     case "mood":
@@ -1242,11 +1288,12 @@ nemu.onPat = (event) => {
       }
       break;
     case "end": {
+      touch.patEnded();
       if (!event.after) break;
       patLine(event.after);
       // 照れたときは、頭の上にハートをまとめて出す
       const head = nemu.headSpot;
-      const count = event.after === "shy" ? 3 : 0;
+      const count = event.after === "shy" && touch.chatty ? 3 : 0;
       for (let i = 0; i < count; i++) {
         window.setTimeout(() => heart(head.x + (i - 1) * 22, head.y - head.r * 0.9), i * 110);
       }
@@ -1361,9 +1408,10 @@ function dropOnOtherMonitor(): boolean {
         await nextResize();
         await syncStage();
         nemu.dragTo(at.x, at.y);
+        lastDragPoint = at;
       }
     } finally {
-      if (nemu.holding) nemu.letGo();
+      if (nemu.holding && nemu.letGo()) touch.moved("carry");
     }
   })();
   return true;
@@ -1373,7 +1421,7 @@ const release = (event: PointerEvent) => {
   if (!pointerDrag) return;
   pointerDrag = false;
   if (nemu.spinning) {
-    nemu.endSpin();
+    if (nemu.endSpin()) touch.moved("spin");
     return;
   }
   if (!nemu.holding) return;
@@ -1386,6 +1434,7 @@ const release = (event: PointerEvent) => {
     void backend.send({ type: "clicked" });
     return;
   }
+  touch.moved("carry");
   // 家のウィンドウの上で離したら、家に戻る（バックエンドが決める）
   void backend.send({ type: "dropped", x: event.clientX, y: event.clientY });
 };

@@ -61,7 +61,7 @@ export function connect(): Backend {
           toBody({ type: "notice", count: 0 });
           toBody({ type: "sayLines", lines: notices.splice(0), emotion: "happy" });
         } else {
-          toBody({ type: "say", text: "！", emotion: "surprised" });
+          toBody({ type: "poked" });
         }
       }
       // 押す動き：ブラウザでは本当にはクリックしないので、手が届いたらすぐ戻す
