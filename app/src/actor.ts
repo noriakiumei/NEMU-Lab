@@ -1139,7 +1139,9 @@ export class Actor extends FollowActor {
     this.lines = readFeelings(text, mood ?? "neutral", seconds);
     if (this.burstWait > 0) for (const line of this.lines) delete line.burst;
     else if (this.lines.some((line) => line.burst)) this.burstWait = BURST_GAP;
-    const last = this.lines.filter((line) => line.feeling !== "neutral").pop()?.feeling;
+    // 話のあとには、声の調子を除いた、ことばの気持ちだけを残す
+    const own = felt ? readFeelings(text, "neutral", seconds) : this.lines;
+    const last = own.filter((line) => line.feeling !== "neutral").pop()?.feeling;
     this.mood = (felt ? null : mood) ?? last ?? null;
     this.felt = null;
     this.moodLeft = MOOD_LINGER;
