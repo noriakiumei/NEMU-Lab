@@ -6,13 +6,14 @@
 // - 踊りを覚えていない曲では、踊らずに曲に乗る。曲がなければ、覚えている踊りを少し踊る
 
 import type { SongChoice } from "./actor/groove";
+import type { HumWhy } from "./hum";
 
 /** 頭脳が選べること（src-tauri/src/will/body.rs の What と同じ） */
-export type DanceWhat = "dance" | "groove" | "stop" | "decline";
+export type DanceWhat = "dance" | "groove" | "stop" | "decline" | "hum";
 /** 体の答え（body.rs の Answer と同じ）。頭脳には、body.rs がことばにして返す */
-export type DanceAnswer = "danceSong" | "danceAlone" | "grooveInstead" | "groove" | "stopped" | "declined" | "noMusic" | "noDance" | "held";
+export type DanceAnswer = "danceSong" | "danceAlone" | "grooveInstead" | "groove" | "stopped" | "declined" | "noMusic" | "noDance" | "held" | "hum" | "humOff" | "noHumVoice" | "humMusic";
 /** 体が何をしているか（body.rs の Doing と同じ） */
-export type Doing = "dance" | "danceAlone" | "groove" | "walk" | "nap" | "phone" | "sit" | "stand" | "held";
+export type Doing = "dance" | "danceAlone" | "groove" | "hum" | "walk" | "nap" | "phone" | "sit" | "stand" | "held";
 /** 頭脳に渡す体の様子（body.rs の Body と同じ） */
 export interface BodyNow {
   doing: Doing;
@@ -24,6 +25,8 @@ export interface BodyNow {
   /** 流れている曲に、覚えている踊りがあるか */
   songDance: boolean;
   dances: number;
+  /** 口ずさめるか（設定・声・曲） */
+  canHum: boolean;
   choice: SongChoice | null;
   /** 踊ると決めて、返事を言い終えるのを待っている */
   pending: boolean;
@@ -47,6 +50,11 @@ export interface DanceStage {
   alone(): boolean;
   readonly dancingAlone: boolean;
   endAlone(): void;
+  /** 短い鼻歌を口ずさむ（hum.ts）。humWhy は、口ずさめないわけ */
+  readonly humWhy: HumWhy | null;
+  readonly humming: boolean;
+  hum(): boolean;
+  endHum(): void;
 }
 
 /** 話し終えてから動き出すまで（秒） */
@@ -62,7 +70,7 @@ const START_LIMIT = 20;
 
 export class DanceChoice {
   /** これから踊る：返事を言い終えるのを待っている */
-  private pending: { music: boolean; round: number | undefined; quiet: number; waited: number } | null = null;
+  private pending: { hum: boolean; music: boolean; round: number | undefined; quiet: number; waited: number } | null = null;
   /** 返事を待っている残り（秒） */
   private reply = 0;
   private hush = 0;
@@ -96,6 +104,7 @@ export class DanceChoice {
     this.pending = null;
     if (!dancing) return this.replied();
     if (stage.dancingAlone) stage.endAlone();
+    stage.endHum();
     if (stage.song === "dance") stage.chooseSong("groove");
   }
 
@@ -105,11 +114,17 @@ export class DanceChoice {
       this.pending = null;
       this.hush = Math.max(this.hush, what === "stop" ? HUSH_STOP : HUSH_DECLINE);
       if (stage.dancingAlone) stage.endAlone();
+      if (what === "stop") stage.endHum();
       // 断るのは「踊らない」だけ。止まっているものを、また乗らせない
       if (stage.music && (what === "stop" || stage.song !== "still")) stage.chooseSong(what === "stop" ? "still" : "groove");
       return what === "stop" ? "stopped" : "declined";
     }
     if (stage.doing === "held") return "held";
+    if (what === "hum") {
+      if (stage.humWhy) return stage.humWhy;
+      this.pending = { hum: true, music: false, round: stage.round, quiet: 0, waited: 0 };
+      return "hum";
+    }
     if (what === "groove") {
       if (!stage.music) return "noMusic";
       this.pending = null;
@@ -124,7 +139,7 @@ export class DanceChoice {
       return "grooveInstead";
     }
     this.hush = 0;
-    this.pending = { music: stage.music, round: stage.round, quiet: 0, waited: 0 };
+    this.pending = { hum: false, music: stage.music, round: stage.round, quiet: 0, waited: 0 };
     return stage.music ? "danceSong" : "danceAlone";
   }
 
@@ -146,6 +161,11 @@ export class DanceChoice {
     }
     pending.quiet += dt;
     if (pending.quiet < AFTER) return;
+    if (pending.hum) {
+      this.pending = null;
+      stage.hum();
+      return;
+    }
     if (pending.music) {
       this.pending = null;
       // 待っているあいだに、曲が終わった・替わったら、踊らない（決めたのは、あの曲のこと）
@@ -166,6 +186,6 @@ export class DanceChoice {
   now(): BodyNow {
     const { stage } = this;
     const paused = this.before !== null && this.before !== stage.doing;
-    return { doing: paused ? this.before! : stage.doing, paused, music: stage.music, round: stage.round ?? null, songDance: stage.songDance, dances: stage.dances, choice: stage.song, pending: this.pending !== null };
+    return { doing: paused ? this.before! : stage.doing, paused, music: stage.music, round: stage.round ?? null, songDance: stage.songDance, dances: stage.dances, canHum: stage.humWhy === null, choice: stage.song, pending: this.pending !== null };
   }
 }

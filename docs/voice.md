@@ -12,7 +12,7 @@ NEMU.（ネム）のチャットの返事を、[Irodori-TTS](https://github.com/
 ## しくみ
 
 - `app/src/voice.ts`（頼む側と、設定の「声」のタブ）→ `app/src-tauri/src/voice.rs`（ワーカーを 1 つ動かす）→ `app/src-tauri/voice/irodori_voice.py`（声を作って鳴らす）。
-- **録音したセリフ**：`app/src-tauri/voice/presets.json` にある文は、同じフォルダの音声をそのまま鳴らす。モデルを読み込まないので、すぐ鳴る。よく出るセリフは、ここに足す。
+- **録音したセリフ**：`app/src-tauri/voice/presets.json` にある文は、同じフォルダの音声をそのまま鳴らす。モデルを読み込まないので、すぐ鳴る。よく出るセリフは、ここに足す。`voices` のある行は鼻歌（決定 [094](decisions/094-nemu-hums.md)）で、書いてある声のときだけ鳴らし、ほかの声では作らずに黙る。
 - **ほかの文（speech.cpp）**：下の「speech.cpp で作る」。
 - **ほかの文（Irodori）**：Irodori-TTS v5 Small の MF 版（少ない計算で作れる版）が `hf-cache` にあればそれで、なければ v5 Small で作る。NVIDIA の GPU と CUDA 版の PyTorch があれば GPU、なければ CPU で動く（`NEMU_VOICE_DEVICE` で選べる）。メモリが 6 GB 以上の GPU がある PC では、アプリの起動のときにモデルの用意を始め、15 分使わなければ降ろす。それ以外の PC では、はじめて使うときに読み込み、3 分で降ろす（4 GB の GPU では、読み込んだままだと空きが 190 MiB ほどしか残らない）。GPU のメモリが 6 GB より少なければ、最後の音にするところは CPU で行う。
 - チャットは、使う人が送ったときにモデルの用意を始め、返事が文の区切りまで届いたところから順に作る。グループチャットでは、発言を順に読む。ネルカの返事は、ネルカの声（ElevenLabs）があるときだけ読む（#610）。

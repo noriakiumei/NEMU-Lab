@@ -5,6 +5,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { element, facts } from "./persona-view";
 import { HEED_BEFORE, HEED_MUSIC_KEY, HEED_SOUND_KEY, heeds } from "./heed";
+import { HUM_KEY, readHumOn } from "./hum";
 import { readWillLevel, WILL_KEY, WILL_TRY_KEY } from "./will";
 
 type Past = { at: string; words: string; why: string; cause?: string; outcome: "doing" | "done" | "stopped" | "never" | "dropped" | "notYet" | "thought" };
@@ -94,6 +95,13 @@ export function setupWillView() {
     if (event.key === WILL_KEY || event.key === null) showLevel();
     if (event.key === HEED_MUSIC_KEY || event.key === HEED_SOUND_KEY || event.key === null) showHeeds();
   });
+  const hum = document.querySelector<HTMLInputElement>("#will-hum")!;
+  const showHum = () => (hum.checked = readHumOn(localStorage.getItem(HUM_KEY)));
+  showHum();
+  window.addEventListener("storage", (event) => {
+    if (event.key === HUM_KEY || event.key === null) showHum();
+  });
+  hum.addEventListener("change", () => localStorage.setItem(HUM_KEY, hum.checked ? "on" : "off"));
   level.addEventListener("change", () => localStorage.setItem(WILL_KEY, level.value));
 
   const kinds: [HTMLSelectElement, string][] = [
