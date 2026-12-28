@@ -415,6 +415,17 @@ impl Row {
             }
     }
 
+    /// 見立てを数えるときの、だれの声か
+    fn whose(&self, limit: f32) -> Whose {
+        let mine = |label: &Label| matches!(label, Label::Me | Label::Aside);
+        match self.label {
+            _ if self.own(limit) => Whose::Mine,
+            Label::None => Whose::Unsure,
+            _ if self.labels().iter().any(mine) => Whose::Unsure,
+            _ => Whose::Others,
+        }
+    }
+
     /// 声の調子の 4 つの数：大きさ・高さ・抑揚・速さ。ことばを聞き取れなかった記録の速さは、0 ではなく、なし
     fn tone(&self) -> Tone {
         [self.loud, self.pitch, self.swing, self.pace.filter(|pace| *pace > 0.0)]
@@ -488,34 +499,70 @@ struct MoodGroup {
     counts: [usize; 4],
     tone: [Option<Spread>; 4],
     apart: [Option<Spread>; 4],
-    /// 話・笑い・歌とみた件数と、そのうち印と合っていた件数。印が 2 つ以上なら、どれかと合っていればよい
-    kinds: [usize; 3],
-    agreed: usize,
 }
 
 fn moods(rows: &[Row], usual: &Tone, limit: f32) -> Vec<MoodGroup> {
-    let mut by: std::collections::BTreeMap<Vec<Mood>, Vec<(Heard, Option<Kind>)>> = Default::default();
+    let mut by: std::collections::BTreeMap<Vec<Mood>, Vec<Heard>> = Default::default();
     for row in rows.iter().filter(|row| row.mood.is_some()) {
         if let Some(heard) = heard(row, usual, limit) {
-            by.entry(row.moods()).or_default().push((heard, row.kind()));
+            by.entry(row.moods()).or_default().push(heard);
         }
     }
-    let group = |(moods, all): (Vec<Mood>, Vec<(Heard, Option<Kind>)>)| {
-        let apart: [_; 4] = std::array::from_fn(|i| middle(all.iter().map(|(heard, _)| heard.apart[i])));
-        let seen = |wanted: &dyn Fn(Kind) -> bool| all.iter().filter(|(_, kind)| kind.is_some_and(wanted)).count();
+    let group = |(moods, all): (Vec<Mood>, Vec<Heard>)| {
+        let apart: [_; 4] = std::array::from_fn(|i| middle(all.iter().map(|heard| heard.apart[i])));
         MoodGroup {
-            kinds: [Kind::Talk, Kind::Laugh, Kind::Song].map(|kind| seen(&|seen| seen == kind)),
-            agreed: seen(&|kind| moods.iter().any(|mood| mood.kind() == kind)),
             moods,
             count: all.len(),
             counts: std::array::from_fn(|i| apart[i].0),
-            tone: std::array::from_fn(|i| middle(all.iter().map(|(heard, _)| heard.tone[i])).1),
+            tone: std::array::from_fn(|i| middle(all.iter().map(|heard| heard.tone[i])).1),
             apart: apart.map(|(_, middle)| middle),
         }
     };
     // 印が 1 つのものを先に出す
     let (alone, several): (Vec<_>, Vec<_>) = by.into_iter().partition(|(moods, _)| moods.len() < 2);
     alone.into_iter().chain(several).map(group).collect()
+}
+
+/// 見立てが合っていたかを数えるときの、だれの声か
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Whose {
+    /// 本人の声だけ
+    Mine,
+    /// ほかの人・ゲーム・動画などの声だけ
+    Others,
+    /// だれの声か分からない・本人とほかの声が混ざっている
+    Unsure,
+}
+
+/// 調子の印と、話・笑い・歌の見立てを比べたまとめ。だれの声か・印の種類（話・笑い・歌）ごとに分ける
+#[derive(Debug, PartialEq, Serialize)]
+struct KindGroup {
+    whose: Whose,
+    /// 印から見た正解。2 つ以上なら、どれかと合っていればよい
+    marked: Vec<Kind>,
+    /// 話・笑い・歌とみた件数
+    seen: [usize; 3],
+    agreed: usize,
+}
+
+fn kind_groups(rows: &[Row], limit: f32) -> Vec<KindGroup> {
+    const ALL: [Kind; 3] = [Kind::Talk, Kind::Laugh, Kind::Song];
+    let mut by: std::collections::BTreeMap<(Whose, Vec<Kind>), Vec<Kind>> = Default::default();
+    for row in rows.iter().filter(|row| row.mood.is_some()) {
+        if let Some(kind) = row.kind() {
+            let marks = row.moods();
+            let marked = ALL.into_iter().filter(|kind| marks.iter().any(|mood| mood.kind() == *kind)).collect();
+            by.entry((row.whose(limit), marked)).or_default().push(kind);
+        }
+    }
+    let group = |((whose, marked), kinds): ((Whose, Vec<Kind>), Vec<Kind>)| KindGroup {
+        whose,
+        seen: ALL.map(|kind| kinds.iter().filter(|seen| **seen == kind).count()),
+        agreed: kinds.iter().filter(|kind| marked.contains(kind)).count(),
+        marked,
+    };
+    by.into_iter().map(group).collect()
 }
 
 fn half(c: char) -> char {
@@ -963,6 +1010,8 @@ pub struct State {
     usual: Tone,
     moods: Vec<MoodGroup>,
     lacking: usize,
+    /// 調子の印と、話・笑い・歌の見立てを比べたまとめ
+    kind_groups: Vec<KindGroup>,
     /// 話・笑い・歌を見分けるモデル
     kind_model: kind::State,
     /// 新しいものから
@@ -1000,6 +1049,7 @@ pub fn hear_who(app: AppHandle, limit: usize) -> Option<State> {
     let usual = usual(&rows, mine);
     let (moods, lacking) = (moods(&rows, &usual, mine), ENOUGH_ROWS.saturating_sub(rows.iter().filter(|row| everyday(row, mine)).count()));
     let recent = rows.iter().rev().take(limit).map(|row| Shown { check: row.check(), slips: row.slips(), heard: heard(row, &usual, mine), kind: row.kind(), row: row.clone() }).collect();
+    let kind_groups = kind_groups(&rows, mine);
     let kind_model = kind::state(&dir);
     let run = lock(&RUN);
     Some(State {
@@ -1019,6 +1069,7 @@ pub fn hear_who(app: AppHandle, limit: usize) -> Option<State> {
         usual,
         moods,
         lacking,
+        kind_groups,
         kind_model,
         recent,
         words_kept,
@@ -1350,10 +1401,34 @@ mod tests {
         let mut both = seen(laugh, None);
         both.feel(vec![Mood::Tired, Mood::LaughTalk]);
         let rows = [seen(laugh, Some(Mood::LaughOnly)), seen(talk, Some(Mood::LaughOnly)), Row { mood: Some(Mood::LaughOnly), ..spoken(-10.0, 300.0) }, seen(song, Some(Mood::Singing)), both];
-        let found: Vec<_> = moods(&rows, &[None; 4], 0.36).into_iter().map(|group| (group.count, group.kinds, group.agreed)).collect();
-        assert_eq!(found, [(3, [1, 1, 0], 1), (1, [0, 0, 1], 1), (1, [0, 1, 0], 1)]);
+        let found: Vec<_> = kind_groups(&rows, 0.36).into_iter().map(|group| (group.marked, group.seen, group.agreed)).collect();
+        assert_eq!(found, [(vec![Kind::Talk, Kind::Laugh], [0, 1, 0], 1), (vec![Kind::Laugh], [1, 1, 0], 1), (vec![Kind::Song], [0, 0, 1], 1)]);
         let again: Row = serde_json::from_str(&serde_json::to_string(&rows[0]).unwrap()).unwrap();
         assert_eq!((again.kind(), spoken(0.0, 1.0).kind()), (Some(Kind::Laugh), None));
+    }
+
+    /// 歌うと声の点数が下がり、別の人と見られる。だれの声でも、印を付けて見立てと比べられる
+    #[test]
+    fn other_voices_are_checked_apart_and_stay_out_of_my_moods() {
+        let song = Row { kinds: serde_json::from_str(r#"{"talk":0.1,"laugh":0.0,"song":0.6,"words":false}"#).unwrap(), mood: Some(Mood::Singing), ..spoken(-10.0, 300.0) };
+        let labeled = |labels: Vec<Label>| {
+            let mut row = song.clone();
+            row.mark(labels);
+            row
+        };
+        let rows = [
+            song.clone(),
+            labeled(vec![Label::Aside]),
+            labeled(vec![Label::Friend]),
+            Row { mood: Some(Mood::LaughOnly), ..labeled(vec![Label::Game, Label::Tv]) },
+            Row { voice: Some(0.1), ..song.clone() },
+            Row { voice: None, ..song.clone() },
+            labeled(vec![Label::Me, Label::Friend]),
+        ];
+        let found: Vec<_> = kind_groups(&rows, 0.36).into_iter().map(|group| (group.whose, group.marked, group.seen, group.agreed)).collect();
+        assert_eq!(found, [(Whose::Mine, vec![Kind::Song], [0, 0, 2], 2), (Whose::Others, vec![Kind::Laugh], [0, 0, 1], 0), (Whose::Others, vec![Kind::Song], [0, 0, 1], 1), (Whose::Unsure, vec![Kind::Song], [0, 0, 3], 3)]);
+        let mine = moods(&rows, &[Some(1.0); 4], 0.36);
+        assert_eq!((mine.len(), mine[0].count), (1, 2), "調子の表は、本人の声だけ");
     }
 
     #[test]
