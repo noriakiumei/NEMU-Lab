@@ -326,7 +326,7 @@ class SoundingTests(unittest.TestCase):
                 for told in ('"sounding"', '"voicing"', '"stage"'):
                     self.assertNotIn(told, out.getvalue())
 
-    def play(self, output, during=lambda reader: None):
+    def play(self, output, during=lambda reader: None, answer=None):
         assets = TemporaryDirectory()
         self.addCleanup(assets.cleanup)
         root = Path(assets.name)
@@ -338,7 +338,7 @@ class SoundingTests(unittest.TestCase):
                 mock.patch.object(voice, "sounding", told.append), \
                 redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             with reader.changed:
-                job = mock.Mock(turn=reader.turn, nod=False, expiry=None, key=("あ", "neutral"), queued=time.monotonic())
+                job = mock.Mock(turn=reader.turn, nod=False, answer=answer, expiry=None, key=("あ", "neutral"), queued=time.monotonic())
                 reader.clips.append((job, (Path(voice.__file__).parent / "happy-2.wav").read_bytes(), "preset"))
             Thread(target=reader.play_loop, daemon=True).start()
             during(reader)
@@ -442,6 +442,25 @@ class SoundingTests(unittest.TestCase):
                         self.assertEqual(told, [True, False])
                     go.set()
                     wait(lambda: told == [True, False] and reader.rendering is None)
+
+    def test_the_app_is_told_when_a_sentence_of_its_answer_starts(self):
+        # hear/pace.rs measures the answer with this; a line that is not a part of an answer tells nothing
+        for answer, times in ((7, 1), (None, 0)):
+            with self.subTest(answer=answer), mock.patch.object(voice, "tell_started") as tell:
+                output = mock.Mock()
+                device = output.return_value
+                device.header.flags, device.volume, device.rate = 1, 1.0, 48000
+                device.seconds.return_value = device.app_volume.return_value = 0.2
+                self.play(output, answer=answer)
+                self.assertEqual(tell.call_count, times)
+                if times:
+                    number, waited = tell.call_args.args
+                    self.assertEqual(number, 7)
+                    self.assertTrue(0 <= waited < 5)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            voice.tell_started(7, 0.61234)
+        self.assertEqual(json.loads(out.getvalue()), {"started": {"answer": 7, "waited": 0.612}})
 
     def test_the_report_is_one_line_of_json(self):
         out = io.StringIO()

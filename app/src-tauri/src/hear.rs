@@ -32,6 +32,8 @@ mod over;
 mod mic;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod nod;
+/// 声の会話の、返事までの時間を測る（決定 088）
+pub mod pace;
 /// 文字起こしのモデルの一覧と、どれを使うか
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) mod model;
@@ -373,6 +375,7 @@ fn start_listening(app: &AppHandle) {
             move |talking: bool| {
                 TALKING.store(talking, Ordering::SeqCst);
                 if talking {
+                    pace::listen();
                     *FOR_NEMU.lock().unwrap_or_else(|e| e.into_inner()) = None;
                     show_words(&app, "");
                 }
@@ -466,7 +469,7 @@ fn start_listening(app: &AppHandle) {
                 if !crate::chat::is_answering() && !crate::voice::speaking() {
                     crate::voice::send(&app, crate::voice::VoiceRequest::Stop);
                 }
-                let sent = heard_text(&app, text.clone(), false);
+                let sent = heard_text(&app, text.clone(), false, pace::Said::now(Some(audio.ended()), heard_at));
                 who::note(&app, clip, who::Part::Talk, if sent { who::Did::Sent } else { who::Did::Dropped }, score, Some(judged), Some(&text));
             }
         };
@@ -481,6 +484,7 @@ fn start_listening(app: &AppHandle) {
                     crate::voice::send(&app, crate::voice::VoiceRequest::Hush { on });
                 }
                 Overlap::Taken { stop } => {
+                    pace::listen();
                     TALKING.store(true, Ordering::SeqCst);
                     *FOR_NEMU.lock().unwrap_or_else(|e| e.into_inner()) = None;
                     *CUT_IN.lock().unwrap_or_else(|e| e.into_inner()) = ACCEPTED.lock().unwrap_or_else(|e| e.into_inner()).take().filter(|_| stop);
@@ -726,10 +730,14 @@ fn prepare_early(app: &AppHandle, audio: engine::Audio, clip: Option<who::Clip>)
     std::thread::spawn(move || {
         let still = || EARLY.load(Ordering::SeqCst) == number;
         // 失敗したら何も渡さない（話し終わってから、ふつうに文字にする）
+        let since = std::time::Instant::now();
         let Some(text) = engine::model_ready(&app).then(|| engine::transcribe(&app, &audio).ok()).flatten() else {
             be_patient(number, pause::WAIT);
             return;
         };
+        if still() {
+            pace::transcribed(since);
+        }
         let text = text.trim().to_string();
         let ending = words::ending(&text);
         be_patient(number, pause::wait(ending));
@@ -912,6 +920,7 @@ pub fn on_key(app: &AppHandle, state: ShortcutState) {
         ShortcutState::Pressed => {
             // NEMU. が話している途中でも、押したら読み上げを止めて聞く（#595）
             crate::voice::send(app, crate::voice::VoiceRequest::Stop);
+            pace::listen();
             // マイクが開くまで 0.4 秒ほどかかる。「聞いているよ」は、開いて音を取りはじめてから出す（それより前の声は入らないため）
             let listening = app.clone();
             let ready = move || {
@@ -932,13 +941,14 @@ pub fn on_key(app: &AppHandle, state: ShortcutState) {
             let Some(recording) = engine::stop() else { return };
             crate::voice::stage(app, "文字にしている");
             let app = app.clone();
-            std::thread::spawn(move || heard(&app, recording));
+            let released = std::time::Instant::now();
+            std::thread::spawn(move || heard(&app, recording, released));
         }
     }
 }
 
 /// 離したあと：文字にして、チャットに送る
-fn heard(app: &AppHandle, recording: engine::Recording) {
+fn heard(app: &AppHandle, recording: engine::Recording, released: std::time::Instant) {
     let held = recording.held();
     let audio = match recording.finish() {
         Ok(audio) => audio,
@@ -963,11 +973,11 @@ fn heard(app: &AppHandle, recording: engine::Recording) {
             return;
         }
     };
-    heard_audio(app, audio);
+    heard_audio(app, audio, released);
 }
 
 /// 聞いた音を文字にして、チャットに送る。key は、キーを押して話したとき（待ち受けでは、聞きとれなくても何も言わない）。送ったら true
-fn heard_audio(app: &AppHandle, audio: engine::Audio) {
+fn heard_audio(app: &AppHandle, audio: engine::Audio, released: std::time::Instant) {
     if audio.seconds() < SHORTEST {
         // 短く押しただけなら、チャットの入力欄を前に出して、文字で話しかけられるようにする
         show_state(app, AgentState::Idle, None);
@@ -976,7 +986,7 @@ fn heard_audio(app: &AppHandle, audio: engine::Audio) {
         return;
     }
     if let Some(text) = transcribed(app, &audio) {
-        heard_text(app, text, true);
+        heard_text(app, text, true, pace::Said::now(None, released));
     }
 }
 
@@ -996,7 +1006,9 @@ fn transcribed(app: &AppHandle, audio: &engine::Audio) -> Option<String> {
         }
         show_state(app, AgentState::Idle, None);
     }
+    let since = std::time::Instant::now();
     engine::transcribe(app, audio)
+        .inspect(|_| pace::transcribed(since))
         .map_err(|e| {
             eprintln!("文字にできなかった: {e}");
             failed("声を文字にできなかった");
@@ -1005,7 +1017,7 @@ fn transcribed(app: &AppHandle, audio: &engine::Audio) -> Option<String> {
 }
 
 /// 文字にしたことばを、チャットに送る。送るものがなければ false
-fn heard_text(app: &AppHandle, text: String, key: bool) -> bool {
+fn heard_text(app: &AppHandle, text: String, key: bool, said: pace::Said) -> bool {
     show_state(app, AgentState::Idle, None);
     show_words(app, text.trim());
     if text.trim().is_empty() {
@@ -1019,19 +1031,19 @@ fn heard_text(app: &AppHandle, text: String, key: bool) -> bool {
     if !key {
         let mut later = LATER.lock().unwrap_or_else(|e| e.into_inner());
         if !later.is_empty() || crate::chat::is_answering() || crate::voice::speaking() {
-            later.push(text);
+            later.push((text, said));
             if later.len() == 1 {
                 std::thread::spawn(move || send_later(app));
             }
             return true;
         }
     }
-    send_text(app, text);
+    send_text(app, text, said);
     true
 }
 
 /// 返事を考えている・返事の声を作っているあいだに、待ち受けで聞いたことば。返事が終わったら、まとめて送る
-static LATER: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static LATER: Mutex<Vec<(String, pace::Said)>> = Mutex::new(Vec::new());
 /// それを取っておく長さ。過ぎたら、ふつうに送って断ってもらう
 const LATER_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
 
@@ -1041,13 +1053,15 @@ fn send_later(app: AppHandle) {
     while (crate::chat::is_answering() || crate::voice::speaking()) && since.elapsed() < LATER_WAIT {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    let text = std::mem::take(&mut *LATER.lock().unwrap_or_else(|e| e.into_inner())).join("");
-    send_text(app, text);
+    let (texts, said): (Vec<_>, Vec<_>) = std::mem::take(&mut *LATER.lock().unwrap_or_else(|e| e.into_inner())).into_iter().unzip();
+    // 時間は、最後のことばから数える
+    let Some(said) = said.last() else { return };
+    send_text(app, texts.concat(), *said);
 }
 
-fn send_text(app: AppHandle, text: String) {
+fn send_text(app: AppHandle, text: String, said: pace::Said) {
     tauri::async_runtime::spawn(async move {
-        if let Err(e) = crate::chat::send_heard(app.clone(), text).await {
+        if let Err(e) = crate::chat::send_heard(app.clone(), text, said).await {
             // 断られたら、先の用意も要らない
             forget_early();
             crate::voice::stage(&app, "終わり");
@@ -1089,6 +1103,8 @@ mod engine {
         rate: u32,
         /// 同じあいだに PC から出ていた音（同じ速さ）。鳴っていなければ None
         played: Option<Vec<f32>>,
+        /// この音の終わりの時刻
+        ended: Instant,
     }
 
     impl Audio {
@@ -1098,6 +1114,10 @@ mod engine {
 
         pub fn seconds(&self) -> f32 {
             self.samples.len() as f32 / self.rate.max(1) as f32
+        }
+
+        pub fn ended(&self) -> Instant {
+            self.ended
         }
     }
 
@@ -1389,7 +1409,7 @@ mod engine {
     /// 既定のマイクから、止めるまで取る。マイクは止めたら閉じる
     fn record(app: Option<&AppHandle>, stop: &AtomicBool, ready: impl FnOnce()) -> Result<Audio, String> {
         let tape = record_tape(app, stop, LONGEST, ready)?;
-        Ok(Audio { samples: tape.voice(0, tape.end()).to_vec(), rate: echo::RATE, played: tape.played(0, tape.end()) })
+        Ok(Audio { samples: tape.voice(0, tape.end()).to_vec(), rate: echo::RATE, played: tape.played(0, tape.end()), ended: Instant::now() })
     }
 
     fn record_tape(app: Option<&AppHandle>, stop: &AtomicBool, longest: Duration, ready: impl FnOnce()) -> Result<echo::Tape, String> {
@@ -1507,7 +1527,10 @@ mod engine {
         let mut pending: Vec<f32> = Vec::new();
         let mut tape = echo::Tape::new(TAPE);
         // 区切りの長さは、いつも VAD に渡した分だけ数える
-        let cut = |tape: &echo::Tape, from: usize, to: usize| Audio { samples: tape.voice(from, to).to_vec(), rate: VAD_RATE, played: tape.played(from, to) };
+        let cut = |tape: &echo::Tape, from: usize, to: usize| {
+            let ago = Duration::from_secs_f32(tape.end().saturating_sub(to) as f32 / VAD_RATE as f32);
+            Audio { samples: tape.voice(from, to).to_vec(), rate: VAD_RATE, played: tape.played(from, to), ended: Instant::now().checked_sub(ago).unwrap_or_else(Instant::now) }
+        };
         // 声の点数を出す音（who.rs）。登録していなければ、取り分けない
         let clip = |tape: &echo::Tape, from: usize, to: usize, gaps: &[Span], reading: bool| {
             let parts = if who::watching() { who::without(from, to, gaps) } else { Vec::new() };
@@ -1643,7 +1666,7 @@ mod engine {
             }
             match act {
                 // 比べる相手は、少し前から。NEMU. の声と、消し残りの切れ目は、そろわない
-                Some(Act::Ask(from)) => on_over(super::Overlap::Compare(Audio { samples: tape.voice(from, now).to_vec(), rate: VAD_RATE, played: tape.played(now.saturating_sub(COMPARED), now) })),
+                Some(Act::Ask(from)) => on_over(super::Overlap::Compare(Audio { samples: tape.voice(from, now).to_vec(), rate: VAD_RATE, played: tape.played(now.saturating_sub(COMPARED), now), ended: Instant::now() })),
                 Some(Act::Rest) => on_over(super::Overlap::Hush(true)),
                 Some(Act::GoOn) => on_over(super::Overlap::Hush(false)),
                 Some(Act::Taken(from)) => {
@@ -1830,14 +1853,14 @@ mod engine {
         let text = transcribe_with(model, &recognizer, audio)?;
         let Some(played) = audio.played.as_ref().filter(|_| !text.is_empty()) else { return Ok(text) };
         // PC から出ていたことばと同じなら、使う人の声ではなく、消し残り
-        let played = transcribe_with(model, &recognizer, &Audio { samples: played.clone(), rate: audio.rate, played: None })?;
+        let played = transcribe_with(model, &recognizer, &Audio { samples: played.clone(), rate: audio.rate, played: None, ended: audio.ended })?;
         Ok(if echo::same_words(&text, &played) { String::new() } else { text })
     }
 
     /// 重なって聞こえたことばと、それが NEMU. のことばと違うか
     pub fn compare(app: &AppHandle, audio: &Audio) -> Result<(Option<super::over::Answer>, String), String> {
         let (model, recognizer) = recognizer(app)?;
-        let part = |samples: &[f32]| transcribe_with(model, &recognizer, &Audio { samples: samples.to_vec(), rate: audio.rate, played: None });
+        let part = |samples: &[f32]| transcribe_with(model, &recognizer, &Audio { samples: samples.to_vec(), rate: audio.rate, played: None, ended: audio.ended });
         let heard = part(&audio.samples)?;
         let played = audio.played.as_ref().map_or(Ok(String::new()), |played| part(played))?;
         let answer = match () {
@@ -1881,7 +1904,7 @@ mod engine {
 
         #[test]
         fn prepared_raises_a_quiet_voice_and_pads_silence() {
-            let audio = Audio { samples: vec![0.001, -0.002, 0.0], rate: 16_000, played: None };
+            let audio = Audio { samples: vec![0.001, -0.002, 0.0], rate: 16_000, played: None, ended: Instant::now() };
             let out = prepared(&audio);
             assert_eq!(out.len(), 4_000 + 3 + 8_000);
             // 30 倍まで
@@ -1903,7 +1926,7 @@ mod engine {
             println!("読み込み：{:.1} 秒", since.elapsed().as_secs_f32());
             let wav = std::env::var("NEMU_HEAR_TEST_WAV").expect("NEMU_HEAR_TEST_WAV");
             let wave = sherpa_onnx::Wave::read(&wav).expect("wav");
-            let audio = Audio { samples: wave.samples().to_vec(), rate: wave.sample_rate() as u32, played: None };
+            let audio = Audio { samples: wave.samples().to_vec(), rate: wave.sample_rate() as u32, played: None, ended: Instant::now() };
             let since = Instant::now();
             let text = transcribe_with(model, &recognizer, &audio).expect("文字起こし");
             println!("{:.1} 秒の音声を {:.2} 秒で：{text}", audio.seconds(), since.elapsed().as_secs_f32());
@@ -1937,6 +1960,9 @@ mod engine {
         }
         pub fn seconds(&self) -> f32 {
             0.0
+        }
+        pub fn ended(&self) -> std::time::Instant {
+            std::time::Instant::now()
         }
     }
     pub struct Matcher;

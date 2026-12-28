@@ -35,6 +35,7 @@ use tauri::{AppHandle, Emitter};
 use crate::ai::Outcome;
 use crate::cli::{Brain, Setup};
 use crate::cli::BRAINS;
+use crate::hear::pace::{self, End, Said};
 use crate::memory::{self, Owner};
 use crate::voice::{self, VoiceRequest};
 use crate::messages::{send_to_body, show_state, AgentState, BodyCommand, Emotion};
@@ -355,10 +356,10 @@ pub async fn chat_send(
     photo: Option<String>,
     files: Option<Vec<String>>,
 ) -> Result<(), String> {
-    send(app, room, brain, model, effort, text, photo, files, false).await
+    send(app, room, brain, model, effort, text, photo, files, None).await
 }
 
-/// `chat_send` の中身。`voiced` は、声で話しかけられたか
+/// `chat_send` の中身。`voiced` は、声で話しかけられたときの、文字にし終えるまでの時刻
 #[allow(clippy::too_many_arguments)]
 async fn send(
     app: AppHandle,
@@ -369,7 +370,7 @@ async fn send(
     text: String,
     photo: Option<String>,
     files: Option<Vec<String>>,
-    voiced: bool,
+    voiced: Option<Said>,
 ) -> Result<(), String> {
     let mut text = text.trim().to_string();
     // 記憶・人格（V2）が経験として読むのは、使う人が打ったことばだけ（このあとに付ける写真の印や前置きは入れない）
@@ -416,8 +417,11 @@ async fn send(
     }
     // 声で話しかけられて、同じことばで先に用意していれば続きを使う。ほかは捨てる（`early.rs`）
     // `BUSY` を取ってから書く（同時に来た文字と声を取り違えない）
-    VOICE_TURN.store(voiced, Ordering::SeqCst);
-    early::decide(voiced.then_some((room, text.as_str())));
+    VOICE_TURN.store(voiced.is_some(), Ordering::SeqCst);
+    early::decide(voiced.map(|_| (room, text.as_str())));
+    if let Some(said) = voiced {
+        pace::sent(&app, said, &spoken);
+    }
     STOP.store(false, Ordering::SeqCst);
     *LAST_CHOICE.lock().unwrap_or_else(|e| e.into_inner()) = Some((brain, Setup { model: model.clone(), effort: effort.clone() }));
     if announces_answer(room) {
@@ -434,7 +438,7 @@ async fn send(
     let worker = app.clone();
     let setup = Setup { model, effort };
     // 声の会話では、言うことがなければ黙っていてよい（決定 086）。文字で送られたことばには、必ず答える
-    let may_pass = voiced;
+    let may_pass = voiced.is_some();
     let result = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<(Owner, Reply)>, (Owner, String)> {
         let first = room.partner().unwrap_or(Owner::Nemu);
         let (brain, exe) = pick(brain).map_err(|e| (first, e))?;
@@ -464,6 +468,13 @@ async fn send(
     let passed = result.as_ref().is_ok_and(|lines| lines.is_empty());
     if passed && announces_answer(room) {
         send_to_body(&app, BodyCommand::SpokenOver);
+    }
+    if voiced.is_some() {
+        let (end, reply) = match &result {
+            Err(_) => (End::Failed, ""),
+            Ok(lines) => lines.last().map_or((End::Silent, ""), |(_, reply)| (if reply.stopped { End::Stopped } else { End::Said }, reply.text.as_str())),
+        };
+        pace::done(&app, end, reply, voice::enabled(&app));
     }
     // 声を出さないときは、ここで終わり（声を出すときは、声のワーカーが「読み上げ中」「終わり」を送る）
     if passed || !voice::enabled(&app) {
@@ -643,6 +654,10 @@ fn answer(
         *slot = None;
         prepare(slot, owner, brain, exe, setup, light, crate::confirm::full_access(app))?;
     }
+    if request.is_some() && !light {
+        let used = slot.as_ref().is_some_and(|agent| agent.asked);
+        pace::asking(used, [Some(brain.label()), setup.model.as_deref(), setup.effort.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("・"));
+    }
     *SPEAKING.lock().unwrap_or_else(|e| e.into_inner()) = Some((room, owner, may_pass));
     let aloud = !QUIET.load(Ordering::SeqCst);
     let speech = aloud.then(|| begin_speech(app, owner, room));
@@ -741,6 +756,7 @@ fn prepare(slot: &mut Option<Agent>, owner: Owner, brain: Brain, exe: &std::path
         agent.conversation = NEXT_CONVERSATION.fetch_add(1, Ordering::SeqCst);
         // ルーティンの会話は、チャットの会話（任せた作業の結果を部屋に返す先）として数えない
         if !light {
+            pace::started();
             LIVE[owner as usize].store(agent.conversation, Ordering::SeqCst);
         }
         // 新しい会話のはじめに、グループの最近のやりとりを渡す
@@ -786,7 +802,7 @@ pub fn is_answering() -> bool {
 
 /// 声で話しかけられたことばを、チャットで打ったのと同じように送る（#569）。
 /// 部屋は、いまデスクトップにいる子との個チャ。頭脳は、チャットの画面で最後に使ったもの（まだなら入っているものの最初）
-pub async fn send_heard(app: AppHandle, text: String) -> Result<(), String> {
+pub async fn send_heard(app: AppHandle, text: String, said: Said) -> Result<(), String> {
     // ルーティンを考えているだけなら、`chat_send` が終わるのを待つ
     if is_answering() {
         return Err("いま考えているところだよ。ちょっと待ってね".into());
@@ -798,7 +814,7 @@ pub async fn send_heard(app: AppHandle, text: String) -> Result<(), String> {
     }
     // チャットの画面が開いていれば、すぐ使う人の発言として出してもらう
     let _ = app.emit_to("settings", "chat-done", ());
-    send(app, Some(room), brain, setup.model, setup.effort, text, None, None, true).await
+    send(app, Some(room), brain, setup.model, setup.effort, text, None, None, Some(said)).await
 }
 
 /// ルーティン（#162）から：使う人に見せずに、いまのキャラ（デスクトップにいる子）のルーティン用の軽い頭脳に話しかけ、返事の本文を返す。
@@ -1179,6 +1195,7 @@ pub fn chat_forget(app: AppHandle) -> Result<(), String> {
     crate::talk::clear();
     crate::will::clear();
     crate::music::clear();
+    pace::forget_words(&app);
     crate::dances::clear(&app);
     crate::tasks::drop_chat(&app);
     memory::clear()
@@ -1220,6 +1237,7 @@ pub fn forgot(app: &AppHandle, words: Vec<String>) {
     crate::will::forget(&own);
     crate::talk::forget(&words);
     crate::music::forget(&words);
+    pace::forget_words(app);
     crate::dances::forget(app, &words);
     crate::tasks::refresh(app);
     if let Ok(mut forgot) = FORGOT.lock() {
@@ -1512,6 +1530,7 @@ static NEXT_SPEECH: AtomicU64 = AtomicU64::new(1);
 /// `owner` の返事の読み上げを始める。返すのは、その返事の番号
 fn begin_speech(app: &AppHandle, owner: Owner, room: Room) -> u64 {
     let number = NEXT_SPEECH.fetch_add(1, Ordering::SeqCst);
+    pace::speech(number);
     *SPEECH.lock().unwrap_or_else(|e| e.into_inner()) = (String::new(), 0);
     // NEMU. のいまの気分と眠さを、声に渡す（声のパターンによっては、話し方に出る。docs/voice.md）
     let (mood, activation) = crate::persona::feeling(room).unwrap_or(("平常", 0.0));
@@ -1552,6 +1571,7 @@ fn emit_speech_delta(app: Option<&AppHandle>, text: &str) {
     speech.1 += fresh.len();
     drop(speech);
     if !fresh.is_empty() {
+        pace::letter();
         voice::chat(app, owner, VoiceRequest::ChatDelta { text: fresh });
     }
 }

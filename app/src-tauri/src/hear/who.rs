@@ -8,7 +8,7 @@ use super::gate::{Limits, Verdict, Why};
 use super::pause::Span;
 use super::{call, engine, home};
 use crate::download::{self, Trouble};
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -58,7 +58,7 @@ struct Profile {
 
 static PROFILE: Mutex<Option<Arc<Profile>>> = Mutex::new(None);
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -461,7 +461,7 @@ fn record(job: Job) -> Result<(), String> {
         said: job.said.filter(|_| ERASED.load(Ordering::SeqCst) == job.erased),
         meant: None,
     };
-    write_row(&dir, &row).map_err(|e| e.to_string())?;
+    append(&log_file(&dir), &row).map_err(|e| e.to_string())?;
     drop(turn);
     changed(&job.app);
     Ok(())
@@ -561,14 +561,13 @@ fn save(path: &Path, text: &str) -> std::io::Result<()> {
     saved
 }
 
-/// `LOG` を取ってから呼ぶ
-fn write_row(dir: &Path, row: &Row) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let path = log_file(dir);
-    if std::fs::metadata(&path).is_ok_and(|file| file.len() > LOG_LIMIT) {
-        let text = std::fs::read_to_string(&path)?;
+/// 記録のファイルに、1 行足す。同じファイルを、ほかから触らないようにしてから呼ぶ
+pub(super) fn append(path: &Path, row: &impl Serialize) -> std::io::Result<()> {
+    std::fs::create_dir_all(path.parent().unwrap_or(path))?;
+    if std::fs::metadata(path).is_ok_and(|file| file.len() > LOG_LIMIT) {
+        let text = std::fs::read_to_string(path)?;
         let lines: Vec<&str> = text.lines().collect();
-        save(&path, &(lines[lines.len() / 2..].join("\n") + "\n"))?;
+        save(path, &(lines[lines.len() / 2..].join("\n") + "\n"))?;
     }
     // 前に行の途中で落ちていたら、その行にはつなげない
     let mut file = std::fs::File::options().read(true).append(true).create(true).open(path)?;
@@ -585,7 +584,12 @@ static LOG: Mutex<()> = Mutex::new(());
 
 fn rows(dir: &Path) -> Vec<Row> {
     let _turn = lock(&LOG);
-    let text = std::fs::read_to_string(log_file(dir)).unwrap_or_default();
+    read_rows(&log_file(dir))
+}
+
+/// 記録のファイルを読む
+pub(super) fn read_rows<T: DeserializeOwned>(path: &Path) -> Vec<T> {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
     // 途中で落ちて切れた行は、とばす
     text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect()
 }
@@ -856,7 +860,7 @@ pub fn hear_who_finish(cancel: bool) {
     STOP.store(true, Ordering::SeqCst);
 }
 
-fn remove(path: &Path) -> Result<(), String> {
+pub(super) fn remove(path: &Path) -> Result<(), String> {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("消せなかった: {e}")),
         _ => Ok(()),
@@ -934,11 +938,15 @@ pub fn hear_who_relabel(app: AppHandle, at: String, part: Part, labels: Option<V
 }
 
 /// 記録を 1 つずつ直して、書き直す。`keep_broken` なら、読めない行をそのまま残す。`LOG` を取ってから呼ぶ
-fn rewrite(dir: &Path, keep_broken: bool, mut change: impl FnMut(&mut Row)) -> std::io::Result<()> {
-    let text = std::fs::read_to_string(log_file(dir))?;
+fn rewrite(dir: &Path, keep_broken: bool, change: impl FnMut(&mut Row)) -> std::io::Result<()> {
+    rewrite_rows(&log_file(dir), keep_broken, change)
+}
+
+pub(super) fn rewrite_rows<T: Serialize + DeserializeOwned>(path: &Path, keep_broken: bool, mut change: impl FnMut(&mut T)) -> std::io::Result<()> {
+    let text = std::fs::read_to_string(path)?;
     let mut lines = String::with_capacity(text.len());
     for line in text.lines() {
-        match serde_json::from_str::<Row>(line) {
+        match serde_json::from_str::<T>(line) {
             Ok(mut row) => {
                 change(&mut row);
                 lines += &serde_json::to_string(&row)?;
@@ -948,7 +956,7 @@ fn rewrite(dir: &Path, keep_broken: bool, mut change: impl FnMut(&mut Row)) -> s
         }
         lines.push('\n');
     }
-    save(&log_file(dir), &lines)
+    save(path, &lines)
 }
 
 #[cfg(test)]
@@ -1019,7 +1027,7 @@ mod tests {
     fn the_log_is_grouped_by_label() {
         let dir = dir("log");
         for (label, part, voice) in [(Label::Me, Part::Talk, Some(0.7)), (Label::Tv, Part::Talk, Some(0.1)), (Label::Me, Part::Talk, Some(0.5)), (Label::Me, Part::After, None), (Label::Me, Part::Talk, Some(0.6))] {
-            write_row(&dir, &row(label, part, voice)).unwrap();
+            append(&log_file(&dir), &row(label, part, voice)).unwrap();
         }
         let text = std::fs::read_to_string(log_file(&dir)).unwrap();
         assert!(text.starts_with(r#"{"at":"2026-12-27T18:00:00+09:00","registered":"a","part":"talk","label":"me","voice":0.7,"#), "{text}");
@@ -1037,10 +1045,10 @@ mod tests {
         assert!(std::fs::read_to_string(log_file(&dir)).unwrap().ends_with("{\"at\":\"20\n"), "読めない行も、消さずに残す");
         let labels: Vec<_> = super::rows(&dir).into_iter().map(|row| row.label).collect();
         assert_eq!(labels, [Label::Me, Label::Tv, Label::Me, Label::Phone, Label::Me]);
-        write_row(&dir, &row(Label::Other, Part::Talk, None)).unwrap();
+        append(&log_file(&dir), &row(Label::Other, Part::Talk, None)).unwrap();
         // 切れた行のすぐあとでも、次の記録は残る
         std::fs::write(log_file(&dir), "{\"at\":\"20").unwrap();
-        write_row(&dir, &row(Label::Other, Part::Talk, None)).unwrap();
+        append(&log_file(&dir), &row(Label::Other, Part::Talk, None)).unwrap();
         assert_eq!(super::rows(&dir).len(), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1076,7 +1084,7 @@ mod tests {
         let dir = dir("words");
         let mut told = Row { said: Some("ネム。".into()), meant: Some("眠い".into()), ..row(Label::None, Part::Talk, Some(0.5)) };
         told.mark(vec![Label::Friend, Label::Me]);
-        write_row(&dir, &told).unwrap();
+        append(&log_file(&dir), &told).unwrap();
         let read = &super::rows(&dir)[0];
         assert_eq!((read.said.as_deref(), read.meant.as_deref(), read.labels()), (Some("ネム。"), Some("眠い"), vec![Label::Me, Label::Friend]));
         let text = std::fs::read_to_string(log_file(&dir)).unwrap();
@@ -1142,7 +1150,7 @@ mod tests {
         let line = serde_json::to_string(&row(Label::Me, Part::Talk, Some(0.5))).unwrap();
         let many = LOG_LIMIT as usize / line.len() + 10;
         std::fs::write(log_file(&dir), (line + "\n").repeat(many)).unwrap();
-        write_row(&dir, &row(Label::Tv, Part::Talk, None)).unwrap();
+        append(&log_file(&dir), &row(Label::Tv, Part::Talk, None)).unwrap();
         let rows = rows(&dir);
         assert_eq!(rows.len(), many - many / 2 + 1);
         assert_eq!(rows.last().unwrap().label, Label::Tv);

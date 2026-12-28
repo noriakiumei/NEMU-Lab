@@ -6,6 +6,7 @@ import type { Emotion } from "./messages";
 import { syncSlider } from "./ui";
 import { copilotSeenNote, copilotWindowsNote, type CopilotState } from "./consent";
 import { setupHearModel } from "./hear-model";
+import { setupHearPace } from "./hear-pace";
 import { setupHearWho } from "./hear-who";
 import { noticeQuiet } from "./voice-quiet";
 import { setupVoiceInstall } from "./voice-setup";
@@ -202,6 +203,7 @@ export async function setupVoiceSettings() {
   if (!isTauri()) return;
   void setupHearModel();
   void setupHearWho();
+  void setupHearPace();
   // 声を作るものを入れ終わったら、設定を開き直さなくても使えるようにする
   await setupVoiceInstall(async () => {
     Object.assign(pc, await voicePc());

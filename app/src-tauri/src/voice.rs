@@ -481,6 +481,11 @@ fn start_worker(app: &AppHandle, runtime: &Runtime, engine: Engine) -> std::io::
                     let _ = app.emit_to("settings", "voice-skipped", skipped);
                     continue;
                 }
+                // 返事の声が鳴りはじめた（返事までの時間を測る。hear/pace.rs）
+                if let Some((answer, waited)) = value.as_ref().and_then(started_report) {
+                    crate::hear::pace::sounded(answer, waited);
+                    continue;
+                }
                 match value.and_then(|v| v.get("stage")?.as_str().map(String::from)) {
                     Some(name) => stage(&app, &name),
                     None => {
@@ -538,6 +543,12 @@ fn skipped_report(value: &serde_json::Value) -> Option<Skipped> {
         _ => return None,
     };
     Some(Skipped { answer: report.get("answer")?.as_u64()?, reason })
+}
+
+/// ワーカーの {"started": {"answer": 番号, "waited": 文を受け取ってからの秒数}}
+fn started_report(value: &serde_json::Value) -> Option<(u64, f32)> {
+    let report = value.get("started")?;
+    Some((report.get("answer")?.as_u64()?, report.get("waited")?.as_f64()? as f32))
 }
 
 fn making_report(value: &serde_json::Value) -> Option<bool> {
@@ -1145,6 +1156,13 @@ mod tests {
         assert_eq!(making_report(&json!({"making": true})), Some(true));
         assert_eq!(making_report(&json!({"making": false})), Some(false));
         assert_eq!(making_report(&json!({"stage": "読み上げ中"})), None);
+    }
+
+    #[test]
+    fn worker_reports_when_an_answer_starts_to_sound() {
+        assert_eq!(started_report(&json!({"started": {"answer": 3, "waited": 0.5}})), Some((3, 0.5)));
+        assert_eq!(started_report(&json!({"started": {"waited": 0.5}})), None);
+        assert_eq!(started_report(&json!({"stage": "読み上げ中"})), None);
     }
 
     #[test]
