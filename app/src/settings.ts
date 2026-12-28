@@ -493,6 +493,25 @@ fullAccess.addEventListener("change", async () => {
   }
 });
 
+// ---- 声の会話は、速い頭脳で答える（決定 094） ----
+const quickVoice = document.querySelector<HTMLInputElement>("#quick-voice")!;
+quickVoice.disabled = !desktop;
+if (desktop) {
+  void invoke<{ quickVoice: boolean }>("ai_settings")
+    .then((s) => (quickVoice.checked = s.quickVoice))
+    .catch(console.error);
+}
+quickVoice.addEventListener("change", async () => {
+  const on = quickVoice.checked;
+  try {
+    await invoke("set_quick_voice", { on });
+    status.textContent = on ? "声の会話は、速い頭脳で答えます" : "声の会話も、チャットと同じ頭脳で答えます";
+  } catch (error) {
+    quickVoice.checked = !on;
+    status.textContent = String(error);
+  }
+});
+
 // ---- 裏操作モード（#187）。タスクトレイのメニューで変えたときも合わせる ----
 const backgroundMode = document.querySelector<HTMLInputElement>("#background-mode")!;
 backgroundMode.disabled = !desktop;

@@ -56,6 +56,8 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 static FULL_ACCESS: AtomicBool = AtomicBool::new(true);
 /// 裏操作モード（#187）
 static BACKGROUND: AtomicBool = AtomicBool::new(true);
+/// 声の会話には、速い頭脳で答える（決定 094）
+static QUICK_VOICE: AtomicBool = AtomicBool::new(true);
 /// 触らせないアプリ（実行ファイルの名前。#187）
 static BLOCKED_APPS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// 触らせないアプリを書いたファイルがあるのに、読めなかった（使う人が書き直すまで）
@@ -71,6 +73,9 @@ pub struct AiSettings {
     /// 裏操作モード（#187）。はじめはオン
     #[serde(default = "on")]
     background: bool,
+    /// 声の会話には、速い頭脳で答える（決定 094）。はじめはオン
+    #[serde(default = "on")]
+    quick_voice: bool,
     /// AI に読ませない・操作させないアプリ（chrome.exe のような実行ファイルの名前。#187）
     #[serde(default)]
     blocked_apps: Vec<String>,
@@ -78,7 +83,7 @@ pub struct AiSettings {
 
 impl Default for AiSettings {
     fn default() -> Self {
-        Self { full_access: true, background: true, blocked_apps: Vec::new() }
+        Self { full_access: true, background: true, quick_voice: true, blocked_apps: Vec::new() }
     }
 }
 
@@ -171,10 +176,17 @@ fn load(app: &AppHandle) {
         BLOCKED_UNREAD.store(unread, Ordering::Relaxed);
         FULL_ACCESS.store(settings.full_access, Ordering::Relaxed);
         BACKGROUND.store(settings.background, Ordering::Relaxed);
+        QUICK_VOICE.store(settings.quick_voice, Ordering::Relaxed);
         if let Ok(mut blocked) = BLOCKED_APPS.lock() {
             *blocked = settings.blocked_apps;
         }
     });
+}
+
+/// 声の会話には、速い頭脳で答えるか（決定 094）
+pub fn quick_voice(app: &AppHandle) -> bool {
+    load(app);
+    QUICK_VOICE.load(Ordering::Relaxed)
 }
 
 /// 裏操作モードか（設定のオンオフ。NEMU. が見えないときも裏で操作するのは `ai/`）
@@ -230,6 +242,7 @@ fn current() -> AiSettings {
     AiSettings {
         full_access: FULL_ACCESS.load(Ordering::Relaxed),
         background: BACKGROUND.load(Ordering::Relaxed),
+        quick_voice: QUICK_VOICE.load(Ordering::Relaxed),
         blocked_apps: BLOCKED_APPS.lock().map(|b| b.clone()).unwrap_or_default(),
     }
 }
@@ -275,6 +288,15 @@ pub fn ai_settings(app: AppHandle) -> AiSettings {
 pub fn set_full_access(app: AppHandle, on: bool) -> Result<(), String> {
     load(&app);
     FULL_ACCESS.store(on, Ordering::Relaxed);
+    save(&app)
+}
+
+/// 声の会話の速い頭脳のオンオフ。オンにし直すと、うまくいかずに休ませていても、すぐ使う
+#[tauri::command]
+pub fn set_quick_voice(app: AppHandle, on: bool) -> Result<(), String> {
+    load(&app);
+    QUICK_VOICE.store(on, Ordering::Relaxed);
+    crate::chat::wake_quick_voice();
     save(&app)
 }
 

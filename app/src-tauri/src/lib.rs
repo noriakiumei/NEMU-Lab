@@ -144,6 +144,7 @@ pub fn run() {
             confirm::ai_confirm,
             confirm::ai_settings,
             confirm::set_full_access,
+            confirm::set_quick_voice,
             confirm::set_blocked_apps,
             confirm::set_background,
             preview::ai_takeover,
