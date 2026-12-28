@@ -6,7 +6,7 @@ fn at(hour: u32, minute: u32) -> NaiveDateTime {
 
 /// 夜、ひとりで立っている
 fn place() -> Place {
-    Place { now: at(21, 0), sleepy: 0.3, feeling: Feeling::default(), scene: Scene::Alone, heavy: false, typing: false, call: false, busy: false, asleep: false, may_say: true }
+    Place { now: at(21, 0), sleepy: 0.3, feeling: Feeling::default(), scene: Scene::Alone, heavy: false, typing: false, call: false, busy: false, asleep: false, free: true, walk: true, may_say: true }
 }
 
 fn seen(what: What) -> Seen {
@@ -84,6 +84,11 @@ fn the_same_day_goes_differently_when_she_is_sleepy() {
     let passes = |_: What, r: React| r.passes();
     let (awake, drowsy) = (rate(0.2, LIVELY, &passes), rate(0.85, WEARY, &passes));
     println!("流した割合：元気な日 {awake:.2}・眠い日 {drowsy:.2}");
+    let wired = |sleepy, feeling| {
+        let all: Vec<_> = (0..40).flat_map(|seed| live(seed, sleepy, feeling, |_| {})).filter(|(what, _)| matches!(what, What::Music | What::Call)).collect();
+        all.iter().filter(|(_, a)| a.react.passes()).count() as f64 / all.len() as f64
+    };
+    println!("曲と通話だけで流した割合：元気な日 {:.2}・ふつうの日 {:.2}・眠い日 {:.2}", wired(0.2, LIVELY), wired(0.4, Feeling::default()), wired(0.85, WEARY));
     for (day, x) in [("元気な日", awake), ("ふつうの日", rate(0.4, Feeling::default(), &passes)), ("眠い日", drowsy)] {
         assert!((0.5..=0.8).contains(&x), "{day}：{x:.2}");
     }
@@ -105,6 +110,16 @@ fn she_mostly_rides_music_she_is_in_the_mood_for() {
     let tired = Place { feeling: WEARY, ..place() };
     let by = |calm| share(&often(&Seen { calm: Some(calm), ..seen(What::Music) }, &tired), React::rides);
     assert!(by(true) > by(false) + 0.05);
+}
+
+#[test]
+fn what_her_body_cannot_show_is_not_chosen() {
+    for what in [What::Music, What::Talk, What::Other, What::Call] {
+        let busy = often(&Seen { sudden: true, ..seen(what) }, &Place { free: false, ..place() });
+        assert!(busy.iter().all(|a| !a.react.moves()), "{what:?}");
+        let still = often(&seen(what), &Place { walk: false, feeling: WEARY, ..place() });
+        assert!(still.iter().all(|a| a.react != React::Away), "{what:?}");
+    }
 }
 
 #[test]

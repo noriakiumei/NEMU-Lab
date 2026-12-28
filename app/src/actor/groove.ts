@@ -298,19 +298,12 @@ export class GrooveClock {
   /** ネムが、いまの曲をどうするか決めていれば、それ。決めていなければ null（曲の設定のとおり） */
   choice: SongChoice | null = null;
   /** ネムが気づいて選んだ、乗る強さ。null は、必ず乗る（前のまま）。会話の中で決めたこと（choice）と、曲に決めた踊りがあれば、そちらが勝つ */
-  get ride(): Ride | null {
-    return this.chosenRide;
-  }
-  set ride(how: Ride | null) {
-    const was = this.held;
-    this.chosenRide = how;
-    // 流れている途中で乗ることにした：鳴り始めと同じに、気づいてから乗る
-    if (was && !this.held && this.phase !== "off") this.notice();
-  }
-  private chosenRide: Ride | null = null;
+  ride: Ride | null = null;
+  /** 前のコマで、乗らないでいたか */
+  private wasHeld = false;
   /** 選んだ強さを使うか（見本・会話で決めたこと・曲に決めた踊りがあれば、使わない） */
   private get rideNow(): Ride | null {
-    return this.only || this.trial || this.choice !== null || this.assigned ? null : this.chosenRide;
+    return this.only || this.trial || this.choice !== null || this.assigned ? null : this.ride;
   }
   /** 選んで、乗らないでいる */
   private get held(): boolean {
@@ -588,6 +581,9 @@ export class GrooveClock {
     this.time += dt;
     const m = this.music;
     if (m && this.time - this.heardAt > STALE) this.stopSong();
+    // 流れている途中で乗ることになった（選び直した・曲に決めた踊りの知らせが遅れて届いた）：鳴り始めと同じに、気づいてから乗る
+    if (this.wasHeld && !this.held && this.phase !== "off" && this.choice !== "still") this.notice();
+    this.wasHeld = this.held;
     const locked = !!m && m.bpm > 0 && m.confidence >= LOCK;
     // テンポ：体を揺らすのに合う速さにそろえる（倍・半分）
     let scale = 1;

@@ -327,17 +327,25 @@ fn keep_watch(app: &AppHandle, mut room: Room) {
     }
 }
 
-/// 使う人のことばを聞いた（返事を考え始める前）。「やめて」なら、頭脳を待たずに止める
-pub fn heard(app: &AppHandle, room: Room, said: &str) {
+/// 使う人のことばで、返事を考え始める。道具 `dance` が、だれの何に答えているかを見る
+pub fn heard(room: Room, said: &str) {
+    with(|s| s.turn = Some(Turn { room, said: said.into() }));
+}
+
+/// 使う人のことばが届いた。「やめて」「待って」「静かに」なら、頭脳も、前の返事が終わるのも待たずに、体を止める
+pub fn halt(app: &AppHandle, said: &str) {
     let out = out();
     let quiet = asks_quiet(said);
     let halt = out && (quiet || asks_to_halt(said));
     let (moving, stop) = with(|s| {
-        s.turn = Some(Turn { room, said: said.into() });
         let moving = s.chosen || s.body.as_ref().is_some_and(|b| b.doing.to_music() || b.dancing_by_choice());
         let stop = out && (asks_to_stop(said, moving) || (moving && halt));
         if stop || (out && quiet) {
             s.hush(What::Stop);
+            // 前の頼み（「踊って」など）を考えている途中なら、その返事で踊り始めない
+            if let Some(turn) = &mut s.turn {
+                turn.said = said.into();
+            }
         }
         (moving, stop)
     });
@@ -404,17 +412,26 @@ fn whole(text: &str) -> &str {
     text.trim_start_matches(marks).trim_end_matches(['ね', 'よ'])
 }
 
+/// 「？」で終わる（聞いている）
+fn asks(text: &str) -> bool {
+    text.trim_end().ends_with(['？', '?'])
+}
+
 /// 「やめて」「待って」だけを言われたか。踊っていなくても、自分から選んだ反応（`heed.rs`）をやめる
 fn asks_to_halt(text: &str) -> bool {
-    const WAIT: &[&str] = &["待って", "まって", "ちょっと待って", "ちょっとまって"];
-    let text = whole(text);
-    STOP_ALONE.contains(&text) || WAIT.contains(&text)
+    const MORE: &[&str] = &["やめろ", "やめてください", "ストップして", "待って", "まって", "ちょっと待って", "ちょっとまって", "待ってください"];
+    let said = whole(text);
+    !asks(text) && (STOP_ALONE.contains(&said) || MORE.contains(&said))
 }
 
 /// 「静かに」と言われたか。「静かにしてた」「静かな曲」や、ほかの話の途中は入れない
 fn asks_quiet(text: &str) -> bool {
-    const QUIET: &[&str] = &["静かに", "静かにして", "静かにしてて", "しずかに", "しずかにして", "しずかにしてて", "しーっ", "しっ", "うるさい", "黙って", "だまって"];
-    const BEFORE: &[&str] = &["もう少し", "もうちょっと", "ちょっと", "少し", "いまは", "今は", "いま", "今"];
+    const QUIET: &[&str] = &["静かに", "静かにして", "静かにしてて", "静かにしてください", "しずかに", "しずかにして", "しずかにしてて", "しーっ", "しっ", "うるさい", "黙って", "だまって"];
+    const BEFORE: &[&str] = &["もう少し", "もうちょっと", "もう", "ちょっと", "少し", "いまは", "今は", "いま", "今"];
+    // 「うるさいね」「うるさいよね」は、ほかのもののこと
+    if asks(text) || text.contains("うるさいね") || text.contains("よね") {
+        return false;
+    }
     let mut text = whole(text);
     while let Some(rest) = BEFORE.iter().find_map(|w| text.strip_prefix(w)) {
         text = rest.trim_start_matches(['、', ' ', '　']);
@@ -547,16 +564,16 @@ mod tests {
 
     #[test]
     fn hears_quiet_and_wait_only_when_that_is_all() {
-        for text in ["静かに", "ネム、静かにして！", "ちょっと静かにしてね", "いまは、しずかにして", "うるさい", "しーっ"] {
+        for text in ["静かに", "ネム、静かにして！", "ちょっと静かにしてね", "いまは、しずかにして", "うるさい", "しーっ", "もう静かにして", "静かにしてください", "うるさいよ"] {
             assert!(asks_quiet(text), "{text}");
         }
-        for text in ["静かな曲かけて", "静かにしてたね", "図書館では静かにするんだよ", "あの人うるさいよね", "黙ってると思った", "静かにしてって言われた"] {
+        for text in ["静かな曲かけて", "静かにしてたね", "図書館では静かにするんだよ", "あの人うるさいよね", "黙ってると思った", "うるさい？", "うるさいよね", "うるさいね", "静かにしてって言われた"] {
             assert!(!asks_quiet(text), "{text}");
         }
-        for text in ["やめて", "ネム、待って。", "ちょっと待ってね", "ストップ！"] {
+        for text in ["やめて", "ネム、待って。", "ちょっと待ってね", "ストップ！", "やめろ", "やめてください"] {
             assert!(asks_to_halt(text), "{text}");
         }
-        for text in ["待ってた？", "バス待ってる", "待って、それどういうこと？", "会社をやめてきた"] {
+        for text in ["待ってた？", "待って？", "バス待ってる", "待って、それどういうこと？", "会社をやめてきた"] {
             assert!(!asks_to_halt(text), "{text}");
         }
     }

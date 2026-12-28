@@ -100,6 +100,9 @@ export class Heeder {
   begin(what: HeedWhat, hints: HeedHints = {}) {
     if (!this.stage.decides(what)) return;
     this.items.set(what, { hints, now: null, wait: 0 });
+    // 通話が始まったら、乗っていた曲も、すぐ選び直す（それまでは小さく）
+    const music = this.items.get("music");
+    if (what === "call" && music) music.wait = 0;
     // 選ぶまでは乗らない。前の曲から乗っていれば、打っているあいだは小さく続ける
     if (what === "music") this.setRide(this.stage.typing && this.want !== null && this.want !== "still" ? "faint" : "still");
   }
@@ -114,13 +117,13 @@ export class Heeder {
     this.items.delete(what);
   }
 
-  /** 使う人に止められた：見せている反応をやめる。`quiet` なら、曲に乗るのもやめる */
-  stop(quiet: boolean) {
+  /** 使う人に止められた：見せている反応と、曲に乗るのをやめる */
+  stop() {
     this.token++;
     this.asking = false;
     this.later = 0;
     this.stage.halt();
-    if (quiet && this.want !== null) this.setRide("still");
+    if (this.want !== null) this.setRide("still");
     // 続いていることは、しばらくしてから選び直す（止められた反応は、Rust が選ばない）
     for (const item of this.items.values()) {
       item.now = "ignore";
@@ -211,10 +214,55 @@ export class Heeder {
   }
 
   private pushRide() {
-    const how = this.want === "full" && this.stage.typing ? "faint" : this.want;
+    const how = this.want === "full" && (this.stage.typing || this.items.has("call")) ? "faint" : this.want;
     if (how === this.sent) return;
     this.sent = how;
     this.stage.ride(how);
+  }
+}
+
+/** 届いた曲の様子（backend.ts の Music のうち、ここで見るもの） */
+export interface HeedSong {
+  playing: boolean;
+  song: number;
+  round?: number;
+  feel?: string | null;
+}
+
+/** 曲と通話の知らせから、始まった・終わったを見分けて、Heeder に渡す */
+export class HeedEars {
+  /** いま 1 件としている曲（最後に begin したときのもの）。流れていなければ null */
+  private song: { song: number; round: number | undefined } | null = null;
+  private calling = false;
+
+  constructor(private readonly heed: Pick<Heeder, "begin" | "change" | "end">) {}
+
+  /** 曲名は遅れて届くので、round（何回めに聞く曲か）だけが、あとから変わることがある。体が乗り始める前に呼ぶ */
+  music({ playing, song, round, feel }: HeedSong) {
+    if (!playing) {
+      if (this.song) this.heed.end("music");
+      this.song = null;
+      return;
+    }
+    const calm = feel ? feel === "gentle" || feel === "sad" : null;
+    const was = this.song;
+    if (was && (round === undefined ? song === was.song : round === was.round)) return this.heed.change("music", { calm });
+    this.song = { song, round };
+    this.heed.begin("music", { calm });
+  }
+
+  call(on: boolean) {
+    if (on === this.calling) return;
+    this.calling = on;
+    if (on) this.heed.begin("call");
+    else this.heed.end("call");
+  }
+
+  /** 設定・キャラが変わった：この種類は、いま続いているものにも、また気づく */
+  again(what: "music" | "call") {
+    this.heed.end(what);
+    if (what === "music") this.song = null;
+    else this.calling = false;
   }
 }
 

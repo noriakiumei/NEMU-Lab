@@ -5,7 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Actor } from "./actor";
 import { JUMP_AIR, JUMP_CROUCH, JUMP_LAND, SPIN_PER_PX } from "./actor/timing";
-import { connectBackend, type Music } from "./backend";
+import { connectBackend } from "./backend";
 import { readAntialias } from "./graphics";
 import { CLOTH_KEY, clothChoice } from "./cloth-choice";
 import { JOINT_KEY, jointChoice } from "./joint-choice";
@@ -54,7 +54,7 @@ import { placeVoiceLabel, setupVoiceLabel, voiceLabelBottom } from "./voice-labe
 import { placeHeardWords, watchHeardWords } from "./heard-words";
 import { GoingHome } from "./going-home";
 import { readStrollLevel, STROLL_KEY, StrollDirector } from "./stroll";
-import { HEED_MUSIC_KEY, HEED_SOUND_KEY, Heeder, heeds, mockHeed, type HeedAnswer } from "./heed";
+import { HEED_MUSIC_KEY, HEED_SOUND_KEY, HeedEars, Heeder, heeds, mockHeed, type HeedAnswer } from "./heed";
 import { CHAT_TYPING_KEY, mockWillMind, readWillLevel, WILL_KEY, WILL_TRY_KEY, WillRunner, type Will } from "./will";
 import { READ_AFTER, UserWork } from "./user-work";
 
@@ -303,6 +303,7 @@ const HEED_AFTER_TYPING = 5000;
 const CALL_EVERY = 10;
 const heedTyping = () => work.typedWithin(HEED_AFTER_TYPING, performance.now());
 const heedPresent = () => !quitting && !inRoom && !entering() && isNemu();
+const heedFree = () => !notice.shown && stroll.phase === "off" && nemu.canReact;
 /** まわりを見ている残り・うとうとしている残り（秒） */
 let heedLook = 0;
 let heedNap = 0;
@@ -312,16 +313,16 @@ const heed = new Heeder(
     ? (seen) =>
         invoke<HeedAnswer | null>("heed_choose", {
           seen,
-          senses: { scene: nemu.scene, sitting: nemu.seated, canSit: nemu.canSitHere, standUp: nemu.mayStandUp, walk: false, dance: false, pace: willLevel === "off" ? "low" : willLevel },
-          body: { typing: heedTyping(), busy: stroll.phase !== "off" || nemu.idleMotion !== null || will.active, asleep: nemu.idleMotion?.act === "doze" },
+          senses: { scene: nemu.scene, sitting: nemu.seated, canSit: nemu.canSitHere, standUp: nemu.mayStandUp, walk: strollLevel !== "off" && !nemu.seated, dance: false, pace: willLevel === "off" ? "low" : willLevel },
+          body: { typing: heedTyping(), busy: stroll.phase !== "off" || nemu.idleMotion !== null || will.active, asleep: nemu.idleMotion?.act === "doze", free: heedFree() },
         })
     : mockHeed,
   {
     get ready() {
-      return heedPresent() && !heedTyping() && script === null && !bubble.shown && !nemu.talking && !nemu.lipSync.active && !nemu.holding && !nemu.patted && performance.now() >= hushedUntil;
+      return heedPresent() && nemu.atEase && !heedTyping() && script === null && !bubble.shown && !nemu.talking && !nemu.lipSync.active && !nemu.holding && !nemu.patted && performance.now() >= hushedUntil;
     },
     get free() {
-      return this.ready && !notice.shown && stroll.phase === "off" && nemu.canReact;
+      return this.ready && heedFree();
     },
     get typing() {
       return heedTyping();
@@ -346,19 +347,21 @@ const heed = new Heeder(
       if (strollLevel !== "off" && !nemu.seated) stroll.startSelf();
     },
     halt: () => {
+      if (heedLook > 0) nemu.lookAt(null);
       heedLook = heedNap = 0;
-      nemu.lookAt(null);
       stroll.cancel("やめてと言われた");
-      if (nemu.idleMotion) nemu.wake();
+      nemu.halt();
     },
   },
 );
+const ears = new HeedEars(heed);
 /** 設定・キャラが変わった：ネムが決めない種類は、前のままに戻す */
 let heedDecided = true;
 function tickHeed(dt: number) {
   if (isNemu() !== heedDecided) {
     heedDecided = isNemu();
-    heardSong = null;
+    ears.again("music");
+    ears.again("call");
     heed.settings();
   }
   if (heedNap > 0 && (heedNap -= dt) <= 0 && nemu.idleMotion?.act === "doze") nemu.wake();
@@ -366,38 +369,22 @@ function tickHeed(dt: number) {
   watchCall(dt);
   heed.tick(dt);
 }
-let heardSong: { song: number; round: number | undefined } | null = null;
-function heedSong(music: Music) {
-  if (!music.playing) {
-    if (heardSong) heed.end("music");
-    heardSong = null;
-    return;
-  }
-  const calm = music.feel ? music.feel === "gentle" || music.feel === "sad" : null;
-  if (!heardSong || (music.song !== heardSong.song && music.round !== heardSong.round)) heed.begin("music", { calm });
-  else heed.change("music", { calm });
-  heardSong = { song: music.song, round: music.round };
-}
-let calling = false;
 let callWait = CALL_EVERY;
 function watchCall(dt: number) {
   callWait -= dt;
   if (callWait > 0 || backend.name !== "tauri" || !heedSound || !heedPresent()) return;
   callWait = CALL_EVERY;
   void invoke<boolean>("heed_call").then((on) => {
-    if (on === calling) return;
-    calling = on;
-    if (on) heed.begin("call");
-    else heed.end("call");
+    if (heedSound && heedPresent()) ears.call(on);
   }).catch(console.error);
 }
 window.addEventListener("storage", (event) => {
   if (event.key !== HEED_MUSIC_KEY && event.key !== HEED_SOUND_KEY && event.key !== null) return;
-  heedMusic = heeds(localStorage.getItem(HEED_MUSIC_KEY));
-  heedSound = heeds(localStorage.getItem(HEED_SOUND_KEY));
-  // 「ネムが決める」に戻したら、いま流れているものから、また気づく
-  heardSong = null;
-  calling = false;
+  const [music, sound] = [HEED_MUSIC_KEY, HEED_SOUND_KEY].map((key) => heeds(localStorage.getItem(key)));
+  // 「ネムが決める」に戻したら、いま続いているものから、また気づく
+  if (music !== heedMusic) ears.again("music");
+  if (sound !== heedSound) ears.again("call");
+  [heedMusic, heedSound] = [music!, sound!];
   heed.settings();
 });
 function useDynamicIdle() {
@@ -979,7 +966,7 @@ function handle(command: BodyCommand) {
       danceChoice.settle(command.dancing);
       break;
     case "hush":
-      heed.stop(command.quiet);
+      heed.stop();
       will.stop();
       if (command.quiet) danceChoice.choose("stop");
       break;
@@ -2138,7 +2125,7 @@ await backend.onCursor((x, y, inside, button) => {
 });
 // 使う人が曲を聞いていたら、それに合わせて揺れる（#204）
 await backend.onMusic((music) => {
-  heedSong(music); // 先に気づく（選ぶまで、体が乗り始めないように）
+  ears.music(music); // 先に気づく（選ぶまで、体が乗り始めないように）
   nemu.setMusic(music);
 });
 // 覚えた踊り（設定の「ネムの踊り」）。はじめから入っている踊りと合わせて渡す

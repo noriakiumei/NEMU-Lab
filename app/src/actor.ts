@@ -1234,6 +1234,17 @@ export class Actor extends FollowActor {
     return (!this.sitClock.active || this.sitClock.seated) && this.canLeave && !this.idle && !this.gaze && !this.inMusic && this.scene !== "together";
   }
 
+  /** 指示された動き・考え中などでなく、顔と目を自由にしてよいか（heed.ts） */
+  get atEase(): boolean {
+    return !this.commandActive && !this.dragging && (this.state === "idle" || this.state === "done") && !this.follow && !this.patted;
+  }
+
+  /** 使う人に「やめて」と言われた：指示されたのではない歩き（散歩・ふらっと歩く）と、待機の動きをやめる */
+  halt() {
+    if (this.walk && !this.walk.dodge && (this.walk.own || this.walk.autonomous)) this.interruptMotion()();
+    if (this.idle) this.wake();
+  }
+
   /** まわりのことに気づいて、待機の動きで反応してよいか（heed.ts）。していた待機の動きは、そこでやめてよい */
   get canReact(): boolean {
     return (!this.sitClock.active || this.sitClock.seated) && this.canLeave && !this.grooveClock.moving && !this.walk;

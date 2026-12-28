@@ -313,6 +313,8 @@ pub struct Body {
     typing: bool,
     busy: bool,
     asleep: bool,
+    /// 待機の動き・歩くことを始めてよい
+    free: bool,
 }
 
 /// `seen` に気づいて、どう反応するかを選ぶ（決定 094）。ネムがデスクトップにいなければ None
@@ -323,7 +325,8 @@ pub fn heed_choose(seen: heed::Seen, senses: Senses, body: Body) -> Option<heed:
     }
     let now = now();
     let around = around(now, Some(&senses));
-    let call = seen.what == heed::What::Call || crate::hear::call::on();
+    // `on` の答えは古いことがあるので、その場で調べる。鍵を持つ前に聞く
+    let call = seen.what == heed::What::Call || crate::hear::call::now();
     with(|rt| {
         let mind = rt.mind.at(now);
         let lacks = mind.lacks(&around.life);
@@ -337,6 +340,8 @@ pub fn heed_choose(seen: heed::Seen, senses: Senses, body: Body) -> Option<heed:
             call,
             busy: body.busy,
             asleep: body.asleep,
+            free: body.free,
+            walk: around.walk,
             may_say: mind.may_say(&around),
         };
         let answer = rt.heed.choose(&seen, &place);

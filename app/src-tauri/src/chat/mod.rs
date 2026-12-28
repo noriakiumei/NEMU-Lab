@@ -434,6 +434,10 @@ async fn send(
         return Err("ことばが空っぽだよ".into());
     }
     let room = room.unwrap_or_else(|| Room::with(memory::active()));
+    // 「やめて」「静かに」は、前の返事や日記の途中でも、待たずに体を止める。前置きや印の付かない、話したことばだけで見る
+    if announces_answer(room) {
+        crate::will::body::halt(&app, &spoken);
+    }
     // 日記に残すのは、使う人が言ったことだけ（このあとに付ける前置きは入れない）
     let kept = text.clone();
     // ほかの PC で話した続きなら、最近のやりとりを前に付けて渡す（頭脳はこの PC で話したことしか覚えていない）
@@ -475,8 +479,7 @@ async fn send(
         voice::send(&app, VoiceRequest::ChatStart);
         // ヘッドホンで曲を聞いている途中なら、外して聞き返す（体が決める。聞いていなければ何もしない）
         send_to_body(&app, BodyCommand::SpokenTo);
-        // 踊っている途中の「やめて」は、頭脳を待たずに体を止める。前置きや印の付かない、話したことばだけで見る
-        crate::will::body::heard(&app, room, &spoken);
+        crate::will::body::heard(room, &spoken);
     }
     let felt = felt_mood(room, memory::active(), feel);
     if felt.is_some() {

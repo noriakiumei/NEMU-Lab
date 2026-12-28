@@ -119,6 +119,11 @@ impl React {
         self.passes() || matches!(self, React::Glance | React::Smile | React::Annoyed | React::Near)
     }
 
+    /// 待機の動きか歩きで見せるもの
+    fn moves(self) -> bool {
+        matches!(self, React::Listen | React::Tilt | React::Startle | React::Away | React::Nap)
+    }
+
     /// 続けてしないための、（何回まで, 何分のあいだに）
     fn at_most(self) -> Option<(usize, i64)> {
         match self {
@@ -193,6 +198,9 @@ pub struct Place {
     /// ほかのこと（スマホ・散歩など）をしている・眠っている
     pub busy: bool,
     pub asleep: bool,
+    /// 待機の動きを始めてよいか・歩いてよいか
+    pub free: bool,
+    pub walk: bool,
     /// つぶやいてよいか（意思のつぶやきと同じ間隔を守る）
     pub may_say: bool,
 }
@@ -342,6 +350,10 @@ impl Heed {
             return true;
         }
         if place.typing || self.barred.contains_key(&react) {
+            return false;
+        }
+        // 見せられない反応は、選ばない（したことにならないように）
+        if (react.moves() && !place.free) || (react == React::Away && !place.walk) {
             return false;
         }
         if react == React::Say && (place.call || !place.may_say) {
