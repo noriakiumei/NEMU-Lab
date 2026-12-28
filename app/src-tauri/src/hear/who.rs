@@ -65,7 +65,7 @@ pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn folder(app: &AppHandle) -> Result<PathBuf, String> {
+pub(super) fn folder(app: &AppHandle) -> Result<PathBuf, String> {
     home(app).map(|home| home.join("who")).ok_or("アプリのデータのフォルダがない".into())
 }
 

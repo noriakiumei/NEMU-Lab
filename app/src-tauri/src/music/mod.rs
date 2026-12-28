@@ -761,6 +761,7 @@ pub fn clear() {
         shelf.sent = Default::default();
     });
     forget_about(None);
+    crate::notice::forget_titles();
     if let Err(e) = std::fs::remove_file(heard_path()) {
         if e.kind() != std::io::ErrorKind::NotFound {
             eprintln!("聞いた曲の記録を消せなかった: {e}");
@@ -844,6 +845,9 @@ pub fn watch(window: tauri::WebviewWindow) {
         let mut noted: Option<(String, String)> = None;
         // テンポを調べたか確かめた、曲の鳴り始めの番号と曲名。同じ曲が続いているあいだは、調べ直さない
         let mut asked: Option<(u32, String, String)> = None;
+        // 曲・話し声・そのほかの札を付ける係（決定 096）。読んだ波形を分けるだけで、新しくは開かない
+        let mut ear = crate::notice::ear::Ear::new(window.app_handle().clone());
+        let mut tempo = (None, None);
         let start = Instant::now();
         loop {
             std::thread::sleep(SAMPLE);
@@ -858,6 +862,7 @@ pub fn watch(window: tauri::WebviewWindow) {
                     listener.no_wave();
                     gate.lost();
                     section.lost();
+                    ear.lost();
                 }
             } else if wave.is_none() && t >= wave_retry {
                 // 開けなければ（出力先がない・ほかのアプリが占有している）、音量だけで推定して、しばらくしてからまた試す
@@ -873,6 +878,7 @@ pub fn watch(window: tauri::WebviewWindow) {
             if t >= forgot_at {
                 forgot_at = t + SEND_EVERY;
                 for forgot in with_shelf(|shelf| std::mem::take(&mut shelf.forgot)) {
+                    crate::notice::forget_titles();
                     let now = listener.current_song().is_some_and(|song| forgot.covers(song));
                     if now || notes.song().is_some_and(|song| forgot.covers(song)) {
                         notes.forget();
@@ -898,6 +904,7 @@ pub fn watch(window: tauri::WebviewWindow) {
                     section.sample(rate, left, right);
                     notes.sample(rate, left, right);
                     chorus.sample(rate, sample);
+                    ear.sample(rate, sample);
                     if let Some(found) = guess.sample(rate, sample) {
                         guessed = Some(found);
                     }
@@ -925,9 +932,14 @@ pub fn watch(window: tauri::WebviewWindow) {
                     gate.lost();
                     section.lost();
                     notes.lost();
+                    ear.lost();
                 }
+                ear.look(!found.is_empty(), || crate::notice::ear::song(listener.current_song().map(|(title, _)| title), tempo));
             }
             let payload = listener.step(t, peak);
+            if let Some(payload) = &payload {
+                tempo = if payload.playing && payload.bpm > 0.0 { (Some(payload.bpm as f32), Some(payload.energy as f32)) } else { (None, None) };
+            }
             // 聞き終えた曲を残し、曲が替わったら、前に聞いたときのテンポを手がかりにする
             let finished = listener.take_heard();
             let now = listener.current_song().map(|(title, artist)| (title.to_string(), artist.to_string()));
@@ -938,6 +950,7 @@ pub fn watch(window: tauri::WebviewWindow) {
                 if dropped {
                     listener.forget_current();
                     notes.forget();
+                    crate::notice::forget_titles();
                 }
                 // 調べたテンポは、曲の途中で届く
                 listener.set_hint(hint);
