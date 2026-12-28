@@ -18,13 +18,18 @@ use super::{emit_delta, emit_speech_delta, explain, Agent, Reply, QUIET_LIMIT, S
 /// agy は起動した場所の `AGENTS.md` を毎回の指示に入れ、`.agents/mcp_config.json` の MCP サーバーをつなぐ。
 /// 作業フォルダ（成果物を置く場所）は起動する場所と別なので、指示に書いておく（起動では `--add-dir` で足す）
 pub(super) fn setup_files(work: &Path, persona: &str, mcp_url: &str) -> Result<(), String> {
-    let place = crate::folder::work()?;
-    let persona = format!("{persona}\n\n## 作業フォルダ\n成果物のファイルは {} に置く（いまの場所は設定を置くためのフォルダなので、ここには作らない）。", place.display());
-    std::fs::write(work.join("AGENTS.md"), persona).map_err(|e| e.to_string())?;
+    persona_file(work, persona)?;
     let agents = work.join(".agents");
     std::fs::create_dir_all(&agents).map_err(|e| e.to_string())?;
     let config = json!({ "mcpServers": { "nemu_memory": { "serverUrl": mcp_url } } });
     std::fs::write(agents.join("mcp_config.json"), config.to_string()).map_err(|e| e.to_string())
+}
+
+/// 性格の文だけを置く（`agy acp` には、記憶の道具を会話のはじめに渡す。`acp.rs`）
+pub(super) fn persona_file(work: &Path, persona: &str) -> Result<(), String> {
+    let place = crate::folder::work()?;
+    let persona = format!("{persona}\n\n## 作業フォルダ\n成果物のファイルは {} に置く（いまの場所は設定を置くためのフォルダなので、ここには作らない）。", place.display());
+    std::fs::write(work.join("AGENTS.md"), persona).map_err(|e| e.to_string())
 }
 
 /// 使う人のことばを、agy の stream-json の 1 行にする
@@ -34,7 +39,7 @@ pub fn user_line(text: &str) -> Value {
 
 /// 写真の印（［写真：名前］）があれば、そのファイルの場所を書き足す（#505）。
 /// agy の stream-json は文しか受け取らないので、画像は agy にファイルを開いて見てもらう（view_file は画像も読める）
-fn with_photo_paths(text: &str) -> String {
+pub(super) fn with_photo_paths(text: &str) -> String {
     let photos = crate::photo::attached(text);
     if photos.is_empty() {
         return text.to_string();

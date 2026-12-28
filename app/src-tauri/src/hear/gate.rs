@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// 設定の画面で変えられるもの（`keep_words` と `feel_on` は、who.rs が使う）
+/// 設定の画面で変えられるもの（`keep_words` と `feel_on` は who.rs、`send_voice` は chat/sound.rs が使う）
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Limits {
@@ -27,11 +27,13 @@ pub struct Limits {
     pub keep_words: bool,
     /// 本人の声の調子に、表情と話し方を合わせる（決定 091）
     pub feel_on: bool,
+    /// 本人の声を、声のまま頭脳（Antigravity）に渡す（決定 092）。声が Google に送られるので、はじめはオフ
+    pub send_voice: bool,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { voice_on: true, words_on: true, voice: 0.36, words: 0.5, keep_words: true, feel_on: true }
+        Self { voice_on: true, words_on: true, voice: 0.36, words: 0.5, keep_words: true, feel_on: true, send_voice: false }
     }
 }
 

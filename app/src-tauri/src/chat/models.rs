@@ -232,7 +232,7 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     use crate::chat::early::{may_change, open, preparing, Early, Step};
-    use crate::chat::Room;
+    use crate::chat::{sound, Room};
     use std::time::Duration;
     use crate::chat::STOP;
 
@@ -244,8 +244,8 @@ mod tests {
     fn fake_cli() {
         let Ok(kind) = std::env::var("NEMU_FAKE_CLI") else { return };
         let mut out = std::io::stdout();
-        for line in std::io::stdin().lines() {
-            let Ok(line) = line else { break };
+        let mut lines = std::io::stdin().lines();
+        while let Some(Ok(line)) = lines.next() {
             let Ok(j) = serde_json::from_str::<Value>(&line) else { continue };
             // うしろでサブエージェントを動かす Claude Code：止められても、あとからサブエージェントの結果を出す
             if kind == "claude-bg" {
@@ -309,6 +309,59 @@ mod tests {
                     let _ = writeln!(out, "{line}");
                 }
                 let _ = out.flush();
+                continue;
+            }
+            // 声を受け取る Antigravity（agy acp）。形は、agy 1.6.4 とのやりとりの記録（NEMU-Lab #308）に合わせる。
+            // 声が付いた頼みは、`NEMU_FAKE_SAYS` の「|」で区切った順に答える（「道具：名前」なら使ってよいか聞き、「断る」なら失敗を返す）
+            if kind.starts_with("acp") {
+                let mut said = |v: Value| {
+                    let _ = writeln!(out, "{v}");
+                    let _ = out.flush();
+                };
+                let update = |v: Value| json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": "s1", "update": v } });
+                let text = |t: &str| update(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": t } }));
+                let result = |v: Value| json!({ "jsonrpc": "2.0", "id": j["id"], "result": v });
+                let options = json!([
+                    { "id": "model", "currentValue": "gemini-helium", "options": [{ "value": "gemini-helium" }, { "value": "gemini-4-hydrogen" }] },
+                    { "id": "thought_level", "currentValue": "high", "options": [{ "value": "low" }, { "value": "high" }] },
+                ]);
+                match j["method"].as_str() {
+                    Some("initialize") => said(result(json!({ "agentCapabilities": { "promptCapabilities": { "audio": kind != "acp-deaf" } } }))),
+                    Some("session/new") => said(result(json!({ "sessionId": "s1", "configOptions": options }))),
+                    Some("session/set_config_option") => said(result(json!({ "configOptions": options }))),
+                    Some("session/prompt") => {
+                        let prompt = &j["params"]["prompt"];
+                        if kind == "acp-out" {
+                            said(json!({ "jsonrpc": "2.0", "id": j["id"], "error": { "code": -32000, "message": "quota" } }));
+                            continue;
+                        }
+                        if prompt[1]["type"] != "audio" {
+                            said(text(&format!("聞いた：{}", prompt[0]["text"].as_str().unwrap_or(""))));
+                            said(result(json!({ "stopReason": "end_turn" })));
+                            continue;
+                        }
+                        for part in std::env::var("NEMU_FAKE_SAYS").unwrap_or_default().split('|') {
+                            if part == "断る" {
+                                said(json!({ "jsonrpc": "2.0", "id": j["id"], "error": { "code": -32602, "message": "audio" } }));
+                            } else if let Some(tool) = part.strip_prefix("道具：") {
+                                let call = match tool.split_once('/') {
+                                    Some((server, tool)) => json!({ "name": "call_mcp_tool", "rawInput": { "Arguments": {}, "ServerName": server, "ToolName": tool } }),
+                                    None => json!({ "name": tool, "rawInput": {} }),
+                                };
+                                said(update(json!({ "sessionUpdate": "tool_call", "toolCallId": "c1" })));
+                                said(json!({ "jsonrpc": "2.0", "id": "1", "method": "session/request_permission", "params": { "sessionId": "s1", "toolCall": call,
+                                    "options": [{ "optionId": "allow", "kind": "allow_once" }, { "optionId": "deny", "kind": "reject_once" }] } }));
+                                let answer: Value = lines.next().and_then(|line| serde_json::from_str(&line.ok()?).ok()).unwrap_or_default();
+                                said(text(&format!("{}。", answer["result"]["outcome"]["optionId"].as_str().unwrap_or("なし"))));
+                            } else {
+                                said(text(part));
+                            }
+                        }
+                        said(update(json!({ "sessionUpdate": "usage_update", "used": 14783, "size": 1048576 })));
+                        said(result(json!({ "stopReason": "end_turn" })));
+                    }
+                    _ => {}
+                }
                 continue;
             }
             let answer = match kind.as_str() {
@@ -452,6 +505,73 @@ mod tests {
         STOP.store(false, Ordering::SeqCst);
         assert!(stopped.unwrap().stopped);
         assert!(!agent.alive());
+    }
+
+    fn acp(kind: &str, says: &str) -> Agent {
+        let mut command = fake(kind);
+        command.env("NEMU_FAKE_SAYS", says);
+        let mut agent = Agent::spawn(Brain::Antigravity, command, work_dir().unwrap()).unwrap();
+        agent.setup = Brain::Antigravity.default_setup();
+        agent
+    }
+
+    /// 声を添えて頼み、返事と、食い違ったかを返す
+    fn heard(says: &str) -> (String, Option<String>) {
+        let _turn = sound::Turn::begin();
+        let mut agent = acp("acp", says);
+        agent.acp_open("http://127.0.0.1:1/mcp").unwrap();
+        let reply = agent.acp_turn(None, "7時に起こして", Some("UklGRg==")).unwrap();
+        (reply.text, sound::differs())
+    }
+
+    /// 声と文字が同じなら、いつもどおり道具を使える。食い違えば、NEMU. の道具（変えるものは `memory` で断る）と読むだけの道具のほかは使わせない
+    #[test]
+    fn a_voice_that_differs_from_its_words_changes_nothing() {
+        let _stop = STOP_IN_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = sound::IN_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(heard("［同|じ］\n|見てみる|道具：run_command|できた"), ("見てみる\nallow。できた".into(), None));
+        assert_eq!(heard("［違う：1時に起こして］\n|道具：run_command|1時？ 7時？"), ("deny。1時？ 7時？".into(), Some("1時に起こして".into())));
+        assert_eq!(heard("［違う：1時］|道具：nemu_memory/memory_write|道具：read_file").0, "allow。\nallow。");
+        assert_eq!(heard("道具：run_command|［同じ］").0, "deny。［同じ］", "印は、返事の頭でだけ読む");
+    }
+
+    /// 声を断られたら、同じ会話に文字だけで頼み直す。道具はふだんどおり使える
+    #[test]
+    fn a_refused_voice_goes_back_to_words() {
+        let _stop = STOP_IN_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = sound::IN_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        sound::refuse(false);
+        assert_eq!(heard("断る"), ("聞いた：7時に起こして".into(), None));
+        assert!(sound::refused(), "次からは、はじめから文字で渡す");
+        sound::refuse(false);
+        // 文字でも断られたら、声のせいにしない（次も声で渡す）
+        let mut out = acp("acp-out", "");
+        out.acp_open("").unwrap();
+        assert!(out.acp_turn(None, "ねえ", Some("UklGRg==")).unwrap_err().contains("quota") && !sound::refused());
+        // 声を受け取れない版は、起動のときに分かる（呼んだ側が stream-json で起動し直す）
+        assert!(acp("acp-deaf", "").acp_open("").unwrap_err().contains("声を受け取れない"));
+        let mut other = acp("acp", "");
+        other.setup.model = Some("gemini-9".into());
+        assert!(other.acp_open("").unwrap_err().contains("gemini-9"), "ちがうモデルで、黙って答えない");
+    }
+
+    /// 文字の話しかけも同じ会話に送れる。止めたら CLI ごと終わらせる
+    #[test]
+    fn words_go_through_the_same_conversation() {
+        let _stop = STOP_IN_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let _one = sound::IN_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let mut agent = acp("acp", "［同じ］うん");
+        agent.acp_open("").unwrap();
+        assert_eq!(agent.turn(None, "こんにちは").unwrap().text, "聞いた：こんにちは");
+        let turn = sound::Turn::begin();
+        assert_eq!(agent.acp_turn(None, "ねえ", Some("UklGRg==")).unwrap().text, "うん");
+        drop(turn);
+        assert_eq!((agent.context_tokens, agent.context_window), (14783, 1048576));
+        assert_eq!(agent.turn(None, "またね").unwrap().text, "聞いた：またね");
+        STOP.store(true, Ordering::SeqCst);
+        let stopped = agent.turn(None, "止めて");
+        STOP.store(false, Ordering::SeqCst);
+        assert!(stopped.unwrap().stopped && !agent.alive());
     }
 
     /// `agy models`（12/10 の PC は Gemini 4 Hydrogen の 4 つ）を、モデル 1 つとエフォート 4 つにまとめる

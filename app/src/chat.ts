@@ -62,6 +62,8 @@ type Turn = {
   scene?: string;
   photo?: string;
   files?: FileCard[];
+  /** 話した声と、文字にしたことばが食い違った（決定 092）。声で聞こえたことば（分からなければ空） */
+  misheard?: string;
 };
 /** chat/ の Answer と同じ。reaction は、その部屋でこの子でない人の最後の発言に付ける（本文が空ならリアクションだけ） */
 type Answer = {
@@ -76,6 +78,8 @@ type Answer = {
   files?: FileCard[];
   /** 読み上げた返事の番号（声を出せなかったときの印に使う） */
   speech?: number | null;
+  /** 話した声と文字が食い違った：声で聞こえたことば。その部屋の、使う人の最後の発言に印を付ける */
+  misheard?: string | null;
 };
 /** chat/ の ChatStatus と同じ */
 /** heard は、声で話しかけられたことば（#569）。使う人の発言として出す */
@@ -399,6 +403,12 @@ function bubble(turn: Turn, prev?: Turn, live = false): HTMLLIElement {
     const note = document.createElement("small");
     note.className = "stopped-note";
     note.textContent = "（ここで止めたよ）";
+    text.append(note);
+  }
+  if (turn.misheard !== undefined) {
+    const note = document.createElement("small");
+    note.className = "stopped-note";
+    note.textContent = turn.misheard ? `（声では「${turn.misheard}」と聞こえた）` : "（声では、ちがうことばに聞こえた）";
     text.append(note);
   }
   const silent = unspoken.note(turn.id);
@@ -1206,6 +1216,10 @@ async function collect() {
     const to = ROOMS.includes(answer.room) ? answer.room : "nemu";
     const from = answer.speaker ?? "nemu";
     if (answer.reaction) react(to, from, answer.reaction);
+    if (typeof answer.misheard === "string") {
+      const asked = [...turns(to)].reverse().find((turn) => turn.from === "user");
+      if (asked) asked.misheard = answer.misheard;
+    }
     // リアクションだけの返事は、発言を足さない
     if (answer.text || answer.failed || answer.stopped || !answer.reaction) {
       const id = push(to, {
@@ -1510,7 +1524,7 @@ input.addEventListener("keydown", (event) => {
 function forgetTurns(words: string[]) {
   let gone = 0;
   for (const r of ROOMS) {
-    const kept = turns(r).filter((turn) => !words.some((word) => turn.text.includes(word) || turn.files?.some((file) => file.path.includes(word) || file.name.includes(word))));
+    const kept = turns(r).filter((turn) => !words.some((word) => turn.text.includes(word) || turn.misheard?.includes(word) || turn.files?.some((file) => file.path.includes(word) || file.name.includes(word))));
     gone += turns(r).length - kept.length;
     histories.set(r, kept);
   }

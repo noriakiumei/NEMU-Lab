@@ -1,6 +1,6 @@
 //! 声で話しかける（#569）。キー（既定は Copilot キー。設定で変えられる）を押しているあいだだけマイクの音を取り、離したら、この PC の中で文字にして、チャットに送る。
 //! 待ち受け（#624）をオンにすると、キーを押さなくても、話した区切り（Silero VAD で見つける）ごとに文字にして送る。
-//! 文字起こしは sherpa-onnx と、日本語のモデル（既定は ReazonSpeech。設定で替えられる。`hear/model.rs`）。API キーもお金も使わず、音声は外へ送らない・ファイルに残さない。
+//! 文字起こしは sherpa-onnx と、日本語のモデル（既定は ReazonSpeech。設定で替えられる。`hear/model.rs`）。API キーもお金も使わず、音声はファイルに残さない。外へ送るのは、本人が設定でオンにしたときの Antigravity だけ（決定 092）。
 //! 既定のモデル（約 150 MB）は、初めて使うときに Hugging Face からダウンロードする。決めた理由は docs/decisions/033-voice-input.md
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -480,6 +480,11 @@ fn start_listening(app: &AppHandle) {
                     crate::voice::send(&app, crate::voice::VoiceRequest::Stop);
                 }
                 let felt = who::feel(clip.as_ref(), score, &text);
+                if who::may_send(clip.as_ref(), score) {
+                    crate::chat::sound::offer(heard_at, &text, audio.samples(), audio.rate());
+                } else {
+                    crate::chat::sound::forget();
+                }
                 let sent = heard_text(&app, text.clone(), false, pace::Said::now(Some(audio.ended()), heard_at).feeling(felt));
                 who::note_felt(&app, clip, who::Part::Talk, if sent { who::Did::Sent } else { who::Did::Dropped }, score, Some(judged), Some(&text), felt.filter(|_| sent));
             }
@@ -1130,6 +1135,10 @@ mod engine {
     impl Audio {
         pub fn samples(&self) -> &[f32] {
             &self.samples
+        }
+
+        pub fn rate(&self) -> u32 {
+            self.rate
         }
 
         pub fn seconds(&self) -> f32 {
@@ -1991,6 +2000,9 @@ mod engine {
     impl Audio {
         pub fn samples(&self) -> &[f32] {
             &[]
+        }
+        pub fn rate(&self) -> u32 {
+            0
         }
         pub fn seconds(&self) -> f32 {
             0.0

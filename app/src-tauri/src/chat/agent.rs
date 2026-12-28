@@ -136,6 +136,7 @@ impl Agent {
             full: false,
             login: crate::login::generation(),
             agy_step: None,
+            acp: false,
             early: None,
             cues: String::new(),
             asked: false,
@@ -226,6 +227,7 @@ impl Agent {
         match self.brain {
             Brain::Claude => self.claude_turn(app, text),
             Brain::Codex => self.codex_turn(app, text),
+            Brain::Antigravity if self.acp => self.acp_turn(app, text, None),
             Brain::Antigravity => self.agy_turn(app, text),
         }
     }

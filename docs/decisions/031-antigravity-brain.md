@@ -21,3 +21,5 @@
 ## 変えるとき
 
 - 既定のモデルは `cli.rs` の `ANTIGRAVITY_MODEL`。agy が会話の途中でモデルを替える方法を持ったら、起動し直さずに替える（`Agent::change`）
+
+変更：2026-12-28 声のまま渡す設定をオンにしたときは、stream-json ではなく `agy acp` で話す。[092](092-voice-to-antigravity.md)
