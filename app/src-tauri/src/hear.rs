@@ -1056,9 +1056,13 @@ fn heard_audio(app: &AppHandle, audio: engine::Audio, released: std::time::Insta
     }
 }
 
-/// 音の中の話し声を文字にする（ネムが動画を聞くとき。`see/ears.rs`）。モデルの用意がまだなら None
-pub fn words(app: &AppHandle, sound: Vec<f32>, rate: u32, until: std::time::Instant) -> Option<Result<Vec<String>, String>> {
-    (engine::model_ready(app) && engine::vad_ready(app)).then(|| engine::words(app, sound, rate, until))
+/// 音の中の話し声を文字にする（ネムが動画を聞くとき。`see/ears.rs`）。モデルの用意がまだなら、外の None。`until` までに 1 つもできなければ、中の None
+pub fn words(app: &AppHandle, sound: Vec<f32>, rate: u32, until: std::time::Instant, stopped: &dyn Fn() -> bool) -> Option<Result<Option<Vec<String>>, String>> {
+    if !engine::model_ready(app) {
+        return None;
+    }
+    // 声の区切りのモデル（約 2 MB）だけがなければ、ここで取る
+    Some(engine::fetch_vad(app, &AtomicBool::new(false)).and_then(|()| engine::words(app, sound, rate, until, stopped)))
 }
 
 /// 声を文字にする。モデルがまだなければ取る。できなければ、そう知らせて None
@@ -1991,19 +1995,22 @@ mod engine {
     }
 
     /// `sound`（1 秒に `rate` 個）の中の話し声を、文字にする。新しいほうから、`until` までにできた分だけを、もとの順で返す
-    pub fn words(app: &AppHandle, sound: Vec<f32>, rate: u32, until: Instant) -> Result<Vec<String>, String> {
+    /// 話し声があるのに 1 つもできなければ None。`stopped` になったら、途中でやめる
+    pub fn words(app: &AppHandle, sound: Vec<f32>, rate: u32, until: Instant, stopped: &dyn Fn() -> bool) -> Result<Option<Vec<String>>, String> {
         let (model, recognizer) = recognizer(app)?;
         let sound = Pace::new(rate)?.change(sound);
         let parts = super::who::voiceprint::segments(&vad_path(app).ok_or("アプリのデータのフォルダがない")?, &sound)?;
+        let (all, mut done) = (parts.len(), 0);
         let mut said = Vec::new();
-        for part in parts.into_iter().rev().take_while(|_| Instant::now() < until) {
+        for part in parts.into_iter().rev().take_while(|_| Instant::now() < until && !stopped()) {
             let text = transcribe_with(model, &recognizer, &Audio { samples: part, rate: echo::RATE, played: None, ended: until })?;
+            done += 1;
             if !text.is_empty() {
                 said.push(text);
             }
         }
         said.reverse();
-        Ok(said)
+        Ok((all == 0 || done > 0).then_some(said))
     }
 
     /// 重なって聞こえたことばと、それが NEMU. のことばと違うか
@@ -2185,7 +2192,7 @@ mod engine {
     pub fn recognizer(_: &AppHandle) -> Result<(), String> {
         Err("声で話しかけるのは Windows だけ".into())
     }
-    pub fn words(_: &AppHandle, _: Vec<f32>, _: u32, _: std::time::Instant) -> Result<Vec<String>, String> {
+    pub fn words(_: &AppHandle, _: Vec<f32>, _: u32, _: std::time::Instant, _: &dyn Fn() -> bool) -> Result<Option<Vec<String>>, String> {
         Err("Windows でだけ使える".into())
     }
     pub fn compare(_: &AppHandle, _: &Audio) -> Result<(Option<super::over::Answer>, String), String> {

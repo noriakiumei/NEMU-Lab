@@ -123,15 +123,15 @@ pub fn picture(seat: &Seat) -> Result<Vec<u8>, ()> {
     (place() == Some(before)).then_some(picture).ok_or(())
 }
 
-/// 開いている Chrome のウィンドウ全部（最小化したもの・別の仮想デスクトップのものも）の、持ち主と題名
+/// 開いている Chrome のウィンドウ全部（最小化したもの・別の仮想デスクトップのものも）の、持ち主と題名。全部を見られなければ None
 #[cfg(windows)]
-pub fn chromes() -> Vec<(u32, String)> {
-    win::all().into_iter().filter(|w| is_chrome(&crate::screen::process_name(w.pid))).map(|w| (w.pid, w.title)).collect()
+pub fn chromes() -> Option<Vec<(u32, String)>> {
+    Some(win::all()?.into_iter().filter(|w| is_chrome(&crate::screen::process_name(w.pid))).map(|w| (w.pid, w.title)).collect())
 }
 
 #[cfg(not(windows))]
-pub fn chromes() -> Vec<(u32, String)> {
-    Vec::new()
+pub fn chromes() -> Option<Vec<(u32, String)>> {
+    None
 }
 
 #[cfg(not(windows))]
@@ -192,7 +192,7 @@ mod win {
     }
 
     /// 題名のある、ふつうのブラウザの仕組みのウィンドウ全部
-    pub fn all() -> Vec<Window> {
+    pub fn all() -> Option<Vec<Window>> {
         unsafe extern "system" fn each(hwnd: HWND, found: LPARAM) -> BOOL {
             // SAFETY: ウィンドウの様子を読むだけ。`found` は、下で渡した一覧を指し、`EnumWindows` が返るまで生きている
             unsafe {
@@ -204,8 +204,8 @@ mod win {
         }
         let mut found = Vec::new();
         // SAFETY: ウィンドウを順に見るだけ。`found` は、この呼び出しのあいだ生きている
-        let _ = unsafe { EnumWindows(Some(each), LPARAM(&mut found as *mut Vec<Window> as isize)) };
-        found
+        unsafe { EnumWindows(Some(each), LPARAM(&mut found as *mut Vec<Window> as isize)) }.ok()?;
+        Some(found)
     }
 
     /// 見えているように答えるが、実際には出ていないウィンドウか（別の仮想デスクトップ・止まっているストアのアプリ）

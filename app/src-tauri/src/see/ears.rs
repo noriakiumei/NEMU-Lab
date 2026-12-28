@@ -63,6 +63,7 @@ impl Why {
 
 const NOTHING: &str = "この 2 分に聞いた動画の声がない。聞けるのは、拡張をつないだ Chrome で開いた、YouTube みたいな動画のサイトだけだよ。";
 const NOT_READY: &str = "ことばを文字にする用意が、まだできてない。一度、声で話しかけてくれたら用意するね。";
+const SLOW: &str = "ことばを文字にするのが間に合わなかった。もう一回言って。";
 const CANNOT_OPEN: &str = "この PC だと、Chrome の音だけを聞けないみたい。";
 
 /// 聞いた音
@@ -284,7 +285,7 @@ fn all_known(open: &[String], known: &[(String, bool)]) -> bool {
 /// 通話も、人と話すアプリの音もないと、確かめられたか。`mics` はマイクを使っている、`speakers` は音を出しているアプリの名前。
 /// 調べられなかったものは空、全部調べられなければ None
 fn nobody_talks(mics: Option<Vec<String>>, speakers: Option<Vec<String>>) -> bool {
-    mics.is_some_and(|mics| mics.is_empty()) && speakers.is_some_and(|speakers| speakers.iter().all(|exe| !exe.is_empty() && !except::talks(exe)))
+    mics.is_some_and(|mics| mics.is_empty()) && speakers.is_some_and(|speakers| speakers.iter().all(|exe| !exe.is_empty() && !except::may_talk(exe)))
 }
 
 /// 聞いてはいけないときでなければ、いま鳴っている動画（動画だと言い切れるものがなければ None）
@@ -303,7 +304,7 @@ fn check(app: &AppHandle) -> Result<Option<Place>, Why> {
     // 題名が替わる途中では、合わないことがある。少しおいて、もう一度だけ見る
     let look = || {
         let sounds = sounds(&crate::extension::call("sounds", serde_json::json!({})).map_err(|_| Why::Extension)?)?;
-        let open = super::front::chromes();
+        let open = super::front::chromes().ok_or(Why::Private)?;
         let titles: Vec<String> = open.iter().map(|(_, title)| title.clone()).collect();
         let pid = open.first().map(|(pid, _)| *pid).filter(|pid| open.iter().all(|(other, _)| other == pid));
         match pid {
@@ -350,8 +351,18 @@ fn names(pids: Vec<Option<u32>>) -> Vec<String> {
     vec![String::new(); pids.len()]
 }
 
-/// 直近の動画の話し声を、`limit` までに文字にする。渡せなければ、わけ
-pub fn take(app: &AppHandle, limit: Duration) -> Result<String, &'static str> {
+/// `take` を、`limit` で切り上げる。拡張やモデルの読み込みを待って、一緒に見せる画面まで遅らせないため
+pub fn take_in_time(app: &AppHandle, ticket: u64, limit: Duration) -> Result<String, &'static str> {
+    let (send, taken) = std::sync::mpsc::channel();
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let _ = send.send(take(&app, ticket, limit.mul_f32(0.8)));
+    });
+    super::eyes::wait(&taken, limit, || super::look::ticket() != ticket).map_err(|why| if why.is_empty() { why } else { SLOW })
+}
+
+/// 直近の動画の話し声を、`limit` までに文字にする。渡せなければ、わけ。`ticket` から変わったら（止められたら）、途中でやめる
+fn take(app: &AppHandle, ticket: u64, limit: Duration) -> Result<String, &'static str> {
     let until = Instant::now() + limit;
     if !may(app, Kind::Video) {
         return Err("いまは、聞かせてもらってないよ。");
@@ -366,7 +377,12 @@ pub fn take(app: &AppHandle, limit: Duration) -> Result<String, &'static str> {
         }
         tape.kept.iter().flat_map(|(_, sound)| sound).copied().collect()
     };
-    let words = crate::hear::words(app, sound, RATE, until).ok_or(NOT_READY)?.map_err(|_| "うまく聞き取れなかった。もう一回言って。")?;
+    let stopped = || super::look::ticket() != ticket || !may(app, Kind::Video);
+    let words = crate::hear::words(app, sound, RATE, until, &stopped).ok_or(NOT_READY)?.map_err(|_| "うまく聞き取れなかった。もう一回言って。")?;
+    if stopped() {
+        return Err("");
+    }
+    let Some(words) = words else { return Err(SLOW) };
     // 文字にしているあいだに、通話が始まったり、シークレットウィンドウが開いたりしていないか
     check(app).map_err(Why::text)?;
     if words.is_empty() {
@@ -374,6 +390,10 @@ pub fn take(app: &AppHandle, limit: Duration) -> Result<String, &'static str> {
     }
     Ok(words.join("\n"))
 }
+
+/// `TAPE` を触る試験を、1 つずつにする
+#[cfg(test)]
+pub static ALONE: Mutex<()> = Mutex::new(());
 
 #[cfg(test)]
 mod tests {
@@ -457,6 +477,8 @@ mod tests {
             (names(&["chrome.exe"]), names(&["chrome.exe"]), "ブラウザでの通話"),
             (names(&[]), names(&["chrome.exe", "Discord.exe"]), "聞くだけの通話・ボイスメッセージ"),
             (names(&[]), names(&["LINE.exe"]), "ボイスメッセージ"),
+            (names(&[]), names(&["chrome.exe", "msedge.exe"]), "ほかのブラウザで聞いている通話"),
+            (names(&[]), names(&["mstsc.exe"]), "中で何が動いているか分からないもの"),
             (names(&[""]), names(&[]), "調べられないマイク"),
             (names(&[]), names(&["chrome.exe", ""]), "調べられない音"),
             (None, names(&[]), "マイクを調べられない"),
@@ -483,6 +505,7 @@ mod tests {
 
     #[test]
     fn stopping_drops_everything() {
+        let _one = ALONE.lock();
         tape().kept.push((Instant::now(), vec![0.1; RATE as usize * 61]));
         assert!(plenty());
         clear();

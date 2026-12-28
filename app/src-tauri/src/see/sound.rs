@@ -1,4 +1,4 @@
-//! 1 つのアプリ（とその子）が出している音だけを取る（WASAPI のプロセスごとのループバック。Windows 10 の 2004 から）。
+//! 1 つのアプリ（とその子）が出している音だけを取る（WASAPI のプロセスごとのループバック。Microsoft の説明では、ビルド 20348（Windows 11 など）から）。
 //! 混ぜる前の音なので、ほかのアプリの通話や、ネム自身の声は入らない。読んだものは、呼んだ側のメモリにだけ置く
 
 use std::mem::ManuallyDrop;
@@ -61,26 +61,29 @@ pub struct AppSound {
 impl AppSound {
     /// 開けなければ None（古い Windows など）。読むスレッドで呼ぶ
     pub fn open(pid: u32) -> Option<Self> {
-        // SAFETY: このスレッドの COM を用意する（スレッドが終わるまで片づけない）。`params` と `variant` は、開き終わるまでこの関数の中で生きている。
+        // SAFETY: このスレッドの COM を用意する（スレッドが終わるまで片づけない）。`params` と `variant` は、開き終わるまで生きている（時間切れのときは、Windows がまだ読むかもしれないので、捨てずに残す）。
         // `variant` は借りたものを指すだけなので、片づけ（PropVariantClear）を呼ばせない
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            let mut params = AUDIOCLIENT_ACTIVATION_PARAMS {
+            let mut params = Box::new(AUDIOCLIENT_ACTIVATION_PARAMS {
                 ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
                 Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
                     ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS { TargetProcessId: pid, ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE },
                 },
-            };
-            let blob = BLOB { cbSize: size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32, pBlobData: (&raw mut params).cast() };
-            let variant = ManuallyDrop::new(PROPVARIANT {
+            });
+            let blob = BLOB { cbSize: size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32, pBlobData: (&raw mut *params).cast() };
+            let variant = Box::new(ManuallyDrop::new(PROPVARIANT {
                 Anonymous: PROPVARIANT_0 {
                     Anonymous: ManuallyDrop::new(PROPVARIANT_0_0 { vt: VT_BLOB, wReserved1: 0, wReserved2: 0, wReserved3: 0, Anonymous: PROPVARIANT_0_0_0 { blob } }),
                 },
-            });
+            }));
             let (send, opened) = sync_channel(1);
             let handler: IActivateAudioInterfaceCompletionHandler = Opened(send).into();
-            let doing = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&raw const *variant), &handler).ok()?;
-            opened.recv_timeout(OPEN_LIMIT).ok()?;
+            let doing = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&raw const **variant), &handler).ok()?;
+            if opened.recv_timeout(OPEN_LIMIT).is_err() {
+                std::mem::forget((params, variant));
+                return None;
+            }
             let (mut result, mut client) = (HRESULT(0), None);
             doing.GetActivateResult(&mut result, &mut client).ok()?;
             result.ok().ok()?;

@@ -238,9 +238,10 @@ pub fn video(tab: &Tab) -> bool {
         && worded(&tab.title).is_none()
 }
 
-/// 人と話すアプリか
-pub fn talks(exe: &str) -> bool {
-    is(TALK_APPS, &stem(exe))
+/// 音を出していたら、だれかと話しているかもしれないアプリか。Chrome のほかのブラウザと、中で何が動いているか分からないものも（聞くだけの通話かもしれない）
+pub fn may_talk(exe: &str) -> bool {
+    let name = stem(exe);
+    name != "chrome" && [TALK_APPS, BROWSERS, HOSTS].iter().any(|list| is(list, &name))
 }
 
 /// 題名（か、読める形に直した URL）の中のことばで、見せないと分かるもの

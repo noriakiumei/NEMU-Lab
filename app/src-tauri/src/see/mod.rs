@@ -230,9 +230,9 @@ fn wanted_left(app: &AppHandle) -> u32 {
 /// 中身を見せる。`asked` は使う人のことば（ネムが自分から見るときは None）。
 /// 見せられないときは Err にわけ（NEMU. が言う文。中身は入らない）。途中で止められたときは、わけも空。
 /// `ticket` は、頼まれたときの `look::ticket`
-pub fn show_and_ask(app: &AppHandle, ticket: u64, brain: Brain, exe: &std::path::Path, setup: &Setup, asked: Option<&str>) -> Result<String, String> {
+pub fn show_and_ask(app: &AppHandle, ticket: u64, brain: Brain, exe: &std::path::Path, setup: &Setup, asked: Option<&str>, ask: eyes::Wish) -> Result<String, String> {
     look::usable(brain).map_err(|_| format!("いまの頭脳（{}）では、見せてもらえないんだ。Claude Code にすると見られるよ。", brain.label()))?;
-    let mut taken = eyes::take_in_time(app, ticket, asked.and_then(eyes::asks).unwrap_or(eyes::Ask::Look))?;
+    let mut taken = eyes::take_in_time(app, ticket, ask)?;
     if asked.is_some() {
         taken.shown.words.extend(eyes::earlier());
     }
