@@ -162,13 +162,16 @@ static YIELDS: Mutex<bool> = Mutex::new(false);
 static VOICE_TURN: AtomicBool = AtomicBool::new(false);
 /// いまの話しかけの、声の調子（決定 091）。はっきり分かったときだけ。その返事の顔と話し方に使う
 static VOICE_FEEL: Mutex<Option<Feel>> = Mutex::new(None);
+/// それを頭脳に伝える文（決定 096）。伝えないときは空
+static VOICE_TOLD: Mutex<&'static str> = Mutex::new("");
 
-/// `VOICE_FEEL` を、返事 1 回のあいだだけ入れておく。次の返事（任せた作業の結果など）に残さない
+/// `VOICE_FEEL` と `VOICE_TOLD` を、返事 1 回のあいだだけ入れておく。次の返事（任せた作業の結果など）に残さない
 struct FeelTurn;
 
 impl FeelTurn {
-    fn begin(feel: Option<Feel>) -> Self {
+    fn begin(feel: Option<Feel>, told: Option<Feel>) -> Self {
         *VOICE_FEEL.lock().unwrap_or_else(|e| e.into_inner()) = feel;
+        *VOICE_TOLD.lock().unwrap_or_else(|e| e.into_inner()) = told.and_then(Feel::told).unwrap_or("");
         Self
     }
 }
@@ -176,6 +179,7 @@ impl FeelTurn {
 impl Drop for FeelTurn {
     fn drop(&mut self) {
         *VOICE_FEEL.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *VOICE_TOLD.lock().unwrap_or_else(|e| e.into_inner()) = "";
     }
 }
 
@@ -469,7 +473,7 @@ async fn send(
     // `BUSY` を取ってから書く（同時に来た文字と声を取り違えない）
     VOICE_TURN.store(voiced.is_some(), Ordering::SeqCst);
     let feel = voiced.and_then(|said| said.feel);
-    let feel_turn = FeelTurn::begin(feel);
+    let feel_turn = FeelTurn::begin(feel, voiced.and_then(|said| said.told));
     early::decide(voiced.map(|_| (room, text.as_str())));
     if let Some(said) = voiced {
         pace::sent(&app, said, &spoken);
@@ -729,8 +733,8 @@ impl Voiced {
 }
 
 /// 声で話しかけられたことばを、頭脳に渡す形にする
-fn voice_prompt(text: &str) -> String {
-    format!("{text}\n\n{VOICE_HINT}")
+fn voice_prompt(text: &str, tone: &str) -> String {
+    format!("{text}\n\n{tone}{VOICE_HINT}")
 }
 
 /// `owner` に部屋 `room` で 1 回話しかけて、返事を記録に足す（ルーティンのひとことのときは足さない）。
@@ -761,10 +765,20 @@ fn answer(
     }
     let agent = slot.as_mut().expect("直前に起動した");
     let mut voice = None;
-    let (prompt, said, request) = match ask {
+    let mut tone = "";
+    // 声を渡せなかったときに、文字だけで頼み直す文
+    let mut without_voice = String::new();
+    let (mut prompt, said, request) = match ask {
         Ask::Direct { text, kept, request, heard } => {
             voice = heard;
-            let prompt = if request.is_some() && VOICE_TURN.swap(false, Ordering::SeqCst) { voice_prompt(text) } else { text.to_string() };
+            let prompt = if request.is_some() && VOICE_TURN.swap(false, Ordering::SeqCst) {
+                tone = *VOICE_TOLD.lock().unwrap_or_else(|e| e.into_inner());
+                // 声のまま渡すときは、頭脳が自分で聞く
+                without_voice = voice_prompt(text, tone);
+                if heard.is_none() { without_voice.clone() } else { voice_prompt(text, "") }
+            } else {
+                text.to_string()
+            };
             (prompt, diary::Said::One(kept.to_string()), request)
         }
         Ask::Group { turn, request } => {
@@ -777,8 +791,9 @@ fn answer(
     };
     // ルーティンと日記の頼みは、使う人の話への返事ではない
     let asked = if light || QUIET.load(Ordering::SeqCst) { diary::NONE } else { diary::now(room) };
+    // 先の用意は、声の調子が分かる前に頼んでいる。伝えるときは頼み直す
     // 先の用意を止められなければ、起動し直して、はじめから話しかける
-    if agent.take_early(room, request, |a, e| a.cues_for(room, request, e.fresh, [When::After { told: e.told[0] }, When::After { told: e.told[1] }]).concat()).is_err() {
+    if agent.take_early(room, request, !tone.is_empty(), |a, e| a.cues_for(room, request, e.fresh, [When::After { told: e.told[0] }, When::After { told: e.told[1] }]).concat()).is_err() {
         *slot = None;
         prepare(slot, owner, mind, light, crate::confirm::full_access(app))?;
     }
@@ -793,6 +808,7 @@ fn answer(
     if let Some(heard) = voice.filter(|_| !slot.as_ref().is_some_and(|agent| agent.acp)) {
         heard.keep(app, room);
         voice = None;
+        prompt = without_voice.clone();
     }
     let turn = voice.map(|_| sound::Turn::begin());
     let mut result = speak(app, slot, room, &prompt, &said, request, voice, asked);
@@ -800,6 +816,7 @@ fn answer(
     if result.is_err() && voice.is_some() && !STOP.load(Ordering::SeqCst) && sound::may_retry() && SPEECH.lock().is_ok_and(|speech| speech.0.is_empty()) {
         sound::refuse(true);
         sound::text_only();
+        prompt = without_voice;
         result = prepare(slot, owner, mind, light, crate::confirm::full_access(app)).and_then(|_| speak(app, slot, room, &prompt, &said, request, None, asked));
         // 文字でもだめなら、声のせいではない
         if result.is_err() {
@@ -1858,10 +1875,13 @@ mod answer_tests {
     #[test]
     fn the_tone_of_a_voice_lasts_one_answer() {
         let now = || *VOICE_FEEL.lock().unwrap();
-        let turn = FeelTurn::begin(Some(Feel::Laughing));
-        assert_eq!(now(), Some(Feel::Laughing));
+        let turn = FeelTurn::begin(Some(Feel::Laughing), Some(Feel::Laughing));
+        let told = || *VOICE_TOLD.lock().unwrap();
+        assert_eq!((now(), told()), (Some(Feel::Laughing), Feel::Laughing.told().unwrap()));
         drop(turn);
-        assert_eq!(now(), None, "止めた・失敗した返事のあとにも残らない");
+        assert_eq!((now(), told()), (None, ""), "止めた・失敗した返事のあとにも残らない");
+        let _turn = FeelTurn::begin(Some(Feel::Laughing), None);
+        assert_eq!(told(), "", "顔と声に使っても、伝えないことがある");
     }
 
     #[test]
@@ -1893,8 +1913,11 @@ mod follow_up_tests {
     /// 声の会話では、黙っていられることを頼みに書く（決定 086）
     #[test]
     fn voice_turns_say_that_silence_is_allowed() {
-        let prompt = super::voice_prompt("ねえ");
+        let prompt = super::voice_prompt("ねえ", "");
         assert!(prompt.starts_with("ねえ\n\n（") && prompt.contains(super::room::PASS), "{prompt}");
+        let laughing = super::voice_prompt("ねえ", Feel::Laughing.told().unwrap());
+        assert!(laughing.starts_with("ねえ\n\n（NEMU. のアプリから：") && laughing.ends_with(VOICE_HINT), "{laughing}");
+        assert!(Feel::Singing.told().unwrap().contains("歌って") && Feel::Quiet.told().is_none() && Feel::Lively.told().is_none(), "わけの分からない調子は伝えない");
     }
 
     #[test]

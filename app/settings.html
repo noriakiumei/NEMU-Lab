@@ -401,6 +401,13 @@
               </label>
               <label class="row">
                 <span class="row-text">
+                  <span class="row-title">笑い・歌を、文字で頭脳に伝える</span>
+                  <span class="row-note">あなたが笑っている・歌っているとはっきり分かったときに、そのことを短い文にして、話したことばに添えます。文は、答える頭脳の会社（Claude など）に送られます。声は送りません。伝えたときは、返事が少し遅くなることがあります。使うのは、待ち受けで聞いた 6 秒までの、登録した声だけです。上の「声の調子に、表情と話し方を合わせる」をオンにし、下で見分けるモデルを用意すると使えます。</span>
+                </span>
+                <input id="hear-who-tell-feel" class="switch" type="checkbox" role="switch" />
+              </label>
+              <label class="row">
+                <span class="row-text">
                   <span class="row-title">話した声を、そのまま Antigravity に渡す</span>
                   <span class="row-note"><strong>オンにすると、あなたの声が Google に送られます。</strong>歌や笑い声も NEMU. の頭脳に伝わります。送るのは、待ち受けで NEMU. に話しかけたと分かった、登録した声だけです。頭脳に Antigravity を選んでいるときだけ使います。文字と声が食い違ったときは、頼みごとを進めずに聞き返します。声を渡せないときは、今までどおり文字で渡します。</span>
                 </span>
@@ -434,7 +441,7 @@
               <label class="field"><span class="field-label">いま話しているのは</span><select id="hear-who-label" class="select"></select><span class="field-note">試すあいだ、だれの声かを選ぶと、これからの記録に印が付きます。付けまちがいを防ぐため、10 分たつか、アプリを閉じると「印なし」に戻ります。選び忘れても、下の「新しい記録」で、あとから印を付けたり、直したりできます。声が混ざっていたときの印も、そこで付けます。</span><span id="hear-who-label-left" class="field-note" role="status"></span></label>
               <div class="field">
                 <span class="field-label">話・笑い・歌の見立て</span>
-                <span class="field-note">音の種類を見分ける小さな AI を、この PC の中で動かし、話・笑い声・歌のどれらしいかを記録に付けます。笑いと歌は、「ふだん」の値に入れません。まだ記録するだけで、NEMU. の返事には使いません。笑いながら話す声は、ほとんど見つけられません。歌うと声の点数が下がり、別の人と見られることがあります。「新しい記録」で調子の印を付けると、見立てが合っていたかを数えます。友達やゲーム・動画の声にも付けられ、あなたの声とは分けて数えます。</span>
+                <span class="field-note">音の種類を見分ける小さな AI を、この PC の中で動かし、話・笑い声・歌のどれらしいかを記録に付けます。笑いと歌は、「ふだん」の値に入れません。はっきり笑い・歌と分かったときは、NEMU. の表情と話し方を合わせます。返事のことばに使うのは、上の「笑い・歌を、文字で頭脳に伝える」をオンにしたときだけです。笑いながら話す声は、ほとんど見つけられません。歌うと声の点数が下がり、別の人と見られることがあります。「新しい記録」で調子の印を付けると、見立てが合っていたかを数えます。友達やゲーム・動画の声にも付けられ、あなたの声とは分けて数えます。</span>
                 <span id="hear-who-kinds-note" class="field-note" role="status"></span>
                 <div class="cue-actions"><button id="hear-who-kinds" class="button is-tonal" type="button" hidden>用意する</button></div>
               </div>
@@ -1140,7 +1147,7 @@
                   <tr><th scope="row">Antigravity（Google）</th><td>同じ</td><td>この PC の Antigravity のログイン（Google アカウント）</td></tr>
                 </tbody>
               </table>
-              <p class="card-note">使うのは、この PC に入っている頭脳のうち、選んだ 1 つです。話しかけた声は、この PC の中で文字にしてから送ります。声（音声）そのものは、「声の聞き分け」の「話した声を、そのまま Antigravity に渡す」をオンにしたときだけ、Google に送ります（はじめはオフ）。</p>
+              <p class="card-note">使うのは、この PC に入っている頭脳のうち、選んだ 1 つです。話しかけた声は、この PC の中で文字にしてから送ります。声（音声）そのものは、「声の聞き分け」の「話した声を、そのまま Antigravity に渡す」をオンにしたときだけ、Google に送ります（はじめはオフ）。笑っている・歌っていると分かったことは、同じ所の「笑い・歌を、文字で頭脳に伝える」をオンにしたときだけ、文字で送ります（はじめはオフ）。</p>
         <div class="card is-attention setup-notice" role="note">
           <p class="row-title">トークンの消費と料金について</p>
           <p class="row-note">AI に接続すると、話しかけるたび、また NEMU. が自分から話しかけるとき（ルーティン）にも、接続先のトークン（利用量）を消費します。契約しているプランによっては、利用料金が発生する場合があります。NEMU. は使った量を数えていないので、使った量と料金は、それぞれのサービスの画面で確かめてください。</p>

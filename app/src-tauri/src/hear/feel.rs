@@ -27,6 +27,18 @@ impl Feel {
     }
 }
 
+impl Feel {
+    /// 声を受け取れない頭脳に、ことばに添えて伝える文（決定 096）。笑いと歌だけ。
+    /// 弾んでいる・静かは、わけが分からないので伝えない（頭脳は、心配や喜びと決めつけやすい）
+    pub fn told(self) -> Option<&'static str> {
+        match self {
+            Feel::Laughing => Some("（NEMU. のアプリから：いまのことばは、笑いながら話しているように聞こえた。わけは決めつけずに、笑いに合った返事をする）\n\n"),
+            Feel::Singing => Some("（NEMU. のアプリから：いまのことばは、歌っているように聞こえた。文字は、歌を聞き取ったもの。ほかの人に向けたことばのときと、黙っていてと言われているときのほかは、PASS にせず、歌ったことに触れて、ひとことだけ返す。頼みや質問があれば、それに答える）\n\n"),
+            Feel::Lively | Feel::Quiet => None,
+        }
+    }
+}
+
 /// ふだんの値からの離れ方：高さ・抑揚・大きさ・速さ。ふだんの散らばりを 1 とする。分からないものは None
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Apart {
