@@ -357,6 +357,12 @@ pub fn speaking() -> bool {
     now.on || now.voicing
 }
 
+/// 声を作っているか・鳴っているかを、デスクトップのキャラに知らせる（返事の声より先に、踊り・鼻歌を始めないように）
+fn tell_voicing(app: &AppHandle) {
+    use tauri::Emitter;
+    let _ = app.emit_to("main", "voice-voicing", speaking());
+}
+
 pub fn stage(app: &AppHandle, name: &str) {
     use tauri::Emitter;
     let mut current = STAGE.lock().unwrap_or_else(|e| e.into_inner());
@@ -458,6 +464,7 @@ fn start_worker(app: &AppHandle, runtime: &Runtime, engine: Engine) -> std::io::
                     continue;
                 }
                 if value.as_ref().is_some_and(|v| sounding().report(worker, v, std::time::Instant::now())) {
+                    tell_voicing(&app);
                     continue;
                 }
                 if let Some(report) = value.as_ref().and_then(cloud_report) {
@@ -496,6 +503,7 @@ fn start_worker(app: &AppHandle, runtime: &Runtime, engine: Engine) -> std::io::
                 }
             }
             sounding().worker_ended(worker, std::time::Instant::now());
+            tell_voicing(&app);
         });
     }
     Ok(child)

@@ -105,10 +105,27 @@ class PatternTests(unittest.TestCase):
         self.assertEqual(reader.get_clip(reader.key("ふーん、ふん♪", "sleepy"))[1], "recorded")
         reader.handle({"type": "humStop"})
         self.assertFalse(reader.jobs or reader.clips)
+        # it stops the hum that sounds, and the line waiting behind it is said after all
+        reader.handle(hum)
+        reader.sounding = (reader.jobs or [clip[0] for clip in reader.clips])[0]
+        reader.jobs.clear()
+        reader.clips.clear()
+        reader.handle({"type": "bubble", "text": "終わったよ。", "style": "neutral", "queue": "more"})
+        reader.handle({"type": "humStop"})
+        self.assertTrue(reader.dead(reader.sounding))
+        self.assertEqual([(job.key[0], job.turn) for job in reader.jobs], [("終わったよ。", reader.turn)])
+        reader.sounding = None
+        reader.reset()
         # another line is left alone
         reader.handle({"type": "bubble", "text": "おはよう。", "style": "neutral", "queue": "next"})
         reader.handle({"type": "humStop"})
         self.assertTrue(reader.jobs or reader.clips)
+
+    def test_a_hum_written_in_an_answer_is_not_read(self):
+        for text in ("ふんふふーん♪", "ふーん、ふんふーん、ふーん……", "ららら〜♪"):
+            self.assertEqual(list(voice.speech_parts(text, True)), [], text)
+        for text in ("ふーん。", "ふんふん。", "うーん……", "ふふん。", "いい曲だね♪"):
+            self.assertEqual(list(voice.speech_parts(text, True)), [text])
 
     # --- the short "うん" while the user speaks (decision 087) ----------------------------------------------------
 

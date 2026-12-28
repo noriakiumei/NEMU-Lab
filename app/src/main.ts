@@ -49,7 +49,7 @@ import { deskWindows, setDesk, type DeskWindow } from "./desk";
 import { GroundView } from "./ground-view";
 import { Shadow } from "./shadow";
 import { PX_PER_METER, SIZE, SIZE_DEFAULT, Stage } from "./stage";
-import { configureVoice, isNight, sayBubble, speakText, VOICE_KEYS, voiceOn, type BubbleQueue } from "./voice";
+import { checkHumVoice, configureVoice, isNight, sayBubble, speakText, VOICE_KEYS, voiceOn, type BubbleQueue } from "./voice";
 import { lipSpeakerFits, type LipReport } from "./lip-sync";
 import { placeVoiceLabel, setupVoiceLabel, voiceLabelBottom } from "./voice-label";
 import { placeHeardWords, watchHeardWords } from "./heard-words";
@@ -196,6 +196,8 @@ const hum = new Hum({
   hide: (text) => bubble.cut(text),
 });
 /** 会話の中で決めた踊り・曲の乗り方・鼻歌（決定 093・094） */
+let voicing = false;
+if (backend.name === "tauri") void listen<boolean>("voice-voicing", (event) => (voicing = event.payload));
 const danceChoice = new DanceChoice({
   get music() {
     return nemu.hearsMusic;
@@ -224,7 +226,7 @@ const danceChoice = new DanceChoice({
     return act === "doze" ? "nap" : act === "phone" ? "phone" : nemu.seated ? "sit" : "stand";
   },
   get talking() {
-    return nemu.talking || nemu.lipSync.active;
+    return nemu.talking || nemu.lipSync.active || voicing;
   },
   alone: () => {
     if (quitting || inRoom || nemu.holding || nemu.patted || script !== null || dances.length === 0) return false;
@@ -663,7 +665,10 @@ function sayFarewell(line: string): number {
   return 800;
 }
 window.addEventListener("storage", (event) => {
-  if (event.key === null || VOICE_KEYS.includes(event.key)) void configureVoice();
+  if (event.key === null || VOICE_KEYS.includes(event.key)) {
+    void configureVoice();
+    void checkHumVoice();
+  }
 });
 // 改善の切り替え：バックエンドで使うものを渡す。夜だけ声を小さくする改善は、時刻をまたいだら渡し直す
 let nightVoice = improved("night-voice") && isNight();
@@ -678,6 +683,8 @@ watchImprovements(() => {
   if (backend.name === "tauri") void invoke("improvements_set", { ids: improvementsOn() }).catch(console.error);
 });
 window.setInterval(useNightVoice, 60_000);
+void checkHumVoice();
+window.setInterval(checkHumVoice, 60_000);
 
 // ---- 声に合わせて口を動かす（リップシンク。lip-sync.ts）----
 // 声のワーカーが、鳴らし始めに口の形を、鳴っているあいだは場所を、止めたら null を送ってくる（src-tauri/src/voice.rs）。
@@ -720,6 +727,8 @@ const ASK_BACK_LINE = "……ん、何？";
 /** セリフを 1 つずつ吹き出しに出す。全部言い終えたら onEnd(false)、途中でほかのセリフに替わったら onEnd(true) */
 function speak(lines: string[], emotion: Emotion | undefined, onEnd: (interrupted: boolean) => void, aloud = true) {
   const turn = ++speech;
+  // 言うことがあれば、鼻歌はやめる（セリフの声が、鼻歌の終わりを待たないように）
+  hum.stop();
   const next = (i: number) => {
     // 前のセリフの終わりの処理（表情を戻す）が先に走るので、表情は show のあとで変える
     bubble.show(lines[i], (interrupted) => {

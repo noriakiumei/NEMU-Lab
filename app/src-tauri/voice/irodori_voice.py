@@ -400,6 +400,11 @@ def wave_seconds(data):
         return None
 
 
+# A sentence that is nothing but a hum written out (「ふんふふーん♪」). The model would growl it: NEMU. hums only from her
+# recordings (decision 094). 「ふーん。」 and 「ふんふん。」 are answers, and are read.
+HUMMED = re.compile(r"(?=.*[♪♫]|(?:[^ん]*ふ[^ん]*ん){3})[ふうんらるーっ〜～~…・、。♪♫!！\s]+")
+
+
 def speech_parts(text, finished):
     """Keep the words and remove Markdown decorations and sources. Leave unfinished sentences buffered."""
     text = cited.without(text, finished)
@@ -416,7 +421,7 @@ def speech_parts(text, finished):
             cut = max(span.rfind(mark, 20, 88) for mark in "、，, ") + 1 or 88
             yield span[:cut].strip()
             span = span[cut:].strip()
-        if reading.sayable(span):  # not a lone "</div>"
+        if reading.sayable(span) and not HUMMED.fullmatch(span):  # not a lone "</div>"
             yield span
 
 
@@ -1101,9 +1106,19 @@ class Reader:
                     self.cache.clear()
                     self.cache_bytes = 0
             elif kind == "humStop":
-                waiting = [*self.jobs, *(clip[0] for clip in self.clips), self.sounding]
-                if not self.chat and any(job and self.hummed(job.key[0]) for job in waiting):
+                # Only the hum goes. A line that waits behind it is said after all.
+                jobs = [job for job in self.jobs if not self.hummed(job.key[0])]
+                clips = [clip for clip in self.clips if not self.hummed(clip[0].key[0])]
+                if self.sounding and self.hummed(self.sounding.key[0]) and not self.chat:
+                    making = self.rendering if self.rendering and not self.dead(self.rendering) else None
                     self.reset(why="humStop")
+                    if making:
+                        jobs.insert(0, making)
+                    jobs = [replace(job, turn=self.turn) for job in jobs]
+                    clips = [(replace(clip[0], turn=self.turn), *clip[1:]) for clip in clips]
+                self.jobs = deque(jobs)
+                self.clips = deque(clips)
+                self.tell_voicing()
             elif kind in ("stop", "forget") or (kind == "chatStop" and self.chat):
                 self.reset(forget=kind == "forget", why=kind)
             self.changed.notify_all()

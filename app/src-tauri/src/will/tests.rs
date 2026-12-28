@@ -341,6 +341,7 @@ fn the_same_situation_brings_out_the_same_nemu() {
 fn half_a_year_of_ups_and_downs_leaves_her_herself() {
     let mut tones = BTreeMap::new();
     let mut halves = [BTreeMap::<String, f64>::new(), BTreeMap::new()];
+    // 5 つの気分がすべて出る種（「だるい」はめったに出ず、出るのは、どの版でも種の半分ほど）
     let mut mind = Mind::new(3);
     let mut dice = 5;
     let start = at(0);

@@ -216,14 +216,19 @@ fn out() -> bool {
 
 /// 体の様子が変わった
 #[tauri::command]
-pub fn body_now(body: Body) {
-    let began = with(|s| {
+pub fn body_now(app: AppHandle, body: Body) {
+    let (began, watch) = with(|s| {
         let dancing = !body.paused && matches!(body.doing, Doing::Dance | Doing::DanceAlone);
         // 体が、踊るのをあきらめた（曲が替わった・返事が来なかったなど）
         s.chosen &= body.dancing_by_choice();
         s.body = Some(body);
-        dancing && std::mem::take(&mut s.chosen)
+        // 意思で口ずさみ始めたときも、通話と気持ちを見張る
+        let watch = s.body.as_ref().is_some_and(|b| b.doing == Doing::Hum) && !std::mem::replace(&mut s.watching, true);
+        (dancing && std::mem::take(&mut s.chosen), watch)
     });
+    if watch {
+        std::thread::spawn(move || keep_watch(&app, Room::Nemu));
+    }
     // 鍵を 2 つ同時に持たない
     if began {
         super::danced();
@@ -251,7 +256,8 @@ fn stopped_by(what: What, asked: Option<&str>, out: bool, heavy: bool, call: boo
     if matches!(what, What::Stop | What::Decline) {
         return None;
     }
-    if asks_to_stop(asked, true) {
+    // 「踊るのやめて、歌って」は、口ずさむ頼み
+    if asks_to_stop(asked, true) && !(what == What::Hum && asks_to_sing(asked)) {
         return Some("しなかった。使う人に、やめてと言われている");
     }
     match hushed {
@@ -378,10 +384,13 @@ fn night() -> bool {
 
 /// 口ずさむ・歌うのを、頼んでいるか
 fn asks_to_sing(text: &str) -> bool {
-    const ASK: &[&str] = &["歌って", "うたって", "歌える", "歌聞かせて", "歌、聞かせて", "口ずさんで", "鼻歌", "ハミングして", "ふんふんして"];
-    // 「歌ってた」「歌ってる曲」「鼻歌うるさい」は、頼みではない
-    const NOT: &[&str] = &["た", "る", "い", "うるさ", "や", "を", "は", "歌って"];
-    ASK.iter().any(|w| text.match_indices(w).any(|(at, _)| !NOT.iter().any(|n| text[at + w.len()..].starts_with(n))))
+    const ASK: &[&str] = &["歌って", "うたって", "歌える", "歌聞かせて", "歌、聞かせて", "口ずさんで", "鼻歌聞かせて", "鼻歌を聞かせて", "鼻歌お願い", "鼻歌して", "ハミングして"];
+    // 「歌ってた」「歌ってる曲」「歌っている」「歌ってほしくない」は、頼みではない
+    const NOT: &[&str] = &["た", "る", "い", "ほしくな", "欲しくな"];
+    ASK.iter().any(|w| text.match_indices(w).any(|(at, _)| {
+        let rest = &text[at + w.len()..];
+        !NOT.iter().any(|n| rest.starts_with(n)) || rest.starts_with("いい") || rest.starts_with("いただ")
+    }))
 }
 
 /// 踊り・曲に乗るのを、頼んでいるか
@@ -397,10 +406,10 @@ fn asks_to_move(text: &str) -> bool {
 
 /// 踊り・曲に乗るのを、やめてと言っているか。`moving` は、いま踊っている・乗っているか（「やめて」だけでも、そのことだと分かるか）
 fn asks_to_stop(text: &str, moving: bool) -> bool {
-    const ABOUT: &[&str] = &["踊るの", "踊り", "おどるの", "おどり", "ダンス", "揺れるの", "ゆれるの", "乗るの", "ノルの", "ノるの", "のるの", "動くの", "歌うの", "鼻歌", "口ずさむの"];
+    const ABOUT: &[&str] = &["踊るの", "踊り", "おどるの", "おどり", "ダンス", "揺れるの", "ゆれるの", "乗るの", "ノルの", "ノるの", "のるの", "動くの", "歌うの", "うたうの", "歌", "うた", "口ずさむの"];
     const BETWEEN: &[&str] = &["もう", "は", "を", "も", "ちょっと", "いったん", "一旦", "一回", "そろそろ", "、", " ", "　"];
     const STOP: &[&str] = &["やめて", "やめろ", "やめよ", "止めて", "とめて", "ストップ", "おしまいに", "終わりに", "終わって"];
-    const DONT: &[&str] = &["踊らないで", "踊んないで", "おどらないで", "揺れないで", "ゆれないで", "動かないで"];
+    const DONT: &[&str] = &["踊らないで", "踊んないで", "おどらないで", "揺れないで", "ゆれないで", "動かないで", "歌わないで", "うたわないで", "口ずさまないで"];
     const ALONE: &[&str] = &["やめて", "もうやめて", "ちょっとやめて", "ストップ", "止まって", "とまって", "じっとして", "じっとしてて"];
     // 「やめても（いい・大丈夫）」「やめてた」「やめてから」「やめてほしくない」「やめてって言ったけど」は、やめてではない
     const NOT: &[&str] = &["もい", "もよ", "もO", "もＯ", "もお", "も大", "も構", "もかま", "た", "かな", "から", "ほしくな", "欲しくな", "いい", "いる", "いた", "って言った", "って言って"];
@@ -409,6 +418,10 @@ fn asks_to_stop(text: &str, moving: bool) -> bool {
     let after = |start: &str, words: &[&str]| words.iter().any(|w| start.strip_prefix(w).is_some_and(really));
     let found = ABOUT.iter().any(|about| {
         text.match_indices(about).any(|(at, _)| {
+            // 「この歌とめて」は、流れている曲のこと
+            if text[..at].ends_with("この") || text[..at].ends_with("その") {
+                return false;
+            }
             let mut rest = &text[at + about.len()..];
             while let Some(next) = BETWEEN.iter().find_map(|w| rest.strip_prefix(w)) {
                 rest = next;
@@ -489,7 +502,7 @@ pub const GUIDE: &str = "
 - 運動神経は悪いと思っていて、疲れるのはいや。でも「できない」と「したくない」は言い分ける。できるのに気が乗らないなら「できるけど、いまはパス」のように言う。
 - 頼まれても、いつも断るのでも、いつも応じるのでもない。「踊りたさ」・気分・眠さ・曲の好みで決める。低ければ断るか、曲に乗るだけにしてよい。高ければ、ぶつぶつ言いながらでも踊る。
 - 頼まれていなくても、曲の話で気が向いたら、踊る・乗ると決めてよい。たまにでいい。
-- 「歌って」と頼まれたら、口ずさむ（hum）か断るかも自分で決める。口ずさめるのは、短い鼻歌だけ。知っている曲の歌詞やメロディーを、歌ったり書いたりはしない。
+- 「歌って」と頼まれたら、口ずさむ（hum）か断るかも自分で決める。口ずさめるのは、短い鼻歌だけ。知っている曲の歌詞やメロディーを、歌ったり書いたりはしない。鼻歌の音（「ふんふん♪」など）も返事の文には書かない。鳴らすのは道具だけ。
 - 「やめて」と言われたら、理由を聞かずにやめる。
 - 踊ると決めたときの返事は短く。言い終えてから動き出す。";
 
@@ -548,10 +561,19 @@ mod tests {
         let hushed = |asked| stopped_by(What::Hum, Some(asked), true, false, false, Some(What::Stop), false);
         assert!(hushed("踊って").is_some() && hushed("この曲いいよね").is_some());
         assert_eq!(hushed("やっぱり歌って"), None);
-        for text in ["さっき歌ってたね", "歌ってる曲なに？", "鼻歌やめて", "歌っているの？"] {
+        for text in ["さっき歌ってたね", "歌ってる曲なに？", "鼻歌やめて", "歌っているの？", "さっきの鼻歌、よかったよ", "鼻歌が聞こえた", "歌ってほしくない"] {
             assert!(!asks_to_sing(text), "{text}");
         }
-        assert!(asks_to_stop("鼻歌やめて", true) && asks_to_stop("歌うのやめて", true));
+        for text in ["歌っていいよ", "歌っていただけますか", "鼻歌うたって", "ねえ、歌って！"] {
+            assert!(asks_to_sing(text), "{text}");
+        }
+        for text in ["鼻歌やめて", "歌うのやめて", "歌わないで", "歌やめて", "口ずさまないで"] {
+            assert!(asks_to_stop(text, false), "{text}");
+        }
+        assert!(!asks_to_stop("この歌とめて", true) && !asks_to_stop("歌って", true));
+        // 踊りをやめて、代わりに歌ってほしい
+        assert_eq!(by("踊るのやめて、歌って", false, false), None);
+        assert!(stopped_by(What::Dance, Some("踊るのやめて、歌って"), true, false, false, None, false).is_some());
     }
 
     #[test]

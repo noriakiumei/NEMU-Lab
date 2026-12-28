@@ -1,6 +1,6 @@
 // ネムが口ずさむ短い鼻歌（決定 094）。前もって作り、本人が聞いて選んだ録音だけを鳴らす。その場では作らない。
 // 音は声のワーカーが鳴らす（src-tauri/voice/presets.json の "voices" のある行）。口の動き・音量・使う人が話したら止めるのは、ふだんの声と同じ。
-import { isNight, voiceOn, voicePattern, sayHum, stopHum } from "./voice";
+import { canHumVoice, isNight, voiceOn, voicePattern, sayHum, stopHum } from "./voice";
 
 /** 口ずさむか（"off" なら、頼まれても口ずさまない）。設定の「見た目」の「ネムの意思」 */
 export const HUM_KEY = "nemu.hum";
@@ -43,7 +43,7 @@ export class Hum {
 
   constructor(
     private readonly stage: HumStage,
-    private readonly voice = { ready: () => voiceOn() && HUM_VOICES.includes(voicePattern()), night: () => isNight(), say: sayHum, stop: stopHum },
+    private readonly voice = { ready: () => voiceOn() && canHumVoice() && HUM_VOICES.includes(voicePattern()), night: () => isNight(), say: sayHum, stop: stopHum },
   ) {}
 
   get active(): boolean {

@@ -151,6 +151,13 @@ export function sayBubble(text: string, emotion: Emotion = "neutral", queue: Bub
   void request({ type: "bubble", text, style: STYLES[emotion], queue });
 }
 
+let humVoice = false;
+/** 鼻歌の録音と同じ声（パターン2・3）で話せるか。その声は speech.cpp でだけ話せ、なければワーカーがパターン1 で代わりに話す */
+export async function checkHumVoice() {
+  humVoice = voiceEngine() !== "irodori" && (await voicePc()).found.speechcpp;
+}
+export const canHumVoice = () => humVoice;
+
 /** 録音してある鼻歌を鳴らす（hum.ts）。何も鳴っていないときだけ */
 export function sayHum(text: string) {
   void request({ type: "bubble", text, style: "sleepy", queue: "light" });
