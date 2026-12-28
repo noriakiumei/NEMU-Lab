@@ -9,6 +9,8 @@
 
 mod except;
 mod front;
+pub mod look;
+pub mod told;
 
 use std::path::PathBuf;
 use std::sync::Mutex;

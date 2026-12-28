@@ -223,6 +223,11 @@ fn revoked(app: &AppHandle) {
 }
 
 #[cfg(test)]
+pub fn allow_in_this_thread() {
+    TEST_AI.with(|cell| cell.set(Some(true)));
+}
+
+#[cfg(test)]
 pub fn deny_in_this_thread() {
     TEST_AI.with(|cell| cell.set(Some(false)));
 }
@@ -241,7 +246,7 @@ mod tests {
 
     #[test]
     fn ai_commands_start_with_consent() {
-        TEST_AI.with(|cell| cell.set(Some(true)));
+        allow_in_this_thread();
         assert!(crate::cli::command("claude").is_ok());
     }
 

@@ -151,6 +151,7 @@
     "allow-see-app",
     "allow-see-clear",
     "allow-see-look",
+    "allow-see-told",
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "core:window:allow-set-theme"
