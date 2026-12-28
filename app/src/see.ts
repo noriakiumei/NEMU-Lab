@@ -114,7 +114,7 @@ export async function setupSee() {
   /** 断りの文と、いま通話していそうなところ。了解を取った 1 つを押すと、その通話だけを聞く */
   function agreeRow(): { row: HTMLElement; open: () => Promise<void>; close: () => void } {
     const row = document.createElement("div");
-    row.className = "row";
+    row.className = "row see-agree";
     row.hidden = true;
     row.setAttribute("role", "alert");
     const text = span("row-text", "");
