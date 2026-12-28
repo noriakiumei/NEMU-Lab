@@ -51,6 +51,7 @@
     "allow-ai-confirm",
     "allow-ai-settings",
     "allow-set-full-access",
+    "allow-set-quick-voice",
     "allow-set-blocked-apps",
     "allow-set-background",
     "allow-ai-manual-start",
