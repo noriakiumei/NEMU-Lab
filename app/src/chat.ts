@@ -1147,10 +1147,11 @@ function restoreQueued() {
 async function queueInput() {
   const text = input.value.trim();
   if (!text || composing || pending !== null || pendingFiles.length > 0) return;
-  if (desktop && room === "nemu" && text.length <= 20 && (await invoke<boolean>("chat_refuse", { text }).catch(() => false))) {
-    push("nemu", { from: "user", text });
+  const to = room;
+  if (desktop && text.length <= 20 && (await invoke<boolean>("chat_refuse", { room: to, text }).catch(() => false))) {
+    push(to, { from: "user", text });
     if (input.value.trim() === text) input.value = "";
-    drafts.set("nemu", "");
+    drafts.set(to, "");
     fitInput();
     save();
     render();

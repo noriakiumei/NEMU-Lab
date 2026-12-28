@@ -12,7 +12,24 @@ export type View = {
   sent: { at: number; kind: Kind; why: Why; took?: [number, number] }[];
   /** いまの頭脳では中身を見せられないわけ。見せられるなら null */
   brain: string | null;
+  /** いま、通話の相手の声を聞いているか */
+  listening: boolean;
 };
+
+/** 「ほかの人の声・通話」をオンにする前に読む文 */
+export const AGREE = "相手のことばが、文字になって外の AI の会社へ送られます。相手に了解を取ってから使ってください";
+
+/** いま通話していそうなところ */
+export interface Caller {
+  key: string;
+  name: string;
+}
+
+export function callersText(callers: Caller[]): string {
+  return callers.length === 0
+    ? "いま聞ける通話が見つかりません。相手の声が聞こえているときに、もう一度探してください"
+    : "聞くのは、選んだ通話だけです。通話が終わるか、しばらく音がないと、オフに戻ります";
+}
 
 type Text = { label: string; note: string; leaks?: string };
 
@@ -21,7 +38,7 @@ export const CONTENTS: [Kind, Text][] = [
   ["screen", { label: "画面", note: "いま使っているウィンドウの画像 1 枚。ファイルには残しません。", leaks: "ページの中の DM の小窓、重なって出た通知、配信のコメント、ファイルに書いたパスワードは、写ることがあります。" }],
   ["titles", { label: "アプリやタブの題名", note: "いま使っているものと、そのすぐ前のもの。", leaks: "題名やファイルの名前に入っている人の名前は、そのまま渡ります。" }],
   ["video", { label: "動画の話し声", note: "直近 2 分を、この PC の中で文字にしたことば。拡張をつないだ Chrome で YouTube などの動画のサイトを再生していて、通話中でなく、シークレットウィンドウもないと分かるときだけ、Chrome の音だけを聞きます。音はメモリにだけ置き、送りません。", leaks: "動画の中で話している人のことばは、名前や番号もそのまま渡ります。" }],
-  ["others", { label: "ほかの人の声・通話", note: "文字にした相手のことば。相手に了解を取ってから使うものです。まとめてオンにはなりません。" }],
+  ["others", { label: "ほかの人の声・通話", note: "直近 2 分を、この PC の中で文字にした、通話の相手のことば。Discord や LINE などのアプリか、Chrome で開いた会議のページの音だけを聞きます。通話が終わるか、「ちょっと見ないで」で止めると、オフに戻ります。渡すのは、「通話の相手なんて言ってた？」とたずねたときと、「見せる」を押したときだけです。音はメモリにだけ置き、送りません。そばにいる人の声は聞きません。", leaks: "通話アプリで流れたほかの音声や、相手の後ろにいる人の声も、文字になることがあります。同じアプリですぐ次の通話を始めると、続きとみて聞きます。" }],
 ];
 /** 決まった形の短い情報。いつもの頭脳に渡す */
 export const SIGNS: [Kind, Text][] = [
@@ -67,15 +84,16 @@ export function sentText({ at, kind, why, took }: View["sent"][number]): string 
 
 /** 中身を見せる種類が 1 つでもオンで、止めていなければ、チャットに「見せる」を出す */
 export function canShow(view: Pick<View, "on" | "pausedUntil">): boolean {
-  return view.pausedUntil === null && (["screen", "titles", "video"] as const).some((kind) => view.on.includes(kind));
+  return view.pausedUntil === null && (["screen", "titles", "video", "others"] as const).some((kind) => view.on.includes(kind));
 }
 
 /** チャットの上の印。何もオンでなければ出さない。押すと、止める・やめるが 1 回で替わる */
-export function mark(view: Pick<View, "on" | "pausedUntil">): { text: string; title: string } | null {
+export function mark(view: Pick<View, "on" | "pausedUntil" | "listening">): { text: string; title: string } | null {
   if (view.on.length === 0) return null;
   if (view.pausedUntil !== null) {
     return { text: `${clock(view.pausedUntil)} まで見ない`, title: "押すと、また見せる" };
   }
+  if (view.listening) return { text: "通話を聞いている", title: "通話の相手のことばを、AI に見せられるようにしている。押すと、やめてオフに戻す" };
   const names = view.on.map((kind) => LABELS.get(kind)).join("・");
   return { text: "見ている", title: `ネムに見せているもの：${names}。押すと、1 時間止める` };
 }

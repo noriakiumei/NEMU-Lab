@@ -277,6 +277,11 @@ html,
 .dance-songs .select { max-width: 100%; }
 .dance-starts { width: 230px; max-width: 100%; margin-left: var(--space-xs); }
 
+/* ---- 見せるもの（see.ts）：了解を取った通話を選ぶボタン ---- */
+.see-agree { flex-wrap: wrap; }
+.see-agree .row-text, .see-callers { flex: 1 0 100%; }
+.see-callers { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-sm); }
+
 /* ---- PC の手入れ（pc-care.ts） ---- */
 .care-body { display: grid; gap: var(--space-md); padding-top: var(--space-md); }
 .care-body[hidden] { display: none; }

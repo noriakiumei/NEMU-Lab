@@ -13,6 +13,7 @@ pub mod eyes;
 mod front;
 pub mod look;
 pub mod signs;
+mod talk;
 #[cfg(windows)]
 mod sound;
 pub mod told;
@@ -58,7 +59,7 @@ pub enum Kind {
 
 /// 渡すところまで作った種類。ここにない種類は、オンにできず、ファイルにオンと書いてあってもオフとみる。
 /// 作る前にオンにしておくと、アプリを新しくしたときに、知らないうちに渡りはじめるため
-const READY: &[Kind] = &[Kind::Video, Kind::Titles, Kind::Screen, Kind::Voice, Kind::Work, Kind::Touch, Kind::Pc, Kind::Own];
+const READY: &[Kind] = &[Kind::Video, Kind::Others, Kind::Titles, Kind::Screen, Kind::Voice, Kind::Work, Kind::Touch, Kind::Pc, Kind::Own];
 
 /// なぜ渡したか
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,6 +118,25 @@ impl Settings {
         Ok(())
     }
 
+    /// 「ちょっと見ないで」。ほかの人の声の了解は、止めたら終わり
+    fn pause(&mut self, on: bool, now: i64) {
+        self.paused_until = on.then_some(now + PAUSE);
+        if on {
+            self.on.retain(|kind| *kind != Kind::Others);
+        }
+    }
+
+    /// ほかの人の声をオンにする。相手に了解を取り、止めていないときだけ
+    fn agree(&mut self, agreed: bool, now: i64) -> Result<(), String> {
+        if !agreed {
+            return Err("相手に了解を取ってから使う".into());
+        }
+        if self.paused(now) {
+            return Err("「ちょっと見ないで」のあいだは、オンにできない".into());
+        }
+        self.switch(Kind::Others, true, READY)
+    }
+
     /// `day` に、ネムがあと何回、自分から見てよいか
     fn wanted_left(&self, day: &str) -> u32 {
         eyes::DAILY.saturating_sub(self.wanted.as_ref().filter(|(d, _)| d == day).map_or(0, |(_, n)| *n))
@@ -152,7 +172,10 @@ fn file(app: &AppHandle) -> Option<PathBuf> {
 
 /// 読めない・壊れているときは、全部オフ
 fn parse(text: Option<String>) -> Settings {
-    text.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    let mut settings: Settings = text.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    // 相手に了解を取ったのは、その通話だけ。アプリを開き直したら、オフに戻す
+    settings.on.retain(|kind| *kind != Kind::Others);
+    settings
 }
 
 fn settings(app: &AppHandle) -> Settings {
@@ -234,7 +257,13 @@ pub fn show_and_ask(app: &AppHandle, ticket: u64, brain: Brain, exe: &std::path:
     look::usable(brain).map_err(|_| format!("いまの頭脳（{}）では、見せてもらえないんだ。Claude Code にすると見られるよ。", brain.label()))?;
     let mut taken = eyes::take_in_time(app, ticket, ask)?;
     if asked.is_some() {
-        taken.shown.words.extend(eyes::earlier());
+        if let Some((others, story)) = eyes::earlier(ask) {
+            taken.shown.words.push(story);
+            // 前の返事に相手のことばが入っているなら、それも渡したことにして、オフなら渡さない
+            if others && !taken.kinds.contains(&Kind::Others) {
+                taken.kinds.push(Kind::Others);
+            }
+        }
     }
     let at = now();
     let why = if asked.is_some() { Why::Asked } else { Why::Wanted };
@@ -275,14 +304,31 @@ pub fn show_and_ask(app: &AppHandle, ticket: u64, brain: Brain, exe: &std::path:
     if !taken.kinds.iter().all(|kind| may(app, *kind)) {
         return Err("見ないでおくね。".into());
     }
-    eyes::told(asked.unwrap_or(""), &answer);
+    let others = taken.kinds.contains(&Kind::Others);
+    eyes::told(asked.unwrap_or(""), &answer, others);
+    if others && !may(app, Kind::Others) {
+        eyes::forget_others();
+    }
     Ok(answer)
 }
 
-/// チャットの記録を消したとき：覚えているウィンドウ・見た話・聞いた動画の音を捨てる
-pub fn clear() {
+/// チャットの記録を消したとき：覚えているウィンドウ・見た話・聞いた音を捨てる。通話を聞くのも、やめる
+pub fn clear(app: &AppHandle) {
     eyes::clear();
     ears::clear();
+    if settings(app).on.contains(&Kind::Others) {
+        end_others(app);
+    } else {
+        talk::clear(app);
+    }
+}
+
+/// 通話が終わった：「ほかの人の声」をオフに戻して、聞いた音を捨てる
+fn end_others(app: &AppHandle) {
+    // ほかのものを見ている途中かもしれないので、見る係は止めない。相手のことばを渡していたら、答えを出す前の見直しで捨てる
+    let _ = change(app, true, |s| s.switch(Kind::Others, false, READY));
+    talk::clear(app);
+    eyes::forget_others();
 }
 
 /// 「見ないで」と言われた：何かがオンなら、「ちょっと見ないで」にして true
@@ -315,7 +361,8 @@ pub fn paused(app: &AppHandle) -> bool {
 
 /// タスクトレイから：チェックは古いことがあるので、いま本当に止めているかで決める
 pub fn toggle_pause(app: &AppHandle) -> Result<(), String> {
-    pause(app, !paused(app))
+    // 相手の声を聞いているあいだは、必ず止める側
+    pause(app, talk::listening() || !paused(app))
 }
 
 /// 「ちょっと見ないで」を始める・やめる。止めているあいだに始めると、そこから 1 時間に延びる
@@ -324,7 +371,7 @@ fn pause(app: &AppHandle, on: bool) -> Result<(), String> {
         look::stop();
     }
     let saved = change(app, on, |s| {
-        s.paused_until = on.then(|| now() + PAUSE);
+        s.pause(on, now());
         Ok(())
     });
     if on {
@@ -333,6 +380,7 @@ fn pause(app: &AppHandle, on: bool) -> Result<(), String> {
         signs::drop(Kind::Touch);
         eyes::clear();
         ears::clear();
+        talk::clear(app);
         show_when_over(app);
     }
     saved
@@ -343,6 +391,7 @@ pub fn init(app: &AppHandle) {
     signs::watch(app);
     eyes::watch(app);
     ears::watch(app);
+    talk::watch(app);
     if paused(app) {
         show_when_over(app);
     }
@@ -380,6 +429,8 @@ pub struct View {
     sent: Vec<Sent>,
     /// いまの頭脳では中身を見せられないわけ。見せられるなら None
     brain: Option<&'static str>,
+    /// いま、通話の相手の声を聞いているか
+    listening: bool,
 }
 
 fn view(app: &AppHandle) -> View {
@@ -394,6 +445,7 @@ fn view(app: &AppHandle) -> View {
         unknown,
         sent: s.sent.into_iter().rev().collect(),
         brain: crate::chat::chosen_brain().and_then(|brain| look::usable(brain).err()),
+        listening: talk::listening(),
     }
 }
 
@@ -404,19 +456,50 @@ pub fn see_view(app: AppHandle) -> View {
 
 #[tauri::command]
 pub fn see_switch(app: AppHandle, kind: Kind, on: bool) -> Result<View, String> {
-    let saved = change(&app, !on, |s| s.switch(kind, on, READY));
+    if on && kind == Kind::Others {
+        return Err("相手に了解を取ったことを確かめてから、オンにする".into());
+    }
+    turn(&app, kind, on)?;
+    Ok(view(&app))
+}
+
+/// いま通話していそうなところ。使う人は、この中から了解を取った 1 つを選ぶ
+#[tauri::command]
+pub async fn see_callers(app: AppHandle) -> Result<Vec<talk::Caller>, String> {
+    tauri::async_runtime::spawn_blocking(move || talk::callers(&app)).await.map_err(|e| e.to_string())
+}
+
+/// 「ほかの人の声・通話」をオンにする。画面が、断りの文を読んでから、通話を選んで押したときだけ呼ぶ
+#[tauri::command]
+pub async fn see_others(app: AppHandle, agreed: bool, caller: String) -> Result<View, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        settings(&app).agree(agreed, now())?;
+        if !talk::choose(&app, &caller) {
+            return Err("その通話が見つからない。通話が始まってから、もう一度押してください".into());
+        }
+        change(&app, false, |s| s.agree(agreed, now()))?;
+        Ok(view(&app))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// スイッチを替える。オフにしたら、その種類の集めたものを捨てる
+fn turn(app: &AppHandle, kind: Kind, on: bool) -> Result<(), String> {
+    let saved = change(app, !on, |s| s.switch(kind, on, READY));
     if !on {
         signs::drop(kind);
-        if matches!(kind, Kind::Titles | Kind::Screen | Kind::Video) {
+        if matches!(kind, Kind::Titles | Kind::Screen | Kind::Video | Kind::Others) {
             look::stop();
             eyes::clear();
         }
-        if kind == Kind::Video {
-            ears::clear();
+        match kind {
+            Kind::Video => ears::clear(),
+            Kind::Others => talk::clear(app),
+            _ => {}
         }
     }
-    saved?;
-    Ok(view(&app))
+    saved
 }
 
 #[tauri::command]
@@ -512,6 +595,13 @@ mod tests {
         assert!(!s.may(Kind::Video, ALL, 0));
     }
 
+    fn s_agree(agreed: bool, paused_until: Option<i64>) -> Result<(), String> {
+        let mut s = Settings { paused_until, ..Default::default() };
+        let answer = s.agree(agreed, 50);
+        assert_eq!(s.on.contains(&Kind::Others), answer.is_ok());
+        answer
+    }
+
     #[test]
     fn pausing_stops_everything_and_keeps_the_switches() {
         let mut s = Settings { on: ALL.to_vec(), ..Default::default() };
@@ -524,7 +614,13 @@ mod tests {
         assert!(!s.paused(100 + PAUSE));
         // アプリを開き直しても、止めたまま
         let again = parse(Some(serde_json::to_string(&s).unwrap()));
-        assert_eq!(again, s);
+        s.on.retain(|kind| *kind != Kind::Others);
+        assert_eq!(again, s, "ほかの人の声だけは、開き直すとオフに戻る");
+        let mut s = Settings { on: vec![Kind::Others, Kind::Pc], ..Default::default() };
+        s.pause(true, 0);
+        s.pause(false, 1);
+        assert_eq!((s.on, s.paused_until), (vec![Kind::Pc], None), "了解は、止めたら終わり");
+        assert!(s_agree(false, None).is_err() && s_agree(true, Some(100)).is_err() && s_agree(true, None).is_ok());
     }
 
     /// 集めているあいだに、オフや「ちょっと見ないで」にされたものは、渡さず、記録もしない

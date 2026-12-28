@@ -5,7 +5,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { DOUBLE_MS, onDelete } from "./ask-twice";
 import { foldList } from "./fold";
-import { CONTENTS, SIGNS, canShow, lookText, mark, sentText, stateText, type Kind, type Seen, type View } from "./see-view";
+import { AGREE, CONTENTS, SIGNS, callersText, canShow, lookText, mark, sentText, stateText, type Caller, type Kind, type Seen, type View } from "./see-view";
 
 /** 見分けを試すとき、ウィンドウを替えるのを待つ秒数 */
 const TRY_SECONDS = 5;
@@ -18,12 +18,15 @@ const sample: View = {
   apps: [],
   unknown: ["some-game.exe", "drawing-tool.exe"],
   brain: null,
+  listening: false,
   sent: allReady ? [{ at: Date.now() / 1000 - 300, kind: "pc", why: "talked" }] : [],
 };
 /** ブラウザで開いたときの見本 */
 const MOCK: Record<string, (args: Record<string, unknown>) => unknown> = {
   see_view: () => sample,
   see_switch: ({ kind, on }) => Object.assign(sample, { on: [...sample.on.filter((k) => k !== kind), ...(on ? [kind as Kind] : [])] }),
+  see_callers: () => [{ key: "discord.exe", name: "Discord" }, { key: "tab:1", name: "Chrome の meet.google.com" }] satisfies Caller[],
+  see_others: () => Object.assign(sample, { on: [...sample.on, "others"] }),
   see_pause: ({ on }) => Object.assign(sample, { pausedUntil: on ? Date.now() / 1000 + 3600 : null }),
   see_app: ({ name, show }) =>
     Object.assign(sample, {
@@ -53,11 +56,16 @@ export async function setupSee() {
   const pauseButton = $<HTMLButtonElement>("pause");
   const switches = new Map<Kind, { box: HTMLInputElement; waiting: HTMLElement }>();
   let paused = false;
+  let listening = false;
   /** 止めた印に替わったとき */
   let pausedAt = -Infinity;
+  /** 通話を聞くのを止めた印に替わったとき */
+  let endedAt = -Infinity;
   const show = (view: View) => {
     if (!paused && view.pausedUntil !== null) pausedAt = performance.now();
     paused = view.pausedUntil !== null;
+    if (listening && !view.listening) endedAt = performance.now();
+    listening = view.listening;
     for (const [kind, { box, waiting }] of switches) {
       const ready = view.ready.includes(kind);
       box.checked = view.on.includes(kind);
@@ -106,6 +114,44 @@ export async function setupSee() {
     return item;
   }
 
+  /** 断りの文と、いま通話していそうなところ。了解を取った 1 つを押すと、その通話だけを聞く */
+  function agreeRow(): { row: HTMLElement; open: () => Promise<void>; close: () => void } {
+    const row = document.createElement("div");
+    row.className = "row see-agree";
+    row.hidden = true;
+    row.setAttribute("role", "alert");
+    const text = span("row-text", "");
+    const note = span("row-note", "");
+    text.append(span("row-title", AGREE), note);
+    const choices = span("see-callers", "");
+    const close = () => void (row.hidden = true);
+    const button = (label: string, className: string, press: () => void) => {
+      const element = Object.assign(document.createElement("button"), { type: "button", className: `button ${className} is-small`, textContent: label });
+      element.addEventListener("click", press);
+      return element;
+    };
+    const open = async () => {
+      row.hidden = false;
+      note.textContent = "通話を探しています";
+      const cancel = button("やめる", "is-text", close);
+      choices.replaceChildren(cancel);
+      const callers = await call<Caller[]>("see_callers").catch(() => []);
+      note.textContent = callersText(callers);
+      choices.replaceChildren(
+        cancel,
+        ...callers.map(({ key, name }) =>
+          button(`${name} の相手に了解を取った`, "is-tonal", () => {
+            close();
+            void act("see_others", { agreed: true, caller: key });
+          }),
+        ),
+        ...(callers.length === 0 ? [button("もう一度探す", "is-tonal", () => void open())] : []),
+      );
+    };
+    row.append(text, choices);
+    return { row, open, close };
+  }
+
   for (const [list, kinds] of [["contents", CONTENTS], ["signs", SIGNS]] as const) {
     for (const [kind, { label, note, leaks }] of kinds) {
       const row = document.createElement("label");
@@ -119,10 +165,21 @@ export async function setupSee() {
       box.type = "checkbox";
       box.className = "switch";
       box.setAttribute("role", "switch");
-      box.addEventListener("change", () => void act("see_switch", { kind, on: box.checked }));
+      // ほかの人の声は、断りの文を読んでから、別のボタンでオンにする
+      const agree = kind === "others" ? agreeRow() : null;
+      box.addEventListener("change", () => {
+        if (agree && box.checked) {
+          box.checked = false;
+          void agree.open();
+          return;
+        }
+        agree?.close();
+        void act("see_switch", { kind, on: box.checked });
+      });
       switches.set(kind, { box, waiting });
       row.append(text, box);
       $(list).append(row);
+      if (agree) $(list).append(agree.row);
     }
   }
   foldList($("sent"), "see-sent");
@@ -131,7 +188,11 @@ export async function setupSee() {
     if (paused && performance.now() - pausedAt < DOUBLE_MS) return;
     void act("see_pause", { on: !paused });
   };
-  markButton.addEventListener("click", togglePause);
+  // 通話の相手の声を聞いているあいだは、それだけを 1 回で止める
+  markButton.addEventListener("click", () => {
+    if (listening) void act("see_switch", { kind: "others", on: false });
+    else if (performance.now() - endedAt >= DOUBLE_MS) togglePause();
+  });
   pauseButton.addEventListener("click", togglePause);
   onDelete($<HTMLButtonElement>("clear"), () => void act("see_clear"));
 

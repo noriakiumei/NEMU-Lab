@@ -415,25 +415,25 @@ pub async fn chat_send(
 }
 
 /// 「見ないで」と言われたら、返事を考えている途中でも、その場で止めて true
-fn refuse(app: &AppHandle, text: &str) -> bool {
+fn refuse(app: &AppHandle, room: Room, text: &str) -> bool {
     if !crate::see::eyes::refuses(text) || !crate::see::refused(app) {
         return false;
     }
-    say_plainly(app, "わかった。1 時間、何も見ないでおくね。");
+    say_plainly(app, room, "わかった。1 時間、何も見ないでおくね。");
     let _ = app.emit_to("settings", "chat-done", ());
     true
 }
 
 /// チャットの画面から：返事を待っているあいだに書いたことばが「見ないで」なら、ためずに、すぐ止める
 #[tauri::command]
-pub fn chat_refuse(app: AppHandle, text: String) -> bool {
-    refuse(&app, &text)
+pub fn chat_refuse(app: AppHandle, room: Room, text: String) -> bool {
+    refuse(&app, room, &text)
 }
 
 /// チャットの「見せる」が押された：書いてあることばと一緒に、いま使っているウィンドウを見る係に見せる
 #[tauri::command]
 pub async fn chat_look(app: AppHandle, brain: Option<Brain>, model: Option<String>, effort: Option<String>, text: String) -> Result<(), String> {
-    look(app, brain, Setup { model, effort }, Some(text.trim().to_string()), Wish::Look).await
+    look(app, brain, Setup { model, effort }, Some(text.trim().to_string()), Wish::Show).await
 }
 
 /// ネムが見たくなった。いまの話を止めないように、返事を考えているあいだは見ない
@@ -509,7 +509,7 @@ async fn look(app: AppHandle, brain: Option<Brain>, setup: Setup, asked: Option<
         let (brain, exe) = pick(Some(brain))?;
         // 返事まで数秒かかるので、先にひとこと。何も見せられないときは、すぐあとにわけを言う
         if !wanted && memory::active() == Owner::Nemu {
-            let short = if ask == Wish::Listen { "聞くね。" } else { "見るね。" }.to_string();
+            let short = if matches!(ask, Wish::Listen | Wish::Talk) { "聞くね。" } else { "見るね。" }.to_string();
             send_to_body(&worker, BodyCommand::ChatReply { text: short.clone(), said: short, mood: None, felt: false, seen: true });
         }
         crate::see::show_and_ask(&worker, ticket, brain, &exe, &setup, asked.as_deref(), ask)
@@ -539,11 +539,16 @@ async fn look(app: AppHandle, brain: Option<Brain>, setup: Setup, asked: Option<
     Ok(())
 }
 
+/// 決まった文を、声も記録も残さずに、吹き出しだけに出す（中身は入らない）
+pub fn say_lightly(app: &AppHandle, text: &str) {
+    send_to_body(app, BodyCommand::ChatReply { text: text.to_string(), said: text.to_string(), mood: None, felt: false, seen: true });
+}
+
 /// 決まった文を、ネムのことばとしてチャットと吹き出しに出す（中身は入らない）
-fn say_plainly(app: &AppHandle, text: &str) {
-    let owner = Owner::Nemu;
+fn say_plainly(app: &AppHandle, room: Room, text: &str) {
+    let owner = room.partner().unwrap_or(Owner::Nemu);
     if let Ok(mut inbox) = INBOX.lock() {
-        inbox.done.push(Answer::new(Room::with(owner), owner, text.to_string(), false, false));
+        inbox.done.push(Answer::new(room, owner, text.to_string(), false, false));
     }
     note(owner, &said_note(text));
     if memory::active() == owner {
@@ -590,14 +595,15 @@ async fn send(
         crate::will::body::halt(&app, &spoken);
     }
     // 「画面見て」は、いつもの頭脳に渡さずに、見る係に見せる（決定 095）。「見ないで」は、その場で止めて、決まった文で答える
-    if room == Room::Nemu && text == spoken {
-        if refuse(&app, &spoken) {
-            if voiced.is_some() && !is_answering() {
-                early::decide(None);
-                voice::stage(&app, "終わり");
-            }
-            return Ok(());
+    // どの部屋で言われても止める（ほかの人の声は、ネムがいないときも聞いている）
+    if text == spoken && refuse(&app, room, &spoken) {
+        if voiced.is_some() && !is_answering() {
+            early::decide(None);
+            voice::stage(&app, "終わり");
         }
+        return Ok(());
+    }
+    if room == Room::Nemu && text == spoken {
         if let Some(ask) = crate::see::eyes::asks(&spoken).filter(|ask| crate::see::eyes::on(&app, *ask)) {
             if voiced.is_some() {
                 early::decide(None);
@@ -1605,7 +1611,7 @@ pub fn chat_forget(app: AppHandle) -> Result<(), String> {
     crate::talk::clear();
     crate::see::told::clear();
     crate::see::signs::clear();
-    crate::see::clear();
+    crate::see::clear(&app);
     crate::will::clear();
     crate::music::clear();
     pace::forget_words(&app);
