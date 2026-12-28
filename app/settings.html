@@ -230,6 +230,29 @@
               </div>
             </section>
 
+            <section class="card" data-ui="heed" aria-labelledby="heed-title">
+              <h3 id="heed-title" class="card-title">気づいたことへの反応</h3>
+              <div class="stack">
+              <label class="field">
+                <span class="field-label">曲が流れたとき</span>
+                <select id="heed-music" class="select">
+                  <option value="decide">ネムが決める</option>
+                  <option value="before">前のまま（いつも曲に乗る）</option>
+                </select>
+              </label>
+              <label class="field">
+                <span class="field-label">通話しているとき</span>
+                <select id="heed-sound" class="select">
+                  <option value="decide">ネムが決める</option>
+                  <option value="before">前のまま（反応しない）</option>
+                </select>
+              </label>
+              <p class="row-note">「ネムが決める」では、気分・眠さ・慣れで、乗る・小さく乗る・目だけ向ける・気にしない、などを選びます。踊ると決めてある曲では、いつもどおり踊ります。あなたが打っているあいだは、新しい反応を始めません。「やめて」「待って」「静かに」とだけ言うとすぐやめて、1 時間ほどは同じ反応をしません（「前のまま」でも、すぐやめます）。AI は使わず、この PC の中だけで決めます。</p>
+              </div>
+              <h4 class="memory-group">最近、気づいたこと</h4>
+              <div id="heed-recent" class="memory-list"></div>
+            </section>
+
             <section class="card" data-ui="stroll" aria-labelledby="stroll-title">
               <h3 id="stroll-title" class="card-title">散歩</h3>
               <label class="field">

@@ -140,6 +140,8 @@ fn main() {
             "will_cared",
             "body_now",
             "body_chose",
+            "heed_choose",
+            "heed_call",
             "will_view",
             "will_log_open",
             "dances_list",

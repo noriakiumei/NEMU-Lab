@@ -15,8 +15,9 @@ export function interruptForCommand(command: BodyCommand, { stopScript, nemu, st
   const { type } = command;
   // 影と動きの名前の表示を変えても、進行中の動きは続ける。
   // 会話の中で決めた踊り（choose・settle）も、始めるときに自分でゆずる。
+  // 「やめて」「静かに」（hush）は、止めるものを main.ts で選ぶ。
   // 話しかけられた知らせも、ここでは何も止めない（ヘッドホンを着けているときだけ、体が自分で外す）。
-  if (type === "setShadow" || type === "motionLabel" || type === "spokenTo" || type === "spokenOver" || type === "feel" || type === "choose" || type === "settle") return;
+  if (type === "setShadow" || type === "motionLabel" || type === "spokenTo" || type === "spokenOver" || type === "feel" || type === "choose" || type === "settle" || type === "hush") return;
 
   stopScript();
   will.stop();

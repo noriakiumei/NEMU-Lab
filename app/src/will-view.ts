@@ -1,14 +1,16 @@
+// 「気づいたことへの反応」（heed.ts、決定 096）の設定と、最近気づいたことも、ここで見せる。
 // 設定の「ネムの意思」：意思が出る多さと、いまの気分・いま思っていること・最近したかったこと・浮かんだ記憶・まだできないこと。中身は src-tauri/src/will/。
 // デバッグの「意思を試す」は、選んだ意思の種類を localStorage に書き、NEMU. のウィンドウ（will.ts）が受け取る。
 // ブラウザで開いたとき（npm run dev）は、見本を見せる。
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { element, facts } from "./persona-view";
+import { HEED_BEFORE, HEED_MUSIC_KEY, HEED_SOUND_KEY, heeds } from "./heed";
 import { HUM_KEY, readHumOn } from "./hum";
 import { readWillLevel, WILL_KEY, WILL_TRY_KEY } from "./will";
 
 type Past = { at: string; words: string; why: string; cause?: string; outcome: "doing" | "done" | "stopped" | "never" | "dropped" | "notYet" | "thought" };
 type Memory = { at: string; text: string; when: string };
-type View = { mood: [string, string | null]; ways: [string, string][]; unaware: [string, string][]; grown: [string, string][]; needs: [string, number][]; recent: Past[]; thoughts: Past[]; memories: Memory[]; notYet: [string, number][]; kinds: [string, string][] };
+type View = { mood: [string, string | null]; ways: [string, string][]; unaware: [string, string][]; grown: [string, string][]; needs: [string, number][]; heeded: [string, string, string, string][]; recent: Past[]; thoughts: Past[]; memories: Memory[]; notYet: [string, number][]; kinds: [string, string][] };
 
 const OUTCOMES: Record<Past["outcome"], string> = {
   doing: "しているところ",
@@ -30,6 +32,7 @@ const MOCK: View = {
   unaware: [["負けたあとは", "そのことから目をそらす"], ["夜は", "ショートを見る"], ["「のびをする」のあとは", "歩いて見てまわる"]],
   grown: [["2026-12-20T04:10:00", "踊るのが、好きになってきた"], ["2026-12-08T04:05:00", "夜は、ついショートを見る"], ["2026-11-30T04:20:00", "前は、レスバするのが好きだった"]],
   needs: [["体を動かしたい", 0.7], ["刺激がほしい", 0.55], ["眠い", 0.4], ["おなかがすいた", 0.35]],
+  heeded: [["2026-12-26T21:22:00", "曲", "小さく乗った", "いい感じだったから"], ["2026-12-26T21:18:00", "曲", "気にしなかった", "ほかのことをしていたから"], ["2026-12-26T20:40:00", "通話", "黙ってそばにいた", "じゃましたくなかったから"]],
   recent: [
     { at: "2026-12-26T21:21:00", words: "踊ろうかな。だれも見てないし", why: "刺激がほしかったから", outcome: "done" },
     { at: "2026-12-26T21:12:00", words: "おなかすいた。Uber 頼みたい", why: "おなかがすいたから", outcome: "notYet" },
@@ -90,6 +93,7 @@ export function setupWillView() {
   showLevel();
   window.addEventListener("storage", (event) => {
     if (event.key === WILL_KEY || event.key === null) showLevel();
+    if (event.key === HEED_MUSIC_KEY || event.key === HEED_SOUND_KEY || event.key === null) showHeeds();
   });
   const hum = document.querySelector<HTMLInputElement>("#will-hum")!;
   const showHum = () => (hum.checked = readHumOn(localStorage.getItem(HUM_KEY)));
@@ -99,6 +103,17 @@ export function setupWillView() {
   });
   hum.addEventListener("change", () => localStorage.setItem(HUM_KEY, hum.checked ? "on" : "off"));
   level.addEventListener("change", () => localStorage.setItem(WILL_KEY, level.value));
+
+  const kinds: [HTMLSelectElement, string][] = [
+    [document.querySelector<HTMLSelectElement>("#heed-music")!, HEED_MUSIC_KEY],
+    [document.querySelector<HTMLSelectElement>("#heed-sound")!, HEED_SOUND_KEY],
+  ];
+  const heeded = document.querySelector<HTMLElement>("#heed-recent")!;
+  const showHeeds = () => {
+    for (const [select, key] of kinds) select.value = heeds(localStorage.getItem(key)) ? "decide" : HEED_BEFORE;
+  };
+  showHeeds();
+  for (const [select, key] of kinds) select.addEventListener("change", () => localStorage.setItem(key, select.value));
 
   openLog.addEventListener("click", async () => {
     logError.textContent = "";
@@ -114,6 +129,7 @@ export function setupWillView() {
     shown = text;
     mood.replaceChildren(list([[view.mood[0], view.mood[1] ?? ""]], ""));
     thoughts.replaceChildren(list(view.thoughts.map((w) => [w.words, `${time(w.at)}・${w.why}`]), "もうすぐ何か思います。"));
+    heeded.replaceChildren(list(view.heeded.map(([at, what, react, why]) => [`${what}：${react}`, `${time(at)}・${why}`]), "まだありません。曲や通話に気づくと増えます。"));
     recent.replaceChildren(list(view.recent.map((w) => [w.words, `${time(w.at)}・${OUTCOMES[w.outcome]}・${w.why}`]), "まだありません。ネムがデスクトップにいるあいだに、少しずつ増えます。"));
     memories.replaceChildren(list(view.memories.map((m) => [m.text, `${time(m.at)}・${m.when}`]), "まだありません。きっかけがあると、昔のことや最近のことを思い出します。"));
     grown.replaceChildren(list(view.grown.map(([at, text]) => [text, `${new Date(at).getMonth() + 1} 月 ${new Date(at).getDate()} 日に気づいた`]), "まだありません。何週間か続いた好みや習慣に、ネムが自分で気づくと増えます。"));
