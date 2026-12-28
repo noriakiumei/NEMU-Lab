@@ -3,6 +3,7 @@
 // ブラウザで開いたとき（npm run dev）は、見本を見せる。
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { element, facts } from "./persona-view";
+import { HUM_KEY, readHumOn } from "./hum";
 import { readWillLevel, WILL_KEY, WILL_TRY_KEY } from "./will";
 
 type Past = { at: string; words: string; why: string; cause?: string; outcome: "doing" | "done" | "stopped" | "never" | "dropped" | "notYet" | "thought" };
@@ -90,6 +91,13 @@ export function setupWillView() {
   window.addEventListener("storage", (event) => {
     if (event.key === WILL_KEY || event.key === null) showLevel();
   });
+  const hum = document.querySelector<HTMLInputElement>("#will-hum")!;
+  const showHum = () => (hum.checked = readHumOn(localStorage.getItem(HUM_KEY)));
+  showHum();
+  window.addEventListener("storage", (event) => {
+    if (event.key === HUM_KEY || event.key === null) showHum();
+  });
+  hum.addEventListener("change", () => localStorage.setItem(HUM_KEY, hum.checked ? "on" : "off"));
   level.addEventListener("change", () => localStorage.setItem(WILL_KEY, level.value));
 
   openLog.addEventListener("click", async () => {

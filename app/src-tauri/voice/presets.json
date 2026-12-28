@@ -26,5 +26,11 @@
   {"text": "えへへ……", "style": "awkward", "file": "awkward-4.wav"},
   {"text": "……わるくない、かも。", "style": "awkward", "file": "awkward-5.wav"},
   {"text": "な、なに？ ……えへへ。", "style": "awkward", "file": "awkward-6.wav"},
-  {"text": "ん、もっと撫でてもいいよ？", "style": "awkward", "file": "awkward-7.wav"}
+  {"text": "ん、もっと撫でてもいいよ？", "style": "awkward", "file": "awkward-7.wav"},
+  {"text": "ふーん、ふんふーん、ふーん……♪", "style": "sleepy", "file": "hum-1.wav", "voices": ["voice2", "voice3"]},
+  {"text": "ふーん……ふんふーん……♪", "style": "sleepy", "file": "hum-2.wav", "voices": ["voice2", "voice3"]},
+  {"text": "ふふーん、ふーん……ふん♪", "style": "sleepy", "file": "hum-3.wav", "voices": ["voice2", "voice3"]},
+  {"text": "ふんふんふーん、ふんふんふーん♪", "style": "sleepy", "file": "hum-4.wav", "voices": ["voice2", "voice3"]},
+  {"text": "ふんふふーん、ふんふふーん♪", "style": "sleepy", "file": "hum-5.wav", "voices": ["voice2", "voice3"]},
+  {"text": "ふーんふふーん、ふんふんふーん……ふーん♪", "style": "sleepy", "file": "hum-6.wav", "voices": ["voice2", "voice3"]}
 ]

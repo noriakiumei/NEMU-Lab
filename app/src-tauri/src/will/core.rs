@@ -199,6 +199,8 @@ pub struct Around {
     /// 自分から歩いてよいか・踊りがあるか
     pub walk: bool,
     pub dance: bool,
+    /// 口ずさんでよいか（設定・声・夜・曲・通話）
+    pub hum: bool,
     pub pace: Pace,
 }
 
@@ -525,6 +527,7 @@ impl Mind {
         let act = !around.body || match kind.act {
             Act::Walk => around.walk,
             Act::Dance => around.dance,
+            Act::Hum => around.hum,
             Act::Stand => around.stand_up,
             Act::Call => self.may_call(around),
             Act::Sit | Act::Idle("doze" | "kneeHug") => around.sitting || around.can_sit,

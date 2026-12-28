@@ -470,7 +470,7 @@ struct DanceArgs {
 
 #[tool_router(server_handler)]
 impl Tools {
-    #[tool(description = "ネムが、自分の体で踊る(dance)・踊らずに流れている曲に乗る(groove)・やめて止まる(stop)・踊るのを断る(decline)を、自分で決めて、そのとおりに体を動かす。「踊って」「曲に乗って」と頼まれたとき、やめてと言われたとき、自分で気が向いたときに使う。できたか、できない理由が返る。踊りは、返事を言い終えてから始まる。使えるのはネムだけ。")]
+    #[tool(description = "ネムが、自分の体で踊る(dance)・踊らずに流れている曲に乗る(groove)・やめて止まる(stop)・踊るのを断る(decline)・短い鼻歌を口ずさむ(hum)を、自分で決めて、そのとおりに体を動かす。「踊って」「曲に乗って」「歌って」と頼まれたとき、やめてと言われたとき、自分で気が向いたときに使う。できたか、できない理由が返る。踊りと鼻歌は、返事を言い終えてから始まる。使えるのはネムだけ。")]
     async fn dance(&self, Parameters(args): Parameters<DanceArgs>) -> Result<String, ErrorData> {
         let owner = self.owner;
         acting(move || dance(owner, args.what)).await

@@ -91,6 +91,25 @@ class PatternTests(unittest.TestCase):
     def reports(self):
         return [json.loads(line)["pattern"] for line in self.out.getvalue().splitlines() if line.startswith('{"pattern"')]
 
+    # --- the hums (decision 094) --------------------------------------------------------------------------------
+
+    def test_a_hum_is_only_ever_its_recording_and_only_in_its_voice(self):
+        (self.root / "presets.json").write_text('[{"text":"ふーん、ふん♪","style":"sleepy","file":"finished.wav","voices":["voice2"]}]', encoding="utf-8")
+        hum = {"type": "bubble", "text": "ふーん、ふん♪", "style": "sleepy", "queue": "light"}
+        reader = self.reader()
+        reader.handle(hum)  # the first voice has none: it is not made by the model either
+        self.assertFalse(reader.jobs or reader.clips)
+        reader.handle({"type": "pattern", "id": "voice2", "load": False})
+        reader.handle(hum)
+        self.assertEqual([job.key[0] for job in [*reader.jobs, *(clip[0] for clip in reader.clips)]], ["ふーん、ふん♪"])
+        self.assertEqual(reader.get_clip(reader.key("ふーん、ふん♪", "sleepy"))[1], "recorded")
+        reader.handle({"type": "humStop"})
+        self.assertFalse(reader.jobs or reader.clips)
+        # another line is left alone
+        reader.handle({"type": "bubble", "text": "おはよう。", "style": "neutral", "queue": "next"})
+        reader.handle({"type": "humStop"})
+        self.assertTrue(reader.jobs or reader.clips)
+
     # --- the short "うん" while the user speaks (decision 087) ----------------------------------------------------
 
     def nodding(self, engine):

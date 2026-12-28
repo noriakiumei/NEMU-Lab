@@ -130,6 +130,7 @@ AI に任せた作業は `tasks.json` に残る（`src-tauri/src/tasks.rs`）。
 - まだ動きのないこと（`Act::NotYet`）も思う。設定の「見た目」の「ネムの意思」で、最近したかったことと、まだできないことを見られる。設定のデバッグの「意思を試す」で、待たずに出せる
 - 少し前に自分からしたことは、次に話しかけたとき、「（内側）」の短い文で頭脳に渡す
 - 会話の中では、踊る・曲に乗る・やめる・断るを、頭脳が道具 `dance` で決める（決めた理由は [`docs/decisions/093-nemu-chooses-to-dance.md`](../docs/decisions/093-nemu-chooses-to-dance.md)）。体の様子を渡す・外側の決まりで止めるのは `will/body.rs`、始めどき・ぶつかったときの順は `src/dance-choice.ts`、曲の途中での切りかえは `src/actor/groove.ts` の `choice`
+- 短い鼻歌を口ずさむのは `src/hum.ts`（決めた理由は [`docs/decisions/094-nemu-hums.md`](../docs/decisions/094-nemu-hums.md)）。音は、前もって作った録音（`src-tauri/voice/hum-*.wav`）だけを、声のワーカーが鳴らす。鼻歌を足すときは、録音・`presets.json`・`HUMS` の 3 つをそろえる
 - 昔の 50 話（`will/episodes.rs`）と毎日の出来事（箱庭の日記から）は、きっかけ（時刻・天気・したことなど）で 1 つずつ浮かび、したさを少し増やしたり減らしたりする（`will/past.rs`。決めた理由は [`docs/decisions/072-nemu-memory.md`](../docs/decisions/072-nemu-memory.md)）。毎日の出来事は、思い出さないと薄れて消える
 - 使う人のことばに昔の話が出てきたら、ネムの中に残っている形だけを頭脳に渡す。忘れた話は「知らない」と渡す。話を足す・直すときは `will/episodes.rs`
 - 気分（`will/mood.rs`）は、ガチャの勝ち負け・踊ったこと・かまわれたこと・思い出したことなどで揺れ、数時間でネムのふだん（夜は元気、朝はだるい）に戻る。同じことには慣れる。したいこと・言い方・口数に効き、ふだんとちがうときだけチャットの頭脳にも一言渡す。使う人との会話から出る気分は、前からの `persona/`（決めた理由は [`docs/decisions/074-nemu-mood.md`](../docs/decisions/074-nemu-mood.md)）

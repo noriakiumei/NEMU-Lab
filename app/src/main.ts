@@ -35,6 +35,7 @@ import { builtInDances } from "./dance/built-in";
 import { practiceDances } from "./dance/practice";
 import { resolveDances, watchDances } from "./dance/watch";
 import { DanceChoice } from "./dance-choice";
+import { Hum, HUM_KEY, readHumOn } from "./hum";
 import type { BodyCommand, Emotion, SampleMotion } from "./messages";
 import { asFeeling } from "./characters/feelings";
 import { setupMotionDemo } from "./motion-demo";
@@ -176,7 +177,25 @@ function hush(ms: number) {
   hushedUntil = performance.now() + ms;
   will.stop();
 }
-/** 会話の中で決めた踊り・曲の乗り方（決定 093） */
+/** 短い鼻歌（決定 094） */
+let humOn = readHumOn(localStorage.getItem(HUM_KEY));
+window.addEventListener("storage", (event) => {
+  if (event.key === HUM_KEY || event.key === null) humOn = readHumOn(localStorage.getItem(HUM_KEY));
+});
+const hum = new Hum({
+  get on() {
+    return humOn;
+  },
+  get music() {
+    return nemu.hearsMusic;
+  },
+  get sounding() {
+    return nemu.lipSync.active;
+  },
+  show: (text, seconds) => bubble.show(text, undefined, Math.max(0, seconds * 1000 - bubbleMs(text))),
+  hide: (text) => bubble.cut(text),
+});
+/** 会話の中で決めた踊り・曲の乗り方・鼻歌（決定 093・094） */
 const danceChoice = new DanceChoice({
   get music() {
     return nemu.hearsMusic;
@@ -197,6 +216,7 @@ const danceChoice = new DanceChoice({
   get doing() {
     if (nemu.holding) return "held";
     if (nemu.sampling) return "danceAlone";
+    if (hum.active) return "hum";
     const move = nemu.musicMove;
     if (move) return move;
     if (stroll.phase !== "off") return "walk";
@@ -222,6 +242,14 @@ const danceChoice = new DanceChoice({
     return nemu.sampling;
   },
   endAlone: () => nemu.leaveSample(),
+  get humWhy() {
+    return hum.why;
+  },
+  get humming() {
+    return hum.active;
+  },
+  hum: () => !quitting && !inRoom && !nemu.holding && script === null && hum.start(),
+  endHum: () => hum.stop(),
 });
 /** 体の様子を、変わったときだけ Rust に知らせる（頭脳が「いま何してる？」に本当のことを答えるため） */
 const BODY_EVERY = 0.5;
@@ -256,7 +284,7 @@ const will = new WillRunner(
       return quitting || inRoom || nemu.holding || nemu.patted || (work.typing && (nemu.sampling || stroll.phase !== "off"));
     },
     get senses() {
-      return { scene: nemu.scene, sitting: nemu.seated, canSit: nemu.canSitHere, standUp: nemu.mayStandUp, walk: strollLevel !== "off" && !nemu.seated, dance: dances.length > 0 && !nemu.hearsMusic && danceChoice.mayDance };
+      return { scene: nemu.scene, sitting: nemu.seated, canSit: nemu.canSitHere, standUp: nemu.mayStandUp, walk: strollLevel !== "off" && !nemu.seated, dance: dances.length > 0 && !nemu.hearsMusic && danceChoice.mayDance, hum: hum.mayStart && !work.typing && danceChoice.mayDance };
     },
     say: (words) => bubble.show(words),
     idle: (act) => nemu.chooseIdle(act),
@@ -278,6 +306,11 @@ const will = new WillRunner(
       return nemu.sampling;
     },
     endDance: () => nemu.leaveSample(),
+    hum: () => void hum.start(),
+    get humming() {
+      return hum.active;
+    },
+    endHum: () => hum.stop(),
     get music() {
       return nemu.hearsMusic;
     },
@@ -856,6 +889,7 @@ function handle(command: BodyCommand) {
       break;
     case "spokenTo":
       danceChoice.spokenTo();
+      hum.stop();
       hush(HUSH_ASKED);
       // 曲を聞いている途中で話しかけられたら、ヘッドホンを外しながら聞き返す。返事が来たら、その吹き出しに替わる
       if (nemu.askBack()) speak([ASK_BACK_LINE], undefined, () => {});
@@ -1955,6 +1989,9 @@ function frame(now: number) {
   if (!quitting) stroll.tick(dt);
   will.tick(dt);
   danceChoice.tick(dt);
+  // 帰る・つかまれたら、口ずさむのもやめる
+  if (hum.active && (quitting || inRoom || nemu.holding)) hum.stop();
+  hum.tick(dt);
   tellBody(dt);
   stepGoingHome(dt);
   nemu.update(dt, cuePose);

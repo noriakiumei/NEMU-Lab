@@ -134,6 +134,8 @@ pub enum VoiceRequest {
     ChatFinish { text: String },
     ChatStop,
     Stop,
+    /// 鳴っている鼻歌だけを止める（決定 094）
+    HumStop,
     /// 鳴っている声を、その場で休める（on）・続ける。使う人が割り込んだかを確かめるあいだだけ（hear/over.rs）
     Hush { on: bool },
     /// 使う人が話している途中の、短い相づち（決定 087）。何も鳴っていないときだけ鳴らし、鳴っていることは知らせてこない。
@@ -898,7 +900,7 @@ pub fn voice_request(app: AppHandle, voice: State<'_, Voice>, request: VoiceRequ
                 return Ok(());
             }
         }
-        VoiceRequest::Configure { .. } | VoiceRequest::ChatStop => {}
+        VoiceRequest::Configure { .. } | VoiceRequest::ChatStop | VoiceRequest::HumStop => {}
         _ => return Err("使えない読み上げ操作です".into()),
     }
     voice.request(&app, request)

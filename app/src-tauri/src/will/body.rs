@@ -41,6 +41,8 @@ pub enum What {
     Stop,
     /// 踊るのを断る。曲に乗るのは続ける
     Decline,
+    /// 短い鼻歌を口ずさむ（歌詞はない。決まった曲は歌えない）
+    Hum,
 }
 
 /// 体の答え（`dance-choice.ts` の `DanceAnswer`）
@@ -56,6 +58,10 @@ pub enum Answer {
     NoMusic,
     NoDance,
     Held,
+    Hum,
+    HumOff,
+    NoHumVoice,
+    HumMusic,
 }
 
 impl Answer {
@@ -71,6 +77,10 @@ impl Answer {
             Self::NoMusic => "できなかった。いまは、乗れる曲が流れていない",
             Self::NoDance => "できなかった。覚えている踊りがない",
             Self::Held => "できなかった。いまは、使う人につかまれている",
+            Self::Hum => "口ずさむことにした。返事を言い終えたら、短い鼻歌を口ずさむ",
+            Self::HumOff => "できなかった。口ずさむのは、使う人が設定でオフにしている",
+            Self::NoHumVoice => "できなかった。声を出さない設定か、鼻歌のない声が選ばれている（NEMU._voice_2 か 3 なら口ずさめる）",
+            Self::HumMusic => "できなかった。曲が流れているので、重ねて口ずさまない",
         }
     }
 
@@ -86,6 +96,7 @@ pub enum Doing {
     Dance,
     DanceAlone,
     Groove,
+    Hum,
     Walk,
     Nap,
     Phone,
@@ -101,6 +112,7 @@ impl Doing {
             Self::Dance => ["流れている曲に合わせて踊っている", "流れている曲に合わせて踊っていた"],
             Self::DanceAlone => ["曲なしで踊っている", "曲なしで踊っていた"],
             Self::Groove => ["流れている曲に乗って、体を揺らしている", "流れている曲に乗って、体を揺らしていた"],
+            Self::Hum => ["短い鼻歌を口ずさんでいる", "短い鼻歌を口ずさんでいた"],
             Self::Walk => ["歩いている", "歩いていた"],
             Self::Nap => ["うとうとしている", "うとうとしていた"],
             Self::Phone => ["スマホを見ている", "スマホを見ていた"],
@@ -136,15 +148,16 @@ pub struct Body {
     round: Option<u32>,
     song_dance: bool,
     dances: u32,
+    can_hum: bool,
     choice: Option<Choice>,
-    /// 踊ると決めて、返事を言い終えるのを待っている
+    /// 踊る・口ずさむと決めて、返事を言い終えるのを待っている
     pending: bool,
 }
 
 impl Body {
     /// 会話で決めた踊りを、待っているか、踊っている
     fn dancing_by_choice(&self) -> bool {
-        self.pending || self.choice == Some(Choice::Dance) || self.doing == Doing::DanceAlone
+        self.pending || self.choice == Some(Choice::Dance) || matches!(self.doing, Doing::DanceAlone | Doing::Hum)
     }
 }
 
@@ -169,6 +182,7 @@ struct Turn {
 struct Told {
     music: bool,
     song_dance: bool,
+    can_hum: bool,
     choice: Option<Choice>,
     to_music: Option<Doing>,
     urge: Urge,
@@ -227,7 +241,7 @@ pub fn body_chose(id: u32, answer: Answer) {
 }
 
 /// 決めたことを、外側の決まりが止めるか。止めるなら、その理由。`asked` は、使う人のことば（会話の外なら None）。`hushed` は、いまの曲で、やめた・断ったこと
-fn stopped_by(what: What, asked: Option<&str>, out: bool, heavy: bool, call: bool, hushed: Option<What>) -> Option<&'static str> {
+fn stopped_by(what: What, asked: Option<&str>, out: bool, heavy: bool, call: bool, hushed: Option<What>, night: bool) -> Option<&'static str> {
     let Some(asked) = asked else {
         return Some("できなかった。使う人と話しているときだけ使える");
     };
@@ -241,11 +255,14 @@ fn stopped_by(what: What, asked: Option<&str>, out: bool, heavy: bool, call: boo
         return Some("しなかった。使う人に、やめてと言われている");
     }
     match hushed {
-        Some(What::Stop) if !asks_to_move(asked) => return Some("しなかった。この曲では、もうやめている。使う人が改めて頼むまで、また始めない"),
+        Some(What::Stop) if !(if what == What::Hum { asks_to_sing(asked) } else { asks_to_move(asked) }) => return Some("しなかった。この曲では、もうやめている。使う人が改めて頼むまで、また始めない"),
         Some(What::Decline) if what == What::Dance && !asks_to_move(asked) && !["お願い", "おねがい", "頼む", "そこをなんとか"].iter().any(|w| asked.contains(w)) => {
             return Some("しなかった。この曲では、踊らないと決めた。使う人が改めて頼むまで、変えない");
         }
         _ => {}
+    }
+    if what == What::Hum && night && !asks_to_sing(asked) {
+        return Some("しなかった。夜は、自分からは口ずさまない");
     }
     if heavy {
         return Some("しなかった。使う人の気持ちが重そうなので、いまははしゃがない");
@@ -275,7 +292,7 @@ impl State {
 pub fn choose(app: &AppHandle, what: What) -> String {
     let (turn, hushed) = with(|s| (s.turn.clone(), s.hushed()));
     let (heavy, call) = turn.as_ref().map_or((false, false), |t| uneasy(t.room));
-    if let Some(why) = stopped_by(what, turn.as_ref().map(|t| t.said.as_str()), out(), heavy, call, hushed) {
+    if let Some(why) = stopped_by(what, turn.as_ref().map(|t| t.said.as_str()), out(), heavy, call, hushed, night()) {
         return why.into();
     }
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -287,12 +304,14 @@ pub fn choose(app: &AppHandle, what: What) -> String {
         s.waiting.take_if(|w| w.0 == id);
         match what {
             What::Stop | What::Decline => s.hush(what),
+            // 口ずさんだだけでは、やめた踊りを始めてよいことにしない
+            What::Hum => {}
             What::Dance | What::Groove => {
                 s.chosen = answer.is_ok_and(Answer::dances);
                 s.hushed = None;
             }
         }
-        s.chosen && !std::mem::replace(&mut s.watching, true)
+        (s.chosen || answer == Ok(Answer::Hum)) && !std::mem::replace(&mut s.watching, true)
     });
     if let Some(turn) = turn.filter(|_| watch) {
         let app = app.clone();
@@ -352,6 +371,19 @@ pub fn turn_over(app: &AppHandle, done: bool) {
     }
 }
 
+/// 夜（22 時〜7 時）か。画面側の `voice.ts` の `isNight` と同じ
+fn night() -> bool {
+    !(7..22).contains(&chrono::Timelike::hour(&chrono::Local::now()))
+}
+
+/// 口ずさむ・歌うのを、頼んでいるか
+fn asks_to_sing(text: &str) -> bool {
+    const ASK: &[&str] = &["歌って", "うたって", "歌える", "歌聞かせて", "歌、聞かせて", "口ずさんで", "鼻歌", "ハミングして", "ふんふんして"];
+    // 「歌ってた」「歌ってる曲」「鼻歌うるさい」は、頼みではない
+    const NOT: &[&str] = &["た", "る", "い", "うるさ", "や", "を", "は", "歌って"];
+    ASK.iter().any(|w| text.match_indices(w).any(|(at, _)| !NOT.iter().any(|n| text[at + w.len()..].starts_with(n))))
+}
+
 /// 踊り・曲に乗るのを、頼んでいるか
 fn asks_to_move(text: &str) -> bool {
     const ASK: &[&str] = &["踊って", "おどって", "踊ろ", "おどろう", "踊れ", "踊る？", "踊る?", "踊ってよ", "ダンスして", "曲に乗って", "曲にのって", "曲にノって", "ノって", "揺れて", "ゆれて", "踊り見せて", "踊り見たい", "踊るの見たい", "ダンス見せて"];
@@ -365,7 +397,7 @@ fn asks_to_move(text: &str) -> bool {
 
 /// 踊り・曲に乗るのを、やめてと言っているか。`moving` は、いま踊っている・乗っているか（「やめて」だけでも、そのことだと分かるか）
 fn asks_to_stop(text: &str, moving: bool) -> bool {
-    const ABOUT: &[&str] = &["踊るの", "踊り", "おどるの", "おどり", "ダンス", "揺れるの", "ゆれるの", "乗るの", "ノルの", "ノるの", "のるの", "動くの"];
+    const ABOUT: &[&str] = &["踊るの", "踊り", "おどるの", "おどり", "ダンス", "揺れるの", "ゆれるの", "乗るの", "ノルの", "ノるの", "のるの", "動くの", "歌うの", "鼻歌", "口ずさむの"];
     const BETWEEN: &[&str] = &["もう", "は", "を", "も", "ちょっと", "いったん", "一旦", "一回", "そろそろ", "、", " ", "　"];
     const STOP: &[&str] = &["やめて", "やめろ", "やめよ", "止めて", "とめて", "ストップ", "おしまいに", "終わりに", "終わって"];
     const DONT: &[&str] = &["踊らないで", "踊んないで", "おどらないで", "揺れないで", "ゆれないで", "動かないで"];
@@ -397,7 +429,7 @@ pub fn for_chat(conversation: u64, asked: Option<&str>) -> String {
     with(|s| {
         // 体がまだ知らせていなければ、知らないことを言わせない
         let Some(body) = s.body.clone() else { return String::new() };
-        let now = Told { music: body.music, song_dance: body.song_dance, choice: body.choice, to_music: Some(body.doing).filter(|d| d.to_music()), urge, out };
+        let now = Told { music: body.music, song_dance: body.song_dance, can_hum: body.can_hum, choice: body.choice, to_music: Some(body.doing).filter(|d| d.to_music()), urge, out };
         let told = s.told.get_or_insert_default();
         if told.get(&conversation) == Some(&now) && !asked.is_some_and(asks_about_body) {
             return String::new();
@@ -424,7 +456,8 @@ fn note(body: &Body, out: bool, urge: Urge, why: &str) -> String {
         let [now, before] = body.doing.words();
         lines.push(if body.paused { format!("さっきまで：{before}（話を聞くために止まった）") } else { format!("いま：{now}") });
         let count = if body.dances > 0 { format!("、覚えている踊りを踊る（{} 個）", body.dances) } else { String::new() };
-        lines.push(format!("できること：流れている曲に乗って体を揺らす{count}、やめる。どれも道具 dance で、自分で決める"));
+        let hum = if body.can_hum { "、短い鼻歌を口ずさむ（歌詞はなく、決まった曲は歌えない）" } else { "" };
+        lines.push(format!("できること：流れている曲に乗って体を揺らす{count}{hum}、やめる。どれも道具 dance で、自分で決める"));
         lines.push(match (body.music, body.song_dance) {
             (false, _) => "曲：いまは、乗れる曲が流れていない".into(),
             (true, true) => "曲：流れている。この曲の踊りを覚えている".into(),
@@ -452,10 +485,11 @@ fn note(body: &Body, out: bool, urge: Urge, why: &str) -> String {
 pub const GUIDE: &str = "
 ## 体と踊り
 あなたには体があり、流れている曲に乗る・覚えた踊りを踊ることが、本当にできる。いまの様子は「体の、本当の様子」の知らせで届く。
-- 踊る・曲に乗る・やめる・断るは、あなたが自分で決めて、道具 dance を使う。使わずに「踊るね」「やめたよ」とは言わない。返ってきた答えのとおりに話す。
+- 踊る・曲に乗る・やめる・断るは、あなたが自分で決めて、道具 dance を使う。使わずに「踊るね」「歌うね」「やめたよ」とは言わない。返ってきた答えのとおりに話す。
 - 運動神経は悪いと思っていて、疲れるのはいや。でも「できない」と「したくない」は言い分ける。できるのに気が乗らないなら「できるけど、いまはパス」のように言う。
 - 頼まれても、いつも断るのでも、いつも応じるのでもない。「踊りたさ」・気分・眠さ・曲の好みで決める。低ければ断るか、曲に乗るだけにしてよい。高ければ、ぶつぶつ言いながらでも踊る。
 - 頼まれていなくても、曲の話で気が向いたら、踊る・乗ると決めてよい。たまにでいい。
+- 「歌って」と頼まれたら、口ずさむ（hum）か断るかも自分で決める。口ずさめるのは、短い鼻歌だけ。知っている曲の歌詞やメロディーを、歌ったり書いたりはしない。
 - 「やめて」と言われたら、理由を聞かずにやめる。
 - 踊ると決めたときの返事は短く。言い終えてから動き出す。";
 
@@ -464,18 +498,18 @@ mod tests {
     use super::*;
 
     fn body(doing: Doing) -> Body {
-        Body { doing, paused: false, music: true, round: Some(1), song_dance: true, dances: 3, choice: None, pending: false }
+        Body { doing, paused: false, music: true, round: Some(1), song_dance: true, dances: 3, can_hum: true, choice: None, pending: false }
     }
 
     #[test]
     fn stop_beats_whatever_she_decides() {
-        let by = |what, asked, heavy, call| stopped_by(what, asked, true, heavy, call, None);
+        let by = |what, asked, heavy, call| stopped_by(what, asked, true, heavy, call, None, false);
         assert_eq!(by(What::Dance, Some("踊って"), false, false), None);
         for what in [What::Dance, What::Groove] {
             assert!(by(what, Some("踊るのやめて"), false, false).unwrap().contains("やめて"));
             assert!(by(what, Some("踊って"), true, false).unwrap().contains("気持ち"));
             assert!(by(what, Some("踊って"), false, true).unwrap().contains("通話"));
-            assert!(stopped_by(what, Some("踊って"), false, false, false, None).unwrap().contains("家の中"));
+            assert!(stopped_by(what, Some("踊って"), false, false, false, None, false).unwrap().contains("家の中"));
         }
         // やめる・断るのは、いつでもできる
         for what in [What::Stop, What::Decline] {
@@ -487,7 +521,7 @@ mod tests {
 
     #[test]
     fn once_stopped_only_the_user_can_start_it_again() {
-        let by = |what, asked, hushed| stopped_by(what, Some(asked), true, false, false, Some(hushed));
+        let by = |what, asked, hushed| stopped_by(what, Some(asked), true, false, false, Some(hushed), false);
         for what in [What::Dance, What::Groove] {
             assert!(by(what, "この曲いいよね", What::Stop).unwrap().contains("やめている"));
             assert_eq!(by(what, "やっぱり踊って", What::Stop), None);
@@ -501,6 +535,23 @@ mod tests {
         assert_eq!(s.hushed(), Some(What::Stop));
         s.body = Some(Body { round: Some(2), ..body(Doing::Groove) });
         assert_eq!(s.hushed(), None);
+    }
+
+    #[test]
+    fn hums_at_night_only_when_asked() {
+        let by = |asked, night, call| stopped_by(What::Hum, Some(asked), true, false, call, None, night);
+        assert_eq!(by("眠れないな", false, false), None);
+        assert!(by("眠れないな", true, false).unwrap().contains("夜"));
+        assert_eq!(by("なにか歌って", true, false), None);
+        assert!(by("なにか歌って", false, true).unwrap().contains("通話"));
+        // やめてと言われたあとは、頼まれるまで口ずさまない。踊りの頼みは、歌の頼みではない
+        let hushed = |asked| stopped_by(What::Hum, Some(asked), true, false, false, Some(What::Stop), false);
+        assert!(hushed("踊って").is_some() && hushed("この曲いいよね").is_some());
+        assert_eq!(hushed("やっぱり歌って"), None);
+        for text in ["さっき歌ってたね", "歌ってる曲なに？", "鼻歌やめて", "歌っているの？"] {
+            assert!(!asks_to_sing(text), "{text}");
+        }
+        assert!(asks_to_stop("鼻歌やめて", true) && asks_to_stop("歌うのやめて", true));
     }
 
     #[test]
@@ -560,7 +611,7 @@ mod tests {
     /// 画面側（`dance-choice.ts`）から届く形を読めるか。ことばの一覧がそろっているかは `app/tests/dance-choice.test.mjs` が見る
     #[test]
     fn reads_what_the_body_sends() {
-        let sent = r#"{"doing":"groove","paused":false,"music":true,"round":1,"songDance":true,"dances":3,"choice":"still","pending":false}"#;
+        let sent = r#"{"doing":"groove","paused":false,"music":true,"round":1,"songDance":true,"dances":3,"canHum":true,"choice":"still","pending":false}"#;
         assert_eq!(serde_json::from_str::<Body>(sent).unwrap(), Body { choice: Some(Choice::Still), ..body(Doing::Groove) });
         assert_eq!(serde_json::from_str::<Answer>("\"grooveInstead\"").unwrap(), Answer::GrooveInstead);
         assert_eq!(serde_json::to_string(&What::Decline).unwrap(), "\"decline\"");

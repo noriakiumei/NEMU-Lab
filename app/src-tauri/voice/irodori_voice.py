@@ -704,8 +704,9 @@ def device_volume():
 class Reader:
     def __init__(self, assets, reference, speech=None):
         self.reference = reference
+        # text -> (the sound, the patterns it is in the voice of). None: the patterns that say `recorded`
         self.presets = {
-            entry["text"]: (assets / entry["file"]).read_bytes()
+            entry["text"]: ((assets / entry["file"]).read_bytes(), entry.get("voices"))
             for entry in json.loads((assets / "presets.json").read_text(encoding="utf-8"))
         }
         self.changed = Condition()
@@ -844,6 +845,15 @@ class Reader:
                      pattern=pattern.id if pattern.id != patterns.DEFAULT else None)
         self.tell_voicing()
 
+    def recording(self, text, pattern):
+        """The recording of this line in this voice, or None."""
+        sound, voices = self.presets.get(text, (None, None))
+        return sound if (pattern.recorded if voices is None else pattern.id in voices) else None
+
+    def hummed(self, text):
+        """Whether this is a hum (decision 094): only ever played from its recording, never made by the model."""
+        return self.presets.get(text, (None, None))[1] is not None
+
     def aside(self, text, style):
         """A recorded line asked for while an answer is being prepared and nothing sounds (#74): the "listen" button
         of the settings. It plays now and the answer goes on after it. Before, it was dropped without a word, so the
@@ -867,6 +877,9 @@ class Reader:
         "next" waits for the sentence that sounds and takes the place of the bubbles still waiting,
         "more" goes on after the bubble before it, and "light" (a pat, a bump) is only said into the quiet.
         A bubble is said beside an answer only while none of the answer's sentences waits, is made or sounds."""
+        if self.hummed(text) and self.recording(text, self.pattern) is None:
+            note("dropped", turn=self.turn, lines=1, reason="no_hum_in_this_voice")
+            return
         making = self.rendering if self.rendering and not self.dead(self.rendering) else None
         busy = bool(self.jobs or self.clips or self.sounding or making)
         mine = [*self.jobs, *(clip[0] for clip in self.clips), making, self.sounding]
@@ -888,7 +901,7 @@ class Reader:
                 self.stale = making.name
                 if hasattr(self.engine, "cancel"):
                     self.engine.cancel()
-        parts = [text] if text in self.presets and self.pattern.recorded else speech_parts(text, True)
+        parts = [text] if self.recording(text, self.pattern) else speech_parts(text, True)
         # late, it would not fit what is on the screen; the lines of one long talk wait for each other
         self.add(parts, style, time.monotonic() + (60 if queue == "more" else 15), direct=True, aside=self.chat)
 
@@ -983,7 +996,7 @@ class Reader:
                 if not self.usable(heard):
                     self.tell(heard, "failed", "engine")
                     heard = self.pattern
-                parts = [text] if text in self.presets and heard.recorded else speech_parts(text, True)
+                parts = [text] if self.recording(text, heard) else speech_parts(text, True)
                 # A newer utterance supersedes the next bubble. The deadline also drops cold results.
                 # A voice heard for the first time is made first (some 20 s): "listen" waits for it, a bubble does not.
                 wait = 90 if message.get("pattern") else 15
@@ -1087,6 +1100,10 @@ class Reader:
                     # Clips made with the other voice would mix two voices.
                     self.cache.clear()
                     self.cache_bytes = 0
+            elif kind == "humStop":
+                waiting = [*self.jobs, *(clip[0] for clip in self.clips), self.sounding]
+                if not self.chat and any(job and self.hummed(job.key[0]) for job in waiting):
+                    self.reset(why="humStop")
             elif kind in ("stop", "forget") or (kind == "chatStop" and self.chat):
                 self.reset(forget=kind == "forget", why=kind)
             self.changed.notify_all()
@@ -1104,8 +1121,9 @@ class Reader:
 
     def get_clip(self, key):
         # The recorded lines are NEMU.'s voice.
-        if key[0] in self.presets and key[1] != NELKA and pattern_of(key).recorded:
-            return self.presets[key[0]], "recorded"
+        sound = self.recording(key[0], pattern_of(key)) if key[1] != NELKA else None
+        if sound:
+            return sound, "recorded"
         if key in self.cache:
             self.cache.move_to_end(key)
             return self.cache[key], "memory"
