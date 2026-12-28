@@ -29,7 +29,7 @@ use crate::chat::Room;
 use crate::memory::Owner;
 use judge::{Candidate, Decision, Verdict};
 use words::{Aspect, Feeling, Refusal};
-pub use words::{asks_to_keep, secret, takes_back};
+pub use words::{asks_to_keep, open_keys, secret};
 
 /// 記憶の使い方の指示に足す文（`memory::instructions`）
 pub const GUIDE: &str = "
@@ -305,8 +305,8 @@ impl Talk {
     fn heard(&mut self, text: &str, hint: &[String], now: NaiveDateTime) {
         self.prune(now);
         self.arrive(now);
-        let secret = words::secret(text);
-        if words::takes_back(text) {
+        let Hush { secret, back } = self.hushed(text, now);
+        if back {
             self.hush();
         }
         let recent = |at: NaiveDateTime| now - at < Duration::minutes(REPLY);
@@ -336,6 +336,23 @@ impl Talk {
         }
         self.learn(text, &about, secret, now);
         self.answer(text, &about, answering, secret, now);
+    }
+
+    /// 使う人のことば `text` は、内緒の話か。内緒の話のあとに、話題を替えずに続けたことばもふくむ
+    fn hushed(&self, text: &str, now: NaiveDateTime) -> Hush {
+        let last = self.lines.iter().rev().find(|l| l.user && l.source == Source::Chat);
+        let back = words::takes_back(text, &last.map(|l| words::open_keys(&l.text)).unwrap_or_default());
+        let keys = words::open_keys(text);
+        let topic = self.current(now).filter(|t| t.secret);
+        let goes_on = if keys.is_empty() {
+            let fresh = |at: NaiveDateTime| now - at < Duration::minutes(CURRENT);
+            topic.is_some()
+                || last.is_some_and(|l| l.secret && fresh(l.at))
+                || self.questions.iter().rev().find(|q| q.state == Answered::Waiting && now - q.at < Duration::minutes(REPLY)).is_some_and(|q| q.secret)
+        } else {
+            topic.is_some_and(|t| words::related(&t.keys, &keys))
+        };
+        Hush { secret: words::secret(text) || goes_on, back }
     }
 
     /// 「今の内緒ね」：使う人のすぐ前のことばから後ろを、内緒の話にする
@@ -512,12 +529,12 @@ impl Talk {
     }
 
     /// NEMU. が言った。聞いたことは質問として覚える（事実は作らない）
-    fn said(&mut self, who: Owner, text: &str, source: Source, now: NaiveDateTime) {
+    fn said(&mut self, who: Owner, text: &str, source: Source, secret: bool, now: NaiveDateTime) {
         self.prune(now);
         self.rev += 1;
         // 内緒の話への返事も、内緒にする
         let after_secret = source == Source::Chat && self.lines.iter().rev().find(|l| l.user).is_some_and(|l| l.secret);
-        let secret = after_secret || words::secret(text);
+        let secret = secret || after_secret || words::secret(text);
         self.push(Line { user: false, who: Some(who), text: if secret { String::new() } else { clip(text, LINE_CHARS) }, at: now, source, secret });
         if source == Source::Chat {
             self.active = Some(now);
@@ -764,7 +781,7 @@ impl Talks {
     fn commit(&mut self, c: &Candidate, line: &str, busy: bool, now: NaiveDateTime) -> Decision {
         let d = self.judge(c, line, busy, "見せる直前", now);
         if let (Verdict::Deliver, Some(who)) = (d.verdict, c.room.partner()) {
-            self.room_mut(c.room).said(who, line, Source::Routine, now);
+            self.room_mut(c.room).said(who, line, Source::Routine, false, now);
         }
         d
     }
@@ -876,13 +893,27 @@ pub fn heard(room: Room, text: &str, hint: &[String]) {
     });
 }
 
-/// `who` が部屋 `room` で言った（本当に見せたものだけ）
-pub fn said(room: Room, who: Owner, text: &str, source: Source) {
+/// 使う人のことばについて、内緒かどうか
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Hush {
+    /// この話は内緒
+    pub secret: bool,
+    /// すぐ前に話したことも内緒（「今の内緒ね」）
+    pub back: bool,
+}
+
+/// 使う人が部屋 `room` で言った `text` は、内緒の話か。何も覚えない（`heard` の前に聞く）
+pub fn hushed(room: Room, text: &str) -> Hush {
+    with(|t| t.room(room).hushed(text, now()))
+}
+
+/// `who` が部屋 `room` で言った（本当に見せたものだけ）。`secret` は、内緒の話への返事か
+pub fn said(room: Room, who: Owner, text: &str, source: Source, secret: bool) {
     if text.trim().is_empty() {
         return;
     }
     with(|t| {
-        t.room_mut(room).said(who, text, source, now());
+        t.room_mut(room).said(who, text, source, secret, now());
         t.save();
     });
 }

@@ -45,6 +45,8 @@ const UPKEEP: Duration = Duration::from_secs(10 * 60);
 const BREATH: Duration = Duration::from_millis(5);
 /// バックアップの検査中に記憶が消された・直されたとき、コピーを取り直す回数
 const BACKUP_TRIES: u32 = 3;
+/// 1 回の話しかけで増える経験の、数の上限（多めに見る）
+const ONE_TURN: usize = 100;
 /// 1 回に渡す記憶の数と長さ
 const NOTES: usize = 4;
 const NOTE_CHARS: usize = 100;
@@ -77,8 +79,9 @@ struct Turn {
     /// 手がかりのことばと、それで見つかった記憶
     terms: Vec<String>,
     notes: Vec<Note>,
-    /// 経験として渡した文
-    said: Vec<String>,
+    /// この話しかけの前に、いちばん新しかった経験と、話しかけた時刻（中核の時計）。あとから内緒と言われたら、これより新しいものを消す
+    before: Option<String>,
+    since: i64,
 }
 
 static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
@@ -305,14 +308,14 @@ fn keep_intent(e: &mut Engine, intent: Option<ActionIntent>) -> Option<serde_jso
 // ---- チャット ----
 
 /// 使う人が部屋 `room` で話しかけた。経験を 1 回だけ記録し、この話しかけの方針と行動意図を決める
-pub fn heard(app: &AppHandle, room: Room, text: &str) {
+pub fn heard(app: &AppHandle, room: Room, text: &str, hush: crate::talk::Hush) {
     let emitted = attempt(|e, db| {
         // 「今の内緒ね」なら、すぐ前に言ったことを忘れる
-        if let Some(last) = e.turn.take().filter(|t| t.place == place(room) && crate::talk::takes_back(text)) {
+        if let Some(last) = e.turn.take().filter(|t| hush.back && t.place == place(room)) {
             unsay(db, &last)?;
         }
         let body = LifeNow::read().map(|l| l.body()).unwrap_or_default();
-        let (turn, intent) = listen(db, place(room), text, body)?;
+        let (turn, intent) = listen(db, place(room), text, hush.secret, body)?;
         e.turn = Some(turn);
         Ok(keep_intent(e, intent))
     });
@@ -321,22 +324,26 @@ pub fn heard(app: &AppHandle, room: Room, text: &str) {
     }
 }
 
-/// すぐ前の話しかけ `last` で覚えた、使う人のことばを消す
+/// すぐ前の話しかけ `last` で増えた経験を消す。前からあるものは残す
 fn unsay(db: &mut Store, last: &Turn) -> Result<(), String> {
-    for item in db.listing(last.place, usize::MAX >> 1)? {
-        if is_words(&item.note.kind) && last.said.iter().any(|s| s.ends_with(&item.note.text)) {
-            let c = command(db, last.place, "forget", "", &item.note.id)?;
-            db.apply(&c)?;
-        }
+    // 1 つ消すと、それをもとにしたものも消えるので、毎回いちばん新しいものから見る
+    for _ in 0..ONE_TURN {
+        let newest = db.listing(last.place, 1)?.pop().filter(|n| Some(&n.note.id) != last.before.as_ref() && n.note.at >= last.since);
+        let Some(item) = newest else { break };
+        let c = command(db, last.place, "forget", "", &item.note.id)?;
+        db.apply(&c)?;
     }
     Ok(())
 }
 
-fn listen(db: &mut Store, place: Place, text: &str, body: BodySignals) -> Result<(Turn, Option<ActionIntent>), String> {
-    let quiet = |request| Turn { place, request, hint: None, terms: Vec::new(), notes: Vec::new(), said: Vec::new() };
+/// 使う人のことばを経験にする。`secret`（内緒の話の続き）なら、ことばに印がなくても何も覚えない
+fn listen(db: &mut Store, place: Place, text: &str, secret: bool, body: BodySignals) -> Result<(Turn, Option<ActionIntent>), String> {
+    let since = db.time()?;
+    let before = db.listing(place, 1)?.pop().map(|n| n.note.id);
+    let quiet = |request| Turn { place, request, hint: None, terms: Vec::new(), notes: Vec::new(), before: None, since: i64::MAX };
     let whole = command(db, place, "say", clip_bytes(text), "")?;
     // 内緒の話は、経験にも手がかりにもしない
-    if private(&whole, text) || text.trim().is_empty() {
+    if secret || private(&whole, text) || text.trim().is_empty() {
         return Ok((quiet(whole.request), None));
     }
     let mut said = signals::read(text);
@@ -368,7 +375,7 @@ fn listen(db: &mut Store, place: Place, text: &str, body: BodySignals) -> Result
     let goals = db.goals(&key)?;
     let behavior = decide_behavior(&c, &view, &person, body, &goals, db.behavior_revision()?);
     let hint = if hold { Some(HOLD_HINT.to_string()) } else { hint(&view) };
-    Ok((Turn { place, request: c.request, hint, terms, notes, said }, if hold { None } else { behavior.intent }))
+    Ok((Turn { place, request: c.request, hint, terms, notes, before, since }, if hold { None } else { behavior.intent }))
 }
 
 /// 内緒の話か。中核の見分けに、会話の短期記憶と同じ見分け（ひらがななど）を足す
@@ -388,7 +395,7 @@ fn recall(db: &Store, key: &SessionKey, text: &str, said: &[String]) -> Result<(
 /// （中核が決める行為による方針は、覚えないと分からないので付かない。`chat/early.rs` が、あとで比べて足りなければ頼み直す）
 fn foresee(db: &mut Store, place: Place, text: &str) -> Result<Turn, String> {
     let whole = command(db, place, "say", clip_bytes(text), "")?;
-    let mut turn = Turn { place, request: String::new(), hint: None, terms: Vec::new(), notes: Vec::new(), said: Vec::new() };
+    let mut turn = Turn { place, request: String::new(), hint: None, terms: Vec::new(), notes: Vec::new(), before: None, since: i64::MAX };
     if private(&whole, text) || text.trim().is_empty() {
         return Ok(turn);
     }

@@ -518,7 +518,7 @@ impl Tools {
     )]
     async fn memory_write(&self, Parameters(args): Parameters<WriteArgs>) -> Result<String, ErrorData> {
         let owner = self.owner;
-        keeping(move || memory_write(owner, matches!(args.file, Target::LongTerm), args.text.trim())).await
+        keeping(args.text.clone(), move || memory_write(owner, matches!(args.file, Target::LongTerm), args.text.trim())).await
     }
 
     #[tool(description = "NEMU. の記憶のファイル（MEMORY.md や日記）の文を直す。old_text をちょうど 1 か所ふくむこと。new_text が空なら消す。古くなった長期記憶を直すのに使う。")]
@@ -528,7 +528,7 @@ impl Tools {
         if args.new_text.trim().is_empty() {
             return acting(move || memory_edit(owner, &args.path, &args.old_text, "")).await;
         }
-        keeping(move || memory_edit(owner, &args.path, &args.old_text, &args.new_text)).await
+        keeping(args.new_text.clone(), move || memory_edit(owner, &args.path, &args.old_text, &args.new_text)).await
     }
 
     #[tool(
@@ -544,7 +544,7 @@ impl Tools {
     )]
     async fn tell_sibling(&self, Parameters(args): Parameters<TellArgs>) -> Result<String, ErrorData> {
         let owner = self.owner;
-        keeping(move || tell_sibling(owner, args.text.trim())).await
+        keeping(args.text.clone(), move || tell_sibling(owner, args.text.trim())).await
     }
 }
 
@@ -573,14 +573,26 @@ async fn acting(work: impl FnOnce() -> String + Send + 'static) -> Result<String
     .await
 }
 
-/// 記憶に書く・兄妹に伝える道具。いま答えているのが内緒の話なら、使わせない
-async fn keeping(work: impl FnOnce() -> String + Send + 'static) -> Result<String, ErrorData> {
+/// 記憶に書く・兄妹に伝える道具。`text` が内緒の話なら、使わせない
+async fn keeping(text: String, work: impl FnOnce() -> String + Send + 'static) -> Result<String, ErrorData> {
     acting(move || {
-        let asked = |c: &ChatContext| c.request.as_deref().is_some_and(crate::talk::asks_to_keep);
-        let secret = CHAT_SETUP.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|c| c.origin.secret && !asked(c));
-        if secret { "使う人が内緒と言った話なので、書いていない".into() } else { work() }
+        let now = CHAT_SETUP.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|c| (c.origin, c.request.clone()));
+        if hidden(&text, now.as_ref().map(|(origin, request)| (*origin, request.as_deref()))) {
+            "使う人が内緒と言った話なので、書いていない".into()
+        } else {
+            work()
+        }
     })
     .await
+}
+
+/// `text` を、内緒の話として記憶に書かせないか。`now` は、いま答えている話しかけ（会話を詰める前の日記の頼みなら None）
+fn hidden(text: &str, now: Option<(crate::chat::Origin, Option<&str>)>) -> bool {
+    use crate::chat::diary;
+    match now {
+        Some((origin, request)) => diary::secret(origin.room, origin.asked) && !request.is_some_and(crate::talk::asks_to_keep),
+        None => diary::mentions_secret(text),
+    }
 }
 
 /// 道具の中身は、ファイルの読み書きや NEMU. の体を動かす準備で止まることがあるので、tokio のスレッドの外でする
@@ -1100,6 +1112,23 @@ mod tests {
             assert!(nemu.resolve(bad).is_none(), "{bad}");
         }
         assert!(Store::new(&root).resolve("life/2026-12-09.md").is_none());
+    }
+
+    #[test]
+    fn the_brain_cannot_write_down_a_secret_either() {
+        use crate::chat::{diary, Origin, Room};
+        let ask = |text: &str, secret: bool| {
+            diary::asked(Room::Nemu, text, crate::talk::Hush { secret, back: false });
+            Origin { conversation: 1, room: Room::Nemu, asked: diary::now(Room::Nemu) }
+        };
+        let _one = diary::ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let secret = "内緒だけど、灯台に引っ越すんだ";
+        assert!(hidden("引っ越すらしい", Some((ask(secret, true), Some(secret)))));
+        let hint = "パスワードのヒントは猫って覚えておいて";
+        assert!(!hidden("ヒントは猫", Some((ask(hint, true), Some(hint)))), "使う人が自分で頼んだこと");
+        assert!(!hidden("散歩した", Some((ask("散歩した", false), Some("散歩した")))));
+        // 会話を詰める前の日記の頼み
+        assert!(hidden("使う人は灯台に引っ越す", None) && !hidden("使う人は散歩した", None));
     }
 
     #[test]
