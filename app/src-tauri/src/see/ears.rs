@@ -72,6 +72,9 @@ const NOT_READY: &str = "ことばを文字にする用意が、まだできて�
 const SLOW: &str = "ことばを文字にするのが間に合わなかった。もう一回言って。";
 pub const CANNOT_OPEN: &str = "この PC だと、アプリの音だけを聞けないみたい。";
 
+/// これより小さい音は、無音とみる
+const SILENT: f32 = 0.001;
+
 /// 聞いた音
 struct Tape {
     /// 届いたばかりで、まだ確かめていない音
@@ -91,9 +94,10 @@ impl Tape {
         Self { fresh: Vec::new(), cut: 0, streak: 0, place: None, checked: None, kept: Vec::new() }
     }
 
-    /// 確かめはじめる。ここまでに届いた音が、確かめる分
-    fn check(&mut self) {
+    /// 確かめはじめる。ここまでに届いた音が、確かめる分。その中に、無音でないところがあるか
+    fn check(&mut self) -> bool {
         self.cut = self.fresh.len();
+        self.fresh.iter().any(|sample| sample.abs() > SILENT)
     }
 
     /// `at` に確かめはじめた答え。前の前からずっと同じ動画だったときだけ、その分を残す。
@@ -150,9 +154,9 @@ impl Ear {
         *self.tape() = Tape::new();
     }
 
-    /// 確かめはじめる前に呼ぶ
-    pub fn check(&self) {
-        self.tape().check();
+    /// 確かめはじめる前に呼ぶ。前に確かめてから、無音でない音が届いたか
+    pub fn check(&self) -> bool {
+        self.tape().check()
     }
 
     /// `at` に確かめはじめた答え。聞いてよいところがあれば、そこを聞く
@@ -421,14 +425,14 @@ pub struct Owner {
     pub above: Vec<u32>,
 }
 
-/// 声と通知音を別の子が出すアプリもあるので、同じ名前が続くいちばん上まで上る
+/// 声と通知音を別の子が出すアプリもあるので、同じ名前が続くいちばん上まで上る。親子を調べられなければ None
 #[cfg(windows)]
-pub fn owners(pids: Vec<u32>) -> Vec<Owner> {
+pub fn owners(pids: Vec<u32>) -> Option<Vec<Owner>> {
     use crate::screen::process_name;
     if pids.is_empty() {
-        return Vec::new();
+        return Some(Vec::new());
     }
-    let parents: std::collections::HashMap<u32, u32> = crate::care::process::entries().unwrap_or_default().into_iter().collect();
+    let parents: std::collections::HashMap<u32, u32> = crate::care::process::entries().ok()?.into_iter().collect();
     let up = |pid: u32| parents.get(&pid).copied().filter(|parent| *parent != 0 && *parent != pid);
     let top = |mut pid: u32| {
         let mut exe = process_name(pid);
@@ -442,12 +446,12 @@ pub fn owners(pids: Vec<u32>) -> Vec<Owner> {
         }
         Owner { pid, exe, above: std::iter::successors(up(pid), |pid| up(*pid)).take(16).collect() }
     };
-    pids.into_iter().map(top).collect()
+    Some(pids.into_iter().map(top).collect())
 }
 
 #[cfg(not(windows))]
-pub fn owners(_: Vec<u32>) -> Vec<Owner> {
-    Vec::new()
+pub fn owners(_: Vec<u32>) -> Option<Vec<Owner>> {
+    None
 }
 
 /// 音の中の話し声を、`until` までに文字にする。止められたら（`ticket` から変わる・`kind` がオフになる）、わけも言わずにやめる

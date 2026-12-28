@@ -304,15 +304,23 @@ pub fn show_and_ask(app: &AppHandle, ticket: u64, brain: Brain, exe: &std::path:
     if !taken.kinds.iter().all(|kind| may(app, *kind)) {
         return Err("見ないでおくね。".into());
     }
-    eyes::told(asked.unwrap_or(""), &answer, taken.kinds.contains(&Kind::Others));
+    let others = taken.kinds.contains(&Kind::Others);
+    eyes::told(asked.unwrap_or(""), &answer, others);
+    if others && !may(app, Kind::Others) {
+        eyes::forget_others();
+    }
     Ok(answer)
 }
 
-/// チャットの記録を消したとき：覚えているウィンドウ・見た話・聞いた動画の音を捨てる
+/// チャットの記録を消したとき：覚えているウィンドウ・見た話・聞いた音を捨てる。通話を聞くのも、やめる
 pub fn clear(app: &AppHandle) {
     eyes::clear();
     ears::clear();
-    talk::clear(app);
+    if settings(app).on.contains(&Kind::Others) {
+        end_others(app);
+    } else {
+        talk::clear(app);
+    }
 }
 
 /// 通話が終わった：「ほかの人の声」をオフに戻して、聞いた音を捨てる

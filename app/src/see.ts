@@ -59,9 +59,12 @@ export async function setupSee() {
   let listening = false;
   /** 止めた印に替わったとき */
   let pausedAt = -Infinity;
+  /** 通話を聞くのを止めた印に替わったとき */
+  let endedAt = -Infinity;
   const show = (view: View) => {
     if (!paused && view.pausedUntil !== null) pausedAt = performance.now();
     paused = view.pausedUntil !== null;
+    if (listening && !view.listening) endedAt = performance.now();
     listening = view.listening;
     for (const [kind, { box, waiting }] of switches) {
       const ready = view.ready.includes(kind);
@@ -186,7 +189,10 @@ export async function setupSee() {
     void act("see_pause", { on: !paused });
   };
   // 通話の相手の声を聞いているあいだは、それだけを 1 回で止める
-  markButton.addEventListener("click", () => (listening ? void act("see_switch", { kind: "others", on: false }) : togglePause()));
+  markButton.addEventListener("click", () => {
+    if (listening) void act("see_switch", { kind: "others", on: false });
+    else if (performance.now() - endedAt >= DOUBLE_MS) togglePause();
+  });
   pauseButton.addEventListener("click", togglePause);
   onDelete($<HTMLButtonElement>("clear"), () => void act("see_clear"));
 
