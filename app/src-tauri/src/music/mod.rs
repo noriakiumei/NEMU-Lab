@@ -1324,18 +1324,11 @@ mod tests {
         assert_eq!(first.song, 1);
     }
 
-    /// 鼻歌の録音（0〜1 の波形）
-    fn hummed(n: usize) -> Vec<f64> {
-        let bytes = std::fs::read(format!("{}/voice/hum-{n}.wav", env!("CARGO_MANIFEST_DIR"))).unwrap();
-        assert_eq!((u16::from_le_bytes([bytes[22], bytes[23]]), u32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]])), (1, 48_000));
-        bytes[44..].chunks_exact(2).map(|b| f64::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0).collect()
-    }
-
     /// 動画（`media`）か無音のあとに、鼻歌の録音を流す。`own` なら、自分の鼻歌と分かっている。
     /// 返すのは、曲とみなしたか・音楽と聞き分けたか・聞いた長さに数えた秒
     fn hum_after(media: Option<&str>, file: &str, own: bool) -> (bool, bool, f64) {
         let bytes = std::fs::read(format!("{}/voice/{file}", env!("CARGO_MANIFEST_DIR"))).unwrap();
-        let wave: Vec<f64> = bytes[44..].chunks_exact(2).map(|b| f64::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0).collect();
+        let wave: Vec<f64> = bytes[44..].as_chunks::<2>().0.iter().map(|b| f64::from(i16::from_le_bytes(*b)) / 32768.0).collect();
         let (mut listener, mut gate, mut onsets) = (Listener::default(), sense::Gate::default(), onset::Onsets::new(48_000.0));
         if let Some(track) = media {
             listener.set_media(playing_media(track));

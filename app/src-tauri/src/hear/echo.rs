@@ -636,7 +636,7 @@ mod tests {
     fn a_voice_over_her_hum_stays() {
         let bytes = std::fs::read(format!("{}/voice/hum-6.wav", env!("CARGO_MANIFEST_DIR"))).unwrap();
         // 48 kHz を 16 kHz に
-        let played: Vec<f32> = bytes[44..].chunks_exact(6).map(|b| (0..3).map(|i| f32::from(i16::from_le_bytes([b[i * 2], b[i * 2 + 1]]))).sum::<f32>() / 3.0 / 32768.0).take(12 * S).collect();
+        let played: Vec<f32> = bytes[44..].as_chunks::<6>().0.iter().map(|b| (0..3).map(|i| f32::from(i16::from_le_bytes([b[i * 2], b[i * 2 + 1]]))).sum::<f32>() / 3.0 / 32768.0).take(12 * S).collect();
         let voice: Vec<f32> = sound(9, 2).iter().map(|s| s * 0.4).collect();
         let mut both = echo(&played);
         both[6 * S..8 * S].iter_mut().zip(&voice).for_each(|(m, v)| *m += v);
