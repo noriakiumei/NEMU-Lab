@@ -1124,6 +1124,15 @@ function showHandCursor() {
   canvas.classList.toggle("pat", hand);
 }
 
+/** なでられはじめたとき */
+let patSince: number | null = null;
+/** なでられ終わったら、その長さを知らせる（決定 095） */
+function tellPat() {
+  if (nemu.patted === (patSince !== null)) return;
+  if (patSince !== null) void backend.send({ type: "handled", how: "pat", ms: Math.round(performance.now() - patSince), side: null });
+  patSince = nemu.patted ? performance.now() : null;
+}
+
 // ---- リアクションのエフェクト（漫符、effects.ts）。体の canvas の上に重ねた 2D の canvas に、頭のてっぺんを基準に描く ----
 // canvas は頭のまわりだけの大きさにして、頭についていかせる。ウィンドウ（＝画面）全体の大きさにすると、
 // エフェクトが出ているあいだ、画面全体を毎フレーム合成し直すことになる
@@ -1175,6 +1184,7 @@ const APPEAR_BELOW_CURSOR = 70;
  * 下の後始末（捕捉を失ったら離すなど）は、マウスでつかんだときだけにする（見本を途中で切らないように）
  */
 let pointerDrag = false;
+let holdSince = 0;
 canvas.addEventListener("pointerdown", (e) => {
   if (quitting || e.button !== 0 || !clickThrough.hit) return;
   // 前のドラッグが残っていたら、ここで静かに終える（すぐ再度つかんだときに、古いずれを使わない）
@@ -1188,6 +1198,7 @@ canvas.addEventListener("pointerdown", (e) => {
   if (e.ctrlKey) nemu.startSpin(e.clientX);
   else nemu.grab(e.clientX, e.clientY);
   pointerDrag = nemu.spinning || nemu.holding;
+  holdSince = performance.now();
 });
 canvas.addEventListener("pointermove", (e) => {
   if (!pointerDrag) return;
@@ -1240,9 +1251,12 @@ const release = (event: PointerEvent) => {
     if (isNemu()) will.cared(0.3);
     if ((!notice.shown || bubble.shown) && cue.request()) return;
     nemu.hop();
+    void backend.send({ type: "handled", how: "click", ms: 0, side: null });
     void backend.send({ type: "clicked" });
     return;
   }
+  const side = (["left", "middle", "right"] as const)[Math.max(0, Math.min(2, Math.floor((event.clientX / window.innerWidth) * 3)))];
+  void backend.send({ type: "handled", how: "hold", ms: Math.round(performance.now() - holdSince), side });
   // 家のウィンドウの上で離したら、家に戻る（バックエンドが決める）
   void backend.send({ type: "dropped", x: event.clientX, y: event.clientY });
 };
@@ -1987,6 +2001,7 @@ function frame(now: number) {
   placeVoiceLabel(nemu.x, motionLabel.hidden ? nemu.feetY + 4 : motionLabel.offsetTop + motionLabel.offsetHeight + 2);
   placeHeardWords(heardWords, nemu.x, voiceLabelBottom() ?? (motionLabel.hidden ? nemu.feetY + 4 : motionLabel.offsetTop + motionLabel.offsetHeight + 2));
   showHandCursor();
+  tellPat();
   const cueHeadY = bubble.shown ? Math.min(headY, bubbleElement.getBoundingClientRect().top + 6) : headY;
   cue.place(nemu.x + (bothShown ? 30 : 0), cueHeadY, nemu.cueBounds, cuePose);
   if (inRoom && !quitting) {

@@ -10,6 +10,7 @@
 mod except;
 mod front;
 pub mod look;
+pub mod signs;
 pub mod told;
 
 use std::path::PathBuf;
@@ -26,7 +27,7 @@ const KEEP: usize = 50;
 const UNKNOWN_APPS: usize = 20;
 
 /// 見せるものの種類
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Kind {
     /// 動画の話し声（文字）
@@ -51,7 +52,7 @@ pub enum Kind {
 
 /// 渡すところまで作った種類。ここにない種類は、オンにできず、ファイルにオンと書いてあってもオフとみる。
 /// 作る前にオンにしておくと、アプリを新しくしたときに、知らないうちに渡りはじめるため
-const READY: &[Kind] = &[];
+const READY: &[Kind] = &[Kind::Work, Kind::Touch, Kind::Pc, Kind::Own];
 
 /// なぜ渡したか
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,13 +166,11 @@ fn show(app: &AppHandle) {
 }
 
 /// この種類を、いま渡してよいか。渡す直前に、毎回聞く
-#[allow(dead_code)] // 渡す所は、次の段階から作る（#316）
 pub fn may(app: &AppHandle, kind: Kind) -> bool {
     settings(app).may(kind, READY, now())
 }
 
 /// 渡したことを残す。残せなければ Err（記録に残せないものは、渡さない）
-#[allow(dead_code)]
 pub fn sent(app: &AppHandle, kind: Kind, why: Why) -> Result<(), String> {
     change(app, false, |s| {
         s.record(kind, why, now());
@@ -199,6 +198,9 @@ fn pause(app: &AppHandle, on: bool) -> Result<(), String> {
         Ok(())
     });
     if on {
+        // 止めたあとに捨てる（先に捨てると、そのあいだに数えたものが残る）
+        signs::drop(Kind::Work);
+        signs::drop(Kind::Touch);
         show_when_over(app);
     }
     saved
@@ -206,6 +208,7 @@ fn pause(app: &AppHandle, on: bool) -> Result<(), String> {
 
 /// 起動したとき：前から止めていれば、終わったときに印を戻す
 pub fn init(app: &AppHandle) {
+    signs::watch(app);
     if paused(app) {
         show_when_over(app);
     }
@@ -264,7 +267,11 @@ pub fn see_view(app: AppHandle) -> View {
 
 #[tauri::command]
 pub fn see_switch(app: AppHandle, kind: Kind, on: bool) -> Result<View, String> {
-    change(&app, !on, |s| s.switch(kind, on, READY))?;
+    let saved = change(&app, !on, |s| s.switch(kind, on, READY));
+    if !on {
+        signs::drop(kind);
+    }
+    saved?;
     Ok(view(&app))
 }
 

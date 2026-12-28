@@ -1431,6 +1431,7 @@ pub fn chat_forget(app: AppHandle) -> Result<(), String> {
     }
     crate::talk::clear();
     crate::see::told::clear();
+    crate::see::signs::clear();
     crate::will::clear();
     crate::music::clear();
     pace::forget_words(&app);
@@ -1575,6 +1576,8 @@ fn compose(app: &AppHandle, agent: &mut Agent, room: Room, prompt: &str, request
     let inner = if agent.light { inner } else { inner + &crate::music::for_chat(owner, agent.conversation) };
     // 性格のつまみ（設定）：ネムだけ。ふだんのまま・前に渡したのと同じなら空
     let inner = if owner == Owner::Nemu { inner + &crate::dials::for_chat(app, agent.conversation) } else { inner };
+    // 使う人がオンにした、まわりの様子（決定 095）。ネムとの個チャだけ（グループで、ネルカのいる所に出さない）
+    let inner = if room == Room::Nemu && !agent.light { inner + &crate::see::signs::for_chat(app, agent.conversation) } else { inner };
     // ネムが自分からしたこと（意思）と、話に出てきた昔のこと。前に渡したのと同じなら空
     let inner = if owner == Owner::Nemu && !agent.light { inner + &crate::will::for_chat(room, agent.conversation, request, !matches!(when, When::Ahead(_))) + &crate::will::body::for_chat(agent.conversation, request) } else { inner };
     let unheard = if std::mem::take(&mut agent.unheard) { UNHEARD } else { "" };

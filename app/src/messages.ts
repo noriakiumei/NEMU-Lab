@@ -227,5 +227,7 @@ export type BodyEvent =
   | { type: "dropped"; x: number; y: number }
   /** AI に任せた作業のそばの「止める」が押された（#434）。タスクトレイの「AI を止める」と同じに止める */
   | { type: "stopTask" }
+  /** 使う人が NEMU. をなでた・つかんだ・クリックした。ms は長さ、side はつかんで離した場所（決定 095） */
+  | { type: "handled"; how: "pat" | "hold" | "click"; ms: number; side: "left" | "middle" | "right" | null }
   /** leave のけむりが晴れた */
   | { type: "left" };

@@ -70,14 +70,31 @@ pub fn idle() -> Option<Duration> {
     None
 }
 
-/// 前にあるウィンドウが NEMU. のもの（チャット・設定）か
+/// 前にあるウィンドウの持ち主の、プロセスの番号
 #[cfg(windows)]
-pub fn own_window_in_front() -> bool {
+fn front_pid() -> u32 {
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
     let mut pid = 0;
     // SAFETY: いま前にあるウィンドウの持ち主の番号を読むだけ
     unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
-    pid == std::process::id()
+    pid
+}
+
+/// 前にあるアプリの実行ファイルの名前。読めなければ None
+#[cfg(windows)]
+pub fn front_app() -> Option<String> {
+    Some(crate::screen::process_name(front_pid())).filter(|name| !name.is_empty())
+}
+
+#[cfg(not(windows))]
+pub fn front_app() -> Option<String> {
+    None
+}
+
+/// 前にあるウィンドウが NEMU. のもの（チャット・設定）か
+#[cfg(windows)]
+pub fn own_window_in_front() -> bool {
+    front_pid() == std::process::id()
 }
 
 #[cfg(not(windows))]

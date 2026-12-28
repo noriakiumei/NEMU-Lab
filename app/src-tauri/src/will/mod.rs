@@ -426,6 +426,11 @@ pub fn for_chat(room: Room, conversation: u64, request: Option<&str>, heard: boo
     .unwrap_or_default()
 }
 
+/// ネムが自分について気づいていて、いまも続いている好み・習慣（新しい順に 3 つ）。気づいていない習慣や、本当の原因は入らない
+pub fn noticed() -> Vec<String> {
+    with(|rt| rt.mind.grow.story(false).into_iter().take(3).map(|s| s.1).collect()).unwrap_or_default()
+}
+
 /// ネムの好み・近ごろのことを聞いていると分かることばか
 fn about_lately(text: &str) -> bool {
     const WORDS: &[&str] = &["何が好き", "なにが好き", "なに好き", "何好き", "好きなこと", "好きなもの", "ハマって", "はまって", "趣味", "マイブーム", "最近どう", "最近なに", "最近何", "最近は何", "最近はどう", "このごろどう"];
