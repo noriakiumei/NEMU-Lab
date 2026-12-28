@@ -406,6 +406,22 @@ fn what_follows_a_secret_stays_secret_until_the_topic_changes() {
 }
 
 #[test]
+fn what_comes_after_only_saying_it_is_a_secret_is_the_secret() {
+    let mut d = Desk::new();
+    d.user("内緒の話なんだけど");
+    d.nemu("うん、なに？");
+    d.user("実は来月、転校するんだ");
+    d.nemu("転校かあ");
+    d.user("カレーを作った");
+    let saved = String::from_utf8(d.talks.saved()).unwrap();
+    assert!(!saved.contains("転校") && saved.contains("カレーを作った"), "{saved}");
+    // 「今の内緒ね」のあとの新しい話は、内緒ではない
+    d.user("今の内緒ね");
+    d.user("プリンを買ってきた");
+    assert!(String::from_utf8(d.talks.saved()).unwrap().contains("プリンを買ってきた"));
+}
+
+#[test]
 fn a_request_to_hush_takes_back_the_last_words() {
     let before = words::open_keys("来月、転校するんだ");
     for text in [
@@ -419,6 +435,7 @@ fn a_request_to_hush_takes_back_the_last_words() {
     }
     assert!(words::asks_to_keep("パスワードのヒントは猫って覚えておいて"));
     assert!(!words::asks_to_keep("内緒だけど覚えておいて") && !words::asks_to_keep("パスワードは aaa111"));
+    assert!(!words::asks_to_keep("前に話したの覚えてる？") && !words::asks_to_keep("パスワードは紙に書いてある"));
 }
 
 #[test]

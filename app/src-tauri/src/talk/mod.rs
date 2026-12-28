@@ -84,6 +84,9 @@ pub struct Line {
     /// 内緒の話（文は空）
     #[serde(default)]
     secret: bool,
+    /// 「内緒の話なんだけど」のような前置きだけで、中身はまだ
+    #[serde(default)]
+    opens: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -311,7 +314,7 @@ impl Talk {
         }
         let recent = |at: NaiveDateTime| now - at < Duration::minutes(REPLY);
         let answering = self.lines.back().is_some_and(|l| !l.user && recent(l.at));
-        self.push(Line { user: true, who: None, text: if secret { String::new() } else { clip(text, LINE_CHARS) }, at: now, source: Source::Chat, secret });
+        self.push(Line { user: true, who: None, text: if secret { String::new() } else { clip(text, LINE_CHARS) }, at: now, source: Source::Chat, secret, opens: !back && words::secret(text) && words::open_keys(text).is_empty() });
         self.feel(text, now);
         let said = words::keys(text);
 
@@ -350,7 +353,8 @@ impl Talk {
                 || last.is_some_and(|l| l.secret && fresh(l.at))
                 || self.questions.iter().rev().find(|q| q.state == Answered::Waiting && now - q.at < Duration::minutes(REPLY)).is_some_and(|q| q.secret)
         } else {
-            topic.is_some_and(|t| words::related(&t.keys, &keys))
+            // 前置きの次のことばが、内緒の中身
+            topic.is_some_and(|t| words::related(&t.keys, &keys)) || last.is_some_and(|l| l.opens && now - l.at < Duration::minutes(REPLY))
         };
         Hush { secret: words::secret(text) || goes_on, back }
     }
@@ -535,7 +539,7 @@ impl Talk {
         // 内緒の話への返事も、内緒にする
         let after_secret = source == Source::Chat && self.lines.iter().rev().find(|l| l.user).is_some_and(|l| l.secret);
         let secret = secret || after_secret || words::secret(text);
-        self.push(Line { user: false, who: Some(who), text: if secret { String::new() } else { clip(text, LINE_CHARS) }, at: now, source, secret });
+        self.push(Line { user: false, who: Some(who), text: if secret { String::new() } else { clip(text, LINE_CHARS) }, at: now, source, secret, opens: false });
         if source == Source::Chat {
             self.active = Some(now);
         }

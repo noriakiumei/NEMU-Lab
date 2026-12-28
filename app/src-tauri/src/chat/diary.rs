@@ -5,7 +5,7 @@
 
 use std::sync::Mutex;
 
-use super::room::{self, Room, Speaker};
+use super::room::{self, Origin, Room, Speaker};
 use crate::talk::{self, Hush};
 
 /// 話しかけへの返事ではないもの（ルーティン・箱庭）の番号
@@ -19,9 +19,12 @@ struct Asked {
     secret: Vec<u64>,
     /// 内緒の話に出てきた話題（言われたことばそのものは持たない）
     keys: Vec<String>,
+    /// 最後の話しかけの話題と、使う人が残してほしいと頼んだか（`talk::asks_to_keep`）
+    topics: Vec<String>,
+    keep: bool,
 }
 
-static ASKED: Mutex<[Asked; 3]> = Mutex::new([const { Asked { last: NONE, secret: Vec::new(), keys: Vec::new() } }; 3]);
+static ASKED: Mutex<[Asked; 3]> = Mutex::new([const { Asked { last: NONE, secret: Vec::new(), keys: Vec::new(), topics: Vec::new(), keep: false } }; 3]);
 
 fn with<T>(room: Room, work: impl FnOnce(&mut Asked) -> T) -> T {
     work(&mut ASKED.lock().unwrap_or_else(|e| e.into_inner())[room as usize])
@@ -31,12 +34,15 @@ fn with<T>(room: Room, work: impl FnOnce(&mut Asked) -> T) -> T {
 pub fn asked(room: Room, text: &str, hush: Hush) {
     with(room, |a| {
         a.last += 1;
+        let before = std::mem::replace(&mut a.topics, talk::open_keys(text));
+        a.keep = talk::asks_to_keep(text);
         if hush.back && a.last > 1 {
             a.secret.push(a.last - 1);
+            a.keys.extend(before);
         }
         if hush.secret {
             a.secret.push(a.last);
-            a.keys.extend(talk::open_keys(text));
+            a.keys.extend(a.topics.iter().cloned());
         }
     });
 }
@@ -51,9 +57,19 @@ pub fn secret(room: Room, number: u64) -> bool {
     with(room, |a| a.secret.contains(&number))
 }
 
-/// `text` に、起動してから内緒と言われた話の話題が出てくるか（会話を詰める前に、頭脳が日記に書く文を見る）
-pub fn mentions_secret(text: &str) -> bool {
-    [Room::Nemu, Room::Nelka, Room::Group].into_iter().any(|room| with(room, |a| a.keys.iter().any(|k| text.contains(k.as_str())))) || talk::secret(text)
+/// 頭脳が記憶に書く・兄妹に伝える文 `text` は、内緒の話か。`origin` は、いま答えている話しかけ（会話を詰める前の日記の頼みなら None）。
+/// 使う人がその話しかけで自分から言った話題は、前に内緒の話で出たものでも書いてよい
+pub fn hidden(text: &str, origin: Option<Origin>) -> bool {
+    let mut open = Vec::new();
+    if let Some(o) = origin.filter(|o| o.asked != NONE) {
+        let (secret, keep, topics) = with(o.room, |a| (a.secret.contains(&o.asked), a.keep && a.last == o.asked, a.topics.clone()));
+        if secret || keep {
+            return !keep;
+        }
+        open = topics;
+    }
+    let told = |a: &mut Asked| a.keys.iter().any(|k| !open.contains(k) && text.contains(k.as_str()));
+    talk::secret(text) || [Room::Nemu, Room::Nelka, Room::Group].into_iter().any(|room| with(room, told))
 }
 
 /// 日記に残す 1 回のやりとり
@@ -103,9 +119,10 @@ impl Diary {
         self.0.clear();
     }
 
-    /// `memory::save_session` に渡す形。内緒の話は外す
+    /// `memory::save_session` に渡す形。内緒の話は外す。返事だけに内緒のことばがあれば、返事だけを外す
     pub fn turns(&self) -> Vec<(String, String)> {
-        self.0.iter().filter(|e| !secret(e.room, e.number) && !talk::secret(&e.reply)).map(|e| (e.said.text(), e.reply.clone())).collect()
+        let reply = |e: &Entry| if talk::secret(&e.reply) { String::new() } else { e.reply.clone() };
+        self.0.iter().filter(|e| !secret(e.room, e.number)).map(|e| (e.said.text(), reply(e))).collect()
     }
 }
 
@@ -171,8 +188,6 @@ mod tests {
         let page = memory::session_page(Owner::Nemu, &diary.turns());
         assert!(page.contains("プリン") && page.contains("カレー"), "{page}");
         assert!(!page.contains("転校") && !page.contains("ないしょ"), "{page}");
-        // 会話を詰める前に頭脳が書く日記でも、内緒の話題は分かる
-        assert!(mentions_secret("使う人は転校するらしい") && !mentions_secret("カレーを作ったらしい"));
     }
 
     #[test]
@@ -188,6 +203,34 @@ mod tests {
         diary.add(Room::Nelka, number, &Said::One("（任せた作業の結果）水族館の仕事".into()), "見つかったよ");
         let turns = diary.turns();
         assert_eq!(turns.iter().map(|(said, _)| said.as_str()).collect::<Vec<_>>(), ["プリンを買ってきた", "紅茶をいれた"]);
+    }
+
+    #[test]
+    fn only_the_reply_is_left_out_when_the_secret_is_in_the_reply() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut diary = Diary::default();
+        one(&mut diary, Room::Nemu, "プリンを買ってきた", PLAIN, "食べたのはネルカには内緒ね");
+        assert_eq!(diary.turns(), [("プリンを買ってきた".to_string(), String::new())]);
+    }
+
+    #[test]
+    fn the_brain_cannot_write_down_a_secret_either() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let ask = |text: &str, hush: Hush| {
+            asked(Room::Nemu, text, hush);
+            Some(Origin { conversation: 1, room: Room::Nemu, asked: now(Room::Nemu) })
+        };
+        assert!(hidden("引っ越すらしい", ask("内緒だけど、灯台に引っ越すんだ", SECRET)));
+        assert!(!hidden("ヒントは猫", ask("パスワードのヒントは猫って覚えておいて", SECRET)), "使う人が自分で頼んだこと");
+        // ふつうの話に戻ったあとも、会話を詰める前の日記の頼みでも、前の内緒の話題は書かせない
+        let plain = ask("散歩した", PLAIN);
+        assert!(!hidden("散歩した", plain) && hidden("使う人は灯台に引っ越す", plain));
+        assert!(!hidden("散歩した", None) && hidden("使う人は灯台に引っ越す", None));
+        assert!(!hidden("灯台を見に行った", ask("灯台を見に行った", PLAIN)), "使う人が自分からふつうに話したこと");
+        // あとから内緒と言われた話題も
+        ask("気球に乗るんだ", PLAIN);
+        ask("今の内緒ね", BACK);
+        assert!(hidden("使う人は気球に乗る", None));
     }
 
     #[test]
