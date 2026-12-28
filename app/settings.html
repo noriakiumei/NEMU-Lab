@@ -403,6 +403,12 @@
               </div>
               <label class="field"><span class="field-label">いま話しているのは</span><select id="hear-who-label" class="select"></select><span class="field-note">試すあいだ、だれの声かを選ぶと、これからの記録に印が付きます。付けまちがいを防ぐため、10 分たつか、アプリを閉じると「印なし」に戻ります。選び忘れても、下の「新しい記録」で、あとから印を付けたり、直したりできます。声が混ざっていたときの印も、そこで付けます。</span><span id="hear-who-label-left" class="field-note" role="status"></span></label>
               <div class="field">
+                <span class="field-label">話・笑い・歌の見立て</span>
+                <span class="field-note">音の種類を見分ける小さな AI を、この PC の中で動かし、話・笑い声・歌のどれらしいかを記録に付けます。笑いと歌は、「ふだん」の値に入れません。まだ記録するだけで、NEMU. の返事には使いません。笑いながら話す声は、ほとんど見つけられません。歌うと声の点数が下がり、別の人と見られることがあります。そのときは、記録で「ほかに話した」を押すと、「歌っている」の印も付けられます。</span>
+                <span id="hear-who-kinds-note" class="field-note" role="status"></span>
+                <div class="cue-actions"><button id="hear-who-kinds" class="button is-tonal" type="button" hidden>用意する</button></div>
+              </div>
+              <div class="field">
                 <span class="field-label">点数の記録</span>
                 <span id="hear-who-empty" class="card-note">いまの登録の記録は、まだありません。声を登録してから、「待ち受け」をオンにして話しかけると、ここに出ます。</span>
                 <div id="hear-who-log" hidden>
@@ -415,9 +421,10 @@
                   <p class="card-note">あなたの声と分かった記録では、声の調子（大きさ・高さ・抑揚・速さ）も測ります。ふだんとの差は、最近のあなたの声の記録 50 件の、真ん中の値と比べたものです。どの記録も、どの印も、同じ値と比べます。新しい記録がたまると、ふだんの値も前の記録の差も変わります。マイクから離れるだけでも、大きさは小さくなります。いまは記録するだけで、NEMU. の返事には使いません。下の「新しい記録」で調子の印を付けると、印ごとの真ん中の値が、ここに並びます。上がふだんとの差（真ん中の半分が入る範囲。5 件から出ます）、下が測ったままの値と、差を出せた件数です。調子が途中で変わったら、2 つ以上選べます。数は 1 件の全体のものなので、2 つ以上選んだ記録は、分けて並べます。</p>
                   <p id="hear-who-usual" class="card-note"></p>
                   <table id="hear-who-moods" class="consent-table" hidden>
-                    <thead><tr><th>調子の印</th><th>数</th><th>大きさ</th><th>高さ</th><th>抑揚</th><th>速さ</th></tr></thead>
+                    <thead><tr><th>調子の印</th><th>数</th><th>大きさ</th><th>高さ</th><th>抑揚</th><th>速さ</th><th>見立て</th></tr></thead>
                     <tbody></tbody>
                   </table>
+                  <p id="hear-who-agree" class="card-note"></p>
                   <details open>
                     <summary id="hear-who-recent-title">新しい記録</summary>
                     <p id="hear-who-checks" class="card-note" role="status"></p>
@@ -427,7 +434,7 @@
                 </div>
                 <div class="cue-actions"><button id="hear-who-clear-words" class="button is-text" type="button" hidden>セリフと正しい文だけを消す</button><button id="hear-who-clear" class="button is-text" type="button" hidden>記録をすべて消す</button></div>
               </div>
-              <p class="card-note">声を見分けるモデル：WeSpeaker の ResNet34-LM（https://github.com/wenet-e2e/wespeaker、VoxCeleb で学習、CC BY 4.0 https://creativecommons.org/licenses/by/4.0/）。sherpa-onnx が配っている形のまま使います。</p>
+              <p class="card-note">声を見分けるモデル：WeSpeaker の ResNet34-LM（https://github.com/wenet-e2e/wespeaker、VoxCeleb で学習、CC BY 4.0 https://creativecommons.org/licenses/by/4.0/）。sherpa-onnx が配っている形のまま使います。話・笑い・歌を見分けるモデル：CED-tiny（Heinrich Dinkel ほか、https://github.com/RicherMans/CED、AudioSet で学習、Apache-2.0 https://www.apache.org/licenses/LICENSE-2.0）。sherpa-onnx の開発元が変換し、小さくしたものを使います。</p>
             </section>
             <section id="hear-pace" class="card" data-ui="hear-pace" aria-labelledby="hear-pace-title" hidden>
               <h3 id="hear-pace-title" class="card-title">返事の速さと食い違い</h3>

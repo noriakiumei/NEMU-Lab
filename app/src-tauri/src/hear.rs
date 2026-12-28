@@ -42,6 +42,7 @@ pub(crate) mod model;
 mod words;
 /// 声の高さと抑揚を測る（決定 089）
 mod tone;
+mod kind;
 /// 聞こえた声が、登録した声とどれだけ似ているかを記録する（決定 082）
 pub(crate) mod who;
 /// 聞いたことばに答えるかを決める（決定 083）
@@ -1155,6 +1156,20 @@ mod engine {
         }
     }
 
+    /// 音の種類を見分ける道具（kind.rs）
+    pub struct Tagger(super::kind::tagger::Tagger);
+
+    impl Tagger {
+        pub fn open(app: &AppHandle, model: &Path, labels: &Path) -> Result<Self, String> {
+            prepare_runtime(app)?;
+            super::kind::tagger::Tagger::open(model, labels).map(Self)
+        }
+
+        pub fn of(&self, sound: &[f32]) -> Vec<(i32, f32)> {
+            self.0.of(sound)
+        }
+    }
+
     /// 登録で聞いた声
     pub struct Voice {
         pub mic: Vec<f32>,
@@ -1974,6 +1989,15 @@ mod engine {
         }
         pub fn of(&self, _: &[f32]) -> Option<Vec<f32>> {
             None
+        }
+    }
+    pub struct Tagger;
+    impl Tagger {
+        pub fn open(_: &AppHandle, _: &std::path::Path, _: &std::path::Path) -> Result<Self, String> {
+            Err("音の種類を見分けるのは Windows だけ".into())
+        }
+        pub fn of(&self, _: &[f32]) -> Vec<(i32, f32)> {
+            Vec::new()
         }
     }
     pub struct Voice {
