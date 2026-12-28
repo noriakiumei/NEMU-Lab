@@ -5,7 +5,7 @@ import { createServer } from "vite";
 
 const vite = await createServer({ root: fileURLToPath(new URL("../", import.meta.url)), configFile: false, server: { middlewareMode: true, ws: false }, appType: "custom" });
 after(() => vite.close());
-const { agreeNote, checkNote, didText, groupRows, kindModelNote, kindNote, labelNote, limitsNote, moodRows, needsKinds, pressed, rowNote, slipNote, toneNote, usualNote, whoNote } = await vite.ssrLoadModule("/src/hear-who.ts");
+const { canMood, checkNote, didText, groupRows, kindModelNote, kindNote, kindRows, labelNote, limitsNote, mineNote, moodRows, needsKinds, pressed, rowNote, slipNote, toneNote, usualNote, whoNote } = await vite.ssrLoadModule("/src/hear-who.ts");
 
 const MB = 1024 ** 2;
 const state = (over = {}) => ({ ready: true, size: 25 * MB, got: 0, phase: "idle", seconds: null, registered: null, error: null, label: "none", label_left: null, total: 0, kept: false, groups: [], recent: [], ms: null, ...over });
@@ -83,19 +83,34 @@ test("the tone of one voice is shown with how far it is from the usual", () => {
 
 test("moods are compared by their distance from the usual, with a range only from five records", () => {
   assert.deepEqual(moodRows([
-    { moods: ["tired"], count: 5, counts: [5, 4, 0, 0], kinds: [3, 1, 0], agreed: 3, tone: [[-40, -36, -30], [90, 101.6, 110], null, [3, 4, 5]], apart: [[-8, -5, 1], [-3, -1, 0], null, null] },
-  ]), [["疲れている", "5 件", "−5.0 dB（−8.0〜＋1.0）\n−36.0 dB・5 件", "−1.0 半音\n102 Hz・4 件", "—", "差はまだ出せない\n4.0 字/秒", "話 3・笑い 1\n合う 3/4"]]);
-  assert.equal(moodRows([{ moods: ["tired", "laughing"], count: 1, counts: [0, 0, 0, 0], kinds: [0, 0, 0], agreed: 0, tone: [null, null, null, null], apart: [null, null, null, null] }])[0][0], "疲れている＋笑っている（前の印）");
+    { moods: ["tired"], count: 5, counts: [5, 4, 0, 0], tone: [[-40, -36, -30], [90, 101.6, 110], null, [3, 4, 5]], apart: [[-8, -5, 1], [-3, -1, 0], null, null] },
+  ]), [["疲れている", "5 件", "−5.0 dB（−8.0〜＋1.0）\n−36.0 dB・5 件", "−1.0 半音\n102 Hz・4 件", "—", "差はまだ出せない\n4.0 字/秒"]]);
+  assert.equal(moodRows([{ moods: ["tired", "laughing"], count: 1, counts: [0, 0, 0, 0], tone: [null, null, null, null], apart: [null, null, null, null] }])[0][0], "疲れている＋笑っている（前の印）");
 });
 
 test("each record says whether it sounded like talk, a laugh or a song, and marks are checked against it", () => {
   assert.equal(kindNote({ kind: "laugh", kinds: { talk: 0.1, laugh: 0.452, song: 0 } }), "見立て：笑い（話 0.10・笑い 0.45・歌 0.00）");
   assert.equal(kindNote({ kind: null }), "");
-  assert.equal(agreeNote([{ kinds: [3, 1, 0], agreed: 3 }, { kinds: [0, 2, 2], agreed: 2 }]), "見立てのある、印を付けた記録 8 件のうち、合っていたのは 5 件（63%）です。");
-  assert.equal(agreeNote([{ kinds: [0, 0, 0], agreed: 0 }]), "");
+  assert.deepEqual(kindRows([
+    { whose: "mine", marked: ["laugh"], seen: [1, 3, 0], agreed: 3 },
+    { whose: "others", marked: ["talk", "song"], seen: [0, 0, 2], agreed: 2 },
+  ]), [["あなたの声", "笑い", "話 1・笑い 3", "4 件のうち 3 件（75%）"], ["ほかの声", "話＋歌", "歌 2", "2 件のうち 2 件（100%）"]]);
   assert.match(kindModelNote({ ready: false, fetching: true, error: null }), /取っています/);
   assert.match(kindModelNote({ ready: false, fetching: false, error: "つながらない" }), /つながらない/);
   assert.equal(kindModelNote({ ready: false, fetching: false, error: null }), "");
   assert.match(kindModelNote({ ready: true, fetching: false, error: "読み込めない" }), /読み込めない/);
   assert.deepEqual([[false, false, null], [true, false, "読み込めない"], [true, true, null], [true, false, null]].map(([ready, fetching, error]) => needsKinds({ ready, fetching, error })), [true, true, false, false]);
+});
+
+test("a mood can be put on anyone's voice, even one that scored low", () => {
+  const row = { part: "talk", label: "none", voice: 0.1, heard: null };
+  assert.ok(canMood(row));
+  assert.ok(canMood({ ...row, label: "friend" }));
+  assert.ok(canMood({ ...row, voice: null }));
+  for (const part of ["before", "after"]) assert.ok(!canMood({ ...row, part }));
+});
+
+test("a mood on a voice nobody claimed says how to compare its numbers", () => {
+  assert.match(mineNote({ mood: "singing", label: "none", heard: null }), /「ほかに話した」も押すと/);
+  for (const row of [{ label: "none", heard: null }, { mood: "singing", label: "game", heard: null }, { mood: "singing", label: "none", heard: {} }]) assert.equal(mineNote(row), "");
 });

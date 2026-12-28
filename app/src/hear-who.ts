@@ -17,15 +17,17 @@ type Check = "right" | "missed" | "wrong";
 export type WhoMood = "usual" | "lively" | "tired" | "irritated" | "laugh-only" | "laugh-talk" | "singing" | "laughing";
 /** 話・笑い・歌の見立て（hear/kind.rs）と、見分けるモデル */
 type WhoKind = "talk" | "laugh" | "song";
+/** 調子の印と見立てを比べたまとめ（hear/who.rs の KindGroup） */
+type KindGroup = { whose: "mine" | "others" | "unsure"; marked: WhoKind[]; seen: number[]; agreed: number };
 type KindModel = { ready: boolean; size: number; fetching: boolean; error: string | null };
 /** 大きさ（dB）・高さ（Hz）・抑揚（半音）・速さ（1 秒の字数）。差は、高さだけ半音 */
 type Tone = (number | null)[];
 type Heard = { tone: Tone; apart: Tone };
-type MoodGroup = { moods: WhoMood[]; count: number; counts: number[]; kinds: number[]; agreed: number; tone: (Spread | null)[]; apart: (Spread | null)[] };
+type MoodGroup = { moods: WhoMood[]; count: number; counts: number[]; tone: (Spread | null)[]; apart: (Spread | null)[] };
 type Row = { at: string; part: WhoPart; label: WhoLabel; also?: WhoLabel[]; said?: string; meant?: string; check: Check | null; slips: [number, number] | null; voice: number | null; seconds: number; pc: boolean; reading: boolean; did: Did; why?: Why; points?: number; call: boolean; mood?: WhoMood; mood_also?: WhoMood[]; heard: Heard | null; kinds?: { talk: number; laugh: number; song: number }; kind: WhoKind | null };
 export type WhoState = {
   ready: boolean; size: number; got: number; phase: "idle" | "fetching" | "recording" | "making"; seconds: number | null;
-  registered: string | null; error: string | null; limits: WhoLimits; call: boolean; label: WhoLabel; label_left: number | null; total: number; kept: boolean; words_kept: boolean; groups: Group[]; usual: Tone; moods: MoodGroup[]; lacking: number; kind_model: KindModel; recent: Row[]; ms: number | null;
+  registered: string | null; error: string | null; limits: WhoLimits; call: boolean; label: WhoLabel; label_left: number | null; total: number; kept: boolean; words_kept: boolean; groups: Group[]; usual: Tone; moods: MoodGroup[]; lacking: number; kind_groups: KindGroup[]; kind_model: KindModel; recent: Row[]; ms: number | null;
 };
 
 const LABEL_IDS = ["none", "me", "aside", "friend", "game", "phone", "tv", "other"] as const;
@@ -36,6 +38,7 @@ const PARTS: Record<WhoPart, string> = { talk: "話の区切り", before: "声�
 /** 1 行ごとのボタンに出す、短い名前 */
 const SHORT: [WhoLabel, string][] = [["me", "NEMU. に話した"], ["aside", "ほかに話した"], ["friend", "友達"], ["game", "ゲーム・動画"], ["phone", "別の機器"], ["tv", "テレビ"], ["other", "ほかの人"]];
 const MOODS: [WhoMood, string][] = [["usual", "ふだんどおり"], ["lively", "元気"], ["tired", "疲れている"], ["irritated", "いらいら"], ["laugh-only", "笑い声だけ"], ["laugh-talk", "笑いながら話す"], ["singing", "歌っている"], ["laughing", "笑っている（前の印）"]];
+const WHOSE: Record<KindGroup["whose"], string> = { mine: "あなたの声", others: "ほかの声", unsure: "分からない・混ざった声" };
 const KINDS: [WhoKind, string][] = [["talk", "話"], ["laugh", "笑い"], ["song", "歌"]];
 /** 声の調子の数：名前・単位・小数の桁・差の単位（1 つめと 2 つめの単位が違うのは、高さだけ） */
 const TONES = [["大きさ", "dB", 1, "dB"], ["高さ", "Hz", 0, "半音"], ["抑揚", "半音", 1, "半音"], ["速さ", "字/秒", 1, "字/秒"]] as const;
@@ -150,23 +153,20 @@ export function moodRows(groups: MoodGroup[]): string[][] {
       const range = apart && count >= ENOUGH_RANGE ? `（${signed(apart[0])}〜${signed(apart[2])}）` : "";
       return `${apart ? `${signed(apart[1])} ${apartUnit}${range}` : "差はまだ出せない"}\n${plain(value[1], digits)} ${unit}${apart ? `・${count} 件` : ""}`;
     }),
-    kindCount(g.kinds, g.agreed),
   ]);
 }
 
-/** 見立ての内訳と、印と合っていた数 */
-function kindCount(kinds: number[], agreed: number): string {
-  const all = kinds.reduce((sum, count) => sum + count, 0);
-  if (!all) return "—";
-  return `${KINDS.map(([, name], i) => (kinds[i] ? `${name} ${kinds[i]}` : "")).filter(Boolean).join("・")}\n合う ${agreed}/${all}`;
+/** 調子の印と見立てを比べた表の中身 */
+export function kindRows(groups: KindGroup[]): string[][] {
+  return groups.map(({ whose, marked, seen, agreed }) => [
+    WHOSE[whose],
+    KINDS.filter(([kind]) => marked.includes(kind)).map(([, name]) => name).join("＋"),
+    KINDS.map(([, name], i) => (seen[i] ? `${name} ${seen[i]}` : "")).filter(Boolean).join("・"),
+    agreeText(agreed, seen.reduce((sum, count) => sum + count, 0)),
+  ]);
 }
 
-/** 印を付けた記録ぜんぶの、見立てと合っていた数 */
-export function agreeNote(groups: MoodGroup[]): string {
-  const all = groups.flatMap((g) => g.kinds).reduce((sum, count) => sum + count, 0);
-  const agreed = groups.reduce((sum, g) => sum + g.agreed, 0);
-  return all ? `見立てのある、印を付けた記録 ${all} 件のうち、合っていたのは ${agreed} 件（${share(agreed, all)}）です。` : "";
-}
+const agreeText = (agreed: number, all: number) => `${all} 件のうち ${agreed} 件（${share(agreed, all)}）`;
 
 /** 記録 1 つの、話・笑い・歌の見立て */
 export function kindNote(row: Pick<Row, "kind" | "kinds">): string {
@@ -177,6 +177,13 @@ export function kindNote(row: Pick<Row, "kind" | "kinds">): string {
 
 /** 「用意する」を出すか。あるのに使えなかったときも、取り直せるように出す */
 export const needsKinds = (model: KindModel) => !model.fetching && (!model.ready || model.error !== null);
+
+/** 調子の印を付けられるか。だれの声でも、見立てが合っていたかを確かめられるように、話の区切りならいつも付けられる */
+export const canMood = (row: Pick<Row, "part">) => row.part === "talk";
+
+/** 調子の印はあるのに、だれの声か分からず、調子の表に入れていない記録の案内 */
+export const mineNote = (row: Pick<Row, "mood" | "label" | "heard">) =>
+  (row.mood && row.label === "none" && !row.heard ? "だれの声か分からないので、調子の表には入れていません。あなたの声なら、「NEMU. に話した」か「ほかに話した」も押すと、測れた数だけ入ります。" : "");
 
 /** 話・笑い・歌を見分けるモデルの、いまの状態 */
 export function kindModelNote(model: KindModel): string {
@@ -280,7 +287,8 @@ function recordItem(first: Row, send: (row: Row, change: Change) => Promise<stri
   const numbers = make("p", "row-note");
   const tone = make("p", "row-note");
   const kind = make("p", "row-note");
-  item.append(said, head, marks, moods, words, numbers, kind, tone);
+  const mine = make("p", "row-note");
+  item.append(said, head, marks, moods, mine, words, numbers, kind, tone);
   const update = (next: Row) => {
     row = next;
     said.textContent = row.said ? `「${row.said}」` : row.said === "" ? "ことばを聞き取れなかった" : "セリフの記録なし";
@@ -301,8 +309,9 @@ function recordItem(first: Row, send: (row: Row, change: Change) => Promise<stri
       // 笑い方を分ける前の印は、付いていた記録でだけ出す（外したり、まちがえて外したのを戻したりできるように）
       if (mood === "laughing") button.hidden = !(older ||= moodsOf(row).includes(mood));
     }
-    // 別の人の声には、調子の印を付けない
-    moods.hidden = !row.heard;
+    moods.hidden = !canMood(row);
+    mine.textContent = mineNote(row);
+    mine.hidden = !mine.textContent;
     kind.textContent = kindNote(row);
     kind.hidden = !kind.textContent;
     tone.hidden = !row.heard;
@@ -424,7 +433,8 @@ export async function setupHearWho() {
       find("-checks").textContent = checkNote(state.groups);
       fill(find<HTMLTableElement>("-moods"), moodRows(state.moods));
       find("-moods").hidden = state.moods.length === 0;
-      find("-agree").textContent = agreeNote(state.moods);
+      fill(find<HTMLTableElement>("-agree"), kindRows(state.kind_groups));
+      find("-agree").hidden = state.kind_groups.length === 0;
       find("-usual").textContent = usualNote(state.lacking, state.usual);
     }
     find("-kinds-note").textContent = kindModelNote(state.kind_model);
