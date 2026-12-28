@@ -147,7 +147,7 @@ export function moodRows(groups: MoodGroup[]): string[][] {
 }
 
 /** ふだんの値を出せるか */
-export const usualNote = (lacking: number) => (lacking > 0 ? `ふだんとの差は、あなたの声と分かった記録があと ${lacking} 件たまると、次の記録から出ます。` : "");
+export const usualNote = (lacking: number) => (lacking > 0 ? `ふだんとの差は、あなたの声と分かった記録があと ${lacking} 件たまると、次の記録から出ます。声の高さを測れなかった記録と、「ふだんどおり」のほかの調子の印を付けた記録は数えません。` : "");
 
 /** 聞き取りの正確さ */
 export function slipNote(row: Pick<Row, "slips">): string {

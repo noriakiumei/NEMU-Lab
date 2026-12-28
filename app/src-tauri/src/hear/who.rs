@@ -531,11 +531,20 @@ pub fn note(app: &AppHandle, clip: Option<Clip>, part: Part, did: Did, score: Op
     }
 }
 
+/// 声の高さを測るか。先に選んだ印があれば印で、なければ声の点数で決める。
+/// 別の人の声と分かったものは、測らない。はっきりしない声は、あとで本人の印が付くことがあるので測る
+fn worth_measuring(label: Label, limits: &Limits, score: Option<Option<f32>>, seconds: f32) -> bool {
+    match label {
+        Label::Me | Label::Aside => true,
+        Label::None => gate::voice(&Limits { voice_on: true, ..*limits }, score, seconds) != gate::Voice::Other,
+        _ => false,
+    }
+}
+
 fn record(job: Job) -> Result<(), String> {
     let score = job.score.or_else(|| score(&job.app, &job.clip.voice));
-    // 別の人の声と分かったものは、測らない。はっきりしない声は、あとで本人の印が付くことがあるので測る
-    let whose = gate::voice(&Limits { voice_on: true, ..limits() }, score.map(|score| score.value), job.clip.seconds);
-    let pitch = (job.part == Part::Talk && whose != gate::Voice::Other).then(|| tone::pitch(&job.clip.voice, RATE)).flatten();
+    let measured = job.part == Part::Talk && worth_measuring(job.label, &limits(), score.map(|score| score.value), job.clip.seconds);
+    let pitch = measured.then(|| tone::pitch(&job.clip.voice, RATE)).flatten();
     let Some(profile) = lock(&PROFILE).clone() else { return Ok(()) };
     let dir = folder(&job.app)?;
     let turn = lock(&LOG);
@@ -1128,6 +1137,17 @@ mod tests {
         assert_eq!(heard(&rows, rows.len() - 1, 0.36).unwrap().apart, [Some(0.0); 4]);
         // 点数が低くても、本人の印があれば数を出す
         assert!(heard(&[odd(|r| (r.voice, r.label) = (Some(0.2), Label::Me))], 0, 0.36).is_some());
+    }
+
+    #[test]
+    fn a_voice_known_to_be_someone_else_is_not_measured() {
+        let measured = |label, score, seconds| worth_measuring(label, &Limits { voice_on: false, ..Limits::default() }, score, seconds);
+        assert!(measured(Label::None, Some(Some(0.6)), 3.0));
+        assert!(measured(Label::None, Some(Some(0.25)), 3.0), "はっきりしない声");
+        assert!(measured(Label::None, Some(Some(0.1)), 1.0), "短い声");
+        assert!(!measured(Label::None, Some(Some(0.1)), 3.0));
+        assert!(measured(Label::Me, Some(Some(0.1)), 3.0), "先に本人の印を選んでいる");
+        assert!(!measured(Label::Friend, Some(Some(0.6)), 3.0));
     }
 
     #[test]
