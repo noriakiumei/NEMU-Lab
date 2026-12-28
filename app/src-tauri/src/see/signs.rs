@@ -12,7 +12,10 @@ use serde::Deserialize;
 use tauri::AppHandle;
 
 use super::{may, sent, Kind, Why};
+use crate::chat::Room;
 
+/// 渡した中身を覚えておく会話の数（声と文字で、頭脳が分かれている）
+const CONVERSATIONS: usize = 4;
 /// 1 回に渡す長さ（文字。仮の値）
 const CHARS: usize = 300;
 /// 触られたことを、ひとまとめにする長さ
@@ -58,6 +61,10 @@ struct Span {
 struct Signs {
     /// いちばん新しい、打っていたひと続きと、そのアプリの種類
     work: Option<(Span, &'static str)>,
+    /// その前の、`WORK_SHORTEST` より長く打っていたひと続き。少しだけ別のアプリで打っても、消えないように
+    long: Option<(Span, &'static str)>,
+    /// 1 分ごとに読んだ PC の様子（返事の前に読むと、待たせる）
+    pc: Pc,
     typing: bool,
     /// いちばん新しい、離れていたあいだ
     away: Option<Span>,
@@ -65,7 +72,7 @@ struct Signs {
     since: Option<Time>,
     touches: Vec<(Time, Touch, u32, Option<Side>)>,
     /// 会話の番号と、そこで渡した中身（種類ごと）
-    told: (u64, HashMap<Kind, String>),
+    told: Vec<(u64, HashMap<Kind, String>)>,
 }
 
 /// 渡す 1 行。`key` が前と同じなら、渡さない（「何分前」のように、いつも変わるものは入れない）
@@ -87,7 +94,15 @@ impl Signs {
         let going = std::mem::replace(&mut self.typing, on);
         match &mut self.work {
             Some((span, last)) if (going || now - span.to < WORK_GAP) && (*last == app || !on) => span.to = now,
-            _ if on => self.work = Some((Span { from: now, to: now }, app)),
+            _ if on => {
+                let mut old = self.work.replace((Span { from: now, to: now }, app));
+                if let Some((span, _)) = &mut old {
+                    if going {
+                        span.to = now;
+                    }
+                }
+                self.long = old.filter(|(span, _)| span.to - span.from >= WORK_SHORTEST).or(self.long.take());
+            }
             _ => {}
         }
     }
@@ -117,8 +132,10 @@ impl Signs {
         let mut parts = Vec::new();
         let mut key = String::new();
         let work = self.work.map(|(span, app)| (Span { to: if self.typing { now } else { span.to }, ..span }, app));
-        if let Some((span, app)) = work.filter(|(span, _)| span.to - span.from >= WORK_SHORTEST && now - span.to < NEWS_FOR) {
-            let end = if self.typing { "いまも打っている" } else { "いまは打っていない" };
+        let told = |(span, _): &(Span, &str)| span.to - span.from >= WORK_SHORTEST && now - span.to < NEWS_FOR;
+        let latest = work.filter(told);
+        if let Some((span, app)) = latest.or(self.long.filter(told)) {
+            let end = if self.typing && latest.is_some() { "いまも打っている" } else { "いまは打っていない" };
             parts.push(format!("{}から {} 分、{app}で打っていた（{end}）", clock(span.from), (span.to - span.from).num_minutes()));
             key += &format!("{}{app}{}", span.from, self.typing);
         }
@@ -160,29 +177,44 @@ impl Signs {
         match kind {
             Kind::Work => {
                 self.work = None;
+                self.long = None;
                 self.typing = false;
                 self.away = None;
                 self.since = None;
             }
             Kind::Touch => self.touches.clear(),
+            Kind::Pc => self.pc = Pc::default(),
             _ => {}
         }
     }
 
     /// 前と変わった行だけを、`CHARS` 字まで選ぶ。入りきらなかったものは、次に回す
-    fn choose(&mut self, conversation: u64, lines: Vec<Line>, mut allow: impl FnMut(Kind) -> bool) -> String {
-        if self.told.0 != conversation {
-            self.told = (conversation, HashMap::new());
-        }
-        let mut out = String::new();
-        for line in lines {
-            let new = self.told.1.get(&line.kind) != Some(&line.key);
-            if new && out.chars().count() + line.text.chars().count() + 3 <= CHARS && allow(line.kind) {
-                out += &format!("- {}\n", line.text);
-                self.told.1.insert(line.kind, line.key);
-            }
-        }
-        out
+    fn choose(&self, conversation: u64, lines: Vec<Line>) -> Vec<Line> {
+        let told = self.told.iter().find(|(id, _)| *id == conversation).map(|(_, told)| told);
+        let mut left = CHARS;
+        lines
+            .into_iter()
+            .filter(|line| {
+                let size = line.text.chars().count() + 3;
+                let new = told.and_then(|told| told.get(&line.kind)) != Some(&line.key) && size <= left;
+                left -= if new { size } else { 0 };
+                new
+            })
+            .collect()
+    }
+
+    /// 渡したものを覚え、渡す文にする
+    fn tell(&mut self, conversation: u64, lines: Vec<Line>) -> String {
+        let at = self.told.iter().position(|(id, _)| *id == conversation).unwrap_or_else(|| {
+            self.told.push((conversation, HashMap::new()));
+            let extra = self.told.len().saturating_sub(CONVERSATIONS);
+            self.told.drain(..extra);
+            self.told.len() - 1
+        });
+        lines.into_iter().fold(String::new(), |out, line| {
+            self.told[at].1.insert(line.kind, line.key);
+            format!("{out}- {}\n", line.text)
+        })
     }
 }
 
@@ -257,7 +289,7 @@ pub fn touched(app: &AppHandle, touch: Touch, ms: u32, side: Option<Side>) {
     with(|s| s.touched(touch, ms, side, Local::now()));
 }
 
-/// 離れているあいだを、1 分ごとに見る
+/// 離れているあいだと PC の様子を、1 分ごとに見る
 pub fn watch(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || loop {
@@ -266,40 +298,45 @@ pub fn watch(app: &AppHandle) {
         } else if let Some(idle) = crate::typing::idle().and_then(|idle| Duration::from_std(idle).ok()) {
             with(|s| s.idle(idle, Local::now()));
         }
+        if may(&app, Kind::Pc) {
+            let pc = Pc::read();
+            with(|s| s.pc = pc);
+            // 読んでいるあいだに止められていたら、捨てる
+            if !may(&app, Kind::Pc) {
+                drop(Kind::Pc);
+            }
+        } else {
+            drop(Kind::Pc);
+        }
         std::thread::sleep(std::time::Duration::from_secs(60));
     });
 }
 
+/// 様子（笑い・歌も）を添えてよい話しかけか：ネムとの個チャで、使う人が話しかけたときだけ。
+/// グループ・ネルカ・ルーティン（`light`）・任せた作業の続き（`asked` が false）には添えない
+pub fn fits(room: Room, light: bool, asked: bool) -> bool {
+    room == Room::Nemu && !light && asked
+}
+
 /// 話しかけられたとき、ネムの頭脳に添える文。オンの種類で、前と変わったものがなければ空
 pub fn for_chat(app: &AppHandle, conversation: u64) -> String {
-    let on = |kind| may(app, kind);
     let now = Local::now();
-    let mut lines = Vec::new();
-    // オフの種類は、作りもしない（PC の様子は、読むのにも時間がかかる）
-    if on(Kind::Pc) {
-        lines.extend(Pc::read().line());
-    }
-    if on(Kind::Own) {
-        let noticed = crate::will::noticed();
+    let noticed = if may(app, Kind::Own) { crate::will::noticed().join("。") } else { String::new() };
+    let lines = with(|s| {
+        // 変わりやすいものを先に。オフの種類は、たまっていないので出ない
+        let mut lines: Vec<Line> = [s.touch_line(now), s.work_line(now), s.pc.line()].into_iter().flatten().collect();
         if !noticed.is_empty() {
-            let text = noticed.join("。");
-            lines.push(Line { kind: Kind::Own, key: text.clone(), text: format!("あなたが、このごろの自分について気づいたこと：{text}") });
+            lines.push(Line { kind: Kind::Own, key: noticed.clone(), text: format!("あなたが、このごろの自分について気づいたこと：{noticed}") });
         }
-    }
-    let out = with(|s| {
-        // 変わりやすいものを先に
-        let mut all = Vec::new();
-        if on(Kind::Touch) {
-            all.extend(s.touch_line(now));
-        }
-        if on(Kind::Work) {
-            all.extend(s.work_line(now));
-        }
-        all.extend(lines);
-        // 記録に残せないものは、渡さない
-        s.choose(conversation, all, |kind| sent(app, kind, Why::Talked).is_ok())
+        s.choose(conversation, lines)
     });
-    wrap(&out)
+    let kinds: Vec<Kind> = lines.iter().map(|line| line.kind).collect();
+    let kept = sent(app, &kinds, Why::Talked);
+    let lines: Vec<Line> = lines.into_iter().filter(|line| kept.contains(&line.kind)).collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    wrap(&with(|s| s.tell(conversation, lines)))
 }
 
 fn wrap(lines: &str) -> String {
@@ -330,7 +367,8 @@ mod tests {
 
     fn all(s: &mut Signs, conversation: u64, minute: i64) -> String {
         let lines = [s.touch_line(at(minute)), s.work_line(at(minute))].into_iter().flatten().collect();
-        s.choose(conversation, lines, |_| true)
+        let chosen = s.choose(conversation, lines);
+        s.tell(conversation, chosen)
     }
 
     #[test]
@@ -398,6 +436,31 @@ mod tests {
     }
 
     #[test]
+    fn talking_by_voice_and_by_letters_does_not_repeat_it() {
+        let mut s = Signs::default();
+        s.touched(Touch::Pat, 3_000, None, at(0));
+        assert!(!all(&mut s, 1, 1).is_empty() && !all(&mut s, 2, 1).is_empty());
+        assert_eq!((all(&mut s, 1, 2), all(&mut s, 2, 2)), (String::new(), String::new()));
+    }
+
+    #[test]
+    fn a_few_letters_elsewhere_do_not_hide_long_work() {
+        let mut s = Signs::default();
+        s.typing(true, "プログラムを書くアプリ", at(0));
+        s.typing(true, "ブラウザ", at(60));
+        s.typing(false, "", at(61));
+        assert!(all(&mut s, 1, 61).contains("10:00から 60 分、プログラムを書くアプリで打っていた（いまは打っていない）"));
+    }
+
+    #[test]
+    fn only_a_private_talk_with_nemu_gets_them() {
+        assert!(fits(Room::Nemu, false, true));
+        for (room, light, asked) in [(Room::Nelka, false, true), (Room::Group, false, true), (Room::Nemu, true, true), (Room::Nemu, false, false)] {
+            assert!(!fits(room, light, asked), "{room:?} {light} {asked}");
+        }
+    }
+
+    #[test]
     fn small_changes_of_the_pc_are_not_news() {
         let pc = Pc { volume: Some((0.31, false)), battery: Some((52, false)), disk: Some((300, 60)) };
         let line = pc.line().unwrap();
@@ -409,14 +472,14 @@ mod tests {
     }
 
     #[test]
-    fn what_is_off_or_too_long_is_left_out() {
+    fn what_is_too_long_waits_for_the_next_time() {
         let mut s = Signs::default();
         let line = |kind, n: usize| Line { kind, key: "1".into(), text: "あ".repeat(n) };
-        let out = s.choose(1, vec![line(Kind::Touch, 200), line(Kind::Work, 200), line(Kind::Pc, 50)], |_| true);
+        let chosen = s.choose(1, vec![line(Kind::Touch, 200), line(Kind::Work, 200), line(Kind::Pc, 50)]);
+        let out = s.tell(1, chosen);
         assert!(out.chars().count() <= CHARS);
         assert_eq!(out.lines().count(), 2, "入らないものだけを、次に回す");
-        assert_eq!(s.choose(1, vec![line(Kind::Work, 200)], |_| true).lines().count(), 1);
-        assert_eq!(s.choose(1, vec![line(Kind::Own, 10)], |_| false), "", "記録できないものは、渡さない");
+        assert_eq!(s.choose(1, vec![line(Kind::Work, 200), line(Kind::Pc, 50)]).len(), 1);
         assert_eq!(wrap(""), "");
     }
 }
