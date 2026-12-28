@@ -116,8 +116,8 @@ export type BodyCommand =
   | { type: "headphones"; action: "on" | "off" | "press" | "full" }
   /** 使う人がチャットで話しかけた。ヘッドホンで曲を聞いている途中なら、外して聞き返す（ほかのときは何もしない） */
   | { type: "spokenTo" }
-  /** 使う人の声の調子が、はっきり分かった（決定 091）。返事を考えるあいだ、mood（characters/feelings.ts の名前）の顔で聞く */
-  | { type: "feel"; mood: string }
+  /** 使う人の声の調子が、はっきり分かった（決定 091）。返事を考えるあいだ、mood（characters/feelings.ts の名前）の顔で聞く。mood がなければ、やめる */
+  | { type: "feel"; mood?: string }
   /** 話しかけられたが、返すことがなかった。聞いているのをやめて、曲に戻る */
   | { type: "spokenOver" }
   /** デバッグ：待たずに今すぐ散歩して、気になるものを眺める（指示書 D） */
@@ -128,7 +128,7 @@ export type BodyCommand =
    * チャットの返事を吹き出しに出す（読み上げはチャットの側でするので、体は声を出さない）。
    * 顔は、文ごとのことばの気持ちに合わせる。said は吹き出しと同じところまでの本文（改行つき）、mood は NEMU. のいまの気分（声の感情の名前。characters/feelings.ts）で、平常なら省く
    */
-  | { type: "chatReply"; text: string; said: string; mood?: string }
+  | { type: "chatReply"; text: string; said: string; mood?: string; felt: boolean }
   /** 吹き出しにセリフを 1 つずつ続けて出す（「！」にたまった知らせを全部話す、#418）。途中でほかのセリフが来たら、残りは出さない */
   | { type: "sayLines"; lines: string[]; emotion?: Emotion }
   /**

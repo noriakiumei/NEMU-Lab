@@ -479,7 +479,7 @@ fn start_listening(app: &AppHandle) {
                 if !crate::chat::is_answering() && !crate::voice::speaking() {
                     crate::voice::send(&app, crate::voice::VoiceRequest::Stop);
                 }
-                let felt = who::feel(&app, clip.as_ref(), score, &text);
+                let felt = who::feel(clip.as_ref(), score, &text);
                 let sent = heard_text(&app, text.clone(), false, pace::Said::now(Some(audio.ended()), heard_at).feeling(felt));
                 who::note_felt(&app, clip, who::Part::Talk, if sent { who::Did::Sent } else { who::Did::Dropped }, score, Some(judged), Some(&text), felt.filter(|_| sent));
             }

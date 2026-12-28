@@ -121,7 +121,7 @@ export const didText = (row: Pick<Row, "did" | "why">) => (row.why && WHYS[row.w
 
 /** 記録 1 つの、数とまわりのようす */
 export function rowNote(r: Row): string {
-  const around = [r.reading ? "読み上げ中" : "", r.pc ? "PC の音あり" : "", r.call ? "通話中" : "", r.felt ? `「${FEELS[r.felt]}」とみて、表情と話し方を合わせた` : ""];
+  const around = [r.reading ? "読み上げ中" : "", r.pc ? "PC の音あり" : "", r.call ? "通話中" : "", r.felt ? `「${FEELS[r.felt]}」とみた` : ""];
   return [PARTS[r.part], `声の点数 ${score(r.voice)}`, `ことばの点数 ${score(r.points ?? null)}`, `${r.seconds.toFixed(1)} 秒`, ...around].filter(Boolean).join("・");
 }
 

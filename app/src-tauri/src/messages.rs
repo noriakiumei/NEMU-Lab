@@ -157,8 +157,11 @@ pub enum BodyCommand {
     Headphones { action: String },
     /// 使う人がチャットで話しかけた。ヘッドホンで曲を聞いている途中なら、外して聞き返す（ほかのときは何もしない）
     SpokenTo,
-    /// 使う人の声の調子が、はっきり分かった（決定 091）。返事を考えるあいだ、`mood`（声の感情の名前）の顔で聞く
-    Feel { mood: &'static str },
+    /// 使う人の声の調子が、はっきり分かった（決定 091）。返事を考えるあいだ、`mood`（声の感情の名前）の顔で聞く。None なら、やめる
+    Feel {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        mood: Option<&'static str>,
+    },
     /// 話しかけられたが、返すことがなかった。聞いているのをやめて、曲に戻る
     SpokenOver,
     /// 吹き出しにセリフを出し、そのあいだ表情を変える
@@ -176,6 +179,8 @@ pub enum BodyCommand {
         said: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         mood: Option<&'static str>,
+        /// `mood` が、使う人の声の調子から来たもの（話し終わったあとの顔に残さない）
+        felt: bool,
     },
     /// 吹き出しにセリフを 1 つずつ続けて出す（「！」にたまった知らせを 1 回のクリックで全部話す、#418）。
     /// 前のセリフが消えたら次を出す。途中でほかのセリフが来たら、残りは出さない

@@ -114,3 +114,37 @@ test("自分から話すひとことでは、かまっている場面になら�
   run(actor, 2);
   assert.equal(actor.scene, "alone");
 });
+
+test("声の調子に合わせた顔は、返事を待つあいだだけ。次の話しかけや、話のあとに残らない", () => {
+  let mood;
+  const watch = (actor) => {
+    const pose = actor.body.pose.bind(actor.body);
+    actor.body.pose = (view) => {
+      mood = view.mood;
+      pose(view);
+    };
+    return actor;
+  };
+  const show = (actor, seconds = 0.1) => (run(actor, seconds), mood);
+  const actor = watch(makeActor());
+  actor.feelAlong("joy");
+  assert.equal(show(actor), "joy");
+  actor.feelAlong(null);
+  assert.equal(show(actor), null, "返事を止めた・黙っていた");
+  actor.feelAlong("joy");
+  assert.equal(show(actor, 13), null, "返事が来ないまま、長くは続けない");
+
+  actor.feelAlong("joy");
+  actor.sayReply("机の上にあるよ", "joy", 1, true);
+  assert.equal(show(actor), null, "話しているあいだは、文ごとの気持ち");
+  actor.setEmotion("neutral");
+  assert.equal(show(actor), null, "声の調子は、話のあとに残さない");
+
+  actor.sayReply("机の上にあるよ", "pout", 1);
+  actor.feelAlong("joy");
+  assert.equal(show(actor), null, "前の返事を話し終わるまで待つ");
+  actor.setEmotion("neutral");
+  assert.equal(show(actor), "joy");
+  actor.feelAlong(null);
+  assert.equal(show(actor), "pout", "人格の気分は、今までどおり残る");
+});

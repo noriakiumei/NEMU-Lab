@@ -140,6 +140,8 @@ pub struct Clip {
 pub struct Measured {
     kinds: Option<Kinds>,
     pitch: Option<Pitch>,
+    /// 本人の、ふだんの値
+    ways: Ways,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -690,25 +692,36 @@ struct Job {
     erased: u64,
 }
 
-/// 声の調子を測る。PC の音が混ざった声と、読み上げに重なった声は、だれの調子か分からないので測らない
+/// 声の調子を測る。ふだんの値も、返事を待たせないように、文字にするのと並べてここで出す
 pub fn measure(app: &AppHandle, clip: &Clip) -> Option<Measured> {
-    if !limits().feel_on || !watching() || clip.pc || clip.reading {
+    let limits = limits();
+    if !watching() || !worth_feeling(&limits, clip) {
         return None;
     }
-    let kinds = folder(app).ok().and_then(|dir| kind::hear(app, &dir, &clip.voice));
-    Some(Measured { kinds, pitch: tone::pitch(&clip.voice, RATE) })
+    let dir = folder(app).ok();
+    let kinds = dir.as_ref().and_then(|dir| kind::hear(app, dir, &clip.voice));
+    let profile = lock(&PROFILE).clone();
+    let ways = dir.zip(profile).map_or([None; 4], |(dir, profile)| ways_of(&current(rows(&dir), Some(&profile.at)), limits.voice));
+    Some(Measured { kinds, pitch: tone::pitch(&clip.voice, RATE), ways })
+}
+
+/// 調子を使ってよい声か。PC の音が混ざった声と、読み上げに重なった声は、だれの調子か分からない
+fn worth_feeling(limits: &Limits, clip: &Clip) -> bool {
+    limits.feel_on && !clip.pc && !clip.reading
 }
 
 /// 登録した本人の声と分かったときだけの、はっきりした調子（決定 091）。`said` は聞き取ったことば
-pub fn feel(app: &AppHandle, clip: Option<&Clip>, score: Option<Score>, said: &str) -> Option<Feel> {
-    let clip = clip?;
-    let measured = clip.measured?;
-    let limits = limits();
-    if !limits.feel_on || score?.value? < limits.voice {
+pub fn feel(clip: Option<&Clip>, score: Option<Score>, said: &str) -> Option<Feel> {
+    felt(&limits(), clip?, score?.value, said)
+}
+
+fn felt(limits: &Limits, clip: &Clip, score: Option<f32>, said: &str) -> Option<Feel> {
+    let Measured { kinds, pitch, ways } = clip.measured?;
+    if !worth_feeling(limits, clip) || score? < limits.voice {
         return None;
     }
-    let tone = [loudness(&clip.voice), measured.pitch.map(|pitch| pitch.middle), measured.pitch.map(|pitch| pitch.swing), Some(pace(said.chars().count(), clip.seconds)).filter(|pace| *pace > 0.0)];
-    feel::of(measured.kinds, apart(&tone, &ways(app, limits.voice)), clip.seconds)
+    let tone = [loudness(&clip.voice), pitch.map(|pitch| pitch.middle), pitch.map(|pitch| pitch.swing), Some(pace(said.chars().count(), clip.seconds)).filter(|pace| *pace > 0.0)];
+    feel::of(kinds, apart(&tone, &ways), clip.seconds)
 }
 
 /// 話す速さ（1 秒の字数）
@@ -721,24 +734,6 @@ type Ways = [Option<(f32, f32)>; 4];
 
 /// 散らばりの下限（大きさ dB・高さ 半音・抑揚 半音・速さ 字/秒）。いつも同じ調子で話す人の、わずかな違いを大きくみない
 const LEAST_WAYS: [f32; 4] = [3.0, 1.0, 1.0, 1.0];
-
-/// 最後に計算したふだんと、そのときの記録のファイル（登録・大きさ・時刻・境）
-type WaysOf = (String, u64, Option<std::time::SystemTime>, f32);
-static WAYS: Mutex<Option<(WaysOf, Ways)>> = Mutex::new(None);
-
-/// いまの登録の、ふだんの値。記録が変わっていなければ、前に計算したものを使う（話すたびに読み直さない）
-fn ways(app: &AppHandle, limit: f32) -> Ways {
-    let (Ok(dir), Some(profile)) = (folder(app), lock(&PROFILE).clone()) else { return [None; 4] };
-    let file = std::fs::metadata(log_file(&dir)).ok();
-    let of = (profile.at.clone(), file.as_ref().map_or(0, |file| file.len()), file.and_then(|file| file.modified().ok()), limit);
-    let mut kept = lock(&WAYS);
-    if let Some((_, ways)) = kept.as_ref().filter(|(was, _)| *was == of) {
-        return *ways;
-    }
-    let ways = ways_of(&current(rows(&dir), Some(&profile.at)), limit);
-    *kept = Some((of, ways));
-    ways
-}
 
 fn ways_of(rows: &[Row], limit: f32) -> Ways {
     let spreads = usual_spreads(rows, limit);
@@ -1542,6 +1537,20 @@ mod tests {
         assert_eq!(found, [(Whose::Mine, vec![Kind::Song], [0, 0, 2], 2), (Whose::Others, vec![Kind::Laugh], [0, 0, 1], 0), (Whose::Others, vec![Kind::Song], [0, 0, 1], 1), (Whose::Unsure, vec![Kind::Song], [0, 0, 3], 3)]);
         let mine = moods(&rows, &[Some(1.0); 4], 0.36);
         assert_eq!((mine.len(), mine[0].count), (1, 2), "調子の表は、本人の声だけ");
+    }
+
+    #[test]
+    fn only_a_sure_voice_of_the_registered_person_is_felt() {
+        let kinds = Some(serde_json::from_value(serde_json::json!({ "talk": 0.2, "laugh": 0.8, "song": 0.0, "words": false })).unwrap());
+        let clip = Clip { voice: vec![0.1; 1600], seconds: 2.0, pc: false, reading: false, measured: Some(Measured { kinds, pitch: None, ways: [None; 4] }) };
+        let limits = Limits::default();
+        assert_eq!(felt(&limits, &clip, Some(limits.voice), "あはは"), Some(Feel::Laughing));
+        assert_eq!(felt(&limits, &clip, Some(limits.voice - 0.01), "あはは"), None, "本人とはっきりしない声");
+        assert_eq!(felt(&limits, &clip, None, "あはは"), None, "点数を出せない声");
+        assert_eq!(felt(&Limits { feel_on: false, ..limits }, &clip, Some(0.9), "あはは"), None, "オフ");
+        for unsure in [Clip { pc: true, ..clip.clone() }, Clip { reading: true, ..clip.clone() }, Clip { measured: None, ..clip.clone() }] {
+            assert_eq!(felt(&limits, &unsure, Some(0.9), "あはは"), None);
+        }
     }
 
     #[test]

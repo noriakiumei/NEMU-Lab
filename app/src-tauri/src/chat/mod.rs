@@ -154,6 +154,23 @@ static YIELDS: Mutex<bool> = Mutex::new(false);
 static VOICE_TURN: AtomicBool = AtomicBool::new(false);
 /// いまの話しかけの、声の調子（決定 091）。はっきり分かったときだけ。その返事の顔と話し方に使う
 static VOICE_FEEL: Mutex<Option<Feel>> = Mutex::new(None);
+
+/// `VOICE_FEEL` を、返事 1 回のあいだだけ入れておく。次の返事（任せた作業の結果など）に残さない
+struct FeelTurn;
+
+impl FeelTurn {
+    fn begin(feel: Option<Feel>) -> Self {
+        *VOICE_FEEL.lock().unwrap_or_else(|e| e.into_inner()) = feel;
+        Self
+    }
+}
+
+impl Drop for FeelTurn {
+    fn drop(&mut self) {
+        *VOICE_FEEL.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
 /// 声で話しかけられたときに、頭脳への頼みに添える（チャットの記録には残さない）
 const VOICE_HINT: &str = "（声で話しかけられた。上のことばは音声を文字にしたもので、似た音のことばや英語の名前を取り違えていることがある。変なことばは、これまでの話から本来のことばを読み取って答え、文字のまちがいは話題にしない。読み取れないときと、送る・消す・買うなど取り消せないことの相手や中身があやしいときだけ、短く聞き返す。返事は声で読み上げるので、話し言葉で短く答えて。最初の一文はとくに短く。表・コード・箇条書きは使わない。図がないと分かりにくい解説のときだけ、黒板は使ってよい。\
 話が長くなるときは、いちばん言いたい 1 つだけ言って区切り、相手の番にする。質問で終えるのは、答えがないと進めないときか、本当に知りたいときだけ。\
@@ -422,7 +439,7 @@ async fn send(
     // `BUSY` を取ってから書く（同時に来た文字と声を取り違えない）
     VOICE_TURN.store(voiced.is_some(), Ordering::SeqCst);
     let feel = voiced.and_then(|said| said.feel);
-    *VOICE_FEEL.lock().unwrap_or_else(|e| e.into_inner()) = feel;
+    let feel_turn = FeelTurn::begin(feel);
     early::decide(voiced.map(|_| (room, text.as_str())));
     if let Some(said) = voiced {
         pace::sent(&app, said, &spoken);
@@ -434,8 +451,9 @@ async fn send(
         // ヘッドホンで曲を聞いている途中なら、外して聞き返す（体が決める。聞いていなければ何もしない）
         send_to_body(&app, BodyCommand::SpokenTo);
     }
-    if let (Some(_), Some(mood)) = (feel, face_mood(room, memory::active(), feel)) {
-        send_to_body(&app, BodyCommand::Feel { mood });
+    let felt = felt_mood(room, memory::active(), feel);
+    if felt.is_some() {
+        send_to_body(&app, BodyCommand::Feel { mood: felt });
     }
     voice::stage(&app, "返事を考え中");
     // ani_考え中 は、PC を操作する前（任せた作業）だけに出す。話しかけるたびには出さない
@@ -501,8 +519,11 @@ async fn send(
     if let Some((_, reply)) = result.as_ref().ok().and_then(|lines| lines.iter().rev().find(|(_, reply)| !reply.stopped)) {
         crate::hear::gate::told(&reply.text);
     }
-    // 次の返事（任せた作業の結果など）の声に、残さない
-    *VOICE_FEEL.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    // 止めた・黙っていた・失敗したときも、声の調子を次へ残さない（BUSY を下ろす前に消す）
+    drop(feel_turn);
+    if felt.is_some() {
+        send_to_body(&app, BodyCommand::Feel { mood: None });
+    }
     BUSY.store(false, Ordering::SeqCst);
     let _ = app.emit_to("settings", "chat-done", ());
     settle_forgotten(&app);
@@ -529,6 +550,7 @@ async fn send(
                     text: bubble_text(&r.text),
                     said: outline(&r.text).trim().chars().take(BUBBLE_CHARS).collect(),
                     mood: face_mood(room, *o, feel),
+                    felt: felt_mood(room, *o, feel).is_some(),
                 }),
             Err((o, e)) if *o == here => Some(BodyCommand::Say {
                 id: None,
@@ -560,6 +582,11 @@ fn face_mood(room: Room, owner: Owner, feel: Option<Feel>) -> Option<&'static st
         return Some("drowsy");
     }
     answer_mood(mood, feel)
+}
+
+/// 使う人の声の調子から来た気分。人格の気分や眠気が先に決まるときは None
+fn felt_mood(room: Room, owner: Owner, feel: Option<Feel>) -> Option<&'static str> {
+    face_mood(room, owner, feel).filter(|mood| face_mood(room, owner, None) != Some(*mood))
 }
 
 /// 話しかけたときに、声のワーカーへ「返事が始まる」（ChatStart）を送る部屋か。ネルカとの個チャでは送らない
@@ -1630,6 +1657,15 @@ mod answer_tests {
         assert_eq!(answer_mood("平常", None), None);
         assert_eq!(answer_mood("怒り", Some(Feel::Laughing)), Some("pout"), "ネムの気分が先");
         assert_eq!(answer_mood("知らない気分", Some(Feel::Laughing)), None);
+    }
+
+    #[test]
+    fn the_tone_of_a_voice_lasts_one_answer() {
+        let now = || *VOICE_FEEL.lock().unwrap();
+        let turn = FeelTurn::begin(Some(Feel::Laughing));
+        assert_eq!(now(), Some(Feel::Laughing));
+        drop(turn);
+        assert_eq!(now(), None, "止めた・失敗した返事のあとにも残らない");
     }
 
     #[test]
