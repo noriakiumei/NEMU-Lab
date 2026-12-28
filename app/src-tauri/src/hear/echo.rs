@@ -252,7 +252,8 @@ impl Tape {
     /// ここでは消す前のマイクの音を、PC から出ていた音とじかに比べる。声の前も見る（漏れていれば、声のないところのほうがよく分かる）
     fn leaked(&self, from: usize, to: usize) -> bool {
         let range = self.range(from, to);
-        if power(&self.played[range.clone()]) <= AUDIBLE {
+        // 声の直前に鳴りやんだ音も、遅れて届く
+        if power(&self.played[range.start.saturating_sub(LATE)..range.end]) <= AUDIBLE {
             return false;
         }
         range.len() >= TELLING && self.share(&range) < HUSHED || self.likeness(&range) > MATCHED
@@ -275,7 +276,9 @@ impl Tape {
             }
             let start = end.saturating_sub(MATCH * MATCHES);
             if start <= range.start {
-                return most;
+                // はじめの、約 1 秒に足りずに残ったところ
+                let rest = start == 0 && end > MATCH && end % MATCH > 0;
+                return if rest { most.max(aligned(&[alike(&self.played, &self.mic, 0)])) } else { most };
             }
             end = start.max((MATCH * MATCHES).min(end - 1));
         }
@@ -347,9 +350,16 @@ fn alike(played: &[f32], mic: &[f32], at: usize) -> Vec<f32> {
 
 /// `alike` を重ねて、いちばんそろったところ。時計のずれで、遅れが 1 つごとに少しずつ動く分も合わせる
 fn aligned(parts: &[Vec<f32>]) -> f32 {
-    let size = (parts.len().max(1) as f32).sqrt();
+    // 鳴っていなかったところは数えない（短く鳴った音が薄まる）。ただし、いくつもある中の 1 つだけでは、たまたまそろうことが多いので、2 つ分とする
+    let loud = parts.iter().filter(|part| part.iter().any(|fit| *fit != 0.0)).count();
+    let size = (loud.max(parts.len().min(2)).max(1) as f32).sqrt();
     let sum = |lag: i64, step: i64| parts.iter().enumerate().filter_map(|(i, part)| usize::try_from(lag + step * i as i64).ok().and_then(|at| part.get(at))).sum::<f32>();
     (0..(EARLY + LATE) as i64).flat_map(|lag| (-DRIFT..=DRIFT).map(move |step| (lag, step))).map(|(lag, step)| sum(lag, step).abs()).fold(0.0, f32::max) / size
+}
+
+/// PC から出ている音を読めなくなった・また読めるようになった回数の、次の数。奇数なら、読めていない
+pub fn gaps(count: usize, reads: bool) -> usize {
+    count + usize::from((count % 2 == 1) == reads)
 }
 
 /// 聞こえたことばが、同じあいだに PC から出ていたことばの一部とほとんど同じか。
@@ -530,6 +540,15 @@ mod tests {
         let played = sound(1, 10);
         let late: Vec<f32> = std::iter::repeat_n(0.0, S * 3 / 10).chain(echo(&played)).take(played.len()).collect();
         assert!(run(&played, &mix(&late)).leaked(6 * S, 10 * S), "0.3 秒遅れ");
+        // 長い声の途中で、短く鳴った
+        let mut short = vec![0.0; 10 * S];
+        short[5 * S..5 * S + S / 2].copy_from_slice(&played[5 * S..5 * S + S / 2]);
+        assert!(run(&short, &mix(&echo(&short))).leaked(S, 10 * S), "0.5 秒だけ");
+        // 声の直前に鳴りやんだ音が、遅れて届いた
+        let mut ended = played.clone();
+        ended[6 * S..].fill(0.0);
+        let late: Vec<f32> = std::iter::repeat_n(0.0, S * 3 / 10).chain(echo(&ended)).take(ended.len()).collect();
+        assert!(run(&ended, &mix(&late)).leaked(6 * S + S / 20, 9 * S), "鳴りやんだ直後");
         let heard = echo(&played);
         let drifted: Vec<f32> = (0..heard.len())
             .map(|i| {
@@ -539,6 +558,14 @@ mod tests {
             })
             .collect();
         assert!(run(&played, &mix(&drifted)).leaked(6 * S, 10 * S), "時計のずれ");
+    }
+
+    #[test]
+    fn gaps_are_odd_while_the_speakers_cannot_be_read() {
+        // はじめ・開けた・静かなので開き直した・開けない・まだ開けない・開けた・出力先が替わった・開けた
+        let reads = [true, true, false, false, true, false, true];
+        let counts: Vec<usize> = reads.iter().scan(1, |count, &reads| { *count = gaps(*count, reads); Some(*count) }).collect();
+        assert_eq!(counts, [2, 2, 3, 3, 4, 5, 6]);
     }
 
     /// PC から出ている音を読めていなかったところにかかる声は、鳴っていないように見えても、確かめたことにしない

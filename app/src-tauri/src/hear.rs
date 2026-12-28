@@ -1326,6 +1326,8 @@ mod engine {
         const EVERY: Duration = Duration::from_millis(20);
         /// 音が届かないまま、これだけたったら、開き直す（出力先を替えたときに追いつく）
         const REOPEN: Duration = Duration::from_secs(5);
+        /// 使う人が出力先を替えたかを見る間隔。気づくまでに言い終えた短い声は、渡す前に気づけるように、話し終わりを待つ長さより短くする
+        const CHECK: Duration = Duration::from_millis(500);
         /// 相づち（決定 087）を頼んでから鳴り終わるまで。開き直すあいだに鳴ると、使う人の声から消せない
         const NOD_ROOM: Duration = Duration::from_millis(1500);
 
@@ -1341,10 +1343,7 @@ mod engine {
             std::thread::spawn(move || {
                 while !ended.load(Ordering::SeqCst) {
                     let opened = Loopback::open().and_then(|from| Some((Pace::new(from.rate() as u32).ok()?, from)));
-                    // 奇数（読めていない）のときだけ、読めるようになったと数える
-                    if opened.is_some() {
-                        count.fetch_add(count.load(Ordering::SeqCst) % 2, Ordering::SeqCst);
-                    }
+                    count.store(echo::gaps(count.load(Ordering::SeqCst), opened.is_some()), Ordering::SeqCst);
                     let mut heard = Instant::now();
                     // 鳴っていないので開き直すだけ。あいだに鳴りはじめても、すぐ続きを読める
                     let mut quiet = false;
@@ -1355,7 +1354,7 @@ mod engine {
                         while alive && heard.elapsed() < Self::REOPEN && !ended.load(Ordering::SeqCst) {
                             std::thread::sleep(Self::EVERY);
                             // 前の出力先が鳴り続けていても、使う人が替えたら、新しいほうを読む
-                            if checked.elapsed() > Duration::from_secs(2) {
+                            if checked.elapsed() > Self::CHECK {
                                 checked = Instant::now();
                                 if !from.is_default() {
                                     moved = true;
@@ -1375,9 +1374,9 @@ mod engine {
                             }
                             reading.store(alive && heard.elapsed() + Self::NOD_ROOM < Self::REOPEN, Ordering::SeqCst);
                         }
-                        quiet = alive && !moved;
+                        quiet = alive && !moved && from.is_default();
                         if !quiet {
-                            count.fetch_add(1, Ordering::SeqCst);
+                            count.store(echo::gaps(count.load(Ordering::SeqCst), false), Ordering::SeqCst);
                         }
                     }
                     reading.store(false, Ordering::SeqCst);
@@ -1698,6 +1697,10 @@ mod engine {
             if gaps % 2 == 1 || gaps != gaps_seen {
                 gaps_seen = gaps;
                 tape.unread();
+                // 話し終わりを待っているあいだに気づいた
+                if let Some((_, Some(clip))) = &mut last {
+                    clip.clean = false;
+                }
             }
             // PC の音の消し残りは、使う人の声に数えない。話しているあいだは、区切れてから見る
             let mine = |length: usize| !tape.only_played(now.saturating_sub(length), now);
