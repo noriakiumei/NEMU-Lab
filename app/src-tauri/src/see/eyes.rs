@@ -29,6 +29,8 @@ const AWAY: Duration = Duration::from_secs(5 * 60);
 const AFTER_TALK: i64 = 10;
 /// ネムが自分から見る回数の、1 日の上限（仮の値）
 pub const DAILY: u32 = 10;
+/// 見せるものを集める長さの上限
+const TAKE_LIMIT: Duration = Duration::from_secs(15);
 /// 続きを聞かれたとみる長さ
 const FOLLOW: Duration = Duration::from_secs(5 * 60);
 
@@ -44,8 +46,8 @@ struct Sitting {
 #[derive(Default)]
 struct Eyes {
     now: Option<Sitting>,
-    /// ひとつ前の題名。見せてよいと見分けたものだけ
-    before: Option<String>,
+    /// ひとつ前に使っていた、別のウィンドウ
+    before: Option<Seat>,
     /// 最後に見せたとき・その話（使う人のことば、返事）
     looked: Option<Instant>,
     last: Option<(Instant, String, String)>,
@@ -58,12 +60,12 @@ fn eyes() -> std::sync::MutexGuard<'static, Eyes> {
 }
 
 impl Eyes {
-    /// 前にあるウィンドウが替わった。`fine` は、替わる前の題名を見せてよいか
-    fn moved(&mut self, seat: Seat, fine: impl FnOnce(&Seat) -> bool, at: Instant) {
+    /// 前にあるウィンドウか、その題名が替わった
+    fn moved(&mut self, seat: Seat, at: Instant) {
         let same_app = self.now.as_ref().filter(|old| old.seat.exe == seat.exe).map(|old| old.app_since);
         if let Some(old) = self.now.take() {
-            if at.duration_since(old.since) >= PASSING && old.seat.window.title != seat.window.title && fine(&old.seat) {
-                self.before = Some(old.seat.window.title);
+            if at.duration_since(old.since) >= PASSING && old.seat.window.hwnd != seat.window.hwnd {
+                self.before = Some(old.seat);
             }
         }
         self.now = Some(Sitting { seat, since: at, app_since: same_app.unwrap_or(at) });
@@ -87,7 +89,7 @@ pub fn forget(words: &[String]) {
     if eyes.last.as_ref().is_some_and(|(_, asked, reply)| hit(asked) || hit(reply)) {
         eyes.last = None;
     }
-    if eyes.before.as_deref().is_some_and(hit) {
+    if eyes.before.as_ref().is_some_and(|seat| hit(&seat.window.title)) {
         eyes.before = None;
     }
 }
@@ -107,11 +109,10 @@ pub fn watch(app: &AppHandle) {
                 let known = eyes().now.as_ref().is_some_and(|now| now.seat.window == window);
                 if !known {
                     let seat = super::front::sit(window);
-                    let fine = |old: &Seat| super::judge(&app, &old.titled()) == Seen::Show;
                     // 調べているあいだに止められていたら、覚えない
                     let mut eyes = eyes();
                     if on(&app) {
-                        eyes.moved(seat, fine, Instant::now());
+                        eyes.moved(seat, Instant::now());
                     }
                 }
             }
@@ -145,7 +146,7 @@ fn why_not(seen: Seen) -> &'static str {
     match seen {
         Seen::Talking => "だれかと話してる画面みたいだから、見ないでおくね。",
         Seen::Hidden(Hide::Own) => "ネムのウィンドウしか見えない。見せたいのを一度前に出してから、もう一回言って。",
-        Seen::Hidden(Hide::Unread) => "見ようとしたら、画面が替わっちゃった。もう一回言って。",
+        Seen::Hidden(Hide::Unread) => "見ようとしたら、画面が替わっちゃった。一度前に出してから、もう一回言って。",
         Seen::Hidden(Hide::Browser) => "ふつうのタブか確かめられなかったから、見てない。拡張をつないだ Chrome のタブなら見られるよ。",
         Seen::Hidden(Hide::UnknownApp) => "知らないアプリだから、見てない。見せてよければ、設定の「見せるもの」で決めて。",
         Seen::Hidden(Hide::Password | Hide::PasswordUnknown | Hide::Login | Hide::Secret) => "パスワードが見えるかもしれない画面だから、見ないでおくね。",
@@ -165,7 +166,10 @@ pub fn take(app: &AppHandle) -> Result<Taken, &'static str> {
     let seat = match super::front::window() {
         // 声で頼まれたときなど、NEMU. のウィンドウが前になければ、いま前にあるもの
         Some(window) => super::front::sit(window),
-        None => eyes().now.as_ref().map(|now| now.seat.clone()).ok_or(why_not(Seen::Hidden(Hide::Own)))?,
+        None => {
+            let known = eyes().now.as_ref().map(|now| now.seat.clone());
+            super::front::behind(known.as_ref()).ok_or(why_not(Seen::Hidden(Hide::Own)))?
+        }
     };
     let check = || super::judge(app, &super::front::check(&seat));
     match check() {
@@ -176,8 +180,10 @@ pub fn take(app: &AppHandle) -> Result<Taken, &'static str> {
     if may(app, Kind::Titles) {
         taken.kinds.push(Kind::Titles);
         taken.shown.words.push(("いま使っているウィンドウの題名", seat.window.title.clone()));
-        if let Some(before) = eyes().before.clone().filter(|before| *before != seat.window.title) {
-            taken.shown.words.push(("そのすぐ前に使っていたウィンドウの題名", before));
+        // いまも開いていて、題名も同じで、いま見分け直しても見せてよいものだけ
+        let before = eyes().before.clone().filter(|before| before.window.hwnd != seat.window.hwnd);
+        if let Some(before) = before.filter(|before| super::judge(app, &super::front::check(before)) == Seen::Show) {
+            taken.shown.words.push(("そのすぐ前に使っていたウィンドウの題名", before.window.title));
         }
     }
     if may(app, Kind::Screen) {
@@ -194,6 +200,16 @@ pub fn take(app: &AppHandle) -> Result<Taken, &'static str> {
         return Err("いまは、見せてもらってないよ。");
     }
     Ok(taken)
+}
+
+/// `take` を、`TAKE_LIMIT` までで切り上げる。相手のアプリや拡張が答えないと、いつまでも戻らないことがあるため
+pub fn take_in_time(app: &AppHandle) -> Result<Taken, &'static str> {
+    let (send, taken) = std::sync::mpsc::channel();
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let _ = send.send(take(&app));
+    });
+    taken.recv_timeout(TAKE_LIMIT).unwrap_or(Err("画面がなかなか返事をしなくて、見られなかった。"))
 }
 
 /// 渡す大きさ（バイト）
@@ -216,28 +232,53 @@ pub fn told(asked: &str, reply: &str) {
     eyes().last = Some((Instant::now(), asked.to_string(), reply.to_string()));
 }
 
-/// 見てほしいと頼んだことばか。はっきり「画面を見て」と分かる、短いことばだけ。
-/// 操作・読み取りの頼み（「この画面で操作して」「このメール読んで」）は、いつもの頭脳に渡す
+/// 見てほしいと頼んだことばか。文の全部が「（この画面を）見て」「画面どう思う」の形のときだけ。
+/// ほかのことばが 1 つでも付いていれば（「この画面で操作して」「見てくるね」）、いつもの頭脳に渡す
 pub fn asks(text: &str) -> bool {
-    let text: String = text.chars().filter(|c| !c.is_whitespace() && !"、。！？!?…〜".contains(*c)).collect();
-    let has = |words: &[&str]| words.iter().any(|w| text.contains(w));
-    if text.is_empty() || text.chars().count() > 30 || has(OTHER_WORK) || refuses(&text) {
-        return false;
+    let mut looks = false;
+    for part in parts(text) {
+        // 「画面、見て」の前のほうは、それだけでは頼みにならない
+        if CALLS.contains(&part.as_str()) || SCREENS.contains(&part.as_str()) || part == "これ" {
+            continue;
+        }
+        // 「これ見て、どう思う？」の後ろのほう
+        if !(looks && (THINK.contains(&part.as_str()) || ["なにこれ", "何これ", "これなに", "これ何"].contains(&part.as_str()))) {
+            if !asks_part(&part) {
+                return false;
+            }
+            looks = true;
+        }
     }
-    if ["これ見て", "これみて", "ちょっと見て", "ねえ見て", "ネム見て"].iter().any(|start| text.strip_prefix(start).is_some_and(|rest| !rest.starts_with(['た', 'る', 'い', 'な']))) {
-        return true;
-    }
-    has(&["画面", "いま見てる", "今見てる", "このページ", "このサイト", "このウィンドウ"])
-        && has(&["見て", "みて", "見える", "見えてる", "どう思", "なにこれ", "何これ", "これなに", "これ何", "どんな"])
-        && !has(&["見てた", "見ててた", "見てなかった", "見てない"])
+    looks
 }
 
-const OTHER_WORK: &[&str] = &["操作", "押し", "クリック", "開い", "開け", "閉じ", "読んで", "読み上げ", "直し", "送っ", "書い", "入力", "調べ", "探し", "メール", "設定", "動かし", "作っ", "保存"];
+const CALLS: &[&str] = &["ねえ", "ねぇ", "ね", "ネム", "ねむ", "NEMU", "あのさ", "ほら", "おい"];
+const SCREENS: &[&str] = &["画面", "この画面", "いまの画面", "今の画面", "このページ", "このサイト", "このウィンドウ", "いま見てるの", "今見てるの", "いま見てるやつ", "今見てるやつ", "いま見てるページ", "今見てるページ"];
+const LOOKS: &[&str] = &["見て", "みて", "見てみて", "見てよ", "見てね", "見てくれる", "見てくれない", "見てください", "見てほしい", "見てどう思う", "見える", "見えてる"];
+const THINK: &[&str] = &["どう", "どう思う", "どう見える", "なに", "何", "なにこれ", "何これ", "これなに", "これ何", "なんて書いてある", "何が見える", "なにが見える"];
 
-/// 「見ないで」と言われたか
+/// 句読点と空白で分ける
+fn parts(text: &str) -> Vec<String> {
+    text.split(|c: char| c.is_whitespace() || "、。！？!?…〜,.".contains(c)).filter(|part| !part.is_empty()).map(str::to_string).collect()
+}
+
+fn asks_part(part: &str) -> bool {
+    let start = CALLS.iter().chain(&["ちょっと"]).filter_map(|call| part.strip_prefix(call)).find(|rest| !rest.is_empty());
+    // 「ネムこれ見て」も「これ見て」も
+    [Some(part), start].into_iter().flatten().any(|part| {
+        let after = |what: &&str| part.strip_prefix(*what).map(|rest| ["を", "は", "って"].iter().find_map(|p| rest.strip_prefix(p)).unwrap_or(rest));
+        LOOKS[..8].contains(&part)
+            || SCREENS.iter().filter_map(after).any(|rest| LOOKS.contains(&rest) || THINK.contains(&rest))
+            || after(&"これ").is_some_and(|rest| LOOKS.contains(&rest))
+    })
+}
+
+/// 「見ないで」と頼まれたか。文の全部がその形のときだけ（「映画見るなら」「見ないで寝た」では止めない）
 pub fn refuses(text: &str) -> bool {
-    let text = text.trim();
-    text.chars().count() <= 20 && ["見ないで", "みないで", "見るな", "見んといて"].iter().any(|w| text.contains(w))
+    let parts: Vec<String> = parts(text).into_iter().filter(|part| !CALLS.contains(&part.as_str())).collect();
+    let [part] = parts.as_slice() else { return false };
+    let Some(before) = ["見ないで", "みないで", "見ないでね", "見ないでよ", "見ないでください", "見ないでほしい", "見るな"].iter().find_map(|end| part.strip_suffix(end)) else { return false };
+    ["", "ちょっと", "いまは", "今は", "しばらく", "画面", "画面は", "画面を", "この画面", "この画面は", "これは", "これ", "こっち", "もう"].contains(&before)
 }
 
 #[cfg(test)]
@@ -247,37 +288,45 @@ mod tests {
 
     #[test]
     fn only_a_clear_request_looks() {
-        for text in ["画面見て", "ねえ、この画面どう思う？", "いま見てるの、これなに？", "これ見て！", "このページ見て", "ちょっと見て"] {
+        for text in ["画面見て", "見て", "ねえ、この画面どう思う？", "いま見てるの、見て。これなに？", "これ見て！", "このページ見て", "ちょっと見て", "ネムこれ見て", "この画面を見てくれる？", "画面、見て"] {
             assert!(asks(text), "{text}");
         }
         for text in [
-            "", "おはよう", "これ何の曲？", "昨日の映画見てた？", "これ見てた？", "これ見てない", "画面が暗い", "この画面で操作して", "このメール読んで", "画面の明るさ、設定で直して",
-            "画面見ないで", "見てほしい画面があるんだけど、明日になったら説明するから待っててね。いまはいいや", "この画面を見て、書いてある通りに保存して",
+            "", "ねえ", "おはよう", "これ何の曲？", "これなに？", "昨日の映画見てた？", "これ見てた？", "これ見てない", "画面が暗い", "この画面で操作して", "このメール読んで", "画面の明るさ、設定で直して",
+            "画面見ないで", "この画面を見て、書いてある通りに保存して", "ちょっと見てくるね", "今見てる動画おもしろい", "画面見てると疲れる", "この画面見て、予定に入れて", "これ見てどうするの", "見てたよ", "どう思う？",
         ] {
             assert!(!asks(text), "{text}");
         }
-        assert!(refuses("いまは見ないで") && refuses("見ないでね") && !refuses("見て"));
-    }
-
-    fn seat(exe: &str, title: &str) -> Seat {
-        Seat { window: Window { hwnd: 1, pid: 1, title: title.into() }, exe: exe.into(), tab: None }
     }
 
     #[test]
-    fn the_one_before_is_kept_only_when_it_may_be_shown() {
+    fn only_a_clear_no_stops_everything() {
+        for text in ["見ないで", "いまは見ないで", "見ないでね", "ネム、見ないで！", "画面は見ないで", "見るな"] {
+            assert!(refuses(text), "{text}");
+        }
+        for text in ["見て", "映画見るなら何がいい？", "昨日はテレビ見ないで寝た", "見ないでいいよ、あとで話す", "ネタバレ見ないで見たい"] {
+            assert!(!refuses(text), "{text}");
+        }
+    }
+
+    fn seat(hwnd: isize, exe: &str, title: &str) -> Seat {
+        Seat { window: Window { hwnd, pid: 1, title: title.into() }, exe: exe.into(), tab: None }
+    }
+
+    #[test]
+    fn the_one_before_is_another_window_that_stayed_a_while() {
         let mut eyes = Eyes::default();
         let start = Instant::now();
         let at = |s: u64| start + Duration::from_secs(s);
-        eyes.moved(seat("Code.exe", "a.rs"), |_| true, at(0));
-        eyes.moved(seat("Code.exe", "b.rs"), |_| true, at(10));
-        assert_eq!(eyes.before.as_deref(), Some("a.rs"));
+        let before = |eyes: &Eyes| eyes.before.as_ref().map(|seat| seat.window.title.clone());
+        eyes.moved(seat(1, "Code.exe", "a.rs"), at(0));
+        eyes.moved(seat(1, "Code.exe", "b.rs"), at(10));
+        assert_eq!(before(&eyes), None, "同じウィンドウの前の題名は、確かめ直せないので渡さない");
         assert_eq!(eyes.now.as_ref().unwrap().app_since, at(0), "同じアプリの中で題名が替わっても、使っている長さは続く");
-        eyes.moved(seat("chrome.exe", "通りすがり"), |_| true, at(20));
-        eyes.moved(seat("Code.exe", "c.rs"), |_| true, at(21));
-        assert_eq!(eyes.before.as_deref(), Some("b.rs"), "少し前に出ただけのもの");
-        eyes.moved(seat("Discord.exe", "友だち"), |_| true, at(30));
-        eyes.moved(seat("Code.exe", "d.rs"), |_| false, at(60));
-        assert_eq!(eyes.before.as_deref(), Some("c.rs"), "見せないものの題名は、覚えない");
+        eyes.moved(seat(2, "chrome.exe", "通りすがり"), at(20));
+        assert_eq!(before(&eyes).as_deref(), Some("b.rs"));
+        eyes.moved(seat(1, "Code.exe", "c.rs"), at(21));
+        assert_eq!(before(&eyes).as_deref(), Some("b.rs"), "少し前に出ただけのものは、数えない");
     }
 
     #[test]

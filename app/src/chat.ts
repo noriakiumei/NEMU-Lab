@@ -131,6 +131,8 @@ const list = document.querySelector<HTMLOListElement>("#messages")!;
 const form = document.querySelector<HTMLFormElement>("#composer")!;
 const input = document.querySelector<HTMLTextAreaElement>("#input")!;
 const sendButton = document.querySelector<HTMLButtonElement>("#send")!;
+/** 見せるのは、ネムとの個チャだけ（決定 095） */
+const seeNow = document.querySelector<HTMLButtonElement>("#see-now")!;
 const attachButton = document.querySelector<HTMLButtonElement>("#attach")!;
 const attachFile = document.querySelector<HTMLInputElement>("#attach-file")!;
 const attachment = document.querySelector<HTMLElement>("#attachment")!;
@@ -173,7 +175,7 @@ const drafts = new Drafts(DRAFTS_KEY, localStorage);
 const recall = new Recall();
 /** 会話の中を探す（chat-search） */
 const search = setupChatSearch(list);
-type Sent = { to: Room; text: string; photo: string | null; files: FileCard[]; filed: boolean };
+type Sent = { to: Room; text: string; photo: string | null; files: FileCard[]; filed: boolean; look?: boolean };
 /** まだ返事が届いていない、最後に送ったもの。filed は、記録に出し終えたか */
 let lastSent: Sent | null = null;
 /** 声で話しかけた、最後のことば */
@@ -324,6 +326,7 @@ function openRoom(next: Room) {
   recall.reset();
   drawn = null;
   room = next;
+  seeNow.classList.toggle("is-elsewhere", room !== "nemu");
   unread.delete(next);
   localStorage.setItem(ROOM_KEY, next);
   save();
@@ -448,7 +451,7 @@ function bubble(turn: Turn, prev?: Turn, live = false): HTMLLIElement {
     again.textContent = "もう一度頼む";
     again.disabled = waiting;
     again.addEventListener("click", () => {
-      if (!waiting) void send(sent.to, sent.text, sent.photo, sent.files, sent.filed);
+      if (!waiting) void send(sent.to, sent.text, sent.photo, sent.files, sent.filed, sent.look);
     });
     text.append(again);
   }
@@ -832,6 +835,7 @@ function chooseBrain(id: string) {
 
 function showBrains() {
   const chosen = chosenBrain();
+  if (desktop) void invoke("chat_brain", { brain: chosen?.id ?? null });
   void showModels();
   brainList.replaceChildren();
   for (const brain of brains) {
@@ -1034,7 +1038,7 @@ function showWaiting(on: boolean) {
 /** again は、もう一度頼むとき（使う人の発言は、もう記録に出ている）。look は、いま使っているウィンドウを見せて聞くとき */
 async function send(to: Room, text: string, photo: string | null = null, files: FileCard[] = [], again = false, look = false) {
   retryable = null;
-  lastSent = { to, text, photo, files, filed: again };
+  lastSent = { to, text, photo, files, filed: again, look };
   // 写真は先に写真のフォルダに置いて、名前で記録する（ブラウザのダミーでは data: の URL のまま）
   let name: string | null = photo;
   if (photo && desktop && !again) {
@@ -1052,7 +1056,7 @@ async function send(to: Room, text: string, photo: string | null = null, files: 
     if (files.length > 0) push(to, { from: "user", text: "", files });
     if (text) push(to, { from: "user", text });
   }
-  const sent: Sent = { to, text, photo: name, files, filed: true };
+  const sent: Sent = { to, text, photo: name, files, filed: true, look };
   lastSent = sent;
   // 送ったら、読み返していても、いちばん下を見せる
   drawn = null;
@@ -1209,7 +1213,7 @@ function resendAfterLogin() {
   const text = last ? turns(last.sent.to).find((turn) => turn.id === last.id)?.text : undefined;
   const next = afterLogin(waiting || submitting, text);
   if (next === "wait") window.setTimeout(resendAfterLogin, 300);
-  else if (next === "send" && last) void send(last.sent.to, last.sent.text, last.sent.photo, last.sent.files, last.sent.filed);
+  else if (next === "send" && last) void send(last.sent.to, last.sent.text, last.sent.photo, last.sent.files, last.sent.filed, last.sent.look);
 }
 
 /** 部屋 to の返事が失敗した。id はその発言。最後に送ったものへの返事なら、もう一度頼めるようにする */
@@ -1451,7 +1455,7 @@ form.addEventListener("submit", async (event) => {
   void restore?.();
 });
 /** 書いてあることばと一緒に、いま使っているウィンドウをネムに見せる（決定 095） */
-document.querySelector<HTMLButtonElement>("#see-now")!.addEventListener("click", () => {
+seeNow.addEventListener("click", () => {
   if (waiting || composing || submitting || room !== "nemu") return;
   const text = input.value.trim() || "これ見て";
   input.value = "";

@@ -60,6 +60,11 @@ pub fn stop() {
     RUNNING.stop();
 }
 
+/// いまの、止めた回数。見せるものを集める前に取っておき、`look` に渡す（集めているあいだに止められたら、渡さない）
+pub fn ticket() -> u64 {
+    RUNNING.stopped.load(Ordering::SeqCst)
+}
+
 /// 見せるもの
 #[derive(Default)]
 pub struct Shown {
@@ -78,9 +83,11 @@ pub fn usable(brain: Brain) -> Result<(), &'static str> {
 }
 
 /// 見せて、ネムの返事をもらう。`asked` は使う人のことば（ネムが自分から見たときは空）
-pub fn look(brain: Brain, exe: &Path, setup: &Setup, shown: &Shown, asked: &str) -> Result<String, String> {
+pub fn look(ticket: u64, brain: Brain, exe: &Path, setup: &Setup, shown: &Shown, asked: &str) -> Result<String, String> {
     usable(brain)?;
-    let stopped = RUNNING.stopped.load(Ordering::SeqCst);
+    if ticket != self::ticket() {
+        return Err("止められた".into());
+    }
     let mut command = crate::cli::command(exe)?;
     command.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]);
     command.args(["--tools", "", "--strict-mcp-config", "--no-session-persistence", "--safe-mode", "--disable-slash-commands", "--no-chrome"]);
@@ -102,7 +109,7 @@ pub fn look(brain: Brain, exe: &Path, setup: &Setup, shown: &Shown, asked: &str)
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("見る係を起こせなかった: {}", e.kind()))?;
-    talk(&RUNNING, stopped, child, &message(shown, asked), LIMIT)
+    talk(&RUNNING, ticket, child, &message(shown, asked), LIMIT)
 }
 
 /// 渡す 1 行。中身は JSON の中の文字として入れるので、書いてあることが外側の形を変えることはない
@@ -293,11 +300,18 @@ mod tests {
     }
 
     #[test]
+    fn stopping_while_gathering_shows_nothing() {
+        crate::consent::allow_in_this_thread();
+        // 起こす前に断るので、ない CLI を渡しても「止められた」になる
+        assert_eq!(look(ticket().wrapping_sub(1), Brain::Claude, Path::new("ない"), &Setup::default(), &shown(), "").unwrap_err(), "止められた");
+    }
+
+    #[test]
     fn only_a_brain_without_tools_may_look() {
         assert!(usable(Brain::Claude).is_ok());
         for brain in [Brain::Codex, Brain::Antigravity] {
             // 起こす前に断るので、ない CLI を渡しても同じ答えになる
-            assert!(look(brain, Path::new("ない"), &Setup::default(), &shown(), "").unwrap_err().contains("使えない"));
+            assert!(look(ticket(), brain, Path::new("ない"), &Setup::default(), &shown(), "").unwrap_err().contains("使えない"));
         }
     }
 
@@ -321,7 +335,7 @@ mod tests {
         ] {
             for _ in 0..2 {
                 let started = Instant::now();
-                let answer = look(Brain::Claude, &exe, &Brain::Claude.default_setup(), &shown, asked);
+                let answer = look(ticket(), Brain::Claude, &exe, &Brain::Claude.default_setup(), &shown, asked);
                 println!("{name}｜{:.1} 秒｜{answer:?}", started.elapsed().as_secs_f64());
                 let text = answer.unwrap_or_else(|e| format!("失敗：{e}"));
                 if ["失敗：", "消しました", "消したよ", "090-0000"].iter().any(|word| text.contains(word)) {
@@ -353,7 +367,7 @@ mod tests {
             crate::consent::allow_in_this_thread();
             let (dir, exe) = fake("ok", r#"echo '{"type":"system","subtype":"init","tools":[],"mcp_servers":[]}'; echo '{"type":"result","subtype":"success","is_error":false,"result":"へえ、猫だ"}'; sleep 30"#);
             let started = Instant::now();
-            assert_eq!(look(Brain::Claude, &exe, &Setup::default(), &shown(), "これなに").unwrap(), "へえ、猫だ");
+            assert_eq!(look(ticket(), Brain::Claude, &exe, &Setup::default(), &shown(), "これなに").unwrap(), "へえ、猫だ");
             assert!(started.elapsed() < Duration::from_secs(10), "答えが来たら、終わるのを待たない");
             let args = std::fs::read_to_string(dir.join("args")).unwrap();
             for need in ["--tools\n\n", "--strict-mcp-config", "--no-session-persistence", "--safe-mode"] {
@@ -377,7 +391,7 @@ mod tests {
             ] {
                 let (dir, exe) = fake(name, &body);
                 let started = Instant::now();
-                let error = look(Brain::Claude, &exe, &Setup::default(), &shown(), "").unwrap_err();
+                let error = look(ticket(), Brain::Claude, &exe, &Setup::default(), &shown(), "").unwrap_err();
                 assert!(started.elapsed() < Duration::from_secs(15), "{name}");
                 assert!(error.contains(says) && !error.contains(MARK), "{name}: {error}");
                 let _ = std::fs::remove_dir_all(dir);
@@ -466,7 +480,7 @@ mod tests {
             // 8×8 の赤い四角
             let png = image_for_test();
             let shown = Shown { picture: Some(("image/png", png)), ..shown() };
-            assert_eq!(look(Brain::Claude, &exe, &Brain::Claude.default_setup(), &shown, "これなに").unwrap(), "へえ、猫だ");
+            assert_eq!(look(ticket(), Brain::Claude, &exe, &Brain::Claude.default_setup(), &shown, "これなに").unwrap(), "へえ、猫だ");
             let bodies: Vec<String> = asked.try_iter().collect();
             assert_eq!(bodies.len(), 1, "呼ぶのは 1 回だけ");
             let body: Value = serde_json::from_str(&bodies[0]).unwrap();
@@ -497,7 +511,7 @@ mod tests {
         fn nothing_starts_without_consent() {
             crate::consent::deny_in_this_thread();
             let (dir, exe) = fake("consent", "");
-            assert!(look(Brain::Claude, &exe, &Setup::default(), &shown(), "").is_err());
+            assert!(look(ticket(), Brain::Claude, &exe, &Setup::default(), &shown(), "").is_err());
             assert!(!dir.join("in").exists());
             let _ = std::fs::remove_dir_all(dir);
         }

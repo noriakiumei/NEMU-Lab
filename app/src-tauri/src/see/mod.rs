@@ -119,6 +119,15 @@ impl Settings {
         eyes::DAILY.saturating_sub(self.wanted.as_ref().filter(|(d, _)| d == day).map_or(0, |(_, n)| *n))
     }
 
+    /// オンのものだけを記録に足して、足したものを返す
+    fn pass(&mut self, kinds: &[Kind], why: Why, ready: &[Kind], now: i64) -> Vec<Kind> {
+        let kept: Vec<Kind> = kinds.iter().copied().filter(|kind| self.may(*kind, ready, now)).collect();
+        for kind in &kept {
+            self.record(*kind, why, now);
+        }
+        kept
+    }
+
     fn record(&mut self, kind: Kind, why: Why, now: i64) {
         self.sent.push(Sent { at: now, kind, why, took: None });
         let old = self.sent.len().saturating_sub(KEEP);
@@ -150,6 +159,13 @@ fn settings(app: &AppHandle) -> Settings {
 
 /// 設定を変えて、ファイルに残す。残せなくても、止める・オフにする変更（`stops`）は、いま動いているアプリには効かせる
 fn change(app: &AppHandle, stops: bool, edit: impl FnOnce(&mut Settings) -> Result<(), String>) -> Result<(), String> {
+    let saved = store(app, stops, edit)?;
+    show(app);
+    saved.map_err(|e| if stops { format!("いまは止めたけれど、アプリを開き直すと元に戻ります。{e}") } else { e })
+}
+
+/// `change` のうち、残すところだけ。外側の Err は `edit` が断ったとき、内側の Err はファイルに残せなかったとき
+fn store(app: &AppHandle, stops: bool, edit: impl FnOnce(&mut Settings) -> Result<(), String>) -> Result<Result<(), String>, String> {
     settings(app);
     let mut slot = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
     let mut next = slot.clone().unwrap_or_default();
@@ -158,9 +174,7 @@ fn change(app: &AppHandle, stops: bool, edit: impl FnOnce(&mut Settings) -> Resu
     if stops || saved.is_ok() {
         *slot = Some(next);
     }
-    drop(slot);
-    show(app);
-    saved.map_err(|e| if stops { format!("いまは止めたけれど、アプリを開き直すと元に戻ります。{e}") } else { e })
+    Ok(saved)
 }
 
 fn save(app: &AppHandle, settings: &Settings) -> Result<(), String> {
@@ -183,12 +197,22 @@ pub fn may(app: &AppHandle, kind: Kind) -> bool {
     settings(app).may(kind, READY, now())
 }
 
-/// 渡したことを残す。残せなければ Err（記録に残せないものは、渡さない）
-pub fn sent(app: &AppHandle, kind: Kind, why: Why) -> Result<(), String> {
-    change(app, false, |s| {
-        s.record(kind, why, now());
-        Ok(())
-    })
+/// いまもオンの種類だけを、渡したこととして残し、残せた種類を返す（記録に残せないものは、渡さない）。
+/// 頭脳のロックを持って呼ばれるので、メインスレッドを待つこと（タスクトレイの印を替えるなど）はしない
+pub fn sent(app: &AppHandle, kinds: &[Kind], why: Why) -> Vec<Kind> {
+    if kinds.is_empty() {
+        return Vec::new();
+    }
+    let mut kept = Vec::new();
+    let saved = store(app, false, |s| {
+        kept = s.pass(kinds, why, READY, now());
+        if kept.is_empty() { Err(String::new()) } else { Ok(()) }
+    });
+    if !matches!(saved, Ok(Ok(()))) {
+        return Vec::new();
+    }
+    let _ = app.emit_to("settings", "see", ());
+    kept
 }
 
 fn today() -> String {
@@ -204,7 +228,9 @@ fn wanted_left(app: &AppHandle) -> u32 {
 /// 見せられないときは Err にわけ（NEMU. が言う文。中身は入らない）
 pub fn show_and_ask(app: &AppHandle, brain: Brain, exe: &std::path::Path, setup: &Setup, asked: Option<&str>) -> Result<String, String> {
     look::usable(brain).map_err(|_| format!("いまの頭脳（{}）では、見せてもらえないんだ。Claude Code にすると見られるよ。", brain.label()))?;
-    let mut taken = eyes::take(app)?;
+    // 見せるものを集めているあいだに止められたら、渡さない
+    let ticket = look::ticket();
+    let mut taken = eyes::take_in_time(app)?;
     if asked.is_some() {
         taken.shown.words.extend(eyes::earlier());
     }
@@ -231,7 +257,7 @@ pub fn show_and_ask(app: &AppHandle, brain: Brain, exe: &std::path::Path, setup:
     })?;
     eyes::looking();
     let started = std::time::Instant::now();
-    let answer = look::look(brain, exe, setup, &taken.shown, asked.unwrap_or("")).map_err(|_| "うまく見られなかった…".to_string())?;
+    let answer = look::look(ticket, brain, exe, setup, &taken.shown, asked.unwrap_or("")).map_err(|_| "うまく見られなかった…".to_string())?;
     let took = (started.elapsed().as_secs_f32(), eyes::size(&taken.shown));
     // 測った値は、残せなくても困らない
     let _ = change(app, false, |s| {
@@ -248,12 +274,14 @@ pub fn show_and_ask(app: &AppHandle, brain: Brain, exe: &std::path::Path, setup:
     Ok(answer)
 }
 
-/// 「見ないで」と言われた：何かがオンなら、「ちょっと見ないで」にする
-pub fn refused(app: &AppHandle) {
+/// 「見ないで」と言われた：何かがオンなら、「ちょっと見ないで」にして true
+pub fn refused(app: &AppHandle) -> bool {
     let s = settings(app);
-    if !s.paused(now()) && s.on.iter().any(|kind| READY.contains(kind)) {
+    let on = !s.paused(now()) && s.on.iter().any(|kind| READY.contains(kind));
+    if on {
         let _ = pause(app, true);
     }
+    on
 }
 
 /// 見せてよいか。種類を知らないアプリなら、設定で選べるように覚えておく
@@ -481,6 +509,16 @@ mod tests {
         // アプリを開き直しても、止めたまま
         let again = parse(Some(serde_json::to_string(&s).unwrap()));
         assert_eq!(again, s);
+    }
+
+    /// 集めているあいだに、オフや「ちょっと見ないで」にされたものは、渡さず、記録もしない
+    #[test]
+    fn only_what_is_still_on_is_passed_and_recorded() {
+        let mut s = Settings { on: vec![Kind::Pc], ..Default::default() };
+        assert_eq!(s.pass(&[Kind::Voice, Kind::Pc], Why::Talked, ALL, 5), [Kind::Pc]);
+        assert_eq!(s.sent.iter().map(|sent| sent.kind).collect::<Vec<_>>(), [Kind::Pc]);
+        s.paused_until = Some(100);
+        assert!(s.pass(&[Kind::Pc], Why::Talked, ALL, 50).is_empty() && s.sent.len() == 1);
     }
 
     #[test]

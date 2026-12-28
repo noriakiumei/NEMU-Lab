@@ -111,6 +111,7 @@ pub fn run() {
             chat::chat_models,
             chat::chat_send,
             chat::chat_look,
+            chat::chat_brain,
             chat::chat_status,
             chat::history::chat_history_load,
             chat::history::chat_history_save,

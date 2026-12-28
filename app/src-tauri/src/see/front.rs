@@ -18,18 +18,12 @@ pub struct Seat {
     pub tab: Option<Tab>,
 }
 
-impl Seat {
-    /// 題名だけを見分けるときの形（パスワードの欄は、題名には関係ない）
-    pub fn titled(&self) -> Front {
-        Front { exe: self.exe.clone(), title: self.window.title.clone(), own: false, tab: self.tab.clone(), password: Some(false) }
-    }
-}
-
 /// 拡張の答え（`background.js` の `focused`）を読む。欄が欠けていれば、確かめられなかったことにする
 #[cfg(any(windows, test))]
 fn tab(answer: &serde_json::Value) -> Option<Tab> {
     Some(Tab {
         id: answer["id"].as_i64()?,
+        window: answer["windowId"].as_i64()?,
         url: answer["url"].as_str()?.to_string(),
         title: answer["title"].as_str()?.to_string(),
         incognito: answer["incognito"].as_bool()?,
@@ -76,13 +70,36 @@ fn is_chrome(exe: &str) -> bool {
     exe.eq_ignore_ascii_case("chrome.exe")
 }
 
+/// 前に見たタブが、いまも同じウィンドウに出ていれば、いまの題名と場所
+#[cfg(windows)]
+fn shown_tab(old: &Tab) -> Option<Tab> {
+    crate::extension::call("shown_tab", serde_json::json!({ "tabId": old.id })).ok().as_ref().and_then(tab).filter(|now| now.window == old.window)
+}
+
+/// NEMU. を前にしているあいだに頼まれたとき：NEMU. のすぐ後ろのウィンドウ。覚えていた `seat` と同じウィンドウなら、
+/// 題名とページを読み直す（曲名などで変わるため）。違うウィンドウなら（覚える前に替えた）、ブラウザのタブは確かめられない
+#[cfg(windows)]
+pub fn behind(seat: Option<&Seat>) -> Option<Seat> {
+    let window = win::behind()?;
+    let known = seat.filter(|seat| (seat.window.hwnd, seat.window.pid) == (window.hwnd, window.pid));
+    Some(match known {
+        Some(seat) => Seat { window, exe: seat.exe.clone(), tab: seat.tab.as_ref().and_then(shown_tab) },
+        None => Seat { exe: crate::screen::process_name(window.pid), window, tab: None },
+    })
+}
+
+#[cfg(not(windows))]
+pub fn behind(_: Option<&Seat>) -> Option<Seat> {
+    None
+}
+
 /// `sit` で読んだウィンドウが、いまもそのままかを確かめ、パスワードの欄を調べる。NEMU. の後ろにあってもよい。
 /// 題名が同じまま、ページだけが替わることもあるので、タブと場所も、調べる前と後で比べる
 #[cfg(windows)]
 pub fn check(seat: &Seat) -> Front {
     let same = || {
         win::open(&seat.window)
-            && seat.tab.as_ref().is_none_or(|old| crate::extension::call("shown_tab", serde_json::json!({ "tabId": old.id })).ok().as_ref().and_then(tab).as_ref() == Some(old))
+            && seat.tab.as_ref().is_none_or(|old| shown_tab(old).as_ref() == Some(old))
     };
     if !same() {
         return Front::default();
@@ -131,7 +148,7 @@ mod win {
     use super::Window;
     use windows::core::BOOL;
     use windows::Win32::Foundation::{HWND, LPARAM};
-    use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible};
+    use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows, GetClassNameW, GetForegroundWindow, GetTopWindow, GetWindow, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindowVisible, GWL_EXSTYLE, GW_HWNDNEXT, WS_EX_TOOLWINDOW, WS_EX_TOPMOST};
 
     pub fn front() -> Option<Window> {
         // SAFETY: いま前にあるウィンドウの番号・持ち主・題名を読むだけ。ウィンドウがなくなっていれば 0 が返る
@@ -141,11 +158,38 @@ mod win {
         }
     }
 
-    /// まだ開いていて、見えていて（最小化していない）、題名も同じか
+    /// NEMU. のウィンドウの後ろで、いちばん手前にある、ふつうのウィンドウ。
+    /// いつも手前に出しておくウィンドウ（小さい動画の窓など）は、使っていたとは限らないので数えない
+    pub fn behind() -> Option<Window> {
+        // SAFETY: ウィンドウを重なりの順に見て、様子を読むだけ
+        unsafe {
+            let mut hwnd = GetTopWindow(None).ok()?;
+            loop {
+                let style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+                let usual = style & (WS_EX_TOOLWINDOW.0 | WS_EX_TOPMOST.0) == 0 && IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() && !cloaked(hwnd);
+                if usual {
+                    if let Some(window) = read(hwnd).filter(|w| w.pid != std::process::id() && !w.title.is_empty()) {
+                        return Some(window);
+                    }
+                }
+                hwnd = GetWindow(hwnd, GW_HWNDNEXT).ok()?;
+            }
+        }
+    }
+
+    /// 見えているように答えるが、実際には出ていないウィンドウか（別の仮想デスクトップ・止まっているストアのアプリ）
+    fn cloaked(hwnd: HWND) -> bool {
+        use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+        let mut cloaked = 0u32;
+        // SAFETY: 4 バイトの値を 1 つ受け取るだけ
+        unsafe { DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&mut cloaked as *mut u32).cast(), 4) }.is_ok() && cloaked != 0
+    }
+
+    /// まだ開いていて、見えていて（最小化していない）、固まっていず、題名も同じか
     pub fn open(window: &Window) -> bool {
         let hwnd = HWND(window.hwnd as _);
         // SAFETY: ウィンドウの様子を読むだけ
-        unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() && read(hwnd).as_ref() == Some(window) }
+        unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() && !IsHungAppWindow(hwnd).as_bool() && read(hwnd).as_ref() == Some(window) }
     }
 
     /// ページが見えている所（画面の本当の画素で。左, 上, 右, 下）
@@ -225,9 +269,9 @@ mod tests {
 
     #[test]
     fn an_answer_with_missing_parts_confirms_nothing() {
-        let full = json!({ "id": 3, "url": "https://example.com/", "title": "例", "incognito": false });
-        assert_eq!(tab(&full), Some(Tab { id: 3, url: "https://example.com/".into(), title: "例".into(), incognito: false }));
-        for key in ["id", "url", "title", "incognito"] {
+        let full = json!({ "id": 3, "windowId": 1, "url": "https://example.com/", "title": "例", "incognito": false });
+        assert_eq!(tab(&full), Some(Tab { id: 3, window: 1, url: "https://example.com/".into(), title: "例".into(), incognito: false }));
+        for key in ["id", "windowId", "url", "title", "incognito"] {
             let mut part = full.clone();
             part.as_object_mut().unwrap().remove(key);
             assert_eq!(tab(&part), None, "{key}");

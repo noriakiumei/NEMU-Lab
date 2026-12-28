@@ -32,6 +32,8 @@ pub struct Front {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Tab {
     pub id: i64,
+    /// 出ているブラウザのウィンドウ（拡張の番号）
+    pub window: i64,
     pub url: String,
     pub title: String,
     pub incognito: bool,
@@ -301,7 +303,7 @@ mod tests {
 
     fn web(url: &str) -> Front {
         let title = "作ったページ".to_string();
-        let tab = Tab { id: 1, url: url.into(), title: title.clone(), incognito: false };
+        let tab = Tab { id: 1, window: 1, url: url.into(), title: title.clone(), incognito: false };
         Front { exe: "chrome.exe".into(), title: format!("{title} - Google Chrome"), tab: Some(tab), password: Some(false), ..Default::default() }
     }
 

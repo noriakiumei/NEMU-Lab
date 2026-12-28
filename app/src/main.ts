@@ -1171,6 +1171,11 @@ function showHandCursor() {
 let patSince: number | null = null;
 /** なでられ終わったら、その長さを知らせる（決定 095） */
 function tellPat() {
+  // デスクトップにネルカがいるときは、ネムのされたことにしない
+  if (!isNemu()) {
+    patSince = null;
+    return;
+  }
   if (nemu.patted === (patSince !== null)) return;
   if (patSince !== null) void backend.send({ type: "handled", how: "pat", ms: Math.round(performance.now() - patSince), side: null });
   patSince = nemu.patted ? performance.now() : null;
@@ -1294,12 +1299,12 @@ const release = (event: PointerEvent) => {
     if (isNemu()) will.cared(0.3);
     if ((!notice.shown || bubble.shown) && cue.request()) return;
     nemu.hop();
-    void backend.send({ type: "handled", how: "click", ms: 0, side: null });
+    if (isNemu()) void backend.send({ type: "handled", how: "click", ms: 0, side: null });
     void backend.send({ type: "clicked" });
     return;
   }
   const side = (["left", "middle", "right"] as const)[Math.max(0, Math.min(2, Math.floor((event.clientX / window.innerWidth) * 3)))];
-  void backend.send({ type: "handled", how: "hold", ms: Math.round(performance.now() - holdSince), side });
+  if (isNemu()) void backend.send({ type: "handled", how: "hold", ms: Math.round(performance.now() - holdSince), side });
   // 家のウィンドウの上で離したら、家に戻る（バックエンドが決める）
   void backend.send({ type: "dropped", x: event.clientX, y: event.clientY });
 };
