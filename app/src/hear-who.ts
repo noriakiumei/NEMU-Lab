@@ -14,15 +14,15 @@ type Why = "off" | "called" | "going-on" | "asking" | "other-voice" | "unsure-vo
 export type WhoLimits = { voice_on: boolean; words_on: boolean; voice: number; words: number; keep_words: boolean };
 type Check = "right" | "missed" | "wrong";
 /** 声の調子の印 */
-export type WhoMood = "usual" | "lively" | "tired" | "irritated" | "laughing";
+export type WhoMood = "usual" | "lively" | "tired" | "irritated" | "laugh-only" | "laugh-talk" | "singing" | "laughing";
 /** 大きさ（dB）・高さ（Hz）・抑揚（半音）・速さ（1 秒の字数）。差は、高さだけ半音 */
 type Tone = (number | null)[];
 type Heard = { tone: Tone; apart: Tone };
-type MoodGroup = { moods: WhoMood[]; count: number; tone: (Spread | null)[]; apart: (Spread | null)[] };
+type MoodGroup = { moods: WhoMood[]; count: number; counts: number[]; tone: (Spread | null)[]; apart: (Spread | null)[] };
 type Row = { at: string; part: WhoPart; label: WhoLabel; also?: WhoLabel[]; said?: string; meant?: string; check: Check | null; slips: [number, number] | null; voice: number | null; seconds: number; pc: boolean; reading: boolean; did: Did; why?: Why; points?: number; call: boolean; mood?: WhoMood; mood_also?: WhoMood[]; heard: Heard | null };
 export type WhoState = {
   ready: boolean; size: number; got: number; phase: "idle" | "fetching" | "recording" | "making"; seconds: number | null;
-  registered: string | null; error: string | null; limits: WhoLimits; call: boolean; label: WhoLabel; label_left: number | null; total: number; kept: boolean; words_kept: boolean; groups: Group[]; moods: MoodGroup[]; lacking: number; recent: Row[]; ms: number | null;
+  registered: string | null; error: string | null; limits: WhoLimits; call: boolean; label: WhoLabel; label_left: number | null; total: number; kept: boolean; words_kept: boolean; groups: Group[]; usual: Tone; moods: MoodGroup[]; lacking: number; recent: Row[]; ms: number | null;
 };
 
 const LABEL_IDS = ["none", "me", "aside", "friend", "game", "phone", "tv", "other"] as const;
@@ -32,7 +32,7 @@ export const LABELS: Record<WhoLabel, string> = {
 const PARTS: Record<WhoPart, string> = { talk: "話の区切り", before: "声を休める前", after: "声を休めたあと" };
 /** 1 行ごとのボタンに出す、短い名前 */
 const SHORT: [WhoLabel, string][] = [["me", "NEMU. に話した"], ["aside", "ほかに話した"], ["friend", "友達"], ["game", "ゲーム・動画"], ["phone", "別の機器"], ["tv", "テレビ"], ["other", "ほかの人"]];
-const MOODS: [WhoMood, string][] = [["usual", "ふだんどおり"], ["lively", "元気"], ["tired", "疲れている"], ["irritated", "いらいら"], ["laughing", "笑っている"]];
+const MOODS: [WhoMood, string][] = [["usual", "ふだんどおり"], ["lively", "元気"], ["tired", "疲れている"], ["irritated", "いらいら"], ["laugh-only", "笑い声だけ"], ["laugh-talk", "笑いながら話す"], ["singing", "歌っている"], ["laughing", "笑っている（前の印）"]];
 /** 声の調子の数：名前・単位・小数の桁・差の単位（1 つめと 2 つめの単位が違うのは、高さだけ） */
 const TONES = [["大きさ", "dB", 1, "dB"], ["高さ", "Hz", 0, "半音"], ["抑揚", "半音", 1, "半音"], ["速さ", "字/秒", 1, "字/秒"]] as const;
 const CHECKS: Record<Check, string> = { right: "合っていた", missed: "答えそこねた", wrong: "よけいに答えた" };
@@ -115,6 +115,9 @@ export function rowNote(r: Row): string {
   return [PARTS[r.part], `声の点数 ${score(r.voice)}`, `ことばの点数 ${score(r.points ?? null)}`, `${r.seconds.toFixed(1)} 秒`, ...around].filter(Boolean).join("・");
 }
 
+/** 真ん中の半分の範囲を出す、いちばん少ない件数。これより少ないと、離れた 1 件が範囲を広げる */
+const ENOUGH_RANGE = 5;
+
 const signed = (value: number) => {
   const text = Math.abs(value).toFixed(1);
   return text === "0.0" ? "±0.0" : `${value > 0 ? "＋" : "−"}${text}`;
@@ -132,22 +135,23 @@ export function toneNote(heard: Heard | null): string {
   return `声の調子：${parts.join("・")}`;
 }
 
-/** 調子の印ごとの表の中身。差があれば差を、なければ「—」を出し、測ったままの真ん中の値を添える */
+/** 調子の印ごとの表の中身。ふだんとの差（真ん中と、真ん中の半分の範囲）。次の行に、測ったままの真ん中の値・差を出せた件数 */
 export function moodRows(groups: MoodGroup[]): string[][] {
   return groups.map((g) => [
     MOODS.filter(([mood]) => g.moods.includes(mood)).map(([, name]) => name).join("＋"),
     `${g.count} 件`,
     ...TONES.map(([, unit, digits, apartUnit], i) => {
-      const [value, apart] = [g.tone[i], g.apart[i]];
+      const [value, apart, count] = [g.tone[i], g.apart[i], g.counts[i]];
       if (!value) return "—";
-      const range = apart ? `${signed(apart[1])} ${apartUnit}（${signed(apart[0])}〜${signed(apart[2])}）` : "差はまだ出せない";
-      return `${range}／${plain(value[1], digits)} ${unit}`;
+      const range = apart && count >= ENOUGH_RANGE ? `（${signed(apart[0])}〜${signed(apart[2])}）` : "";
+      return `${apart ? `${signed(apart[1])} ${apartUnit}${range}` : "差はまだ出せない"}\n${plain(value[1], digits)} ${unit}${apart ? `・${count} 件` : ""}`;
     }),
   ]);
 }
 
 /** ふだんの値を出せるか */
-export const usualNote = (lacking: number) => (lacking > 0 ? `ふだんとの差は、あなたの声と分かった記録があと ${lacking} 件たまると、次の記録から出ます。声の高さを測れなかった記録と、「ふだんどおり」のほかの調子の印を付けた記録は数えません。` : "");
+export const usualNote = (lacking: number, usual: Tone) =>
+  (lacking > 0 ? `ふだんとの差は、あなたの声と分かった記録があと ${lacking} 件たまると出ます。声の高さを測れなかった記録と、「ふだんどおり」のほかの調子の印を付けた記録は数えません。` : `いまの${toneNote({ tone: usual, apart: [null, null, null, null] }).replace("声の調子", "ふだん")}`);
 
 /** 聞き取りの正確さ */
 export function slipNote(row: Pick<Row, "slips">): string {
@@ -174,6 +178,8 @@ function recordItem(first: Row, send: (row: Row, change: Change) => Promise<stri
   let row = first;
   /** 保存できなかったわけ。次に保存できるまで、入れた文を消さない */
   let trouble = "";
+  /** 笑い方を分ける前の印が、付いていたか */
+  let older = false;
   // 続けて押しても前の印が消えないように、手元の記録を先に直す
   const save = (now: Row, change: Change) => {
     trouble = "";
@@ -253,7 +259,11 @@ function recordItem(first: Row, send: (row: Row, change: Change) => Promise<stri
       button.classList.toggle("is-text", !on);
     };
     for (const { label, button } of buttons) press(button, labels.includes(label));
-    for (const { mood, button } of moodButtons) press(button, moodsOf(row).includes(mood));
+    for (const { mood, button } of moodButtons) {
+      press(button, moodsOf(row).includes(mood));
+      // 笑い方を分ける前の印は、付いていた記録でだけ出す（外したり、まちがえて外したのを戻したりできるように）
+      if (mood === "laughing") button.hidden = !(older ||= moodsOf(row).includes(mood));
+    }
     // 別の人の声には、調子の印を付けない
     moods.hidden = !row.heard;
     tone.hidden = !row.heard;
@@ -374,7 +384,7 @@ export async function setupHearWho() {
       find("-checks").textContent = checkNote(state.groups);
       fill(find<HTMLTableElement>("-moods"), moodRows(state.moods));
       find("-moods").hidden = state.moods.length === 0;
-      find("-usual").textContent = usualNote(state.lacking);
+      find("-usual").textContent = usualNote(state.lacking, state.usual);
     }
     // 保存の途中で読んだものは、押したばかりの印を消すので使わない。保存が終わると、読み直す
     if (!saving) showRecent(state.recent);
