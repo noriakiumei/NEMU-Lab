@@ -845,7 +845,7 @@ pub fn watch(window: tauri::WebviewWindow) {
         let mut noted: Option<(String, String)> = None;
         // テンポを調べたか確かめた、曲の鳴り始めの番号と曲名。同じ曲が続いているあいだは、調べ直さない
         let mut asked: Option<(u32, String, String)> = None;
-        // 曲・話し声・そのほかの札を付ける係（決定 096）。読んだ波形を分けるだけで、新しくは開かない
+        // 曲・話し声・そのほかの札を付ける係（決定 097）。読んだ波形を分けるだけで、新しくは開かない
         let mut ear = crate::notice::ear::Ear::new(window.app_handle().clone());
         let mut tempo = (None, None);
         let start = Instant::now();

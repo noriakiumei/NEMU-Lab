@@ -506,6 +506,17 @@
               </div>
               <p class="card-note">声を見分けるモデル：WeSpeaker の ResNet34-LM（https://github.com/wenet-e2e/wespeaker、VoxCeleb で学習、CC BY 4.0 https://creativecommons.org/licenses/by/4.0/）。sherpa-onnx が配っている形のまま使います。話・笑い・歌を見分けるモデル：CED-tiny（Heinrich Dinkel ほか、https://github.com/RicherMans/CED、AudioSet で学習、Apache-2.0 https://www.apache.org/licenses/LICENSE-2.0）。sherpa-onnx の開発元が変換し、小さくしたものを使います。</p>
             </section>
+            <section id="notices" class="card" data-ui="notices" aria-labelledby="notices-title">
+              <h3 id="notices-title" class="card-title">まわりの音</h3>
+              <p class="card-note">いま聞こえている音と、10 分前までの音です。何の音かと、どれだけ確かかを、この PC の中だけで見分けます。音もことばも残さず、外へ送りません。アプリを閉じると消えます。いまは見るだけで、NEMU. の返事や動きには使いません。</p>
+              <p class="card-note">PC の音は、曲や動画を再生しているあいだだけ見分けます。上の「話・笑い・歌の見立て」のモデルを用意していないとき・通話中は「分からない音」になります。マイクの声は、「待ち受け」がオンのとき、言い終えてから出ます。声を登録していなければ「分からない声」です。「あなたではない声」が、そばの人か、スマホやテレビの声かは、分けられません。</p>
+              <p id="notices-empty" class="card-note">いまは、何も聞こえていません。</p>
+              <ul id="notices-now"></ul>
+              <details id="notices-past" hidden>
+                <summary>少し前の音</summary>
+                <ul id="notices-past-list"></ul>
+              </details>
+            </section>
             <section id="hear-pace" class="card" data-ui="hear-pace" aria-labelledby="hear-pace-title" hidden>
               <h3 id="hear-pace-title" class="card-title">返事の速さと食い違い</h3>
               <p class="card-note">声で話しかけてから返事の声が鳴るまでの時間を、段階ごとに測ります。会話と合わない返事には、下の一覧で印を付けてください。どこを直せばよいかを、数で比べるためのものです。残すのは、日時・秒数・字数・使った頭脳とモデル・印だけで、この PC の中に置き、外へ送りません。会話のことばは、見分けるために、アプリを閉じるまでここに出します。ファイルには残しません。</p>
