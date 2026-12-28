@@ -72,6 +72,7 @@ fn main() {
             "ai_confirm",
             "ai_settings",
             "set_full_access",
+            "set_quick_voice",
             "set_blocked_apps",
             "set_background",
             "ai_takeover",

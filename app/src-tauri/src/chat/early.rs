@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use tauri::AppHandle;
 
-use super::{compose, history, pick, prepare, voice_prompt, Agent, Room, AGENTS, BUSY, LAST_CHOICE};
+use super::{chat_table, compose, history, pick, prepare, voice_prompt, Agent, Mind, Room, BUSY, LAST_CHOICE};
 use crate::cli::Brain;
 use crate::memory;
 
@@ -145,10 +145,10 @@ pub fn start(app: &AppHandle, text: &str, still: impl Fn() -> bool) {
     }
     let (brain, setup) = LAST_CHOICE.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
     let Ok((brain, exe)) = pick(brain) else { return };
-    let setup = setup.resolved(brain);
-    let Ok(mut agents) = AGENTS.try_lock() else { return };
+    let mind = Mind::new(brain, exe, setup).for_voice(app);
+    let Ok(mut agents) = chat_table(&mind).try_lock() else { return };
     let slot = &mut agents[owner as usize];
-    if prepare(slot, owner, brain, &exe, &setup, false, crate::confirm::full_access(app)).is_err() || step() != Step::Wait {
+    if prepare(slot, owner, &mind, false, crate::confirm::full_access(app)).is_err() || step() != Step::Wait {
         return;
     }
     let Some(agent) = slot.as_mut().filter(|a| a.brain == Brain::Claude) else { return };

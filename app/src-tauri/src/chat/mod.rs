@@ -56,10 +56,13 @@ pub mod history;
 #[cfg(test)]
 pub(crate) mod eval;
 mod models;
+mod quick;
 mod room;
 pub mod sound;
 
 pub use room::{Origin, Room};
+pub use quick::wake as wake_quick_voice;
+use quick::Mind;
 use room::{speaker_id, Speaker, GROUP_CONTEXT, GROUP_LINES};
 
 /// CLI がこの長さのあいだ何も出さなかったら、固まったとみなして止める。
@@ -148,7 +151,7 @@ static STOP: AtomicBool = AtomicBool::new(false);
 /// 頭脳を起動するたびに付ける、会話の番号。任せた作業の結果を、頼んだ会話にだけ返すのに使う（#373）
 static NEXT_CONVERSATION: AtomicU64 = AtomicU64::new(1);
 /// キャラごとの、いまの会話の番号（頭脳が止まったら 0。`Owner as usize` の順）
-static LIVE: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+static LIVE: [[AtomicU64; 2]; 2] = [const { [const { AtomicU64::new(0) }; 2] }; 2];
 /// ルーティン（#162）のひとことや、日記に残す頼み（`FLUSH_PROMPT`）を作っているあいだ true。途中の文字をチャットの画面に流さない
 static QUIET: AtomicBool = AtomicBool::new(false);
 /// 自分から話しかける雑談を作っているあいだ true。使う人が話し始めたら、雑談のほうをやめる（V2.1）
@@ -187,8 +190,12 @@ static FLUSHING: AtomicBool = AtomicBool::new(false);
 static AGENTS: Mutex<[Option<Agent>; 2]> = Mutex::new([None, None]);
 /// ルーティン用の軽い頭脳（`ask_quietly`）。チャットの頭脳とは別の CLI・別の会話。キャラごとに 1 つ
 static ROUTINE_AGENTS: Mutex<[Option<Agent>; 2]> = Mutex::new([None, None]);
-/// チャットの頭脳に、次に話しかけるときに渡す知らせ（キャラごと）。ルーティンで使う人に話しかけたことなど
-static NOTES: Mutex<[Vec<String>; 2]> = Mutex::new([Vec::new(), Vec::new()]);
+/// 声の会話だけの頭脳（`quick.rs`）。チャットの頭脳が Claude Code でないときに、別の会話として動かす
+static VOICE_AGENTS: Mutex<[Option<Agent>; 2]> = Mutex::new([None, None]);
+/// チャットの頭脳と、声の会話だけの頭脳に、次に話しかけるときに渡す知らせ（それぞれ、キャラごと）。ルーティンで使う人に話しかけたことなど
+static NOTES: Mutex<[[Vec<String>; 2]; 2]> = Mutex::new([const { [const { Vec::new() }; 2] }; 2]);
+/// 渡すまでためておく知らせの数。古いものから捨てる
+const NOTES_KEPT: usize = 12;
 /// グループチャットで言われたこと（だれが, 文）。頭脳には、前に話してからの分を渡す（`room::group_prompt`）
 static GROUP: Mutex<Vec<(Speaker, String)>> = Mutex::new(Vec::new());
 /// グループで、前に最初に答えた子（次はもう一方から、のために）
@@ -489,15 +496,16 @@ async fn send(
     let result = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<(Owner, Reply)>, (Owner, String)> {
         let first = room.partner().unwrap_or(Owner::Nemu);
         let (brain, exe) = pick(brain).map_err(|e| (first, e))?;
-        let setup = setup.resolved(brain);
+        let mind = Mind::new(brain, exe, setup);
+        let mind = if may_pass { mind.for_voice(&worker) } else { mind };
         let hint = crate::tasks::toasted(room).map(|(c, _)| c.keys).unwrap_or_default();
-        let heard = Voiced { id, spoken, hint, sound: sound.filter(|_| brain == Brain::Antigravity && room != Room::Group), done: Cell::new(false) };
+        let heard = Voiced { id, spoken, hint, sound: sound.filter(|_| mind.brain == Brain::Antigravity && room != Room::Group), done: Cell::new(false) };
         if heard.sound.is_none() {
             heard.keep(&worker, room);
         }
         let result = match room {
-            Room::Group => group(&worker, brain, &exe, &setup, &text),
-            _ => answer(&worker, room, first, brain, &exe, &setup, Ask::Direct { text: &text, request: Some(&text), heard: heard.sound.is_some().then_some(&heard) }, may_pass, false)
+            Room::Group => group(&worker, &mind, &text),
+            _ => answer(&worker, room, first, &mind, Ask::Direct { text: &text, request: Some(&text), heard: heard.sound.is_some().then_some(&heard) }, may_pass, false)
                 .map(|r| r.map(|r| vec![(first, r)]).unwrap_or_default())
                 .map_err(|e| (first, e)),
         };
@@ -622,7 +630,7 @@ fn announces_answer(room: Room) -> bool {
 
 /// グループチャット（#435）：最初に答える子を選び（`room::first_speaker`）、そのあと、もう 1 人・最初の子の順に、
 /// 言いたいことがあれば言ってもらう（多くて `GROUP_LINES` 回。PASS か、止められたら終わり）
-fn group(app: &AppHandle, brain: Brain, exe: &std::path::Path, setup: &Setup, text: &str) -> Result<Vec<(Owner, Reply)>, (Owner, String)> {
+fn group(app: &AppHandle, mind: &Mind, text: &str) -> Result<Vec<(Owner, Reply)>, (Owner, String)> {
     let first = {
         let mut last = GROUP_FIRST.lock().unwrap_or_else(|e| e.into_inner());
         let first = room::first_speaker(&crate::files::without_marks(text), *last);
@@ -637,7 +645,7 @@ fn group(app: &AppHandle, brain: Brain, exe: &std::path::Path, setup: &Setup, te
             break;
         }
         let ask = Ask::Group { turn, request: (turn == 0).then_some(text) };
-        match answer(app, Room::Group, owner, brain, exe, setup, ask, turn > 0, false) {
+        match answer(app, Room::Group, owner, mind, ask, turn > 0, false) {
             Err(e) if turn == 0 => return Err((owner, e)),
             Err(e) => {
                 eprintln!("グループで{}が答えられなかった: {e}", owner.name());
@@ -704,14 +712,11 @@ fn voice_prompt(text: &str) -> String {
 
 /// `owner` に部屋 `room` で 1 回話しかけて、返事を記録に足す（ルーティンのひとことのときは足さない）。
 /// `may_pass` なら、言うことがない（PASS）ときは足さずに None。`light` ならルーティン用の軽い頭脳に話しかける
-#[allow(clippy::too_many_arguments)]
 fn answer(
     app: &AppHandle,
     room: Room,
     owner: Owner,
-    brain: Brain,
-    exe: &std::path::Path,
-    setup: &Setup,
+    mind: &Mind,
     ask: Ask,
     may_pass: bool,
     light: bool,
@@ -720,10 +725,11 @@ fn answer(
     if light && !crate::consent::ai_allowed() {
         return Ok(None);
     }
-    let table = if light { &ROUTINE_AGENTS } else { &AGENTS };
+    let (brain, setup) = (mind.brain, &mind.setup);
+    let table = if light { &ROUTINE_AGENTS } else { chat_table(mind) };
     let mut agents = table.lock().map_err(|e| e.to_string())?;
     let slot = &mut agents[owner as usize];
-    if let Err(e) = prepare(slot, owner, brain, exe, setup, light, crate::confirm::full_access(app)) {
+    if let Err(e) = prepare(slot, owner, mind, light, crate::confirm::full_access(app)) {
         crate::consent::connection_failed(app, brain.label(), &e);
         return Err(e);
     }
@@ -746,7 +752,7 @@ fn answer(
     // 先の用意を止められなければ、起動し直して、はじめから話しかける
     if agent.take_early(room, request, |a, e| a.cues_for(room, request, e.fresh, [When::After { told: e.told[0] }, When::After { told: e.told[1] }]).concat()).is_err() {
         *slot = None;
-        prepare(slot, owner, brain, exe, setup, light, crate::confirm::full_access(app))?;
+        prepare(slot, owner, mind, light, crate::confirm::full_access(app))?;
     }
     if request.is_some() && !light {
         let used = slot.as_ref().is_some_and(|agent| agent.asked);
@@ -766,7 +772,7 @@ fn answer(
     if result.is_err() && voice.is_some() && !STOP.load(Ordering::SeqCst) && sound::may_retry() && SPEECH.lock().is_ok_and(|speech| speech.0.is_empty()) {
         sound::refuse(true);
         sound::text_only();
-        result = prepare(slot, owner, brain, exe, setup, light, crate::confirm::full_access(app)).and_then(|_| speak(app, slot, room, &prompt, &said, request, None));
+        result = prepare(slot, owner, mind, light, crate::confirm::full_access(app)).and_then(|_| speak(app, slot, room, &prompt, &said, request, None));
         // 文字でもだめなら、声のせいではない
         if result.is_err() {
             sound::refuse(false);
@@ -794,7 +800,12 @@ fn answer(
             crate::consent::connected(app, brain.label());
             crate::login::answered(brain, light);
         }
-        Err(e) => crate::consent::connection_failed(app, brain.label(), e),
+        Err(e) => {
+            crate::consent::connection_failed(app, brain.label(), e);
+            if mind.apart() {
+                quick::failed();
+            }
+        }
     }
     let reply = result?;
     // 言うことがない（PASS か、リアクションだけ）。リアクションがあれば、それだけ画面に出す
@@ -810,6 +821,9 @@ fn answer(
         return Ok(None);
     }
     if !QUIET.load(Ordering::SeqCst) {
+        if let (Some(user), false, false) = (request, light, room == Room::Group || silent) {
+            tell_other(owner, mind.apart(), &quick::exchange_note(mind.apart(), user, &outline(&reply.text)));
+        }
         if !reply.stopped {
             crate::talk::said(room, owner, &outline(&reply.text), crate::talk::Source::Chat);
         }
@@ -845,6 +859,11 @@ fn answer(
     Ok(Some(reply))
 }
 
+/// `mind` で話すときの頭脳の置き場所
+fn chat_table(mind: &Mind) -> &'static Mutex<[Option<Agent>; 2]> {
+    if mind.apart() { &VOICE_AGENTS } else { &AGENTS }
+}
+
 /// 続けて送る発言のあいだの間（文字数に合わせて 0.6〜1.8 秒）
 fn burst_pause(text: &str) -> std::time::Duration {
     std::time::Duration::from_millis((600 + 40 * text.chars().count() as u64).min(1800))
@@ -855,7 +874,9 @@ fn burst_pause(text: &str) -> std::time::Duration {
 /// モデルやエフォートが替わったら、会話を続けたまま替える。替えられなければ起動し直す。
 /// `light`（ルーティン用の軽い頭脳）は、会話が `ROUTINE_CONTEXT_LIMIT` を越えていても起動し直す。
 /// `full` はフルアクセスモード。Antigravity と Claude Code は起動のときにしか決められないので、替わったら起動し直す
-fn prepare(slot: &mut Option<Agent>, owner: Owner, brain: Brain, exe: &std::path::Path, setup: &Setup, light: bool, full: bool) -> Result<(), String> {
+fn prepare(slot: &mut Option<Agent>, owner: Owner, mind: &Mind, light: bool, full: bool) -> Result<(), String> {
+    let Mind { brain, exe, setup, chat } = mind;
+    let brain = *brain;
     if slot.as_mut().is_some_and(|a| a.brain != brain || !a.alive()) {
         *slot = None;
     }
@@ -892,11 +913,14 @@ fn prepare(slot: &mut Option<Agent>, owner: Owner, brain: Brain, exe: &std::path
         // ルーティンの会話は、チャットの会話（任せた作業の結果を部屋に返す先）として数えない
         if !light {
             pace::started();
-            LIVE[owner as usize].store(agent.conversation, Ordering::SeqCst);
+            LIVE[usize::from(mind.apart())][owner as usize].store(agent.conversation, Ordering::SeqCst);
         }
         // 新しい会話のはじめに、グループの最近のやりとりを渡す
         agent.group_seen = GROUP.lock().map(|g| g.len().saturating_sub(GROUP_CONTEXT)).unwrap_or(0);
         *slot = Some(agent);
+    }
+    if let Some(agent) = slot {
+        agent.chat = chat.clone();
     }
     Ok(())
 }
@@ -970,12 +994,12 @@ pub fn ask_quietly(app: &AppHandle, brain: Option<Brain>, text: &str, request: O
     let current = AGENTS
         .lock()
         .ok()
-        .and_then(|a| a[owner as usize].as_ref().map(|a| (a.brain, a.setup.clone())));
+        .and_then(|a| a[owner as usize].as_ref().map(|a| (a.brain, a.chosen().1.clone())));
     let brain = brain.or(current.as_ref().map(|(b, _)| *b));
     let result = pick(brain).and_then(|(brain, exe)| {
-        let setup = current.filter(|(b, _)| *b == brain).map(|(_, s)| s).unwrap_or_default().resolved(brain);
+        let mind = Mind::new(brain, exe, current.filter(|(b, _)| *b == brain).map(|(_, s)| s).unwrap_or_default());
         let ask = Ask::Direct { text, request, heard: None };
-        match answer(app, Room::with(owner), owner, brain, &exe, &setup, ask, false, true)? {
+        match answer(app, Room::with(owner), owner, &mind, ask, false, true)? {
             Some(r) if !r.stopped => Ok(r.text),
             _ => Err("途中で止めたよ".into()),
         }
@@ -1067,10 +1091,10 @@ pub fn follow_up(app: &AppHandle, origin: Origin, brain: Brain, setup: Setup, (i
         // ルーティンの頭脳が任せた作業なら、ルーティンの頭脳に返す
         let mine = |slot: &mut Option<Agent>| {
             slot.as_mut()
-                .is_some_and(|a| a.conversation == origin.conversation && a.brain == brain && a.setup == setup && a.alive())
+                .is_some_and(|a| a.conversation == origin.conversation && a.chosen() == (brain, &setup) && a.alive())
         };
         let mut found = None;
-        for (light, table) in [(false, &AGENTS), (true, &ROUTINE_AGENTS)] {
+        for (light, table) in [(false, &AGENTS), (false, &VOICE_AGENTS), (true, &ROUTINE_AGENTS)] {
             let mut agents = table.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(index) = agents.iter_mut().position(mine) {
                 found = Some((light, agents, index));
@@ -1094,6 +1118,9 @@ pub fn follow_up(app: &AppHandle, origin: Origin, brain: Brain, setup: Setup, (i
         // チャットの画面に「考え中」を出してもらう（chat_status の busy が true になる）
         let _ = app.emit_to("settings", "chat-done", ());
         let speech = begin_speech(&app, owner, origin.room);
+        if let Some(agent) = agents[index].as_mut() {
+            agent.back_to_chat();
+        }
         let answer = speak(&app, &mut agents[index], origin.room, &text, &said, None, None);
         *SPEAKING.lock().unwrap_or_else(|e| e.into_inner()) = None;
         drop(agents);
@@ -1145,7 +1172,7 @@ pub fn follow_up(app: &AppHandle, origin: Origin, brain: Brain, setup: Setup, (i
 
 /// 独立した作業の結果を通知し、依頼元の会話が残っていれば、頼んだ部屋にも届ける。
 pub fn report_session(app: &AppHandle, origin: Origin, line: &str) {
-    let owner = Owner::ALL.into_iter().find(|o| LIVE[*o as usize].load(Ordering::SeqCst) == origin.conversation);
+    let owner = Owner::ALL.into_iter().find(|o| LIVE.iter().any(|live| live[*o as usize].load(Ordering::SeqCst) == origin.conversation));
     if let Some(owner) = owner {
         crate::talk::said(origin.room, owner, line, crate::talk::Source::Notice);
         crate::hear::gate::told(line);
@@ -1237,7 +1264,18 @@ pub fn add_line(app: &AppHandle, text: &str) {
 
 /// `owner` のチャットの頭脳に、次に話しかけるときに渡す知らせを足す
 fn note(owner: Owner, text: &str) {
-    NOTES.lock().unwrap_or_else(|e| e.into_inner())[owner as usize].push(text.to_string());
+    for apart in [false, true] {
+        tell_other(owner, apart, text);
+    }
+}
+
+/// 話した頭脳（`apart` は、声の会話だけの頭脳か）でないほうに、次に話しかけるときに渡す
+fn tell_other(owner: Owner, apart: bool, text: &str) {
+    let mut notes = NOTES.lock().unwrap_or_else(|e| e.into_inner());
+    let list = &mut notes[usize::from(!apart)][owner as usize];
+    list.push(text.to_string());
+    let extra = list.len().saturating_sub(NOTES_KEPT);
+    list.drain(..extra);
 }
 
 /// チャットの外で使う人に言ったことを、チャットの頭脳に伝える文
@@ -1248,9 +1286,9 @@ fn said_note(text: &str) -> String {
     )
 }
 
-/// `owner` のチャットの頭脳に渡す知らせを、全部取り出す
-fn take_notes(owner: Owner) -> String {
-    std::mem::take(&mut NOTES.lock().unwrap_or_else(|e| e.into_inner())[owner as usize]).concat()
+/// `owner` の頭脳に渡す知らせを、全部取り出す。`apart` なら、声の会話だけの頭脳
+fn take_notes(owner: Owner, apart: bool) -> String {
+    std::mem::take(&mut NOTES.lock().unwrap_or_else(|e| e.into_inner())[usize::from(apart)][owner as usize]).concat()
 }
 
 /// 吹き出しに出す長さに切る（黒板は、題名の印だけにする）
@@ -1309,7 +1347,7 @@ pub fn chat_forget(app: AppHandle) -> Result<(), String> {
     early::cancel();
     voice::send(&app, VoiceRequest::Forget);
     // 消すので、いまの会話を日記に残さない
-    for table in [&AGENTS, &ROUTINE_AGENTS] {
+    for table in [&AGENTS, &ROUTINE_AGENTS, &VOICE_AGENTS] {
         if let Ok(mut agents) = table.lock() {
             for agent in agents.iter_mut().flatten() {
                 agent.transcript.clear();
@@ -1318,6 +1356,10 @@ pub fn chat_forget(app: AppHandle) -> Result<(), String> {
     }
     // 消す前の会話で任せた作業の結果は、新しい会話には返さない（`follow_up`。頭脳を止めると会話の番号が替わる）
     shutdown();
+    // 声の会話と文字のチャットで伝え合う、話した中身
+    if let Ok(mut notes) = NOTES.lock() {
+        notes.iter_mut().flatten().for_each(Vec::clear);
+    }
     if let Ok(mut group) = GROUP.lock() {
         group.clear();
     }
@@ -1395,7 +1437,7 @@ fn settle_forgotten(app: &AppHandle) {
     early::cancel();
     let has = |text: &str| words.iter().any(|w| text.contains(w.as_str()));
     // 会話を日記に残すときに、忘れたことばの入ったやりとりは残さない
-    for table in [&AGENTS, &ROUTINE_AGENTS] {
+    for table in [&AGENTS, &ROUTINE_AGENTS, &VOICE_AGENTS] {
         if let Ok(mut agents) = table.lock() {
             for agent in agents.iter_mut().flatten() {
                 agent.transcript.retain(|(user, nemu)| !has(user) && !has(nemu));
@@ -1403,7 +1445,7 @@ fn settle_forgotten(app: &AppHandle) {
         }
     }
     if let Ok(mut notes) = NOTES.lock() {
-        for list in notes.iter_mut() {
+        for list in notes.iter_mut().flatten() {
             list.retain(|text| !has(text));
         }
     }
@@ -1427,7 +1469,7 @@ fn settle_forgotten(app: &AppHandle) {
 /// 起動しっぱなしの頭脳（チャット用・ルーティン用）を、ネムもネルカも止める（NEMU. を終了するとき・忘れたとき・記録を消したとき）
 pub fn shutdown() {
     early::cancel();
-    for table in [&AGENTS, &ROUTINE_AGENTS] {
+    for table in [&AGENTS, &ROUTINE_AGENTS, &VOICE_AGENTS] {
         if let Ok(mut agents) = table.lock() {
             *agents = [None, None];
         }
@@ -1466,7 +1508,7 @@ fn compose(app: &AppHandle, agent: &mut Agent, room: Room, prompt: &str, request
     };
     let note = if switched { room::switch_note(owner, room) } else { String::new() };
     // ルーティン（別の軽い頭脳）で使う人に話しかけたことを、チャットの頭脳にも伝える
-    let told = if agent.light { String::new() } else { take_notes(owner) };
+    let told = if agent.light { String::new() } else { take_notes(owner, agent.apart()) };
     let cues = agent.cues_for(room, request, agent.fresh, [when; 2]);
     let told_cues = [!cues[0].is_empty(), !cues[1].is_empty()];
     let inner = std::mem::take(&mut agent.cues) + &cues.concat();
@@ -1492,7 +1534,8 @@ fn compose(app: &AppHandle, agent: &mut Agent, room: Room, prompt: &str, request
 fn speak(app: &AppHandle, slot: &mut Option<Agent>, room: Room, prompt: &str, said: &str, request: Option<&str>, voice: Option<&Voiced>) -> Result<Reply, String> {
     let agent = slot.as_mut().ok_or("依頼元の会話が終了した")?;
     let origin = Origin { conversation: agent.conversation, room };
-    memory::set_chat(app, agent.brain, agent.setup.clone(), origin, request);
+    let (brain, setup) = agent.chosen();
+    memory::set_chat(app, brain, setup.clone(), origin, request);
     // 頼みを登録したので、引き継いだ返事に、何かを変える道具を使わせる
     if agent.asked {
         early::open();
@@ -1550,8 +1593,8 @@ fn instructions(owner: Owner, desktop: bool) -> String {
 /// 会話が文脈の長さの `FLUSH_RATIO` を越えていたら、CLI が詰める前に、残すことを日記に書いてもらう（1 回の詰めにつき 1 回）。
 /// 答えは使う人に見せない。ネムとネルカの頭脳を 1 つずつ見る
 fn flush_if_long(app: &AppHandle) {
-    for owner in Owner::ALL {
-        let needed = AGENTS
+    for (owner, table) in Owner::ALL.into_iter().flat_map(|owner| [(owner, &AGENTS), (owner, &VOICE_AGENTS)]) {
+        let needed = table
             .lock()
             .ok()
             .and_then(|a| a[owner as usize].as_ref().map(|a| !a.flushed && a.context_tokens as f64 >= a.context_window as f64 * FLUSH_RATIO))
@@ -1563,11 +1606,13 @@ fn flush_if_long(app: &AppHandle) {
         QUIET.store(true, Ordering::SeqCst);
         early::cancel();
         STOP.store(false, Ordering::SeqCst);
-        if let Ok(mut agents) = AGENTS.lock() {
+        if let Ok(mut agents) = table.lock() {
             let slot = &mut agents[owner as usize];
             if let Some(agent) = slot.as_mut() {
                 agent.flushed = true;
-                if agent.drop_early().and_then(|_| agent.turn(Some(app), memory::FLUSH_PROMPT)).is_err() {
+                let settled = agent.drop_early();
+                agent.back_to_chat();
+                if settled.and_then(|_| agent.turn(Some(app), memory::FLUSH_PROMPT)).is_err() {
                     *slot = None;
                 }
             }
@@ -1594,6 +1639,8 @@ struct Agent {
     thread_id: String,
     /// いまのモデルとエフォート
     setup: Setup,
+    /// 声の会話のあいだ替えているときの、チャットの頭脳（`quick.rs`）
+    chat: Option<(Brain, Setup)>,
     /// まだ一度も話しかけていない（最初のひとことの前に、最近の日記を入れる）
     fresh: bool,
     /// 話している相手（キャラ）。この会話の記憶の持ち主
@@ -1643,7 +1690,7 @@ impl Drop for Agent {
         // CLI が起動したシェルなども残さない
         crate::ai::kill_tree(&mut self.child);
         // この会話はもうない（任せた作業の結果を返さない。`report_session`）
-        let _ = LIVE[self.owner as usize].compare_exchange(self.conversation, 0, Ordering::SeqCst, Ordering::SeqCst);
+        let _ = LIVE[usize::from(self.apart())][self.owner as usize].compare_exchange(self.conversation, 0, Ordering::SeqCst, Ordering::SeqCst);
         let _ = std::fs::remove_dir_all(&self.work);
         // 会話が終わったので、最近のやりとりを日記に残す（OpenClaw の session-memory）
         memory::save_session(self.owner, &self.transcript);
@@ -1839,12 +1886,21 @@ mod note_tests {
     fn hands_what_was_said_to_the_chat_brain_once() {
         note(Owner::Nelka, &said_note("ネルカのひとこと"));
         note(Owner::Nemu, &said_note(" おはよ〜！今日なにする？ \n"));
-        let told = take_notes(Owner::Nemu);
+        let told = take_notes(Owner::Nemu, false);
         assert!(told.contains("おはよ〜！今日なにする？") && told.contains("使う人のことばではない"), "{told}");
         assert!(!told.contains("ネルカのひとこと"), "ほかの子の知らせはまざらない");
         // 1 回渡したら消える
-        assert!(take_notes(Owner::Nemu).is_empty());
-        assert!(take_notes(Owner::Nelka).contains("ネルカのひとこと"));
+        assert!(take_notes(Owner::Nemu, false).is_empty());
+        assert!(take_notes(Owner::Nelka, false).contains("ネルカのひとこと"));
+        assert!(take_notes(Owner::Nelka, true).contains("ネルカのひとこと") && take_notes(Owner::Nemu, true).contains("おはよ"), "声の会話だけの頭脳にも伝える");
+        // 声の会話で話したことは、文字のチャットの頭脳にだけ伝える
+        tell_other(Owner::Nemu, true, &quick::exchange_note(true, "寒いね", "ね、寒い。"));
+        assert!(take_notes(Owner::Nemu, true).is_empty());
+        let told = take_notes(Owner::Nemu, false);
+        assert!(told.contains("声の会話") && told.contains("使う人：寒いね") && told.contains("あなた：ね、寒い。"), "{told}");
+        (0..NOTES_KEPT + 3).for_each(|i| tell_other(Owner::Nemu, true, &format!("［{i}］")));
+        let told = take_notes(Owner::Nemu, false);
+        assert!(!told.contains("［2］") && told.starts_with("［3］"), "古いものから捨てる");
     }
 }
 
