@@ -70,6 +70,9 @@ struct PlaceItems(Vec<(crate::place::Who, MenuItem<Wry>)>);
 /// メニューの「裏操作モード」。設定画面で変えたら、チェックを合わせる
 struct BackgroundItem(CheckMenuItem<Wry>);
 
+/// メニューの「ちょっと見ないで」。設定やチャットの印で変えたら、チェックを合わせる
+struct SeePauseItem(CheckMenuItem<Wry>);
+
 /// 「動きを見る」の「透明なパネルを押す」で、パネルを出しているか
 static PANEL: AtomicBool = AtomicBool::new(false);
 
@@ -328,6 +331,10 @@ pub fn setup(app: &App) -> tauri::Result<()> {
         "motion-label",
         Built::Item(MenuItem::with_id(app, "motion-label", "動きの名前を出す・消す", true, None::<&str>)?),
     ));
+    // ネムに見せるもの（`see/`）を、1 時間、全部止める
+    let see_pause = CheckMenuItem::with_id(app, "see-pause", "ちょっと見ないで（1 時間）", true, crate::see::paused(app.handle()), None::<&str>)?;
+    app.manage(SeePauseItem(see_pause.clone()));
+    made.push(("see-pause", Built::Check(see_pause)));
     made.push((
         "hide",
         Built::Check(CheckMenuItem::with_id(app, "hide", "NEMU. を隠す", true, false, None::<&str>)?),
@@ -376,6 +383,12 @@ pub fn setup(app: &App) -> tauri::Result<()> {
                 let on = app.state::<BackgroundItem>().0.is_checked().unwrap_or(true);
                 if let Err(e) = crate::confirm::set_background_mode(app, on) {
                     eprintln!("裏操作モードを残せなかった: {e}");
+                }
+            }
+            // チェックはメニューが先に切り替えている。`show_see_pause` が、実際の様子に合わせ直す
+            "see-pause" => {
+                if let Err(e) = crate::see::toggle_pause(app) {
+                    crate::perform::say(app, &e, crate::messages::Emotion::Sad);
                 }
             }
             "hide" => {
@@ -440,6 +453,13 @@ pub fn show_place(app: &AppHandle, out: Option<crate::place::Who>) {
 /// メニューの「裏操作モード」のチェックを合わせる
 pub fn show_background(app: &AppHandle, on: bool) {
     if let Some(item) = app.try_state::<BackgroundItem>() {
+        let _ = item.0.set_checked(on);
+    }
+}
+
+/// メニューの「ちょっと見ないで」のチェックを合わせる
+pub fn show_see_pause(app: &AppHandle, on: bool) {
+    if let Some(item) = app.try_state::<SeePauseItem>() {
         let _ = item.0.set_checked(on);
     }
 }

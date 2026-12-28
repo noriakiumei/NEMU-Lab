@@ -31,6 +31,7 @@ import { setupDialSettings } from "./dial-settings";
 import { setupScreenSettings } from "./screen-settings";
 import { setupConsent } from "./consent";
 import { setupPcCare } from "./pc-care";
+import { setupSee } from "./see";
 import { onDelete } from "./ask-twice";
 import { foldList, setupCardFolds } from "./fold";
 import { setupImprovementsView } from "./improvements-view";
@@ -432,6 +433,7 @@ idleFrequencyReset.addEventListener("click", () => {
 void setupVoiceSettings();
 void setupNotifySettings();
 void setupPcCare();
+void setupSee();
 void setupDialSettings();
 void setupDanceSettings();
 void setupDanceFind();
