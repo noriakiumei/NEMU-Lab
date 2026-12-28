@@ -4,6 +4,7 @@
 //! ファイルに残すのは数と印だけ。ことばは、印を付けるときに見分けるために、アプリを閉じるまでメモリーに置く。
 //! どちらも外へ送らず、ログにも書かない
 
+use super::feel::Feel;
 use super::who::{append, lock, read_rows, remove, rewrite_rows};
 use super::home;
 use serde::{Deserialize, Serialize};
@@ -36,12 +37,18 @@ pub struct Said {
     texted: Instant,
     /// 使った文字起こしにかかった時間（秒）
     stt: Option<f32>,
+    /// はっきり分かった、声の調子（決定 091）
+    pub feel: Option<Feel>,
 }
 
 impl Said {
     /// いま、ことばが決まった
     pub fn now(ended: Option<Instant>, closed: Instant) -> Self {
-        Self { ended, closed, texted: Instant::now(), stt: lock(&NOW).ahead.stt }
+        Self { ended, closed, texted: Instant::now(), stt: lock(&NOW).ahead.stt, feel: None }
+    }
+
+    pub fn feeling(self, feel: Option<Feel>) -> Self {
+        Self { feel, ..self }
     }
 }
 
@@ -533,7 +540,7 @@ mod tests {
 
     /// 話し終えて 1.2 秒で決まり、0.1 秒で文字になって、すぐ送った
     fn now(start: Instant, ahead: Ahead) -> Now {
-        let said = Said { ended: Some(start), closed: at(start, 1200), texted: at(start, 1300), stt: Some(0.4) };
+        let said = Said { ended: Some(start), closed: at(start, 1200), texted: at(start, 1300), stt: Some(0.4), feel: None };
         Now { ahead, turn: Some(Turn::new(said, "おはよう", at(start, 1300))) }
     }
 

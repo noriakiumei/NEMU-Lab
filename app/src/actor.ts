@@ -146,6 +146,8 @@ const SKIP_ALONE = 20;
 const EMOTION_LINGER = 4;
 /** チャットの返事のあと、その気分が顔に残る長さ（秒） */
 const MOOD_LINGER = 40;
+/** 声の調子に合わせた顔を、返事を待つあいだ残す長さ（秒） */
+const FEEL_LINGER = 12;
 /** 返事で大げさな顔（大はしゃぎ・ハートの目など）をしたら、次にするまで空ける長さ（秒）。続くと落ち着かない */
 const BURST_GAP = 120;
 /** 曲の途中で話しかけられて、返事を待って聞いている長さの上限（秒）。返事が来なくても、ここで曲に戻る */
@@ -1139,6 +1141,13 @@ export class Actor extends FollowActor {
     this.moodLeft = MOOD_LINGER;
     if (this.listening > 0) this.listenReplied = true;
     this.showLine();
+  }
+
+  /** 使う人の声の調子に合わせた顔で、返事を待つ。返事が来たら、その気持ちに替わる */
+  feelAlong(mood: Feeling | null) {
+    if (this.lines.length > 0) return;
+    this.mood = mood;
+    this.moodLeft = FEEL_LINGER;
   }
 
   private showLine() {

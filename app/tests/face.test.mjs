@@ -174,3 +174,14 @@ test("踊りに表情が付いていれば、その拍の表情と口にする�
   delete plain.groove.dance.dance.faces;
   assert.equal(show(plain).expression, "sparkle");
 });
+
+test("声の調子に合わせる気持ちは、声にも顔にもある名前", () => {
+  const feel = readFileSync(new URL("../src-tauri/src/hear/feel.rs", import.meta.url), "utf8");
+  const names = [...feel.slice(feel.indexOf("fn answer"), feel.indexOf("/// ふだんの値からの離れ方")).matchAll(/=> "(\w+)"/g)].map((m) => m[1]);
+  assert.ok(names.length >= 2);
+  for (const name of names) {
+    assert.equal(asFeeling(name), name);
+    // 返事を待つあいだの顔が、ふだんと違う
+    assert.ok(run(new FaceClock(), 1, { mood: name }).name);
+  }
+});

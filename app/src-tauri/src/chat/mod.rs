@@ -35,6 +35,7 @@ use tauri::{AppHandle, Emitter};
 use crate::ai::Outcome;
 use crate::cli::{Brain, Setup};
 use crate::cli::BRAINS;
+use crate::hear::feel::Feel;
 use crate::hear::pace::{self, End, Said};
 use crate::memory::{self, Owner};
 use crate::voice::{self, VoiceRequest};
@@ -151,6 +152,8 @@ static QUIET: AtomicBool = AtomicBool::new(false);
 static YIELDS: Mutex<bool> = Mutex::new(false);
 /// いまの話しかけは声で来た（#595）。頭脳には短く答えるよう添える
 static VOICE_TURN: AtomicBool = AtomicBool::new(false);
+/// いまの話しかけの、声の調子（決定 091）。はっきり分かったときだけ。その返事の顔と話し方に使う
+static VOICE_FEEL: Mutex<Option<Feel>> = Mutex::new(None);
 /// 声で話しかけられたときに、頭脳への頼みに添える（チャットの記録には残さない）
 const VOICE_HINT: &str = "（声で話しかけられた。上のことばは音声を文字にしたもので、似た音のことばや英語の名前を取り違えていることがある。変なことばは、これまでの話から本来のことばを読み取って答え、文字のまちがいは話題にしない。読み取れないときと、送る・消す・買うなど取り消せないことの相手や中身があやしいときだけ、短く聞き返す。返事は声で読み上げるので、話し言葉で短く答えて。最初の一文はとくに短く。表・コード・箇条書きは使わない。図がないと分かりにくい解説のときだけ、黒板は使ってよい。\
 話が長くなるときは、いちばん言いたい 1 つだけ言って区切り、相手の番にする。質問で終えるのは、答えがないと進めないときか、本当に知りたいときだけ。\
@@ -418,6 +421,8 @@ async fn send(
     // 声で話しかけられて、同じことばで先に用意していれば続きを使う。ほかは捨てる（`early.rs`）
     // `BUSY` を取ってから書く（同時に来た文字と声を取り違えない）
     VOICE_TURN.store(voiced.is_some(), Ordering::SeqCst);
+    let feel = voiced.and_then(|said| said.feel);
+    *VOICE_FEEL.lock().unwrap_or_else(|e| e.into_inner()) = feel;
     early::decide(voiced.map(|_| (room, text.as_str())));
     if let Some(said) = voiced {
         pace::sent(&app, said, &spoken);
@@ -428,6 +433,9 @@ async fn send(
         voice::send(&app, VoiceRequest::ChatStart);
         // ヘッドホンで曲を聞いている途中なら、外して聞き返す（体が決める。聞いていなければ何もしない）
         send_to_body(&app, BodyCommand::SpokenTo);
+    }
+    if let (Some(_), Some(mood)) = (feel, face_mood(room, memory::active(), feel)) {
+        send_to_body(&app, BodyCommand::Feel { mood });
     }
     voice::stage(&app, "返事を考え中");
     // ani_考え中 は、PC を操作する前（任せた作業）だけに出す。話しかけるたびには出さない
@@ -493,6 +501,8 @@ async fn send(
     if let Some((_, reply)) = result.as_ref().ok().and_then(|lines| lines.iter().rev().find(|(_, reply)| !reply.stopped)) {
         crate::hear::gate::told(&reply.text);
     }
+    // 次の返事（任せた作業の結果など）の声に、残さない
+    *VOICE_FEEL.lock().unwrap_or_else(|e| e.into_inner()) = None;
     BUSY.store(false, Ordering::SeqCst);
     let _ = app.emit_to("settings", "chat-done", ());
     settle_forgotten(&app);
@@ -518,7 +528,7 @@ async fn send(
                 .map(|(o, r)| BodyCommand::ChatReply {
                     text: bubble_text(&r.text),
                     said: outline(&r.text).trim().chars().take(BUBBLE_CHARS).collect(),
-                    mood: face_mood(room, *o),
+                    mood: face_mood(room, *o, feel),
                 }),
             Err((o, e)) if *o == here => Some(BodyCommand::Say {
                 id: None,
@@ -534,8 +544,13 @@ async fn send(
     Ok(())
 }
 
+/// 返事の気持ち（声の感情の名前）。人格の気分があればそれ、平常なら、使う人の声の調子に合わせる
+fn answer_mood(mood: &str, feel: Option<Feel>) -> Option<&'static str> {
+    voice::feeling_of(mood).or(feel.filter(|_| mood == "平常").map(Feel::answer))
+}
+
 /// 返事を話す顔の、もとになる気分（声の感情の名前）。声と同じく、眠い時間は眠気、そうでなければ人格の気分。ネルカには使わない
-fn face_mood(room: Room, owner: Owner) -> Option<&'static str> {
+fn face_mood(room: Room, owner: Owner, feel: Option<Feel>) -> Option<&'static str> {
     if owner == Owner::Nelka {
         return None;
     }
@@ -544,7 +559,7 @@ fn face_mood(room: Room, owner: Owner) -> Option<&'static str> {
     if voice::sleepiness_at(hour, activation) >= voice::SLEEPY {
         return Some("drowsy");
     }
-    voice::feeling_of(mood)
+    answer_mood(mood, feel)
 }
 
 /// 話しかけたときに、声のワーカーへ「返事が始まる」（ChatStart）を送る部屋か。ネルカとの個チャでは送らない
@@ -1537,7 +1552,8 @@ fn begin_speech(app: &AppHandle, owner: Owner, room: Room) -> u64 {
     // テンションのつまみ（設定）を、高ぶりに足す（ネムだけ）
     let activation = if owner == Owner::Nemu { crate::dials::lift(activation, crate::dials::tension(app)) } else { activation };
     let sleepiness = voice::sleepiness_at(chrono::Timelike::hour(&chrono::Local::now()), activation);
-    let mood = voice::feeling_of(mood).map(String::from);
+    let feel = *VOICE_FEEL.lock().unwrap_or_else(|e| e.into_inner());
+    let mood = answer_mood(mood, feel).map(String::from);
     voice::chat(app, owner, VoiceRequest::ChatNext { nelka: false, mood, sleepiness: Some(sleepiness), answer: Some(number) });
     number
 }
@@ -1606,6 +1622,15 @@ mod answer_tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_clear_voice_changes_the_feeling_only_when_nemu_is_calm() {
+        assert_eq!(answer_mood("平常", Some(Feel::Laughing)), Some("joy"));
+        assert_eq!(answer_mood("平常", Some(Feel::Quiet)), Some("relief"));
+        assert_eq!(answer_mood("平常", None), None);
+        assert_eq!(answer_mood("怒り", Some(Feel::Laughing)), Some("pout"), "ネムの気分が先");
+        assert_eq!(answer_mood("知らない気分", Some(Feel::Laughing)), None);
+    }
 
     #[test]
     fn picks_allow_or_deny() {

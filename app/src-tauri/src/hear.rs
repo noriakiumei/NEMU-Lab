@@ -43,6 +43,8 @@ mod words;
 /// 声の高さと抑揚を測る（決定 089）
 mod tone;
 mod kind;
+/// 声の調子を、表情と話し方に使うかを決める（決定 091）
+pub(crate) mod feel;
 /// 聞こえた声が、登録した声とどれだけ似ているかを記録する（決定 082）
 pub(crate) mod who;
 /// 聞いたことばに答えるかを決める（決定 083）
@@ -415,7 +417,7 @@ fn start_listening(app: &AppHandle) {
         };
         let on_segment = {
             let app = app.clone();
-            move |audio: engine::Audio, clip: Option<who::Clip>| {
+            move |audio: engine::Audio, mut clip: Option<who::Clip>| {
                 // NEMU. 自身の声は、engine::listen が使う人の声と見分けて、捨ててある
                 if !ALWAYS.load(Ordering::SeqCst) {
                     forget_early();
@@ -431,8 +433,13 @@ fn start_listening(app: &AppHandle) {
                 forget_cut_in();
                 // 黙ってから先に文字にしてあれば、それを使う
                 let (text, score) = match early_text() {
-                    Some(early) => early,
-                    None => match both(&app, &audio, clip.as_ref()) {
+                    Some((text, score, measured)) => {
+                        if let Some(clip) = clip.as_mut() {
+                            clip.measured = measured;
+                        }
+                        (text, score)
+                    }
+                    None => match both(&app, &audio, clip.as_mut()) {
                         Some(both) => both,
                         None => return who::note(&app, clip, who::Part::Talk, who::Did::Dropped, None, Some(who::Judgement::NO_WORDS), None),
                     },
@@ -472,8 +479,9 @@ fn start_listening(app: &AppHandle) {
                 if !crate::chat::is_answering() && !crate::voice::speaking() {
                     crate::voice::send(&app, crate::voice::VoiceRequest::Stop);
                 }
-                let sent = heard_text(&app, text.clone(), false, pace::Said::now(Some(audio.ended()), heard_at));
-                who::note(&app, clip, who::Part::Talk, if sent { who::Did::Sent } else { who::Did::Dropped }, score, Some(judged), Some(&text));
+                let felt = who::feel(&app, clip.as_ref(), score, &text);
+                let sent = heard_text(&app, text.clone(), false, pace::Said::now(Some(audio.ended()), heard_at).feeling(felt));
+                who::note_felt(&app, clip, who::Part::Talk, if sent { who::Did::Sent } else { who::Did::Dropped }, score, Some(judged), Some(&text), felt.filter(|_| sent));
             }
         };
         let on_over = {
@@ -643,13 +651,19 @@ fn whose(score: Option<who::Score>, clip: Option<&who::Clip>, audio: &engine::Au
     gate::voice(&who::limits(), score.map(|score| score.value), clip.map_or(audio.seconds(), |clip| clip.seconds))
 }
 
-/// 言い終えた声を文字にするのと並べて、点数を出す。文字にできなければ None
-fn both(app: &AppHandle, audio: &engine::Audio, clip: Option<&who::Clip>) -> Option<Early> {
-    std::thread::scope(|scope| {
-        let score = clip.map(|clip| scope.spawn(|| who::score(app, &clip.voice)));
-        let text = transcribed(app, audio)?;
-        Some((text, score.and_then(|score| score.join().ok().flatten())))
-    })
+/// 言い終えた声を文字にするのと並べて、点数を出し、調子を測る（`Clip::measured` に入れる）。文字にできなければ None
+fn both(app: &AppHandle, audio: &engine::Audio, clip: Option<&mut who::Clip>) -> Option<(String, Option<who::Score>)> {
+    let (text, score, measured) = std::thread::scope(|scope| {
+        let sound = clip.as_deref();
+        let score = sound.map(|clip| scope.spawn(|| who::score(app, &clip.voice)));
+        let measured = sound.map(|clip| scope.spawn(|| who::measure(app, clip)));
+        let text = transcribed(app, audio);
+        (text, score.and_then(|score| score.join().ok().flatten()), measured.and_then(|measured| measured.join().ok().flatten()))
+    });
+    if let Some(clip) = clip {
+        clip.measured = measured;
+    }
+    Some((text?, score))
 }
 
 /// 話している途中の文字の番号。新しい声・話し終わりで進め、遅れてできた前の文字を出さない
@@ -702,8 +716,8 @@ fn emit_words(app: &AppHandle, text: &str, done: bool) {
 
 /// 先に始めた用意（決定 071）の番号。話が続いたら進める（前の番号の用意は、もう要らない）
 static EARLY: AtomicU64 = AtomicU64::new(0);
-/// 先に文字にしたことばと、声の点数
-type Early = (String, Option<who::Score>);
+/// 先に文字にしたことばと、声の点数と、声の調子
+type Early = (String, Option<who::Score>, Option<who::Measured>);
 /// その受け取り口
 static EARLY_TEXT: Mutex<Option<Receiver<Early>>> = Mutex::new(None);
 /// いまの用意（番号）で、黙ってから話し終わりとみるまでの長さ（秒）。番号が違えば pause::WAIT（決定 079）
@@ -723,11 +737,14 @@ fn prepare_early(app: &AppHandle, audio: engine::Audio, clip: Option<who::Clip>)
     let around = around(&audio, pause::PAUSE);
     // 文字にするのと並べて出す（返事を遅らせない）
     let (scored, score) = channel();
-    if let Some(sound) = clip.as_ref().map(|clip| clip.voice.clone()) {
-        let app = app.clone();
+    let (measures, measured) = channel();
+    if let Some(clip) = clip.clone() {
+        let (app, sound) = (app.clone(), clip.voice.clone());
+        let toned = app.clone();
         std::thread::spawn(move || scored.send(who::score_while(&app, &sound, || EARLY.load(Ordering::SeqCst) == number)));
+        std::thread::spawn(move || measures.send(who::measure(&toned, &clip)));
     } else {
-        drop(scored);
+        drop((scored, measures));
     }
     let app = app.clone();
     std::thread::spawn(move || {
@@ -745,7 +762,7 @@ fn prepare_early(app: &AppHandle, audio: engine::Audio, clip: Option<who::Clip>)
         let ending = words::ending(&text);
         be_patient(number, pause::wait(ending));
         let score = score.recv().ok().flatten();
-        let _ = tx.send((text.clone(), score));
+        let _ = tx.send((text.clone(), score, measured.recv().ok().flatten()));
         if text.is_empty() || !still() {
             return;
         }
@@ -832,7 +849,7 @@ fn early_text() -> Option<Early> {
     // この話で決めた長さを、次の話に使わない
     *PATIENCE.lock().unwrap_or_else(|e| e.into_inner()) = (u64::MAX, pause::WAIT);
     let text = EARLY_TEXT.lock().unwrap_or_else(|e| e.into_inner()).take().and_then(|rx| rx.recv_timeout(EARLY_WAIT).ok());
-    if text.as_ref().is_none_or(|(text, _)| text.is_empty()) {
+    if text.as_ref().is_none_or(|(text, ..)| text.is_empty()) {
         forget_early();
     }
     text

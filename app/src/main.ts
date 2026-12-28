@@ -797,6 +797,9 @@ function handle(command: BodyCommand) {
       // 曲を聞いている途中で話しかけられたら、ヘッドホンを外しながら聞き返す。返事が来たら、その吹き出しに替わる
       if (nemu.askBack()) speak([ASK_BACK_LINE], undefined, () => {});
       break;
+    case "feel":
+      nemu.feelAlong(asFeeling(command.mood));
+      break;
     case "spokenOver":
       nemu.stopListening();
       break;
