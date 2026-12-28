@@ -156,7 +156,7 @@ pub fn start(app: &AppHandle, text: &str, still: impl Fn() -> bool) {
     // 前の先の用意が残っていれば、先に片づける
     let result = agent.drop_early().and_then(|_| {
         crate::hear::pace::ahead();
-        let (sent, told) = compose(app, agent, room, &voice_prompt(text), Some(text), When::Ahead(text));
+        let (sent, told) = compose(app, agent, room, &voice_prompt(text, ""), Some(text), When::Ahead(text));
         let early = Early { room, text: text.to_string(), fresh, told };
         agent.ask_early(early, &sent, step)
     });
@@ -223,12 +223,13 @@ impl Agent {
     /// 使う人のことばが `request` に決まった。先に渡したのが同じことばなら、次の `turn` はその続きを受け取る。違えば捨てる。
     /// 引き継いでも、何かを変える道具は、頼みを登録する（`memory::set_chat`）まで閉じておく（`speak` が開ける）。
     /// 同じことばでも、聞いてから分かった手がかり（気分・思い出したこと・話したくない話題など）が先に渡したものと違えば、頼み直す（`cues` は、まだ渡していない手がかり。`cues_for`）
-    pub(super) fn take_early(&mut self, room: Room, request: Option<&str>, cues: impl FnOnce(&Agent, &Early) -> String) -> Result<(), String> {
+    /// `again` なら、先に渡したときに分からなかったこと（声の調子）を伝えるので、同じことばでも頼み直す
+    pub(super) fn take_early(&mut self, room: Room, request: Option<&str>, again: bool, cues: impl FnOnce(&Agent, &Early) -> String) -> Result<(), String> {
         let Some(early) = self.early.as_ref().filter(|e| e.room == room && Some(e.text.as_str()) == request) else {
             return self.drop_early();
         };
         self.cues = cues(self, early);
-        if !self.cues.is_empty() {
+        if again || !self.cues.is_empty() {
             return self.drop_early();
         }
         self.early = None;
