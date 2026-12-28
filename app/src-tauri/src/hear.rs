@@ -42,7 +42,7 @@ pub(crate) mod model;
 mod words;
 /// 声の高さと抑揚を測る（決定 089）
 mod tone;
-mod kind;
+pub mod kind;
 /// 声の調子を、表情と話し方に使うかを決める（決定 091）
 pub(crate) mod feel;
 /// 聞こえた声が、登録した声とどれだけ似ているかを記録する（決定 082）
@@ -1195,6 +1195,11 @@ mod engine {
 
         pub fn of(&self, sound: &[f32]) -> Vec<(i32, f32)> {
             self.0.of(sound)
+        }
+
+        /// 1 秒に `rate` 個の音を聞く
+        pub fn at(&self, rate: i32, sound: &[f32]) -> Vec<(i32, f32)> {
+            self.0.at(rate, sound)
         }
     }
 
