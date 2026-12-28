@@ -12,7 +12,7 @@ const vite = await createServer({
   appType: "custom",
 });
 after(() => vite.close());
-const { Heeder, HeedEars } = await vite.ssrLoadModule("/src/heed.ts");
+const { Heeder, HeedEars, HeedWork, HOURS } = await vite.ssrLoadModule("/src/heed.ts");
 const { GrooveClock } = await vite.ssrLoadModule("/src/actor/groove.ts");
 const { Actor } = await vite.ssrLoadModule("/src/actor.ts");
 const { createPlaceholderBody } = await vite.ssrLoadModule("/src/characters/placeholder.ts");
@@ -313,4 +313,122 @@ test("「やめて」で、自分からの歩きは止まり、指示された�
   };
   assert.ok(walker("free") < 1);
   assert.ok(walker("instructed") > 20);
+});
+
+const sound = (what, over = {}) => ({ what, sure: "clear", from: "pc", seconds: 6, going: true, cues: { sudden: false }, ...over });
+
+test("まわりの音は、「はっきり」した PC の話し声・ほかの音だけに気づく。短く入れかわっても 1 件", () => {
+  let now = 0;
+  const said = [];
+  const ears = new HeedEars({ begin: (what) => said.push(`+${what}`), end: (what) => said.push(`-${what}`), change() {} }, () => now);
+  ears.sounds([sound("talk", { sure: "maybe" })]);
+  ears.sounds([sound("unknown", { sure: "unknown" })]);
+  ears.sounds([sound("someone", { from: "mic" }), sound("talk", { from: "mic" })]);
+  ears.sounds([sound("music")]);
+  assert.deepEqual(said, []);
+  assert.ok(ears.sounding);
+  ears.sounds([sound("talk")]);
+  now = 20;
+  ears.sounds([sound("music"), sound("talk", { going: false })]);
+  now = 40;
+  ears.sounds([sound("talk")]);
+  assert.deepEqual(said, ["+talk", "-talk"], "続きとみて、気づき直さない");
+  now = 60;
+  ears.sounds([]);
+  assert.ok(!ears.sounding);
+  now = 200;
+  ears.sounds([sound("talk")]);
+  assert.equal(said.at(-1), "+talk");
+  ears.again("call");
+  assert.deepEqual(said.slice(-2), ["-talk", "+talk"], "設定を戻したら、いま鳴っているものに気づく");
+});
+
+test("10 分使っていなければ戻ってきたとみる。動画を見ている・打ち続けているあいだは、離れていない", () => {
+  const said = [];
+  let sounding = false;
+  const work = new HeedWork({ once: (what) => said.push(what) }, () => sounding);
+  const wait = (from, to) => { for (let t = from; t <= to; t += 1) work.tick(t, 10); };
+  work.use(0);
+  wait(0, 590);
+  work.use(590);
+  assert.deepEqual(said, []);
+  wait(590, 1300);
+  work.use(1300);
+  work.use(1301);
+  assert.deepEqual(said, ["back"]);
+  sounding = true;
+  wait(1301, 3000);
+  sounding = false;
+  work.use(3001);
+  assert.deepEqual(said, ["back"], "動画を見ていた");
+  work.type(true, 3010);
+  wait(3010, 4000);
+  work.type(false, 4000);
+  assert.deepEqual(said, ["back"], "打ち続けていた");
+  wait(4000, 4040);
+  assert.deepEqual(said, ["back", "typed"]);
+});
+
+test("短く打っただけ・少し手を止めただけでは、打ち終えたことにしない", () => {
+  const said = [];
+  const work = new HeedWork({ once: (what) => said.push(what) }, () => false);
+  const wait = (from, to) => { for (let t = from; t <= to; t += 1) work.tick(t, 10); };
+  work.type(true, 0);
+  work.type(false, 60);
+  wait(60, 100);
+  for (let t = 200; t < 500; t += 40) {
+    work.type(true, t);
+    work.type(false, t + 20);
+    wait(t + 20, t + 39);
+  }
+  assert.deepEqual(said, []);
+  wait(500, 540);
+  assert.deepEqual(said, ["typed"]);
+});
+
+test("区切りの時刻に、1 回だけ気づく。開いた時刻には気づかない", () => {
+  const said = [];
+  const work = new HeedWork({ once: (what) => said.push(what) }, () => false);
+  for (const hour of [12, 12, 13, 14, 15, 15, 16, 17, 18, 23, 0, 0, 1]) work.tick(0, hour);
+  assert.deepEqual(said, ["hour", "hour", "hour"]);
+  assert.deepEqual(HOURS, [0, 12, 15, 18]);
+});
+
+test("1 回だけのことは、空くのを待って 1 回だけ選ぶ。空かなければやめる。前のままなら、前の反応", async () => {
+  const { heed, stage, asked, did } = stand([answer("usual"), answer("glance")]);
+  const usual = () => did.push("window");
+  heed.once("window", 8, usual);
+  await pass(heed, 200);
+  assert.deepEqual([asked.length, did], [1, ["window"]]);
+  heed.once("window", 8, usual);
+  await pass(heed, 200);
+  assert.deepEqual(did, ["window", "glance"]);
+  stage.ready = false;
+  heed.once("window", 8, usual);
+  await pass(heed, 10);
+  stage.ready = true;
+  await pass(heed, 10);
+  assert.equal(asked.length, 2);
+  heed.once("back", 20);
+  heed.stop();
+  await pass(heed, 100);
+  assert.equal(asked.length, 2, "やめてと言われたら、返さない");
+  stage.before = ["window", "back"];
+  heed.once("window", 8, usual);
+  heed.once("back", 20);
+  await pass(heed, 5);
+  assert.deepEqual([asked.length, did.at(-1)], [2, "window"]);
+});
+
+test("知らせは、忙しくてもすぐ選ぶ。選べなければ、いつもの反応", async () => {
+  const { heed, stage, did } = stand([answer("glance"), answer("usual"), null]);
+  stage.ready = false;
+  const hop = () => did.push("hop");
+  await heed.news("task", hop);
+  assert.deepEqual(did, ["glance"]);
+  await heed.news("task", hop);
+  await heed.news("task", hop);
+  stage.before = ["task"];
+  await heed.news("task", hop);
+  assert.deepEqual(did, ["glance", "hop", "hop", "hop"]);
 });

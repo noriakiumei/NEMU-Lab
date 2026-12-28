@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use chrono::{Duration, NaiveDateTime};
+use chrono::{Duration, NaiveDateTime, Timelike};
 use serde::{Deserialize, Serialize};
 
 use super::core::{next, Scene};
@@ -33,6 +33,16 @@ pub enum What {
     Spin,
     /// つかんで運ばれ、置かれた
     Carry,
+    /// ウィンドウ・ページが新しく開いた。題名は受け取らない
+    Window,
+    /// 任せた作業の「！」が出た（知らせなので、何もしないことはない）
+    Task,
+    /// しばらく離れていた使う人が、戻ってきた
+    Back,
+    /// 長く打っていたのが、ひと区切りついた
+    Typed,
+    /// 区切りの時刻になった（`hour_lines`）
+    Hour,
 }
 
 impl What {
@@ -46,12 +56,22 @@ impl What {
             What::Click => "クリック",
             What::Spin => "回されたこと",
             What::Carry => "運ばれたこと",
+            What::Window => "開いたウィンドウ",
+            What::Task => "作業の知らせ",
+            What::Back => "戻ってきたこと",
+            What::Typed => "打ち終えたこと",
+            What::Hour => "時刻",
         }
     }
 
     /// 使う人に触られたこと。必ず気づき、続くと、前とちがう反応になる
     fn touch(self) -> bool {
         matches!(self, What::Pat | What::Click | What::Spin | What::Carry)
+    }
+
+    /// 呼びかけ・知らせ。いつでも、目は向ける
+    fn calls(self) -> bool {
+        matches!(self, What::Click | What::Task)
     }
 
     /// 慣れが半分に戻るまで（分）
@@ -69,6 +89,11 @@ impl What {
             What::Pat => (1.0, 0.65),
             What::Click => (1.0, 0.45),
             What::Spin | What::Carry => (1.0, 0.35),
+            What::Window => (1.0, 0.45),
+            What::Task => (1.0, 0.5),
+            What::Back => (1.0, 0.55),
+            What::Typed => (0.8, 0.35),
+            What::Hour => (0.7, 0.35),
         }
     }
 }
@@ -105,7 +130,7 @@ pub enum React {
     Nap,
     /// 黙って、そばにいる
     Near,
-    /// 触られたとき：前からある、いつもの返し
+    /// 触られたとき・ウィンドウ・知らせ：前からある、いつもの反応
     Usual,
     /// 触られたとき：されるままで、何も言わない
     Mute,
@@ -132,7 +157,7 @@ impl React {
             React::Away => "少し離れた",
             React::Nap => "うとうとした",
             React::Near => "黙ってそばにいた",
-            React::Usual => "いつものように返した",
+            React::Usual => "いつもどおりにした",
             React::Mute => "何も言わなかった",
             React::Enough => "もういい、と言った",
         }
@@ -187,6 +212,8 @@ pub enum Why {
     NotMine,
     Called,
     Enough,
+    News,
+    Back,
 }
 
 impl Why {
@@ -205,6 +232,8 @@ impl Why {
             Why::NotMine => "そんなに気にならなかったから",
             Why::Called => "かまってもらったから",
             Why::Enough => "何度も続いたから",
+            Why::News => "知らせがあったから",
+            Why::Back => "戻ってきたから",
         }
     }
 }
@@ -349,10 +378,49 @@ const ROWS: &[Row] = &[
     row(What::Carry, React::Smile, 0.2, 2.0, -1.0, 1.0),
     row(What::Carry, React::Annoyed, 0.04, -2.0, 0.5, 0.0).worn(5.0),
     row(What::Carry, React::Enough, 0.06, -1.0, 0.0, 0.0).worn(6.0),
+    row(What::Window, React::Ignore, 1.2, -1.5, 0.3, -0.3),
+    row(What::Window, React::Usual, 2.0, 1.0, -0.2, 0.3),
+    row(What::Window, React::Eyes, 0.5, 0.0, 0.0, 0.0),
+    row(What::Window, React::Later, 0.3, 0.5, 0.0, 0.0),
+    row(What::Window, React::Tilt, 0.15, 1.5, -1.0, 0.0),
+    // 知らせの印そのものは、いつも出る。ここで選ぶのは、体の動きだけ
+    row(What::Task, React::Usual, 2.4, 0.5, -1.0, 0.5),
+    row(What::Task, React::Glance, 0.6, 0.0, 1.0, 0.0),
+    row(What::Task, React::Smile, 0.3, 2.0, -1.0, 0.5),
+    row(What::Back, React::Ignore, 0.8, -2.0, 1.0, 0.0),
+    row(What::Back, React::Eyes, 0.6, 0.0, 0.0, 0.0),
+    row(What::Back, React::Glance, 1.0, 1.0, 0.0, 0.0),
+    row(What::Back, React::Smile, 0.5, 2.0, -1.0, 0.5),
+    row(What::Back, React::Say, 0.9, 2.0, -1.0, 0.0),
+    row(What::Typed, React::Ignore, 1.4, -1.0, 0.3, 0.0),
+    row(What::Typed, React::Eyes, 0.8, 0.0, 0.0, 0.0),
+    row(What::Typed, React::Glance, 0.6, 1.0, -0.5, 0.0),
+    row(What::Typed, React::Near, 0.7, 0.0, 0.0, 0.0),
+    row(What::Typed, React::Smile, 0.2, 2.0, -1.0, 0.5),
+    row(What::Hour, React::Ignore, 1.8, -1.0, 0.5, 0.0),
+    row(What::Hour, React::Tilt, 0.2, 1.0, 0.0, 0.0),
+    row(What::Hour, React::Say, 0.8, 1.5, -0.5, 0.0),
 ];
 
-/// 曲へのつぶやき。使う人への頼み・評価は入れない
-const LINES: &[&str] = &["この曲、いいじゃん", "……これ、好きかも", "あ、これいい", "いい音してる"];
+/// つぶやき。使う人への頼み・評価は入れない。戻ってきたときも、離れていた長さ・さみしかったことは言わない
+fn lines(what: What, hour: u32) -> &'static [&'static str] {
+    match what {
+        What::Back => &["おかえり", "……あ、おかえり", "ん、おかえり"],
+        What::Hour => hour_lines(hour),
+        _ => &["この曲、いいじゃん", "……これ、好きかも", "あ、これいい", "いい音してる"],
+    }
+}
+
+/// 区切りの時刻のつぶやき。寝る・休むようには言わない。ここにない時刻は、何も言わない（`app/src/heed.ts` の `HOURS` と同じ時刻）
+fn hour_lines(hour: u32) -> &'static [&'static str] {
+    match hour {
+        0 => &["あ、日付変わった", "……今日が、昨日になった"],
+        12 => &["お昼だ", "……もう、お昼か"],
+        15 => &["おやつの時間だ", "……3 時。甘いもの、いいなあ"],
+        18 => &["もう夕方か", "……外、暗くなってきたかな"],
+        _ => &[],
+    }
+}
 
 /// もういい、と言うことば。責めない・頼まない
 fn enough(what: What) -> &'static [&'static str] {
@@ -434,13 +502,15 @@ impl Heed {
     /// 外側の決まり。気分がどうでも、ここは越えない
     fn allowed(&self, what: What, react: React, place: &Place) -> bool {
         // 呼びかけには、いつでも、目は向ける
-        if react.passes() || (what == What::Click && react == React::Glance) {
+        if react.passes() || (what.calls() && react == React::Glance) {
             return true;
         }
-        // いつもの返しは、使う人が触ったことへの答え。打っている・気持ちが重いときも、前からしている
+        // いつもの返しは、前からしていること。打っている・通話しているあいだは、触られたことへの答え・目を向けるだけのものだけ
         if react == React::Usual {
-            return !place.call && !self.barred.contains_key(&react);
+            return !self.barred.contains_key(&react) && (what.touch() || !place.typing) && (what == What::Window || !place.call);
         }
+        // 戻ってきたばかりなら、まだ作業していない
+        let beside = place.scene == Scene::Beside && what != What::Back;
         if place.typing || self.barred.contains_key(&react) {
             return false;
         }
@@ -455,7 +525,7 @@ impl Heed {
         if place.heavy && (what.touch() && react == React::Away || matches!(react, React::Groove | React::Say | React::Smile | React::Startle | React::Annoyed | React::Enough)) {
             return false;
         }
-        if place.scene == Scene::Beside && !(react.face_only() || matches!(react, React::Faint | React::Groove)) {
+        if beside && !(react.face_only() || matches!(react, React::Faint | React::Groove)) {
             return false;
         }
         // 通話中は、体も大きく動かさない
@@ -492,7 +562,7 @@ impl Heed {
         }
         let (react, why) = self.pick(seen, place, used);
         let lines = match react {
-            React::Say => LINES,
+            React::Say => lines(seen.what, place.now.hour()),
             React::Enough => enough(seen.what),
             _ => &[],
         };
@@ -521,7 +591,7 @@ impl Heed {
     fn pick(&mut self, seen: &Seen, place: &Place, used: f64) -> (React, Why) {
         // 乗っている途中で気づかなくなることはない
         let riding = seen.now.is_some_and(React::rides);
-        if !riding && !seen.what.touch() && next(&mut self.seed) >= self.noticing(seen, place, used) {
+        if !riding && !seen.what.touch() && !seen.what.calls() && next(&mut self.seed) >= self.noticing(seen, place, used) {
             let why = if place.asleep || place.sleepy > 0.75 { Why::Sleepy } else if place.busy { Why::Absorbed } else { Why::Missed };
             return (React::Ignore, why);
         }
@@ -529,7 +599,7 @@ impl Heed {
         let tone = place.feeling.tone();
         let weights: Vec<(React, f64)> = ROWS
             .iter()
-            .filter(|r| r.what == seen.what && self.allowed(r.what, r.react, place))
+            .filter(|r| r.what == seen.what && self.allowed(r.what, r.react, place) && (r.react != React::Say || !lines(r.what, place.now.hour()).is_empty()))
             .map(|r| {
                 let mut w = r.usual * (r.like * (care - 0.5) + r.sleepy * (place.sleepy - 0.4) + r.stir * place.feeling.stir + r.worn * (used - WORN)).exp();
                 match r.react {
@@ -563,8 +633,11 @@ impl Heed {
             return match react {
                 React::Enough => Why::Enough,
                 React::Annoyed | React::Away if seen.what.touch() && used >= WORN => Why::Enough,
-                React::Usual => Why::Called,
+                _ if seen.what == What::Task => Why::News,
+                _ if seen.what == What::Back => Why::Back,
+                React::Usual if seen.what.touch() => Why::Called,
                 React::Glance if seen.what == What::Click => Why::Called,
+                React::Say if seen.what == What::Hour => Why::Curious,
                 React::Startle => Why::Surprised,
                 React::Near => Why::Quiet,
                 React::Nap => Why::Sleepy,

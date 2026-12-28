@@ -14,11 +14,12 @@ import type { Ride } from "./actor/groove";
 export const HEED_MUSIC_KEY = "nemu.heed.music";
 export const HEED_SOUND_KEY = "nemu.heed.sound";
 export const HEED_TOUCH_KEY = "nemu.heed.touch";
+export const HEED_WORK_KEY = "nemu.heed.work";
 export const HEED_BEFORE = "before";
 export const heeds = (value: string | null) => value !== HEED_BEFORE;
 
 /** heed.rs の What・React・Seen・Answer と同じ */
-export type HeedWhat = "music" | "talk" | "other" | "call" | "pat" | "click" | "spin" | "carry";
+export type HeedWhat = "music" | "talk" | "other" | "call" | "pat" | "click" | "spin" | "carry" | "window" | "task" | "back" | "typed" | "hour";
 export type HeedReact =
   | "ignore" | "eyes" | "later" | "pass" | "glance" | "listen" | "tilt" | "faint" | "groove" | "say" | "startle" | "smile" | "annoyed" | "away" | "nap" | "near" | "usual" | "mute" | "enough";
 export interface HeedSeen {
@@ -73,7 +74,11 @@ interface Item {
   now: HeedReact | null;
   /** 次に聞くまで（秒） */
   wait: number;
+  /** 1 回だけのこと：これだけ（秒）待っても空かなければ、やめる。usual は、前からある反応 */
+  once?: { left: number; usual?: () => void };
 }
+/** 知らせは、これだけ待って選べなければ、いつもの反応にする（ミリ秒） */
+const SLOW = 600;
 
 /** 待機の動きで見せる反応 */
 const ACTS = { listen: "gazeUp", tilt: "crossLookUp", startle: "startle", nap: "doze" } as const;
@@ -108,6 +113,23 @@ export class Heeder {
     if (what === "music") this.setRide(this.stage.typing && this.want !== null && this.want !== "still" ? "faint" : "still");
   }
 
+  /** 1 回だけのことがあった。空くのを `keep` 秒まで待って、1 回だけ選ぶ */
+  once(what: HeedWhat, keep: number, usual?: () => void) {
+    if (!this.stage.decides(what)) return usual?.();
+    this.items.set(what, { hints: {}, now: null, wait: 0, once: { left: keep, usual } });
+  }
+
+  /** 知らせ：すぐに選ぶ。選べなければ `usual` */
+  async news(what: HeedWhat, usual: () => void) {
+    if (!this.stage.decides(what)) return usual();
+    const answer = await Promise.race([
+      this.choose({ what, sudden: false, calm: null, now: null }).catch(() => null),
+      new Promise<null>((done) => setTimeout(done, SLOW, null)),
+    ]);
+    if (!answer || answer.react === "usual") usual();
+    else this.show(answer);
+  }
+
   /** 続いている途中で、様子が変わった（曲の雰囲気など）。1 件のまま */
   change(what: HeedWhat, hints: HeedHints) {
     const item = this.items.get(what);
@@ -126,7 +148,8 @@ export class Heeder {
     this.stage.halt();
     if (this.want !== null) this.setRide("still");
     // 続いていることは、しばらくしてから選び直す（止められた反応は、Rust が選ばない）
-    for (const item of this.items.values()) {
+    for (const [what, item] of this.items) {
+      if (item.once) this.items.delete(what);
       item.now = "ignore";
       item.wait = Math.max(item.wait, AFTER_STOP);
     }
@@ -140,6 +163,7 @@ export class Heeder {
 
   tick(dt: number) {
     if (this.want !== null) this.pushRide();
+    for (const [what, { once }] of this.items) if (once && (once.left -= dt) <= 0) this.items.delete(what);
     if (!this.stage.ready) return;
     if (this.later > 0 && (this.later -= dt) <= 0) this.stage.look(true, 1.4);
     for (const [what, item] of this.items) {
@@ -174,7 +198,9 @@ export class Heeder {
     item.now = answer.react;
     item.wait = answer.again;
     if (what === "music") this.setRide(rideOf(answer.react));
-    if (!again) this.show(answer);
+    if (item.once) this.items.delete(what);
+    if (item.once && answer.react === "usual") item.once.usual?.();
+    else if (!again) this.show(answer);
   }
 
   private show({ react, words }: HeedAnswer) {
@@ -186,7 +212,7 @@ export class Heeder {
       case "groove":
       // 黙ってそばにいる：何もしないことで見せる
       case "near":
-      // 触られたときだけのもの（touch.ts が見せる）
+      // 前からある反応（呼んだところが見せる）と、触られたときだけのもの（touch.ts が見せる）
       case "usual":
       case "mute":
       case "enough":
@@ -234,13 +260,54 @@ export interface HeedSong {
   feel?: string | null;
 }
 
-/** 曲と通話の知らせから、始まった・終わったを見分けて、Heeder に渡す */
+/** まわりの音の札（notice.rs の Shown のうち、ここで見るもの） */
+export interface HeedSound {
+  what: string;
+  sure: string;
+  from: string;
+  seconds: number;
+  going: boolean;
+  cues: { sudden: boolean };
+}
+/** 同じ種類の音がこれだけ（秒）のうちに戻ったら、続きとみる（動画の途中で、曲と話し声が入れかわるので） */
+const SAME_SOUND = 60;
+
+/** 曲・まわりの音・通話の知らせから、始まった・終わったを見分けて、Heeder に渡す */
 export class HeedEars {
   /** いま 1 件としている曲（最後に begin したときのもの）。流れていなければ null */
   private song: { song: number; round: number | undefined } | null = null;
   private calling = false;
+  /** いま鳴っている音と、前にその種類の音が終わったとき（秒） */
+  private sound: "talk" | "other" | null = null;
+  private readonly ended = new Map<"talk" | "other", number>();
+  private last: readonly HeedSound[] = [];
 
-  constructor(private readonly heed: Pick<Heeder, "begin" | "change" | "end">) {}
+  constructor(
+    private readonly heed: Pick<Heeder, "begin" | "change" | "end">,
+    private readonly now: () => number = () => performance.now() / 1000,
+  ) {}
+
+  /** 曲・動画などが鳴っている */
+  get sounding(): boolean {
+    return this.song !== null || this.last.some((s) => s.going && s.from === "pc" && (s.what === "talk" || s.what === "music"));
+  }
+
+  /**
+   * PC から出ている話し声・ほかの音。「はっきり」だけを使う（「たぶん」の話し声は、曲や雑音の取りちがえが多い。決定 097）。
+   * 曲は `music` で聞く。札が付くまで 6 秒ほどかかるので、急に鳴ったことには、もう驚かない
+   */
+  sounds(all: readonly HeedSound[]) {
+    this.last = all;
+    const going = all.find((s) => s.going && s.from === "pc" && s.sure === "clear" && (s.what === "talk" || s.what === "other"));
+    const what = (going?.what ?? null) as "talk" | "other" | null;
+    if (what === this.sound) return;
+    if (this.sound) {
+      this.ended.set(this.sound, this.now());
+      this.heed.end(this.sound);
+    }
+    this.sound = what;
+    if (what && this.now() - (this.ended.get(what) ?? -Infinity) > SAME_SOUND) this.heed.begin(what);
+  }
 
   /** 曲名は遅れて届くので、round（何回めに聞く曲か）だけが、あとから変わることがある。体が乗り始める前に呼ぶ */
   music({ playing, song, round, feel }: HeedSong) {
@@ -266,12 +333,66 @@ export class HeedEars {
   /** 設定・キャラが変わった：この種類は、いま続いているものにも、また気づく */
   again(what: "music" | "call") {
     this.heed.end(what);
-    if (what === "music") this.song = null;
-    else this.calling = false;
+    if (what === "music") {
+      this.song = null;
+      return;
+    }
+    this.calling = false;
+    if (this.sound) this.heed.end(this.sound);
+    this.sound = null;
+    this.ended.clear();
+    this.sounds(this.last);
+  }
+}
+
+/** 何もしていないのがこれだけ（秒）続いてから使い始めたら、戻ってきたとみる */
+const AWAY = 10 * 60;
+/** あいだがこれより短ければ（秒）、続けて打っているとみる。これより長く（秒）続いたら、終わりに気づく */
+const TYPING_GAP = 30;
+const TYPED = 3 * 60;
+/** 区切りとみる時刻（heed.rs の hour_lines と同じ） */
+export const HOURS: readonly number[] = [0, 12, 15, 18];
+/** 気づいてから、空くのを待つ長さ（秒） */
+const KEEP = { back: 20, typed: 20, hour: 60 } as const;
+
+/** 使う人の作業のようす（どのアプリか・何を打ったかは見ない）と時刻から、気づくことを見分ける。時刻はすべて秒 */
+export class HeedWork {
+  private used: number | null = null;
+  private typing: { from: number; to: number; on: boolean } | null = null;
+  private hour: number | null = null;
+
+  constructor(
+    private readonly heed: Pick<Heeder, "once">,
+    /** 曲・動画などが鳴っているか。見ている・聞いているだけなら、離れていない */
+    private readonly sounding: () => boolean,
+  ) {}
+
+  /** マウス・キーボードを使った */
+  use(now: number) {
+    const away = this.used !== null && now - this.used >= AWAY;
+    this.used = now;
+    if (away) this.heed.once("back", KEEP.back);
+  }
+
+  type(on: boolean, now: number) {
+    this.use(now);
+    if (on) this.typing ??= { from: now, to: now, on };
+    if (this.typing) Object.assign(this.typing, { to: now, on });
+  }
+
+  tick(now: number, hour: number) {
+    const { typing } = this;
+    if (this.sounding() || typing?.on) this.used = now;
+    if (typing && !typing.on && now - typing.to >= TYPING_GAP) {
+      this.typing = null;
+      if (typing.to - typing.from >= TYPED) this.heed.once("typed", KEEP.typed);
+    }
+    if (this.hour !== null && hour !== this.hour && HOURS.includes(hour)) this.heed.once("hour", KEEP.hour);
+    this.hour = hour;
   }
 }
 
 /** ブラウザだけで開いたとき（npm run dev）の代わり：曲には乗り、触られたらいつもの返し、ほかはちらっと見る */
 export async function mockHeed({ what }: HeedSeen): Promise<HeedAnswer> {
-  return { react: what === "music" ? "groove" : what === "pat" || what === "click" ? "usual" : "glance", words: null, again: 150 };
+  return { react: what === "music" ? "groove" : what === "pat" || what === "click" || what === "window" || what === "task" ? "usual" : "glance", words: null, again: 150 };
 }
