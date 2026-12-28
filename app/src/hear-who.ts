@@ -14,12 +14,12 @@ type Why = "off" | "called" | "going-on" | "asking" | "other-voice" | "unsure-vo
 export type WhoLimits = { voice_on: boolean; words_on: boolean; voice: number; words: number; keep_words: boolean };
 type Check = "right" | "missed" | "wrong";
 /** 声の調子の印 */
-export type WhoMood = "usual" | "lively" | "tired" | "irritated" | "laughing" | "none";
+export type WhoMood = "usual" | "lively" | "tired" | "irritated" | "laughing";
 /** 大きさ（dB）・高さ（Hz）・抑揚（半音）・速さ（1 秒の字数）。差は、高さだけ半音 */
 type Tone = (number | null)[];
 type Heard = { tone: Tone; apart: Tone };
-type MoodGroup = { mood: WhoMood; count: number; tone: (Spread | null)[]; apart: (Spread | null)[] };
-type Row = { at: string; part: WhoPart; label: WhoLabel; also?: WhoLabel[]; said?: string; meant?: string; check: Check | null; slips: [number, number] | null; voice: number | null; seconds: number; pc: boolean; reading: boolean; did: Did; why?: Why; points?: number; call: boolean; mood?: WhoMood; heard: Heard | null };
+type MoodGroup = { moods: WhoMood[]; count: number; tone: (Spread | null)[]; apart: (Spread | null)[] };
+type Row = { at: string; part: WhoPart; label: WhoLabel; also?: WhoLabel[]; said?: string; meant?: string; check: Check | null; slips: [number, number] | null; voice: number | null; seconds: number; pc: boolean; reading: boolean; did: Did; why?: Why; points?: number; call: boolean; mood?: WhoMood; mood_also?: WhoMood[]; heard: Heard | null };
 export type WhoState = {
   ready: boolean; size: number; got: number; phase: "idle" | "fetching" | "recording" | "making"; seconds: number | null;
   registered: string | null; error: string | null; limits: WhoLimits; call: boolean; label: WhoLabel; label_left: number | null; total: number; kept: boolean; words_kept: boolean; groups: Group[]; moods: MoodGroup[]; lacking: number; recent: Row[]; ms: number | null;
@@ -135,7 +135,7 @@ export function toneNote(heard: Heard | null): string {
 /** 調子の印ごとの表の中身。差があれば差を、なければ「—」を出し、測ったままの真ん中の値を添える */
 export function moodRows(groups: MoodGroup[]): string[][] {
   return groups.map((g) => [
-    MOODS.find(([mood]) => mood === g.mood)?.[1] ?? "",
+    MOODS.filter(([mood]) => g.moods.includes(mood)).map(([, name]) => name).join("＋"),
     `${g.count} 件`,
     ...TONES.map(([, unit, digits, apartUnit], i) => {
       const [value, apart] = [g.tone[i], g.apart[i]];
@@ -157,7 +157,7 @@ export function slipNote(row: Pick<Row, "slips">): string {
 }
 
 /** 印のボタンを押したあとの印。混ざっているときだけ、2 つ以上選べる。押してある印をもう一度押すと、外れる */
-export function pressed(labels: WhoLabel[], label: WhoLabel, mixed: boolean): WhoLabel[] {
+export function pressed<T>(labels: T[], label: T, mixed: boolean): T[] {
   if (labels.includes(label)) return labels.filter((one) => one !== label);
   return mixed ? [...labels, label] : [label];
 }
@@ -166,8 +166,10 @@ const make = <K extends keyof HTMLElementTagNameMap>(tag: K, className: string, 
 const keyOf = (row: Pick<Row, "at" | "part">) => `${row.at} ${row.part}`;
 const labelsOf = (row: Row): WhoLabel[] => (row.label === "none" ? [] : [row.label, ...(row.also ?? [])]);
 
+const moodsOf = (row: Row): WhoMood[] => (row.mood ? [row.mood, ...(row.mood_also ?? [])] : []);
+
 /** 新しい記録の 1 つ。作り直さずに中身だけを直す（入れている途中の文と、押しているボタンを消さない） */
-type Change = { labels?: WhoLabel[]; mood?: WhoMood; meant?: string };
+type Change = { labels?: WhoLabel[]; moods?: WhoMood[]; meant?: string };
 function recordItem(first: Row, send: (row: Row, change: Change) => Promise<string>) {
   let row = first;
   /** 保存できなかったわけ。次に保存できるまで、入れた文を消さない */
@@ -176,7 +178,8 @@ function recordItem(first: Row, send: (row: Row, change: Change) => Promise<stri
   const save = (now: Row, change: Change) => {
     trouble = "";
     const [label = "none", ...also] = change.labels ?? labelsOf(now);
-    update({ ...now, label, also, mood: change.mood ?? now.mood, meant: change.meant ?? now.meant });
+    const [mood, ...mood_also] = change.moods ?? moodsOf(now);
+    update({ ...now, label, also, mood, mood_also, meant: change.meant ?? now.meant });
     void send(now, change).then((why) => {
       trouble = why;
       if (why) slips.textContent = why;
@@ -210,10 +213,10 @@ function recordItem(first: Row, send: (row: Row, change: Change) => Promise<stri
   moods.setAttribute("aria-label", `${when} の声の調子`);
   const moodButtons = MOODS.map(([mood, name]) => {
     const button = Object.assign(make("button", "button is-text", name), { type: "button" as const });
-    button.addEventListener("click", () => save(row, { mood: row.mood === mood ? "none" : mood }));
+    button.addEventListener("click", () => save(row, { moods: pressed(moodsOf(row), mood, true) }));
     return { mood, button };
   });
-  moods.append(make("span", "row-note", "声の調子"), ...moodButtons.map(({ button }) => button));
+  moods.append(make("span", "row-note", "声の調子（途中で変わったら 2 つ以上）"), ...moodButtons.map(({ button }) => button));
   const meant = Object.assign(make("input", "input"), { type: "text", maxLength: 1000, placeholder: "正しい文" });
   meant.setAttribute("aria-label", `${when} の正しい文`);
   const same = Object.assign(make("button", "button is-tonal", "聞き取りは合っている"), { type: "button" as const });
@@ -250,7 +253,7 @@ function recordItem(first: Row, send: (row: Row, change: Change) => Promise<stri
       button.classList.toggle("is-text", !on);
     };
     for (const { label, button } of buttons) press(button, labels.includes(label));
-    for (const { mood, button } of moodButtons) press(button, row.mood === mood);
+    for (const { mood, button } of moodButtons) press(button, moodsOf(row).includes(mood));
     // 別の人の声には、調子の印を付けない
     moods.hidden = !row.heard;
     tone.hidden = !row.heard;
@@ -313,7 +316,7 @@ export async function setupHearWho() {
     saving += 1;
     const done = saved.then(async () => {
       let why = "";
-      await invoke("hear_who_relabel", { at: row.at, part: row.part, labels: change.labels ?? null, mood: change.mood ?? null, meant: change.meant ?? null }).catch((error) => (why = String(error)));
+      await invoke("hear_who_relabel", { at: row.at, part: row.part, labels: change.labels ?? null, moods: change.moods ?? null, meant: change.meant ?? null }).catch((error) => (why = String(error)));
       saving -= 1;
       return why;
     });
