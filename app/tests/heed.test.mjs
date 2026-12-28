@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { Scene, Vector3 } from "three";
 import { createServer } from "vite";
 
-// 気づいて選んだ反応の、体の側（src/heed.ts、決定 094）。何を選ぶかは Rust の試験（will/heed_tests.rs）で確かめる
+// 気づいて選んだ反応の、体の側（src/heed.ts、決定 096）。何を選ぶかは Rust の試験（will/heed_tests.rs）で確かめる
 const vite = await createServer({
   root: fileURLToPath(new URL("../", import.meta.url)),
   configFile: false,
