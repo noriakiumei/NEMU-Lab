@@ -18,7 +18,7 @@ pub enum What {
     Unknown,
 }
 
-/// どれだけ確かか。測った割合で分ける（決定 096）。点数は、外に見せない
+/// どれだけ確かか。測った割合で分ける（決定 097）。点数は、外に見せない
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Sure {

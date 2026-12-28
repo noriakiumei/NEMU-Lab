@@ -660,7 +660,7 @@ fn whose(score: Option<who::Score>, clip: Option<&who::Clip>, audio: &engine::Au
     gate::voice(&who::limits(), score.map(|score| score.value), clip.map_or(audio.seconds(), |clip| clip.seconds))
 }
 
-/// 言い終えた声に、本人か・ほかの声かの札を付ける（決定 096）。返事をするかには使わない
+/// 言い終えた声に、本人か・ほかの声かの札を付ける（決定 097）。返事をするかには使わない
 fn notice_voice(app: &AppHandle, voice: gate::Voice, score: Option<who::Score>, clip: Option<&who::Clip>, audio: &engine::Audio) {
     let ended = crate::notice::seconds_at(audio.ended());
     let said = said(voice, score.and_then(|score| score.value), clip, ended - f64::from(audio.seconds()), ended);
