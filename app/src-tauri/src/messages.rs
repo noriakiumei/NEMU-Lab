@@ -164,6 +164,14 @@ pub enum BodyCommand {
     },
     /// 話しかけられたが、返すことがなかった。聞いているのをやめて、曲に戻る
     SpokenOver,
+    /// ネムが会話の中で、踊る・曲に乗る・やめる・踊らないを決めた（`will/body.rs`、決定 093）。`id` があれば、体ができるかを `body_chose` で返す
+    Choose {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<u32>,
+        what: crate::will::body::What,
+    },
+    /// 会話で決めた踊りを、まだ始めていなければ取り消す（返事を止めた・失敗した）。`dancing` なら、踊っている途中でもやめる（通話が始まった・使う人の気持ちが重い）
+    Settle { dancing: bool },
     /// 吹き出しにセリフを出し、そのあいだ表情を変える
     Say {
         #[serde(skip_serializing_if = "Option::is_none")]

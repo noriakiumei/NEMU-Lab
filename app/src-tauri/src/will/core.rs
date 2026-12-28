@@ -95,6 +95,8 @@ const RESUME_FOR: i64 = 120;
 const RESUME_AFTER: i64 = 3;
 /// したことに飽きて、またしたくなるまでの目安（分）
 const BORED_FOR: f64 = 45.0;
+/// 踊りの飽きがこれ以上なら、踊ったばかり（踊り終えてから 30 分ほど）
+const JUST_DANCED: f64 = 0.5;
 /// 動きのないことは、つぶやいただけなので、少ししか軽くならない
 const ONLY_SAID: f64 = 0.35;
 /// 声をかけるのは 1 日にこれだけ。返事がなければ、間を倍にし、2 回続いたらその日はやめる
@@ -153,6 +155,24 @@ impl Pace {
             Pace::Low => (240, 25, 12),
             Pace::Mid => (120, 15, 6),
             Pace::High => (60, 8, 3),
+        }
+    }
+}
+
+/// 踊りたさ（`dance_urge`）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Urge {
+    Low,
+    Mid,
+    High,
+}
+
+impl Urge {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Low => "低い",
+            Self::Mid => "ふつう",
+            Self::High => "高い",
         }
     }
 }
@@ -896,6 +916,39 @@ impl Mind {
     pub fn logged(&mut self, id: u64) {
         self.logged = self.logged.max(id);
         self.last_id = self.last_id.max(id);
+    }
+
+    /// 会話の中で決めて踊った（`body.rs`）。意思 `dance` をしたのと同じに、軽くなって飽きる
+    pub fn danced(&mut self, now: NaiveDateTime) {
+        self.pass(now);
+        let Some(kind) = super::kinds::find("dance") else { return };
+        self.past.did(kind.id, false, now);
+        self.felt_doing(kind, End::Done, now);
+        self.ease(kind, 1.0);
+        self.rising.remove(kind.id);
+        self.bored.insert(kind.id.into(), 1.0);
+        self.unfinished.take_if(|u| u.kind == kind.id);
+    }
+
+    /// いま、どれくらい踊りたいか。疲れ・眠さ・気分が先で、それがなければ、体を動かしたい・刺激がほしい気持ちと好みで決まる
+    pub fn dance_urge(&self, life: &[f64; 6], talk: Feeling, now: NaiveDateTime) -> (Urge, &'static str) {
+        let lacks = self.lacks(life);
+        if self.bored.get("dance").is_some_and(|b| *b >= JUST_DANCED) {
+            return (Urge::Low, "さっき踊ったばかりで、疲れた");
+        }
+        if lacks[Need::Sleep as usize] >= STRONG {
+            return (Urge::Low, "眠い");
+        }
+        if matches!(self.feeling(&lacks, talk, now).tone(), Tone::Low | Tone::Dull) {
+            return (Urge::Low, "気分が乗らない");
+        }
+        if lacks[Need::Thrill as usize] >= STRONG {
+            return (Urge::High, "刺激がほしい");
+        }
+        if self.grow.knows_liking("dance") {
+            return (Urge::High, "最近、踊るのが好き");
+        }
+        (Urge::Mid, "ふつう")
     }
 
     /// したことで、気分が動く
