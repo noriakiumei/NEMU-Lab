@@ -77,6 +77,8 @@ struct Turn {
     /// 手がかりのことばと、それで見つかった記憶
     terms: Vec<String>,
     notes: Vec<Note>,
+    /// 経験として渡した文
+    said: Vec<String>,
 }
 
 static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
@@ -305,7 +307,10 @@ fn keep_intent(e: &mut Engine, intent: Option<ActionIntent>) -> Option<serde_jso
 /// 使う人が部屋 `room` で話しかけた。経験を 1 回だけ記録し、この話しかけの方針と行動意図を決める
 pub fn heard(app: &AppHandle, room: Room, text: &str) {
     let emitted = attempt(|e, db| {
-        e.turn = None;
+        // 「今の内緒ね」なら、すぐ前に言ったことを忘れる
+        if let Some(last) = e.turn.take().filter(|t| t.place == place(room) && crate::talk::takes_back(text)) {
+            unsay(db, &last)?;
+        }
         let body = LifeNow::read().map(|l| l.body()).unwrap_or_default();
         let (turn, intent) = listen(db, place(room), text, body)?;
         e.turn = Some(turn);
@@ -316,11 +321,22 @@ pub fn heard(app: &AppHandle, room: Room, text: &str) {
     }
 }
 
+/// すぐ前の話しかけ `last` で覚えた、使う人のことばを消す
+fn unsay(db: &mut Store, last: &Turn) -> Result<(), String> {
+    for item in db.listing(last.place, usize::MAX >> 1)? {
+        if is_words(&item.note.kind) && last.said.iter().any(|s| s.ends_with(&item.note.text)) {
+            let c = command(db, last.place, "forget", "", &item.note.id)?;
+            db.apply(&c)?;
+        }
+    }
+    Ok(())
+}
+
 fn listen(db: &mut Store, place: Place, text: &str, body: BodySignals) -> Result<(Turn, Option<ActionIntent>), String> {
-    let quiet = |request| Turn { place, request, hint: None, terms: Vec::new(), notes: Vec::new() };
+    let quiet = |request| Turn { place, request, hint: None, terms: Vec::new(), notes: Vec::new(), said: Vec::new() };
     let whole = command(db, place, "say", clip_bytes(text), "")?;
     // 内緒の話は、経験にも手がかりにもしない
-    if whole.is_private() || text.trim().is_empty() {
+    if private(&whole, text) || text.trim().is_empty() {
         return Ok((quiet(whole.request), None));
     }
     let mut said = signals::read(text);
@@ -352,7 +368,12 @@ fn listen(db: &mut Store, place: Place, text: &str, body: BodySignals) -> Result
     let goals = db.goals(&key)?;
     let behavior = decide_behavior(&c, &view, &person, body, &goals, db.behavior_revision()?);
     let hint = if hold { Some(HOLD_HINT.to_string()) } else { hint(&view) };
-    Ok((Turn { place, request: c.request, hint, terms, notes }, if hold { None } else { behavior.intent }))
+    Ok((Turn { place, request: c.request, hint, terms, notes, said }, if hold { None } else { behavior.intent }))
+}
+
+/// 内緒の話か。中核の見分けに、会話の短期記憶と同じ見分け（ひらがななど）を足す
+fn private(whole: &Command, text: &str) -> bool {
+    whole.is_private() || crate::talk::secret(text)
 }
 
 /// 言われたこと `text` で思い出すこと。たったいま言ったこと（`said`）は「思い出した」と言わない
@@ -367,8 +388,8 @@ fn recall(db: &Store, key: &SessionKey, text: &str, said: &[String]) -> Result<(
 /// （中核が決める行為による方針は、覚えないと分からないので付かない。`chat/early.rs` が、あとで比べて足りなければ頼み直す）
 fn foresee(db: &mut Store, place: Place, text: &str) -> Result<Turn, String> {
     let whole = command(db, place, "say", clip_bytes(text), "")?;
-    let mut turn = Turn { place, request: String::new(), hint: None, terms: Vec::new(), notes: Vec::new() };
-    if whole.is_private() || text.trim().is_empty() {
+    let mut turn = Turn { place, request: String::new(), hint: None, terms: Vec::new(), notes: Vec::new(), said: Vec::new() };
+    if private(&whole, text) || text.trim().is_empty() {
         return Ok(turn);
     }
     let mut said = signals::read(text);

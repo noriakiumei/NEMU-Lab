@@ -29,6 +29,7 @@ use crate::chat::Room;
 use crate::memory::Owner;
 use judge::{Candidate, Decision, Verdict};
 use words::{Aspect, Feeling, Refusal};
+pub use words::{asks_to_keep, secret, takes_back};
 
 /// 記憶の使い方の指示に足す文（`memory::instructions`）
 pub const GUIDE: &str = "
@@ -137,6 +138,8 @@ struct Question {
     /// 聞いた回数（聞く前に話してくれたことなら 0）
     times: u32,
     at: NaiveDateTime,
+    #[serde(default)]
+    secret: bool,
 }
 
 impl Question {
@@ -194,6 +197,8 @@ struct Refused {
     at: NaiveDateTime,
     /// None なら、使う人が自分でその話を出すまで
     until: Option<NaiveDateTime>,
+    #[serde(default)]
+    secret: bool,
 }
 
 /// 消した・直した記憶。これをもとにした候補は言わない
@@ -301,6 +306,9 @@ impl Talk {
         self.prune(now);
         self.arrive(now);
         let secret = words::secret(text);
+        if words::takes_back(text) {
+            self.hush();
+        }
         let recent = |at: NaiveDateTime| now - at < Duration::minutes(REPLY);
         let answering = self.lines.back().is_some_and(|l| !l.user && recent(l.at));
         self.push(Line { user: true, who: None, text: if secret { String::new() } else { clip(text, LINE_CHARS) }, at: now, source: Source::Chat, secret });
@@ -312,7 +320,7 @@ impl Talk {
                 self.alone_until = Some(now + Duration::hours(3));
                 return;
             }
-            Some(kind) => return self.refuse(kind, said, now),
+            Some(kind) => return self.refuse(kind, said, secret, now),
             None => {}
         }
         // 使う人が自分でその話を出したら、また話してよい
@@ -327,7 +335,31 @@ impl Talk {
             self.correct(text, &about, now);
         }
         self.learn(text, &about, secret, now);
-        self.answer(text, &about, answering, now);
+        self.answer(text, &about, answering, secret, now);
+    }
+
+    /// 「今の内緒ね」：使う人のすぐ前のことばから後ろを、内緒の話にする
+    fn hush(&mut self) {
+        let Some(from) = self.lines.iter().rposition(|l| l.user && l.source == Source::Chat) else { return };
+        let since = self.lines[from].at;
+        for line in self.lines.iter_mut().skip(from) {
+            line.secret = true;
+            line.text.clear();
+        }
+        for topic in self.topics.iter_mut().filter(|t| t.at >= since) {
+            topic.secret = true;
+        }
+        for fact in self.facts.iter_mut().filter(|f| f.told >= since) {
+            fact.secret = true;
+            fact.text.clear();
+        }
+        for question in self.questions.iter_mut().filter(|q| q.at >= since) {
+            question.secret = true;
+            question.ask.text.clear();
+        }
+        for refused in self.refusals.iter_mut().filter(|r| r.at >= since) {
+            refused.secret = true;
+        }
     }
 
     fn feel(&mut self, text: &str, now: NaiveDateTime) {
@@ -338,7 +370,7 @@ impl Talk {
         }
     }
 
-    fn refuse(&mut self, kind: Refusal, said: Vec<String>, now: NaiveDateTime) {
+    fn refuse(&mut self, kind: Refusal, said: Vec<String>, secret: bool, now: NaiveDateTime) {
         let keys = if said.is_empty() { self.current_keys(now) } else { said };
         if keys.is_empty() {
             // 何の話か分からなければ、しばらく自分からは話しかけない
@@ -351,7 +383,7 @@ impl Talk {
             q.at = now;
         }
         self.refusals.retain(|r| r.keys != keys);
-        self.refusals.push(Refused { keys, at: now, until });
+        self.refusals.push(Refused { keys, at: now, until, secret });
         trim(&mut self.refusals, REFUSALS);
     }
 
@@ -427,7 +459,7 @@ impl Talk {
     }
 
     /// 使う人のことばで、質問の状態を進める
-    fn answer(&mut self, text: &str, about: &[String], answering: bool, now: NaiveDateTime) {
+    fn answer(&mut self, text: &str, about: &[String], answering: bool, secret: bool, now: NaiveDateTime) {
         // 聞く前に話してくれたことも、答えてもらったのと同じに数える
         for clause in words::clauses(text).iter().filter(|c| !c.question) {
             let aspect = words::aspect(clause.text);
@@ -452,7 +484,7 @@ impl Talk {
                     q.at = now;
                 }
                 Some(_) => {}
-                None => self.questions.push(Question { ask, state, times: 0, at: now }),
+                None => self.questions.push(Question { ask, state, times: 0, at: now, secret }),
             }
         }
         // 聞いたすぐあとの返事
@@ -510,8 +542,9 @@ impl Talk {
                     q.state = Answered::Waiting;
                     q.at = now;
                     q.ask = ask;
+                    q.secret |= secret;
                 }
-                None => self.questions.push(Question { ask, state: Answered::Waiting, times: 1, at: now }),
+                None => self.questions.push(Question { ask, state: Answered::Waiting, times: 1, at: now, secret }),
             }
         }
         trim(&mut self.questions, QUESTIONS);
@@ -521,7 +554,7 @@ impl Talk {
     fn unanswered(&mut self, c: &Candidate) {
         for ask in &c.asks {
             if !self.questions.iter().any(|q| q.ask.same(ask)) {
-                self.questions.push(Question { ask: ask.clone(), state: Answered::Waiting, times: 1, at: c.made });
+                self.questions.push(Question { ask: ask.clone(), state: Answered::Waiting, times: 1, at: c.made, secret: false });
             }
         }
         trim(&mut self.questions, QUESTIONS);
@@ -765,6 +798,8 @@ impl Talks {
             t.lines.retain(|l| !l.secret);
             t.topics.retain(|x| !x.secret);
             t.facts.retain(|f| !f.secret);
+            t.questions.retain(|q| !q.secret);
+            t.refusals.retain(|r| !r.secret);
         }
         serde_json::to_vec(&rooms).unwrap_or_default()
     }

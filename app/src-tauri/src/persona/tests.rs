@@ -61,6 +61,18 @@ fn what_you_said_comes_back_in_the_same_room_only() {
 }
 
 #[test]
+fn a_secret_is_not_learned_even_when_said_afterwards() {
+    let temp = Temp::new("secret");
+    let mut db = temp.open();
+    say(&mut db, Place::Nemu, "紅茶が好き");
+    say(&mut db, Place::Nemu, "ないしょだけど、プリンが苦手");
+    let (last, _) = say(&mut db, Place::Nemu, "ケーキが苦手");
+    unsay(&mut db, &last).unwrap();
+    let words: Vec<String> = db.listing(Place::Nemu, 50).unwrap().into_iter().filter(|n| is_words(&n.note.kind)).map(|n| n.note.text).collect();
+    assert_eq!(words, ["紅茶が好き"]);
+}
+
+#[test]
 fn a_new_liking_replaces_the_old_one() {
     let temp = Temp::new("replace");
     let mut db = temp.open();

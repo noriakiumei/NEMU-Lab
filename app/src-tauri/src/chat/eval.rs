@@ -70,7 +70,7 @@ impl Session {
         }
         match agent.turn(None, &sent) {
             Ok(reply) => {
-                agent.transcript.push((text.to_string(), reply.text.clone()));
+                agent.transcript.add(super::Room::Nemu, text, &reply.text, false);
                 Ok((reply.text, reply.stopped))
             }
             Err(e) => {

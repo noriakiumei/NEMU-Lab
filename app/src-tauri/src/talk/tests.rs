@@ -365,6 +365,43 @@ fn test_10_secrets_stay_in_their_room() {
 }
 
 #[test]
+fn a_question_or_a_wish_about_a_secret_is_not_kept() {
+    let mut d = Desk::new();
+    d.user("ないしょだけど、水族館の試験を受けるんだ");
+    d.nemu("水族館の試験、いつなの？");
+    d.user("内緒だけど、転校の話はしたくない");
+    let saved = String::from_utf8(d.talks.saved()).unwrap();
+    assert!(!saved.contains("水族館") && !saved.contains("転校"), "{saved}");
+}
+
+#[test]
+fn saying_so_afterwards_hides_what_was_just_said() {
+    let mut d = Desk::new();
+    d.user("プリンを買ってきた");
+    d.nemu("いいな");
+    d.pass(1);
+    d.user("大会は水族館であって、準優勝だった");
+    d.nemu("水族館の大会、どうだった？");
+    d.pass(1);
+    d.user("今の内緒ね");
+    let saved = String::from_utf8(d.talks.saved()).unwrap();
+    assert!(!saved.contains("水族館") && !saved.contains("準優勝") && !d.brief().contains("水族館"), "{saved}");
+    assert!(saved.contains("プリン"), "その前の話は残る：{saved}");
+}
+
+#[test]
+fn only_a_bare_request_takes_back_the_last_words() {
+    for text in ["今の内緒ね", "さっきの話は秘密にして！", "これ、誰にも言わないでね。", "ないしょだよ", "今の話、ネルカには内緒ね"] {
+        assert!(words::takes_back(text), "{text}");
+    }
+    for text in ["内緒だけど、転校するんだ", "おやすみ", "この話は水族館の人には内緒ね", "パスワードは aaa111"] {
+        assert!(!words::takes_back(text), "{text}");
+    }
+    assert!(words::asks_to_keep("パスワードのヒントは猫って覚えておいて"));
+    assert!(!words::asks_to_keep("内緒だけど覚えておいて") && !words::asks_to_keep("パスワードは aaa111"));
+}
+
+#[test]
 fn test_11_restart() {
     let mut d = Desk::new();
     d.user("大会は準優勝だった");
