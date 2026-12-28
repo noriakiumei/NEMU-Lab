@@ -87,7 +87,12 @@ pub fn look(brain: Brain, exe: &Path, setup: &Setup, shown: &Shown, asked: &str)
     // 決まった文だけなので、ファイルで渡す（Windows の claude.cmd には、改行の入った引数を渡せない）
     let work = crate::folder::work()?;
     let rules = work.join("see-rules.md");
-    crate::folder::write_atomic(&rules, format!("{RULES}\n\n{}", crate::chat::CHARACTER).as_bytes()).map_err(|e| format!("見る係の用意ができなかった: {}", e.kind()))?;
+    {
+        // 同時に書くと、書きかけのファイルを取り合う
+        static WRITING: Mutex<()> = Mutex::new(());
+        let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+        crate::folder::write_atomic(&rules, format!("{RULES}\n\n{}", crate::chat::CHARACTER).as_bytes()).map_err(|e| format!("見る係の用意ができなかった: {}", e.kind()))?;
+    }
     command.arg("--system-prompt-file").arg(&rules);
     setup.apply_cli_args(&mut command, brain);
     let child = command
