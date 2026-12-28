@@ -16,6 +16,7 @@
     "allow-chat-brains",
     "allow-chat-models",
     "allow-chat-send",
+    "allow-chat-look",
     "allow-chat-status",
     "allow-chat-history-load",
     "allow-chat-history-save",

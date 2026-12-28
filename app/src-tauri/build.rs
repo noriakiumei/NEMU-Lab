@@ -37,6 +37,7 @@ fn main() {
             "chat_brains",
             "chat_models",
             "chat_send",
+            "chat_look",
             "chat_status",
             "chat_history_load",
             "chat_history_save",

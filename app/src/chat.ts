@@ -394,6 +394,7 @@ function bubble(turn: Turn, prev?: Turn, live = false): HTMLLIElement {
     item.append(name);
   }
   // ネムとネルカの返事は Markdown と数式で見せる（markdown.ts）。考え中・失敗・使う人の発言は、そのままの文字
+  const words = shownText(turn);
   // 見たものの話は、画面に出ていたことばが混ざるので、リンクなどにせず、そのままの文字で出す
   const rich = character && !turn.failed && !turn.seen && turn.text !== "";
   // 写真の発言は、LINE のように写真だけ（押すと大きく開く）
@@ -405,7 +406,20 @@ function bubble(turn: Turn, prev?: Turn, live = false): HTMLLIElement {
     renderMarkdown(text, turn.text, live);
     if (!live && improved("copy")) addCopyButtons(text, turn.text);
   } else {
-    text.textContent = shownText(turn);
+    text.textContent = words;
+  }
+  // 見たものの話は、いつもの頭脳に渡っていない。保存や作業を頼むときは、渡す文を入力欄に出し、使う人が読んで送ったものだけを渡す
+  if (turn.seen && words !== turn.text) {
+    const ask = document.createElement("button");
+    ask.type = "button";
+    ask.className = "button is-tonal is-small retry";
+    ask.textContent = "この内容で頼む";
+    ask.addEventListener("click", () => {
+      input.value = `${input.value.trim() || "次の内容で、お願い。（してほしいことに書きかえてね）"}\n「${words}」`;
+      fitInput();
+      input.focus();
+    });
+    text.append(ask);
   }
   if (turn.stopped) {
     const note = document.createElement("small");
@@ -1017,8 +1031,8 @@ function showWaiting(on: boolean) {
   sendButton.title = on && !here ? `${busyRoom === "group" ? "グループ" : NAMES[busyRoom as Speaker]}の返事を考えています` : "";
 }
 
-/** again は、もう一度頼むとき（使う人の発言は、もう記録に出ている） */
-async function send(to: Room, text: string, photo: string | null = null, files: FileCard[] = [], again = false) {
+/** again は、もう一度頼むとき（使う人の発言は、もう記録に出ている）。look は、いま使っているウィンドウを見せて聞くとき */
+async function send(to: Room, text: string, photo: string | null = null, files: FileCard[] = [], again = false, look = false) {
   retryable = null;
   lastSent = { to, text, photo, files, filed: again };
   // 写真は先に写真のフォルダに置いて、名前で記録する（ブラウザのダミーでは data: の URL のまま）
@@ -1052,7 +1066,8 @@ async function send(to: Room, text: string, photo: string | null = null, files: 
     if (desktop) {
       // 返事は chat-done のあとに chat_status で受け取る（画面を閉じても届くように）
       const brain = chosenBrain();
-      await invoke("chat_send", { room: to, brain: brain?.id ?? null, ...chosenSetup(brain), text, photo: name, files: files.map((file) => file.name) });
+      if (look) await invoke("chat_look", { brain: brain?.id ?? null, ...chosenSetup(brain), text });
+      else await invoke("chat_send", { room: to, brain: brain?.id ?? null, ...chosenSetup(brain), text, photo: name, files: files.map((file) => file.name) });
     } else {
       // ブラウザのダミー：グループでは、ネムとネルカが 1 回ずつ答える
       const speakers: Speaker[] = to === "group" ? (/ネルカ/.test(text) ? ["nelka", "nemu"] : ["nemu", "nelka"]) : [to];
@@ -1434,6 +1449,15 @@ form.addEventListener("submit", async (event) => {
   if (document.activeElement === sendButton) input.focus();
   void send(to, text, photo, cards);
   void restore?.();
+});
+/** 書いてあることばと一緒に、いま使っているウィンドウをネムに見せる（決定 095） */
+document.querySelector<HTMLButtonElement>("#see-now")!.addEventListener("click", () => {
+  if (waiting || composing || submitting || room !== "nemu") return;
+  const text = input.value.trim() || "これ見て";
+  input.value = "";
+  drafts.set("nemu", "");
+  fitInput();
+  void send("nemu", text, null, [], false, true);
 });
 attachButton.addEventListener("click", () => attachFile.click());
 attachFile.addEventListener("change", () => {

@@ -121,6 +121,27 @@ fn capture_in_pixels(hwnd: windows::Win32::Foundation::HWND) -> Result<(image::R
     Ok((image, rect.left + x as i32, rect.top + y as i32))
 }
 
+/// ウィンドウだけを撮って、JPEG にして返す（長いほうの辺が SHOT_MAX まで）。`area`（画面での左, 上, 右, 下）があれば、そこだけに切り取る。
+/// ファイルには置かない
+pub(crate) fn window_picture(hwnd: isize, area: Option<[i32; 4]>) -> Result<Vec<u8>, String> {
+    use windows::Win32::Foundation::RECT;
+    let (image, left, top) = capture(windows::Win32::Foundation::HWND(hwnd as _))?;
+    let (w, h) = image.dimensions();
+    let image = match area {
+        Some([l, t, r, b]) => {
+            let outer = RECT { left, top, right: left + w as i32, bottom: top + h as i32 };
+            let (x, y, w, h) = visible_part(&outer, &RECT { left: l, top: t, right: r, bottom: b }).ok_or("ページの場所が分からない")?;
+            image::imageops::crop_imm(&image, x, y, w, h).to_image()
+        }
+        None => image,
+    };
+    let (w, h) = image.dimensions();
+    let image = super::read::shrink(image, (f64::from(crate::screen::SHOT_MAX) / f64::from(w.max(h))).min(1.0));
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 75).encode_image(&image).map_err(err)?;
+    Ok(jpeg)
+}
+
 /// `frame` が `outer` の中のどこか（`outer` の左上からの x, y と幅・高さ）。はみ出す・空なら None
 fn visible_part(outer: &windows::Win32::Foundation::RECT, frame: &windows::Win32::Foundation::RECT) -> Option<(u32, u32, u32, u32)> {
     let left = frame.left.max(outer.left);
@@ -130,4 +151,55 @@ fn visible_part(outer: &windows::Win32::Foundation::RECT, frame: &windows::Win32
     (right > left && bottom > top).then(|| {
         ((left - outer.left) as u32, (top - outer.top) as u32, (right - left) as u32, (bottom - top) as u32)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::core::w;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::DwmFlush;
+    use windows::Win32::Graphics::Gdi::UpdateWindow;
+    use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, ShowWindow, SW_SHOWNOACTIVATE, WINDOW_EX_STYLE, WINDOW_STYLE, WS_EX_TOPMOST, WS_POPUP};
+
+    /// 白い四角・黒い四角だけのウィンドウ
+    fn plain(style: u32, over: WINDOW_EX_STYLE) -> HWND {
+        // SAFETY: Windows に元からある部品（STATIC）で、このスレッドのウィンドウを作るだけ
+        unsafe {
+            let hwnd = CreateWindowExW(over, w!("STATIC"), w!("作った例"), WINDOW_STYLE(WS_POPUP.0 | style), 40, 40, 300, 200, None, None, None, None).unwrap();
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            let _ = UpdateWindow(hwnd);
+            hwnd
+        }
+    }
+
+    /// 決定 095：重なったほかのウィンドウ・通知は、画像に写らない
+    #[test]
+    fn a_window_on_top_is_not_in_the_picture() {
+        const WHITE: u32 = 6;
+        const BLACK: u32 = 4;
+        let below = plain(WHITE, WINDOW_EX_STYLE(0));
+        let above = plain(BLACK, WS_EX_TOPMOST);
+        // SAFETY: 描き終わるのを待つだけ
+        let _ = unsafe { DwmFlush() };
+        let bright = |jpeg: Vec<u8>| {
+            let image = image::load_from_memory(&jpeg).unwrap().to_luma8();
+            image.pixels().map(|p| u64::from(p.0[0])).sum::<u64>() / u64::from(image.width() * image.height())
+        };
+        let whole = super::window_picture(below.0 as isize, None).map(bright);
+        let covering = super::window_picture(above.0 as isize, None).map(bright);
+        let part = super::window_picture(below.0 as isize, Some([60, 60, 160, 110])).map(|jpeg| {
+            let image = image::load_from_memory(&jpeg).unwrap();
+            (image.width(), image.height())
+        });
+        let outside = super::window_picture(below.0 as isize, Some([5000, 5000, 5100, 5100]));
+        // SAFETY: 上で作ったウィンドウを閉じる
+        unsafe {
+            let _ = DestroyWindow(above);
+            let _ = DestroyWindow(below);
+        }
+        assert!(whole.unwrap() > 240, "下のウィンドウだけが写る");
+        assert!(covering.unwrap() < 15, "上のウィンドウは、たしかに黒い");
+        assert_eq!(part.unwrap(), (100, 50));
+        assert!(outside.is_err());
+    }
 }

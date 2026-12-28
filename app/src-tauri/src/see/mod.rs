@@ -8,6 +8,7 @@
 //! 見せない画面の見分けは `except.rs`、いま前にあるウィンドウを読むのは `front.rs`。
 
 mod except;
+pub mod eyes;
 mod front;
 pub mod look;
 pub mod signs;
@@ -18,6 +19,8 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
+
+use crate::cli::{Brain, Setup};
 
 /// 「ちょっと見ないで」の長さ（秒）
 const PAUSE: i64 = 60 * 60;
@@ -52,7 +55,7 @@ pub enum Kind {
 
 /// 渡すところまで作った種類。ここにない種類は、オンにできず、ファイルにオンと書いてあってもオフとみる。
 /// 作る前にオンにしておくと、アプリを新しくしたときに、知らないうちに渡りはじめるため
-const READY: &[Kind] = &[Kind::Voice, Kind::Work, Kind::Touch, Kind::Pc, Kind::Own];
+const READY: &[Kind] = &[Kind::Titles, Kind::Screen, Kind::Voice, Kind::Work, Kind::Touch, Kind::Pc, Kind::Own];
 
 /// なぜ渡したか
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,6 +76,9 @@ pub struct Sent {
     at: i64,
     kind: Kind,
     why: Why,
+    /// 中身を見せたとき：返事までの秒と、渡した大きさ（バイト）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    took: Option<(f32, usize)>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -84,6 +90,8 @@ struct Settings {
     /// 使う人が「見せてよい」と決めた、見分けられないアプリ
     apps: Vec<String>,
     sent: Vec<Sent>,
+    /// ネムが自分から見た日（YYYY-MM-DD）と、その日の回数。記録を消しても数え直さない
+    wanted: Option<(String, u32)>,
 }
 
 impl Settings {
@@ -106,8 +114,13 @@ impl Settings {
         Ok(())
     }
 
+    /// `day` に、ネムがあと何回、自分から見てよいか
+    fn wanted_left(&self, day: &str) -> u32 {
+        eyes::DAILY.saturating_sub(self.wanted.as_ref().filter(|(d, _)| d == day).map_or(0, |(_, n)| *n))
+    }
+
     fn record(&mut self, kind: Kind, why: Why, now: i64) {
-        self.sent.push(Sent { at: now, kind, why });
+        self.sent.push(Sent { at: now, kind, why, took: None });
         let old = self.sent.len().saturating_sub(KEEP);
         self.sent.drain(..old);
     }
@@ -178,6 +191,84 @@ pub fn sent(app: &AppHandle, kind: Kind, why: Why) -> Result<(), String> {
     })
 }
 
+fn today() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
+}
+
+/// ネムが、今日あと何回、自分から見てよいか
+fn wanted_left(app: &AppHandle) -> u32 {
+    settings(app).wanted_left(&today())
+}
+
+/// 中身を見せる。`asked` は使う人のことば（ネムが自分から見るときは None）。
+/// 見せられないときは Err にわけ（NEMU. が言う文。中身は入らない）
+pub fn show_and_ask(app: &AppHandle, brain: Brain, exe: &std::path::Path, setup: &Setup, asked: Option<&str>) -> Result<String, String> {
+    look::usable(brain).map_err(|_| format!("いまの頭脳（{}）では、見せてもらえないんだ。Claude Code にすると見られるよ。", brain.label()))?;
+    let mut taken = eyes::take(app)?;
+    if asked.is_some() {
+        taken.shown.words.extend(eyes::earlier());
+    }
+    let at = now();
+    let why = if asked.is_some() { Why::Asked } else { Why::Wanted };
+    // 記録に残せないものは、渡さない
+    change(app, false, |s| {
+        // 集めているあいだに、オフにされていないか
+        if !taken.kinds.iter().all(|kind| s.may(*kind, READY, at)) {
+            return Err("見ないでおくね。".into());
+        }
+        if asked.is_none() {
+            let day = today();
+            let used = eyes::DAILY - s.wanted_left(&day);
+            if used >= eyes::DAILY {
+                return Err("今日はもう見すぎ。".into());
+            }
+            s.wanted = Some((day, used + 1));
+        }
+        for kind in &taken.kinds {
+            s.record(*kind, why, at);
+        }
+        Ok(())
+    })?;
+    eyes::looking();
+    let started = std::time::Instant::now();
+    let answer = look::look(brain, exe, setup, &taken.shown, asked.unwrap_or("")).map_err(|_| "うまく見られなかった…".to_string())?;
+    let took = (started.elapsed().as_secs_f32(), eyes::size(&taken.shown));
+    // 測った値は、残せなくても困らない
+    let _ = change(app, false, |s| {
+        for sent in s.sent.iter_mut().filter(|sent| sent.at == at && taken.kinds.contains(&sent.kind)) {
+            sent.took = Some(took);
+        }
+        Ok(())
+    });
+    // 答えを待つあいだに、オフにされていたら出さない
+    if !taken.kinds.iter().all(|kind| may(app, *kind)) {
+        return Err("見ないでおくね。".into());
+    }
+    eyes::told(asked.unwrap_or(""), &answer);
+    Ok(answer)
+}
+
+/// 「見ないで」と言われた：何かがオンなら、「ちょっと見ないで」にする
+pub fn refused(app: &AppHandle) {
+    let s = settings(app);
+    if !s.paused(now()) && s.on.iter().any(|kind| READY.contains(kind)) {
+        let _ = pause(app, true);
+    }
+}
+
+/// 見せてよいか。種類を知らないアプリなら、設定で選べるように覚えておく
+fn judge(app: &AppHandle, front: &except::Front) -> except::Seen {
+    // 触らせないアプリが読めないときは、どれがそうか分からないので、全部見せない
+    let seen = match crate::confirm::known_blocked_apps(app) {
+        Some(blocked) => except::judge(front, &blocked, &settings(app).apps),
+        None => except::Seen::Hidden(except::Hide::Blocked),
+    };
+    if seen == except::Seen::Hidden(except::Hide::UnknownApp) && except::may_choose(&front.exe) {
+        remember_unknown(&mut UNKNOWN.lock().unwrap_or_else(|e| e.into_inner()), &front.exe);
+    }
+    seen
+}
+
 /// 「ちょっと見ないで」のあいだか
 pub fn paused(app: &AppHandle) -> bool {
     settings(app).paused(now())
@@ -201,6 +292,7 @@ fn pause(app: &AppHandle, on: bool) -> Result<(), String> {
         // 止めたあとに捨てる（先に捨てると、そのあいだに数えたものが残る）
         signs::drop(Kind::Work);
         signs::drop(Kind::Touch);
+        eyes::clear();
         show_when_over(app);
     }
     saved
@@ -209,6 +301,7 @@ fn pause(app: &AppHandle, on: bool) -> Result<(), String> {
 /// 起動したとき：前から止めていれば、終わったときに印を戻す
 pub fn init(app: &AppHandle) {
     signs::watch(app);
+    eyes::watch(app);
     if paused(app) {
         show_when_over(app);
     }
@@ -244,6 +337,8 @@ pub struct View {
     unknown: Vec<String>,
     /// 新しい順
     sent: Vec<Sent>,
+    /// いまの頭脳では中身を見せられないわけ。見せられるなら None
+    brain: Option<&'static str>,
 }
 
 fn view(app: &AppHandle) -> View {
@@ -257,6 +352,7 @@ fn view(app: &AppHandle) -> View {
         apps: s.apps,
         unknown,
         sent: s.sent.into_iter().rev().collect(),
+        brain: crate::chat::chosen_brain().and_then(|brain| look::usable(brain).err()),
     }
 }
 
@@ -270,6 +366,10 @@ pub fn see_switch(app: AppHandle, kind: Kind, on: bool) -> Result<View, String> 
     let saved = change(&app, !on, |s| s.switch(kind, on, READY));
     if !on {
         signs::drop(kind);
+        if matches!(kind, Kind::Titles | Kind::Screen) {
+            look::stop();
+            eyes::clear();
+        }
     }
     saved?;
     Ok(view(&app))
@@ -322,14 +422,7 @@ pub struct Look {
 pub async fn see_look(app: AppHandle) -> Result<Look, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let front = front::read();
-        // 触らせないアプリが読めないときは、どれがそうか分からないので、全部見せない
-        let seen = match crate::confirm::known_blocked_apps(&app) {
-            Some(blocked) => except::judge(&front, &blocked, &settings(&app).apps),
-            None => except::Seen::Hidden(except::Hide::Blocked),
-        };
-        if seen == except::Seen::Hidden(except::Hide::UnknownApp) && except::may_choose(&front.exe) {
-            remember_unknown(&mut UNKNOWN.lock().unwrap_or_else(|e| e.into_inner()), &front.exe);
-        }
+        let seen = judge(&app, &front);
         Look { app: front.exe, seen }
     })
     .await
@@ -388,6 +481,16 @@ mod tests {
         // アプリを開き直しても、止めたまま
         let again = parse(Some(serde_json::to_string(&s).unwrap()));
         assert_eq!(again, s);
+    }
+
+    #[test]
+    fn nemu_looks_by_itself_only_so_often() {
+        let mut s = Settings::default();
+        assert_eq!(s.wanted_left("2027-01-05"), eyes::DAILY);
+        s.wanted = Some(("2027-01-05".into(), 9));
+        assert_eq!((s.wanted_left("2027-01-05"), s.wanted_left("2027-01-06")), (1, eyes::DAILY));
+        s.wanted = Some(("2027-01-05".into(), 99));
+        assert_eq!(s.wanted_left("2027-01-05"), 0);
     }
 
     #[test]

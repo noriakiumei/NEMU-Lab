@@ -413,6 +413,80 @@ pub async fn chat_send(
     send(app, room, brain, model, effort, text, photo, files, None).await
 }
 
+/// チャットの「見せる」が押された：書いてあることばと一緒に、いま使っているウィンドウを見る係に見せる
+#[tauri::command]
+pub async fn chat_look(app: AppHandle, brain: Option<Brain>, model: Option<String>, effort: Option<String>, text: String) -> Result<(), String> {
+    look(app, brain, Setup { model, effort }, Some(text.trim().to_string())).await
+}
+
+/// ネムが見たくなった。いまの話を止めないように、返事を考えているあいだは見ない
+pub fn wants_to_look(app: &AppHandle) {
+    let (brain, setup) = LAST_CHOICE.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
+    // 見られない頭脳なら、だまってやめる（頼まれていないのに、できないと言わない）
+    if pick(brain).is_ok_and(|(brain, _)| crate::see::look::usable(brain).is_ok()) {
+        tauri::async_runtime::spawn(look(app.clone(), brain, setup, None));
+    }
+}
+
+/// 最後に話しかけたときの頭脳。まだ話していなければ、はじめに選ばれるもの
+pub fn chosen_brain() -> Option<Brain> {
+    let chosen = LAST_CHOICE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|(brain, _)| *brain);
+    chosen.or_else(|| pick(None).ok().map(|(brain, _)| brain))
+}
+
+/// 見る係に見せて、返事を出す。使う人のことばも、見たものも、いつもの頭脳・日記・短期記憶には渡さない
+async fn look(app: AppHandle, brain: Option<Brain>, setup: Setup, asked: Option<String>) -> Result<(), String> {
+    if BUSY.swap(true, Ordering::SeqCst) {
+        return Err("いま考えているところだよ。ちょっと待ってね".into());
+    }
+    if asked.is_some() {
+        *LAST_CHOICE.lock().unwrap_or_else(|e| e.into_inner()) = Some((brain, setup.clone()));
+        crate::talk::arrive(Room::Nemu);
+    }
+    STOP.store(false, Ordering::SeqCst);
+    voice::stage(&app, "返事を考え中");
+    let worker = app.clone();
+    let wanted = asked.is_none();
+    let answer = tauri::async_runtime::spawn_blocking(move || {
+        let (brain, exe) = pick(brain)?;
+        // 返事まで数秒かかるので、先にひとこと。何も見せられないときは、すぐあとにわけを言う
+        if !wanted && memory::active() == Owner::Nemu {
+            let short = "見るね。".to_string();
+            send_to_body(&worker, BodyCommand::ChatReply { text: short.clone(), said: short, mood: None, felt: false, seen: true });
+        }
+        crate::see::show_and_ask(&worker, brain, &exe, &setup, asked.as_deref())
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
+    match answer {
+        Ok(text) => {
+            post_seen(&app, &text);
+            // 続きのことばを、名前を呼ばなくても聞く。見たものの話は渡さない
+            crate::hear::gate::told(crate::see::told::KEPT);
+        }
+        // 自分から見ようとして見られなかった・使う人が止めたときは、何も言わない
+        Err(_) if wanted || STOP.load(Ordering::SeqCst) => {}
+        Err(why) => say_plainly(&app, &why),
+    }
+    BUSY.store(false, Ordering::SeqCst);
+    voice::stage(&app, "終わり");
+    let _ = app.emit_to("settings", "chat-done", ());
+    settle_forgotten(&app);
+    Ok(())
+}
+
+/// 決まった文を、ネムのことばとしてチャットと吹き出しに出す（見られなかったわけなど。中身は入らない）
+fn say_plainly(app: &AppHandle, text: &str) {
+    let owner = Owner::Nemu;
+    if let Ok(mut inbox) = INBOX.lock() {
+        inbox.done.push(Answer::new(Room::with(owner), owner, text.to_string(), false, false));
+    }
+    note(owner, &said_note(text));
+    if memory::active() == owner {
+        send_to_body(app, BodyCommand::ChatReply { text: text.to_string(), said: text.to_string(), mood: None, felt: false, seen: false });
+    }
+}
+
 /// `chat_send` の中身。`voiced` は、声で話しかけられたときの、文字にし終えるまでの時刻
 #[allow(clippy::too_many_arguments)]
 async fn send(
@@ -447,6 +521,17 @@ async fn send(
         return Err("ことばが空っぽだよ".into());
     }
     let room = room.unwrap_or_else(|| Room::with(memory::active()));
+    // 「画面見て」は、いつもの頭脳に渡さずに、見る係に見せる（決定 095）。「見ないで」は、止めてから、いつもの頭脳が答える
+    if room == Room::Nemu && text == spoken {
+        if crate::see::eyes::refuses(&spoken) {
+            crate::see::refused(&app);
+        } else if crate::see::eyes::asks(&spoken) && crate::see::eyes::on(&app) {
+            if voiced.is_some() {
+                early::decide(None);
+            }
+            return look(app, brain, Setup { model, effort }, Some(spoken)).await;
+        }
+    }
     // 日記に残すのは、使う人が言ったことだけ（このあとに付ける前置きは入れない）
     let kept = text.clone();
     // ほかの PC で話した続きなら、最近のやりとりを前に付けて渡す（頭脳はこの PC で話したことしか覚えていない）
@@ -1317,8 +1402,7 @@ fn seen_answer(owner: Owner, text: &str) -> Answer {
 /// 見る係の返事（`see::look`）を、チャットと吹き出しに出す。返事には見せたものの中身が入るので、いつもの出し方
 /// （`add_to_history`・`answer`）は使わない：チャットの記録・短期記憶・日記・頭脳・同期・通知には、決まった文だけが残る。
 /// 声も出さない（ElevenLabs を使っていると、返事が外へ送られるため）
-#[allow(dead_code)] // 呼ぶ所は、題名と画面の段階で作る（#316）
-pub fn post_seen(app: &AppHandle, text: &str) {
+fn post_seen(app: &AppHandle, text: &str) {
     let owner = Owner::Nemu;
     if let Ok(mut inbox) = INBOX.lock() {
         inbox.done.push(seen_answer(owner, text));
@@ -1410,6 +1494,7 @@ pub fn chat_status() -> ChatStatus {
 pub fn chat_stop(app: AppHandle) {
     if BUSY.load(Ordering::SeqCst) {
         STOP.store(true, Ordering::SeqCst);
+        crate::see::look::stop();
     }
     voice::send(&app, VoiceRequest::ChatStop);
 }
@@ -1453,6 +1538,7 @@ pub fn chat_forget(app: AppHandle) -> Result<(), String> {
     crate::talk::clear();
     crate::see::told::clear();
     crate::see::signs::clear();
+    crate::see::eyes::clear();
     crate::will::clear();
     crate::music::clear();
     pace::forget_words(&app);
@@ -1497,6 +1583,7 @@ pub fn forgot(app: &AppHandle, words: Vec<String>) {
     crate::will::forget(&own);
     crate::talk::forget(&words);
     crate::see::told::forget(&words);
+    crate::see::eyes::forget(&words);
     crate::music::forget(&words);
     pace::forget_words(app);
     crate::dances::forget(app, &words);
