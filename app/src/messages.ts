@@ -122,7 +122,7 @@ export type BodyCommand =
   /** 話しかけられたが、返すことがなかった。聞いているのをやめて、曲に戻る */
   | { type: "spokenOver" }
   /** ネムが会話の中で、踊る・曲に乗る・やめる・踊らないを決めた（dance-choice.ts、決定 093）。id があれば、できるかを body_chose で返す */
-  | { type: "choose"; id?: number; what: DanceWhat }
+  | { type: "choose"; id?: number; what: DanceWhat; own?: boolean }
   /** 会話で決めた踊りを、まだ始めていなければ取り消す。dancing なら、踊っている途中でもやめる */
   | { type: "settle"; dancing: boolean }
   /** 使う人に「やめて」「待って」と言われた：自分で選んだ反応（heed.ts、決定 098）をやめる。quiet（「静かに」）なら、歩く・曲に乗るなどもやめる */
