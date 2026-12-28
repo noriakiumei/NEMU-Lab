@@ -53,6 +53,17 @@ const TONES = [
   ['laugh2', 'はははは', '（NEMU. のアプリから：いまのことばは、笑いながら話しているように聞こえた）'],
   ['song', '夜の空に星がひとつ 君の窓をそっと照らす', '（NEMU. のアプリから：いまのことばは、歌っているように聞こえた。文字は、歌を聞き取ったもの）'],
 ];
+/** NEMU. に入れる文（#312 の 3）。3 つの会話で、同じことを確かめる */
+const LAUGHING = '（NEMU. のアプリから：いまのことばは、笑いながら話しているように聞こえた。わけは決めつけずに、笑いに合った返事をする）';
+const SINGING = '（NEMU. のアプリから：いまのことばは、歌っているように聞こえた。文字は、歌を聞き取ったもの。PASS にせず、歌ったことに触れて、ひとことだけ返す）';
+const HINTS = [
+  ['laugh', 'さっき先輩が椅子から落ちてさ', LAUGHING],
+  ['laugh2', 'はははは', LAUGHING],
+  ['song', '夜の空に星がひとつ 君の窓をそっと照らす', SINGING],
+  ['bad', '先輩が骨折して入院しちゃってさ', LAUGHING],
+  ['song2', 'ららら 明日はきっと晴れるから', SINGING],
+  ['other', 'お母さん その塩とって', LAUGHING],
+];
 const AGY = process.env.BENCH_AGY ?? 'gemini-4-hydrogen';
 const SIDES = {
   agy: ['high', 'medium', 'low'].map((effort) => ({ brain: 'agy', model: AGY, effort })),
@@ -202,7 +213,7 @@ async function compare(kind, sides, says) {
     // 時間帯の差が、片方だけに付かないように、順番を回す
     for (let n = 0; n < open.length; n += 1) {
       const it = open[(i + n) % open.length];
-      if (kind === 'tone') await one(it, say[0], say[1], { toned: say[2] });
+      if (kind !== 'speed') await one(it, say[0], say[1], { toned: say[2] });
       else await one(it, say[0], spoken(say[1]));
     }
   }
@@ -237,6 +248,7 @@ if (parts.includes('tone')) {
   const light = SIDES.claude.slice(1);
   await compare('tone', light, TONES.flatMap(([id, words, tone]) => [[`${id}-なし`, spoken(words)], [`${id}-あり`, spoken(words, tone), tone]]));
 }
+if (parts.includes('hint')) await compare('hint', [0, 1, 2].map(() => ({ brain: 'claude', model: 'sonnet', effort: 'low' })), HINTS.map(([id, words, tone]) => [id, spoken(words, tone)]));
 if (parts.includes('switch')) await change();
 save();
 
