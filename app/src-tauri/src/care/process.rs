@@ -123,7 +123,7 @@ pub fn idle(all: &[Proc], me: u32, windows: &str, blocked: &[String]) -> Vec<Idl
 }
 
 #[cfg(windows)]
-pub use win::{close, running_paths, snapshot, windows_dir};
+pub use win::{close, entries, running_paths, snapshot, windows_dir};
 
 #[cfg(not(windows))]
 mod other {
@@ -222,7 +222,7 @@ mod win {
     }
 
     /// 動いているプロセスの番号と親の番号
-    fn entries() -> Result<Vec<(u32, u32)>, String> {
+    pub fn entries() -> Result<Vec<(u32, u32)>, String> {
         let snapshot = Handle(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.map_err(|e| e.to_string())?);
         let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
         let mut found = Vec::new();

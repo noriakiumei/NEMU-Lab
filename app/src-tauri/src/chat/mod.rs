@@ -33,6 +33,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tauri::{AppHandle, Emitter};
 
+use crate::see::eyes::Wish;
 use crate::ai::Outcome;
 use crate::cli::{Brain, Setup};
 use crate::cli::BRAINS;
@@ -432,7 +433,7 @@ pub fn chat_refuse(app: AppHandle, text: String) -> bool {
 /// チャットの「見せる」が押された：書いてあることばと一緒に、いま使っているウィンドウを見る係に見せる
 #[tauri::command]
 pub async fn chat_look(app: AppHandle, brain: Option<Brain>, model: Option<String>, effort: Option<String>, text: String) -> Result<(), String> {
-    look(app, brain, Setup { model, effort }, Some(text.trim().to_string())).await
+    look(app, brain, Setup { model, effort }, Some(text.trim().to_string()), Wish::Look).await
 }
 
 /// ネムが見たくなった。いまの話を止めないように、返事を考えているあいだは見ない
@@ -441,7 +442,7 @@ pub fn wants_to_look(app: &AppHandle) {
     let Some(brain) = chosen_brain().filter(|brain| crate::see::look::usable(*brain).is_ok()) else { return };
     let last = LAST_CHOICE.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let setup = last.filter(|(last, _)| *last == Some(brain)).map(|(_, setup)| setup).unwrap_or_default();
-    tauri::async_runtime::spawn(look(app.clone(), Some(brain), setup, None));
+    tauri::async_runtime::spawn(look(app.clone(), Some(brain), setup, None, Wish::Look));
 }
 
 /// チャットの画面で選んでいる頭脳。画面が開いてから知らせてくるまでは None
@@ -476,7 +477,7 @@ async fn wait_for_quiet() -> Result<(), String> {
 }
 
 /// 見る係に見せて、返事を出す。使う人のことばも、見たものも、いつもの頭脳・日記・短期記憶には渡さない
-async fn look(app: AppHandle, brain: Option<Brain>, setup: Setup, asked: Option<String>) -> Result<(), String> {
+async fn look(app: AppHandle, brain: Option<Brain>, setup: Setup, asked: Option<String>, ask: Wish) -> Result<(), String> {
     let wanted = asked.is_none();
     if !wanted {
         crate::talk::arrive(Room::Nemu);
@@ -508,10 +509,10 @@ async fn look(app: AppHandle, brain: Option<Brain>, setup: Setup, asked: Option<
         let (brain, exe) = pick(Some(brain))?;
         // 返事まで数秒かかるので、先にひとこと。何も見せられないときは、すぐあとにわけを言う
         if !wanted && memory::active() == Owner::Nemu {
-            let short = "見るね。".to_string();
+            let short = if ask == Wish::Listen { "聞くね。" } else { "見るね。" }.to_string();
             send_to_body(&worker, BodyCommand::ChatReply { text: short.clone(), said: short, mood: None, felt: false, seen: true });
         }
-        crate::see::show_and_ask(&worker, ticket, brain, &exe, &setup, asked.as_deref())
+        crate::see::show_and_ask(&worker, ticket, brain, &exe, &setup, asked.as_deref(), ask)
     })
     .await
     .unwrap_or_else(|e| Err(e.to_string()));
@@ -597,11 +598,11 @@ async fn send(
             }
             return Ok(());
         }
-        if crate::see::eyes::asks(&spoken) && crate::see::eyes::on(&app) {
+        if let Some(ask) = crate::see::eyes::asks(&spoken).filter(|ask| crate::see::eyes::on(&app, *ask)) {
             if voiced.is_some() {
                 early::decide(None);
             }
-            return look(app, brain, Setup { model, effort }, Some(spoken)).await;
+            return look(app, brain, Setup { model, effort }, Some(spoken), ask).await;
         }
     }
     // 日記に残すのは、使う人が言ったことだけ（このあとに付ける前置きは入れない）
@@ -1604,7 +1605,7 @@ pub fn chat_forget(app: AppHandle) -> Result<(), String> {
     crate::talk::clear();
     crate::see::told::clear();
     crate::see::signs::clear();
-    crate::see::eyes::clear();
+    crate::see::clear();
     crate::will::clear();
     crate::music::clear();
     pace::forget_words(&app);

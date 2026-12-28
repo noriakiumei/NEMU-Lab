@@ -31,6 +31,9 @@ const AFTER_TALK: i64 = 10;
 pub const DAILY: u32 = 10;
 /// 見せるものを集める長さの上限
 const TAKE_LIMIT: Duration = Duration::from_secs(15);
+/// 動画の話し声を文字にする長さの上限。声だけのとき・画面や題名と一緒のとき（待たせないように短く）
+const WORDS_LIMIT: Duration = Duration::from_secs(9);
+const WORDS_WITH_SIGHT: Duration = Duration::from_secs(4);
 /// 続きを聞かれたとみる長さ
 const FOLLOW: Duration = Duration::from_secs(5 * 60);
 
@@ -80,9 +83,29 @@ impl Eyes {
     }
 }
 
+/// 頼まれたことば
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wish {
+    /// 画面を見て。動画の声も聞いていれば、一緒に見せる
+    Look,
+    /// 動画を見て。画面も題名もオフなら、動画の声だけを見せる
+    Watch,
+    /// 動画の話を聞いて
+    Listen,
+}
+
 /// 題名か画面を、見せてよいか
-pub fn on(app: &AppHandle) -> bool {
+fn sight(app: &AppHandle) -> bool {
     may(app, Kind::Screen) || may(app, Kind::Titles)
+}
+
+/// 頼まれたことに、答えられる種類がオンか。だめなら、いつもの頭脳に渡す
+pub fn on(app: &AppHandle, ask: Wish) -> bool {
+    match ask {
+        Wish::Look => sight(app),
+        Wish::Watch => sight(app) || may(app, Kind::Video),
+        Wish::Listen => may(app, Kind::Video),
+    }
 }
 
 /// 覚えていたウィンドウと、見た話を捨てる（オフにした・「ちょっと見ないで」・チャットの記録を消した）
@@ -92,6 +115,8 @@ pub fn clear() {
 
 /// 「〜は忘れて」と言われたことばを含む話を捨てる
 pub fn forget(words: &[String]) {
+    // 音のままでは、そのことばが入っているか分からないので、全部捨てる
+    super::ears::clear();
     let mut eyes = eyes();
     let hit = |text: &str| words.iter().any(|w| !w.is_empty() && text.contains(w.as_str()));
     if eyes.last.as_ref().is_some_and(|(_, asked, reply)| hit(asked) || hit(reply)) {
@@ -109,18 +134,21 @@ pub fn watch(app: &AppHandle) {
         let mut dice = chrono::Utc::now().timestamp_subsec_nanos();
         loop {
             std::thread::sleep(EVERY);
-            if !on(&app) {
+            if !on(&app, Wish::Watch) {
                 clear();
                 continue;
             }
-            if let Some(window) = super::front::window() {
+            if !sight(&app) {
+                let mut eyes = eyes();
+                (eyes.now, eyes.before) = (None, None);
+            } else if let Some(window) = super::front::window() {
                 let known = eyes().now.as_ref().is_some_and(|now| now.seat.window == window && !super::front::is_chrome(&now.seat.exe));
                 // Chrome は、同じ題名のまま別のタブに替わったり、はじめに拡張が答えなかったりするので、毎回聞く
                 if !known {
                     let seat = super::front::sit(window);
                     // 調べているあいだに止められていたら、覚えない
                     let mut eyes = eyes();
-                    if on(&app) {
+                    if sight(&app) {
                         eyes.sat(seat, Instant::now());
                     }
                 }
@@ -139,7 +167,8 @@ fn wants(app: &AppHandle) -> bool {
     use crate::memory::Owner;
     let settled = {
         let eyes = eyes();
-        eyes.now.as_ref().is_some_and(|now| now.app_since.elapsed() >= SETTLED) && eyes.looked.is_none_or(|at| at.elapsed() >= APART)
+        let ready = if sight(app) { eyes.now.as_ref().is_some_and(|now| now.app_since.elapsed() >= SETTLED) } else { super::ears::plenty() };
+        ready && eyes.looked.is_none_or(|at| at.elapsed() >= APART)
     };
     settled
         && super::wanted_left(app) > 0
@@ -170,8 +199,28 @@ pub struct Taken {
     pub kinds: Vec<Kind>,
 }
 
-/// 覚えているウィンドウを見分けて、見せてよければ、オンの種類だけを集める。だめなら、わけ
-pub fn take(app: &AppHandle) -> Result<Taken, &'static str> {
+/// オンの種類だけを集める。画面や題名を見せられないときは、動画の声も渡さない（わけを言う）
+pub fn take(app: &AppHandle, ticket: u64, ask: Wish) -> Result<Taken, &'static str> {
+    let mut taken = if ask != Wish::Listen && sight(app) { take_sight(app)? } else { Taken { shown: Shown::default(), kinds: Vec::new() } };
+    if may(app, Kind::Video) {
+        let alone = taken.kinds.is_empty();
+        match super::ears::take_in_time(app, ticket, if alone { WORDS_LIMIT } else { WORDS_WITH_SIGHT }) {
+            Ok(words) => {
+                taken.kinds.push(Kind::Video);
+                taken.shown.words.push(("直近 2 分の動画の話し声（機械が文字にしたので、聞き間違いがある）", words));
+            }
+            Err(why) if alone => return Err(why),
+            Err(_) => {}
+        }
+    }
+    if taken.kinds.is_empty() {
+        return Err("いまは、見せてもらってないよ。");
+    }
+    Ok(taken)
+}
+
+/// 覚えているウィンドウを見分けて、見せてよければ、題名と画面のうちオンのものを集める。だめなら、わけ
+fn take_sight(app: &AppHandle) -> Result<Taken, &'static str> {
     let seat = match super::front::window() {
         // 声で頼まれたときなど、NEMU. のウィンドウが前になければ、いま前にあるもの
         Some(window) => super::front::sit(window),
@@ -200,9 +249,6 @@ pub fn take(app: &AppHandle) -> Result<Taken, &'static str> {
         taken.kinds.push(Kind::Screen);
         taken.shown.picture = Some(("image/jpeg", picture));
     }
-    if taken.kinds.is_empty() {
-        return Err("いまは、見せてもらってないよ。");
-    }
     Ok(taken)
 }
 
@@ -217,16 +263,16 @@ fn same_after<T>(shoot: impl FnOnce() -> Result<T, &'static str>, check: impl Fn
 
 /// `take` を、`TAKE_LIMIT` までで切り上げる。相手のアプリや拡張が答えないと、いつまでも戻らないことがあるため。
 /// 途中で止められたら（`ticket` から変わったら）、わけも言わずにやめる
-pub fn take_in_time(app: &AppHandle, ticket: u64) -> Result<Taken, &'static str> {
+pub fn take_in_time(app: &AppHandle, ticket: u64, ask: Wish) -> Result<Taken, &'static str> {
     let (send, taken) = std::sync::mpsc::channel();
     let app = app.clone();
     std::thread::spawn(move || {
-        let _ = send.send(take(&app));
+        let _ = send.send(take(&app, ticket, ask));
     });
     wait(&taken, TAKE_LIMIT, || super::look::ticket() != ticket)
 }
 
-fn wait<T>(taken: &std::sync::mpsc::Receiver<Result<T, &'static str>>, limit: Duration, stopped: impl Fn() -> bool) -> Result<T, &'static str> {
+pub fn wait<T>(taken: &std::sync::mpsc::Receiver<Result<T, &'static str>>, limit: Duration, stopped: impl Fn() -> bool) -> Result<T, &'static str> {
     let since = Instant::now();
     loop {
         if stopped() {
@@ -262,7 +308,24 @@ pub fn told(asked: &str, reply: &str) {
 
 /// 見てほしいと頼んだことばか。文の全部が「（この画面を）見て」「画面どう思う」の形のときだけ。
 /// ほかのことばが 1 つでも付いていれば（「この画面で操作して」「見てくるね」）、いつもの頭脳に渡す
-pub fn asks(text: &str) -> bool {
+pub fn asks(text: &str) -> Option<Wish> {
+    if asks_to_look(text) {
+        return Some(if text.contains("動画") { Wish::Watch } else { Wish::Look });
+    }
+    // 「この動画、何の話？」も「ネムこの動画何の話」も
+    let part = parts(text).into_iter().filter(|part| !CALLS.contains(&part.as_str())).collect::<String>();
+    let part = called(&part).unwrap_or(&part);
+    SOUNDS.iter().filter_map(|what| part.strip_prefix(what)).any(|rest| {
+        let rest = ["を", "は", "って"].iter().find_map(|p| rest.strip_prefix(p)).unwrap_or(rest);
+        SAID.contains(&rest)
+    }).then_some(Wish::Listen)
+}
+
+/// 動画の話し声を指すことばと、聞いてほしい・何と言ったかをたずねることば
+const SOUNDS: &[&str] = &["この動画の声", "いまの動画の声", "今の動画の声", "動画の声", "この動画", "いまの動画", "今の動画", "動画"];
+const SAID: &[&str] = &["聞いて", "きいて", "聞いてた", "聞いてみて", "なんて言ってた", "何て言ってた", "何と言ってた", "なんて言ってる", "何て言ってる", "何言ってる", "なに言ってる", "何の話", "なんの話", "何の話してる", "なんの話してる"];
+
+fn asks_to_look(text: &str) -> bool {
     let mut looks = false;
     for part in parts(text) {
         // 「画面、見て」の前のほうは、それだけでは頼みにならない
@@ -281,9 +344,14 @@ pub fn asks(text: &str) -> bool {
 }
 
 const CALLS: &[&str] = &["ねえ", "ねぇ", "ね", "ネム", "ねむ", "NEMU", "あのさ", "ほら", "おい"];
-const SCREENS: &[&str] = &["画面", "この画面", "いまの画面", "今の画面", "このページ", "このサイト", "このウィンドウ", "いま見てるの", "今見てるの", "いま見てるやつ", "今見てるやつ", "いま見てるページ", "今見てるページ"];
+const SCREENS: &[&str] = &["画面", "この画面", "いまの画面", "今の画面", "このページ", "このサイト", "このウィンドウ", "いま見てるの", "今見てるの", "いま見てるやつ", "今見てるやつ", "いま見てるページ", "今見てるページ", "この動画", "いまの動画", "今の動画"];
 const LOOKS: &[&str] = &["見て", "みて", "見てみて", "見てよ", "見てね", "見てくれる", "見てくれない", "見てください", "見てほしい", "見てどう思う", "見える", "見えてる"];
 const THINK: &[&str] = &["どう", "どう思う", "どう見える", "なに", "何", "なにこれ", "何これ", "これなに", "これ何", "なんて書いてある", "何が見える", "なにが見える"];
+
+/// 頭の呼びかけを外したもの。「ね」だけは、切れていないと「ねこの動画」のようなことばと分けられないので外さない
+fn called(part: &str) -> Option<&str> {
+    CALLS.iter().filter(|call| **call != "ね").find_map(|call| part.strip_prefix(call))
+}
 
 /// 句読点と空白で分ける
 fn parts(text: &str) -> Vec<String> {
@@ -291,7 +359,7 @@ fn parts(text: &str) -> Vec<String> {
 }
 
 fn asks_part(part: &str) -> bool {
-    let start = CALLS.iter().chain(&["ちょっと"]).filter_map(|call| part.strip_prefix(call)).find(|rest| !rest.is_empty());
+    let start = called(part).or_else(|| part.strip_prefix("ちょっと")).filter(|rest| !rest.is_empty());
     // 「ネムこれ見て」も「これ見て」も
     [Some(part), start].into_iter().flatten().any(|part| {
         let after = |what: &&str| part.strip_prefix(*what).map(|rest| ["を", "は", "って"].iter().find_map(|p| rest.strip_prefix(p)).unwrap_or(rest));
@@ -317,13 +385,22 @@ mod tests {
     #[test]
     fn only_a_clear_request_looks() {
         for text in ["画面見て", "見て", "ねえ、この画面どう思う？", "いま見てるの、見て。これなに？", "これ見て！", "このページ見て", "ちょっと見て", "ネムこれ見て", "この画面を見てくれる？", "画面、見て"] {
-            assert!(asks(text), "{text}");
+            assert_eq!(asks(text), Some(Wish::Look), "{text}");
         }
         for text in [
             "", "ねえ", "おはよう", "これ何の曲？", "これなに？", "昨日の映画見てた？", "これ見てた？", "これ見てない", "画面が暗い", "この画面で操作して", "このメール読んで", "画面の明るさ、設定で直して",
             "画面見ないで", "この画面を見て、書いてある通りに保存して", "ちょっと見てくるね", "今見てる動画おもしろい", "画面見てると疲れる", "この画面見て、予定に入れて", "これ見てどうするの", "見てたよ", "どう思う？",
         ] {
-            assert!(!asks(text), "{text}");
+            assert_eq!(asks(text), None, "{text}");
+        }
+        for text in ["この動画どう思う？", "ネムこの動画見て", "ね、いまの動画見て"] {
+            assert_eq!(asks(text), Some(Wish::Watch), "{text}");
+        }
+        for text in ["この動画聞いて", "ネム、いまの動画なんて言ってた？", "この動画、何の話？", "この動画何言ってる？"] {
+            assert_eq!(asks(text), Some(Wish::Listen), "{text}");
+        }
+        for text in ["ねこの動画見て", "ねこの動画、何の話？", "ねこの画面見て", "動画の話聞いて", "動画の話聞いてくれる？", "いまのなんて言ってた？", "動画聞いてて思ったんだけど", "動画の話聞いてメモして", "動画作るの手伝って", "この動画保存して"] {
+            assert_eq!(asks(text), None, "{text}");
         }
     }
 
@@ -391,6 +468,7 @@ mod tests {
 
     #[test]
     fn what_was_said_is_forgotten_on_request() {
+        let _one = super::super::ears::ALONE.lock();
         told("これなに", "猫の絵だね");
         assert!(earlier().unwrap().1.contains("猫の絵"));
         forget(&["犬".into()]);

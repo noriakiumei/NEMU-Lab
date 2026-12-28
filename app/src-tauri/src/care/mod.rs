@@ -8,7 +8,7 @@
 //! - 自動で消すのは、ビルドの片づけをオンにしたときの、決めた日数より長く使っていないビルドだけ
 
 mod builds;
-mod process;
+pub(crate) mod process;
 mod storage;
 
 pub use storage::drives;
