@@ -91,6 +91,8 @@ const JUST_DID: i64 = 15;
 /// 途中で止まったことの続きをしたくなる分と、それが続く時間
 const RESUME: f64 = 0.12;
 const RESUME_FOR: i64 = 120;
+/// 「やめて」のあと、これだけ（秒）のあいだに止まったことは、使う人に止められたとみる
+const HUSHED_FOR: i64 = 10;
 /// 止まってすぐは、続きをしようとしない（分）
 const RESUME_AFTER: i64 = 3;
 /// したことに飽きて、またしたくなるまでの目安（分）
@@ -318,6 +320,9 @@ pub struct Mind {
     /// 飽き（意思の種類 → 0〜1）
     bored: BTreeMap<String, f64>,
     unfinished: Option<Unfinished>,
+    /// 使う人に「やめて」と言われたとき
+    #[serde(skip)]
+    hushed: Option<NaiveDateTime>,
     calls: Calls,
     said: Option<NaiveDateTime>,
     /// したいのに、まだできないこと（意思の種類 → 思った回数）
@@ -897,6 +902,11 @@ impl Mind {
         if how == End::Done && kind.id != REMEMBER {
             self.habits.did(kind.id, before.as_deref(), now);
         }
+        // 使う人に止められたのは、楽しくなかったことにはしない。続きもしたがらない
+        if how == End::Stopped && self.hushed.is_some_and(|t| (now - t).num_seconds().abs() <= HUSHED_FOR) {
+            self.bored.insert(kind.id.into(), 0.2);
+            return;
+        }
         if let Some(joy) = joy {
             self.grow.felt(kind.id, joy, how == End::Done, now);
         }
@@ -912,6 +922,12 @@ impl Mind {
             }
             End::Never => {}
         }
+    }
+
+    /// 使う人に「やめて」「静かに」と言われた。止まった意思は、すぐあとに `finished` で届く
+    pub fn hushed(&mut self, now: NaiveDateTime) {
+        self.hushed = Some(now);
+        self.unfinished = None;
     }
 
     /// まだ記録していない意思（終わり方の決まったところまで。古い順）

@@ -11,8 +11,12 @@ use std::collections::{BTreeMap, VecDeque};
 use chrono::{Duration, NaiveDateTime, Timelike};
 use serde::{Deserialize, Serialize};
 
-use super::core::{next, Scene};
+use super::core::{next, Need, Scene, NEEDS};
 use super::mood::{Feeling, Tone};
+
+#[path = "lessons.rs"]
+pub mod lessons;
+use lessons::Lessons;
 
 /// 何があったか
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -46,6 +50,9 @@ pub enum What {
 }
 
 impl What {
+    /// 全部（`#[derive]` では作れないので、足したらここにも足す。`every_kind_is_listed` が見る）
+    const ALL: &[What] = &[What::Music, What::Talk, What::Other, What::Call, What::Pat, What::Click, What::Spin, What::Carry, What::Window, What::Task, What::Back, What::Typed, What::Hour];
+
     fn name(self) -> &'static str {
         match self {
             What::Music => "曲",
@@ -196,7 +203,7 @@ impl React {
 }
 
 /// 選んだ理由
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Why {
     Missed,
@@ -255,6 +262,10 @@ pub struct Seen {
 #[derive(Debug, Clone)]
 pub struct Place {
     pub now: NaiveDateTime,
+    /// いまの足りなさ（`core.rs` の `NEED`）。どれだけ楽しいかに使う
+    pub lacks: [f64; NEEDS],
+    /// 前の結果を使い、いまの結果も覚えるか（設定）
+    pub learn: bool,
     /// 眠さ（0〜1）
     pub sleepy: f64,
     pub feeling: Feeling,
@@ -277,6 +288,8 @@ pub struct Place {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Answer {
+    /// 覚えた結果の番号（見せられなかったら、これで知らせる）
+    pub id: Option<u64>,
     pub react: React,
     pub why: Why,
     /// つぶやくなら、そのことば
@@ -462,11 +475,18 @@ pub struct Heed {
     barred: BTreeMap<React, NaiveDateTime>,
     did: VecDeque<Did>,
     line: usize,
+    /// 結果（ファイルに残す）
+    pub lessons: Lessons,
 }
 
 impl Heed {
     pub fn new(seed: u64) -> Self {
         Self { seed, ..Self::default() }
+    }
+
+    /// 前に覚えた結果を使う
+    pub fn with(self, lessons: Lessons) -> Self {
+        Self { lessons, ..self }
     }
 
     fn pass(&mut self, now: NaiveDateTime) {
@@ -482,6 +502,7 @@ impl Heed {
             *until = (*until).min(now + Duration::minutes(BARRED_FOR));
         }
         self.barred.retain(|_, until| *until > now);
+        self.lessons.pass(now);
     }
 
     /// 使う人に「やめて」「待って」と言われた。すぐ前の反応を、しばらく選ばない。`quiet`（「静かに」）なら、体と声で目立つものを全部。
@@ -490,6 +511,11 @@ impl Heed {
         self.pass(now);
         // 見せた反応のうち、最後のもの（流したことは、止められていない）
         let last = self.did.iter().rev().find(|d| !d.react.passes()).filter(|d| now - d.at <= Duration::minutes(JUST_NOW)).map(|d| d.react);
+        let shown = last.into_iter().chain(self.did.iter().rev().map(|d| d.react).find(|r| riding && r.rides()));
+        for react in shown.collect::<std::collections::BTreeSet<_>>() {
+            // 乗っていた曲は、だいぶ前に選んだものかもしれない
+            self.lessons.stopped(react, now - if react.rides() && riding { Duration::hours(6) } else { Duration::minutes(JUST_NOW) });
+        }
         for row in ROWS {
             let react = row.react;
             let same = last == Some(react) || (riding && react.rides());
@@ -551,6 +577,24 @@ impl Heed {
         (seen.what.usual().1 + 0.3 * good + 0.25 * suits - 0.35 * used - 0.2 * (place.sleepy - DROWSY).max(0.0)).clamp(0.0, 1.0)
     }
 
+    /// ネム自身が、どれだけ楽しいか。足りないものが満たされるほど楽しく、眠い・続きすぎなら減る。相手の反応は入れない
+    fn joy(react: React, place: &Place, used: f64) -> Option<f64> {
+        let lack = |need: Need| place.lacks[need as usize];
+        let own = match react {
+            _ if react.passes() => return None,
+            React::Groove => 0.45 * lack(Need::Thrill) + 0.35 * lack(Need::Body),
+            React::Faint => 0.2 * lack(Need::Thrill) + 0.2 * lack(Need::Body),
+            React::Glance | React::Listen | React::Tilt => 0.45 * lack(Need::Curiosity),
+            React::Say | React::Smile | React::Usual => 0.45 * lack(Need::Company),
+            React::Near => 0.3 * lack(Need::Quiet),
+            React::Nap => 0.5 * lack(Need::Sleep),
+            React::Startle | React::Annoyed | React::Away | React::Enough => -0.25,
+            React::Ignore | React::Eyes | React::Later | React::Pass | React::Mute => return None,
+        };
+        let tired = if react == React::Nap { 0.0 } else { 0.3 * (place.sleepy - DROWSY).max(0.0) };
+        Some(own - tired - 0.25 * used)
+    }
+
     /// 気づいて、選ぶ
     pub fn choose(&mut self, seen: &Seen, place: &Place) -> Answer {
         self.pass(place.now);
@@ -571,11 +615,15 @@ impl Heed {
             self.line = (self.line + 1 + (next(&mut self.seed) * (lines.len() - 1) as f64) as usize) % lines.len();
             lines[self.line]
         });
+        let mut id = None;
         // 同じ反応が続いているだけなら、1 件のまま
         if seen.now != Some(react) || self.did.back().is_none_or(|d| d.what != seen.what) {
             self.did.push_back(Did { at: place.now, what: seen.what, react, why });
             while self.did.len() > KEEP {
                 self.did.pop_front();
+            }
+            if place.learn {
+                id = Some(self.lessons.add(place.now, (seen.what, react, why), place.scene, place.feeling.tone(), Self::joy(react, place, used)));
             }
         }
         let again = match react {
@@ -585,7 +633,7 @@ impl Heed {
             _ if seen.what == What::Pat => 8.0,
             _ => 70.0,
         };
-        Answer { react, why, words, again: again * (0.7 + 0.6 * next(&mut self.seed)) }
+        Answer { id, react, why, words, again: again * (0.7 + 0.6 * next(&mut self.seed)) }
     }
 
     fn pick(&mut self, seen: &Seen, place: &Place, used: f64) -> (React, Why) {
@@ -595,7 +643,8 @@ impl Heed {
             let why = if place.asleep || place.sleepy > 0.75 { Why::Sleepy } else if place.busy { Why::Absorbed } else { Why::Missed };
             return (React::Ignore, why);
         }
-        let care = Self::caring(seen, place, used);
+        let pull = if place.learn { self.lessons.pull(seen.what, place.scene, place.now) } else { 0.0 };
+        let care = (Self::caring(seen, place, used) + pull).clamp(0.0, 1.0);
         let tone = place.feeling.tone();
         let weights: Vec<(React, f64)> = ROWS
             .iter()
@@ -611,6 +660,9 @@ impl Heed {
                     // うとうとするのは、本当に眠いときの、静かな曲だけ
                     React::Nap if place.sleepy < 0.6 || seen.calm != Some(true) => w = 0.0,
                     _ => {}
+                }
+                if place.learn && !r.react.passes() {
+                    w *= self.lessons.wary(r.what, r.react, place.scene, place.now);
                 }
                 // 続いているあいだは、いまの反応を続けやすい
                 if seen.now == Some(r.react) || (riding && r.react == React::Groove) || (seen.now.is_some_and(React::passes) && r.react == React::Ignore) {
@@ -668,9 +720,10 @@ impl Heed {
         self.did.iter().rev().map(|d| (d.at, d.what.name(), d.react.name(), d.why.name())).collect()
     }
 
-    /// 最近の反応を忘れる（設定の「チャットの記録を消す」）。止められたことは、残しておく
+    /// 最近の反応と、覚えた結果を忘れる（設定の「チャットの記録を消す」）。止められたことは、残しておく
     pub fn clear(&mut self) {
         self.did.clear();
+        self.lessons.clear();
     }
 }
 

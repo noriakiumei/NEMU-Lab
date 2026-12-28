@@ -20,14 +20,16 @@ export interface TouchStage {
   /** 使う人が通話しているか（前に調べた答えを、すぐ返す） */
   calling(): Promise<boolean>;
   face(emotion: Emotion): void;
-  /** ことばを言う。`over` なら、出ている吹き出しに替えて言う */
-  say(words: string, over: boolean): void;
+  /** ことばを言う。`over` なら、出ている吹き出しに替えて言う。言えなければ false */
+  say(words: string, over: boolean): boolean;
   /** 触った人のほうを、少し見る。`head` なら顔も */
   look(head: boolean): void;
   tilt(): void;
   leave(): void;
   /** なでられている顔・余韻を、もういい、という形にする（false なら、元に戻す） */
   enough(on: boolean): void;
+  /** 選んだ返しを、見せられなかった */
+  missed(answer: HeedAnswer): void;
 }
 
 /** 回された・運ばれたあと、返すまで待つ長さと、それより遅れたらやめる長さ（秒） */
@@ -83,7 +85,7 @@ export class Touch {
     const token = ++this.token;
     const [answer] = await Promise.all([this.ask("click", null, this.slow), this.checkCall()]);
     // 待っているあいだに、ほかの指示・セリフが来た、いなくなった
-    if (token !== this.token || !this.stage.decides) return;
+    if (token !== this.token || !this.stage.decides) return answer ? this.stage.missed(answer) : undefined;
     if (answer && answer.react !== "usual") this.show(answer, true);
     else if (!answer && this.call) this.stage.look(true);
     else usual();
@@ -144,7 +146,8 @@ export class Touch {
     pat.asking = false;
     pat.wait = answer?.again ?? 20;
     // 聞いているあいだに、手が離れた・なで直された・止められた
-    if (!answer || this.pat !== pat || !this.stage.decides) return;
+    if (!answer) return;
+    if (this.pat !== pat || !this.stage.decides) return this.stage.missed(answer);
     const again = pat.react === answer.react;
     pat.react = this.last = answer.react;
     if (!again && answer.react !== "usual") this.show(answer, false);
@@ -153,7 +156,9 @@ export class Touch {
   private async askMoved(what: "spin" | "carry") {
     const token = ++this.token;
     const answer = await this.ask(what, null);
-    if (answer && token === this.token && this.stage.ready) this.show(answer, false);
+    if (!answer) return;
+    if (token === this.token && this.stage.ready) this.show(answer, false);
+    else this.stage.missed(answer);
   }
 
   private async ask(what: TouchWhat, now: HeedReact | null, slow?: number): Promise<HeedAnswer | null> {
@@ -165,7 +170,8 @@ export class Touch {
     return Promise.race([answer, new Promise<null>((done) => setTimeout(done, slow, null))]);
   }
 
-  private show({ react, words }: HeedAnswer, over: boolean) {
+  private show(answer: HeedAnswer, over: boolean) {
+    const { react, words } = answer;
     const { stage } = this;
     switch (react) {
       case "smile":
@@ -175,11 +181,10 @@ export class Touch {
       case "glance":
         return stage.look(true);
       case "tilt":
-        if (stage.free) stage.tilt();
-        return;
+        return stage.free ? stage.tilt() : stage.missed(answer);
       case "enough":
         stage.enough(true);
-        if (words) stage.say(words, over);
+        if (words && !stage.say(words, over)) stage.missed(answer);
         return;
       case "annoyed":
         stage.enough(true);

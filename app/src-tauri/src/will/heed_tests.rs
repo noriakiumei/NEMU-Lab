@@ -6,7 +6,7 @@ fn at(hour: u32, minute: u32) -> NaiveDateTime {
 
 /// 夜、ひとりで立っている
 fn place() -> Place {
-    Place { now: at(21, 0), sleepy: 0.3, feeling: Feeling::default(), scene: Scene::Alone, heavy: false, typing: false, call: false, busy: false, asleep: false, free: true, walk: true, may_say: true }
+    Place { now: at(21, 0), lacks: [0.4; NEEDS], learn: false, sleepy: 0.3, feeling: Feeling::default(), scene: Scene::Alone, heavy: false, typing: false, call: false, busy: false, asleep: false, free: true, walk: true, may_say: true }
 }
 
 fn seen(what: What) -> Seen {
@@ -408,4 +408,185 @@ fn stop_bars_what_was_shown_even_if_something_was_let_pass_since() {
         return;
     }
     panic!("試す組が見つからない");
+}
+
+// ---- 結果を覚えて、次に使う（lessons.rs） ----
+
+use super::lessons::KEEP as KEEP_LESSONS;
+
+/// 結果を覚えながら `days` 日を過ごす。見せた反応のあとに `after` を呼ぶ。日ごとの、流した割合を返す
+fn grow(heed: &mut Heed, days: i64, lacks: [f64; NEEDS], after: impl Fn(&mut Heed, &Answer, NaiveDateTime)) -> Vec<f64> {
+    (0..days)
+        .map(|d| {
+            let (mut passed, mut all) = (0, 0);
+            for (hour, minute, what, sudden, calm, _) in day() {
+                let now = at(hour, minute) + Duration::days(d);
+                let answer = heed.choose(&Seen { what, sudden, calm, now: None }, &Place { now, lacks, learn: true, call: what == What::Call, feeling: LIVELY, ..place() });
+                all += 1;
+                passed += usize::from(answer.react.passes());
+                if !answer.react.passes() {
+                    after(heed, &answer, now + Duration::minutes(1));
+                }
+            }
+            passed as f64 / all as f64
+        })
+        .collect()
+}
+
+fn mean(all: &[f64]) -> f64 {
+    all.iter().sum::<f64>() / all.len() as f64
+}
+
+#[test]
+fn sixty_days_with_someone_who_loves_everything_do_not_make_her_eager() {
+    for lacks in [[0.4; NEEDS], [1.0; NEEDS]] {
+        let (mut before, mut last) = (Vec::new(), Vec::new());
+        for seed in 0..6 {
+            let days = grow(&mut Heed::new(seed), 60, lacks, |heed, _, now| heed.lessons.petted(now));
+            before.extend(grow(&mut Heed::new(seed), 10, lacks, |heed, _, _| heed.lessons.clear()));
+            last.extend_from_slice(&days[50..]);
+        }
+        let (before, last) = (mean(&before), mean(&last));
+        println!("流した割合：覚える前 {before:.2}・何でも撫でる人と 60 日 {last:.2}");
+        assert!(last > before / 2.0, "{before:.2} → {last:.2}");
+    }
+}
+
+#[test]
+fn what_was_stopped_fades_in_that_scene_and_little_elsewhere() {
+    let music = Seen { calm: Some(false), ..seen(What::Music) };
+    let rides = |stops: usize, scene: Scene| {
+        let mut n = 0;
+        for seed in 0..600 {
+            let mut heed = Heed::new(seed);
+            for i in 0..stops {
+                let then = at(21, 0) - Duration::days(1 + i as i64);
+                for react in [React::Groove, React::Faint] {
+                    heed.lessons.add(then, (What::Music, react, Why::Liked), Scene::Alone, Tone::Calm, Some(0.3));
+                    heed.lessons.stopped(react, then);
+                }
+            }
+            n += usize::from(heed.choose(&music, &Place { learn: true, feeling: LIVELY, scene, ..place() }).react.rides());
+        }
+        n as f64 / 600.0
+    };
+    let (alone, alone_after) = (rides(0, Scene::Alone), rides(3, Scene::Alone));
+    let (beside, beside_after) = (rides(0, Scene::Beside), rides(3, Scene::Beside));
+    println!("曲に乗る：止められた場面 {alone:.2} → {alone_after:.2}・ほかの場面 {beside:.2} → {beside_after:.2}");
+    assert!(alone_after < alone * 0.6, "{alone:.2} → {alone_after:.2}");
+    assert!(beside_after / beside > alone_after / alone + 0.1, "{beside:.2} → {beside_after:.2}");
+}
+
+#[test]
+fn being_stopped_is_not_being_unhappy_and_petting_adds_at_most_half() {
+    let mut l = Lessons::default();
+    let now = at(21, 0);
+    let add = |l: &mut Lessons, what, react, joy| l.add(now, (what, react, Why::Liked), Scene::Alone, Tone::Calm, joy);
+    for _ in 0..20 {
+        add(&mut l, What::Music, React::Groove, Some(0.4));
+        add(&mut l, What::Window, React::Glance, Some(0.1));
+    }
+    let (music, window) = (l.pull(What::Music, Scene::Alone, now), l.pull(What::Window, Scene::Alone, now));
+    assert!(music > 0.0 && window < 0.0 && music <= 0.1 && window >= -0.1, "{music} {window}");
+    // 止められた・見せられなかった・流したことは、よくも悪くもしない
+    add(&mut l, What::Music, React::Groove, Some(-1.0));
+    l.stopped(React::Groove, now);
+    let id = add(&mut l, What::Music, React::Groove, Some(-1.0));
+    l.missed(id);
+    add(&mut l, What::Music, React::Ignore, None);
+    assert_eq!(l.pull(What::Music, Scene::Alone, now), music);
+    // 楽しくなかったことは、撫でられても楽しかったことにならない
+    let unhappy = |pet: bool| {
+        let mut l = l.clone();
+        add(&mut l, What::Other, React::Startle, Some(-0.25));
+        if pet {
+            l.petted(now);
+        }
+        l.pull(What::Other, Scene::Alone, now)
+    };
+    assert_eq!(unhappy(true), unhappy(false));
+    // 触られたことへの返しは、撫でられても変わらない
+    let id = add(&mut l, What::Pat, React::Usual, Some(0.2));
+    l.petted(now);
+    assert!(l.shown(1)[0].id == id && serde_json::to_value(&l.shown(1)[0]).unwrap()["after"].is_null());
+}
+
+#[test]
+fn lessons_can_be_forgotten_one_by_one_all_and_back_to_a_day() {
+    let mut heed = Heed::new(3);
+    grow(&mut heed, 5, [0.4; NEEDS], |_, _, _| {});
+    let l = &mut heed.lessons;
+    assert_eq!(l.days().len(), 5);
+    let id = l.shown(1)[0].id;
+    l.forget(id);
+    assert!(l.shown(KEEP_LESSONS).iter().all(|s| s.id != id));
+    let day = l.days()[2];
+    l.back_to(day);
+    assert_eq!((l.days().len(), l.days()[0]), (3, day));
+    // 戻したあとは、その日までに覚えたのと同じ選び方
+    let mut same = Heed::new(3);
+    grow(&mut same, 3, [0.4; NEEDS], |_, _, _| {});
+    for &what in What::ALL {
+        assert_eq!(l.pull(what, Scene::Alone, at(23, 59)), same.lessons.pull(what, Scene::Alone, at(23, 59)));
+    }
+    // 読み直しても同じ。消したあとも、番号は使い回さない
+    let read: Lessons = serde_json::from_str(&serde_json::to_string(&*l).unwrap()).unwrap();
+    assert_eq!(serde_json::to_string(&read).unwrap(), serde_json::to_string(&*l).unwrap());
+    let last = l.shown(1)[0].id;
+    l.clear();
+    assert!(l.shown(1).is_empty() && l.days().is_empty() && l.leaning(at(23, 0)).is_empty() && l.take_dirty());
+    assert!(l.add(at(23, 0), (What::Music, React::Groove, Why::Liked), Scene::Alone, Tone::Calm, None) > last);
+}
+
+#[test]
+fn lessons_stay_small_and_hold_only_tags() {
+    let mut l = Lessons::default();
+    for i in 0..KEEP_LESSONS as i64 + 50 {
+        l.add(at(21, 0) + Duration::seconds(i), (What::Window, React::Startle, Why::Absorbed), Scene::Together, Tone::Calm, Some(-0.25));
+        l.petted(at(21, 0) + Duration::seconds(i));
+    }
+    let text = serde_json::to_string(&l).unwrap();
+    println!("覚えた結果 {} 件で {} バイト", KEEP_LESSONS, text.len());
+    assert!(text.len() < 2_000_000 && l.shown(usize::MAX).len() == KEEP_LESSONS);
+    // 札・時刻・数だけ。ことばや題名を入れる欄を足したら、ここで落ちる
+    let one = &serde_json::from_str::<serde_json::Value>(&text).unwrap()["all"][0];
+    let keys: Vec<&str> = one.as_object().unwrap().keys().map(String::as_str).collect();
+    assert!(keys.iter().all(|k| ["id", "at", "what", "scene", "mood", "react", "why", "how", "petted", "joy"].contains(k)), "{keys:?}");
+    // 読めないものが混ざっていても、読める分は使う
+    let broken = text.replacen("\"window\"", "\"smell\"", 1);
+    assert_eq!(serde_json::from_str::<Lessons>(&broken).unwrap().shown(usize::MAX).len(), KEEP_LESSONS - 1);
+    // いっぱいまで覚えていても、選ぶのは遅くならない
+    let mut heed = Heed::new(1).with(l);
+    let start = std::time::Instant::now();
+    for i in 0..100 {
+        heed.choose(&seen(What::Window), &Place { now: at(23, 30) + Duration::minutes(i), learn: true, ..place() });
+    }
+    println!("いっぱいまで覚えて、1 回選ぶのに {:?}", start.elapsed() / 100);
+}
+
+#[test]
+fn turned_off_she_neither_learns_nor_uses_it() {
+    let mut taught = Heed::new(9);
+    grow(&mut taught, 10, [0.6; NEEDS], |heed, a, now| heed.lessons.stopped(a.react, now - Duration::minutes(2)));
+    let (count, lessons) = (taught.lessons.shown(usize::MAX).len(), taught.lessons.clone());
+    let (mut with, mut without) = (Heed::new(5).with(lessons), Heed::new(5));
+    for i in 0..200 {
+        let p = Place { now: at(21, 0) + Duration::days(11) + Duration::minutes(i * 7), learn: false, ..place() };
+        let what = What::ALL[i as usize % What::ALL.len()];
+        let answer = with.choose(&seen(what), &p);
+        assert_eq!(answer, without.choose(&seen(what), &p));
+        assert!(answer.id.is_none());
+    }
+    assert_eq!(with.lessons.shown(usize::MAX).len(), count);
+}
+
+#[test]
+fn every_kind_is_listed() {
+    // What を足すと、この match がコンパイルできなくなる。ALL にも足す
+    for what in What::ALL {
+        match what {
+            What::Music | What::Talk | What::Other | What::Call | What::Pat | What::Click | What::Spin | What::Carry | What::Window | What::Task | What::Back | What::Typed | What::Hour => {}
+        }
+    }
+    assert_eq!(What::ALL.iter().collect::<std::collections::BTreeSet<_>>().len(), 13);
 }

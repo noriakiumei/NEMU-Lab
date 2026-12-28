@@ -55,7 +55,7 @@ import { placeVoiceLabel, setupVoiceLabel, voiceLabelBottom } from "./voice-labe
 import { placeHeardWords, watchHeardWords } from "./heard-words";
 import { GoingHome } from "./going-home";
 import { readStrollLevel, STROLL_KEY, StrollDirector } from "./stroll";
-import { HEED_MUSIC_KEY, HEED_SOUND_KEY, HEED_TOUCH_KEY, HEED_WORK_KEY, HeedEars, Heeder, HeedWork, heeds, mockHeed, type HeedAnswer, type HeedSeen, type HeedSound } from "./heed";
+import { HEED_MUSIC_KEY, HEED_SOUND_KEY, HEED_TOUCH_KEY, HEED_WORK_KEY, HEED_LEARN_KEY, learns, HeedEars, Heeder, HeedWork, heeds, mockHeed, type HeedAnswer, type HeedSeen, type HeedSound } from "./heed";
 import { Touch } from "./touch";
 import { CHAT_TYPING_KEY, mockWillMind, readWillLevel, WILL_KEY, WILL_TRY_KEY, WillRunner, type Will } from "./will";
 import { READ_AFTER, UserWork } from "./user-work";
@@ -354,9 +354,12 @@ const chooseReact = (free: (seen: HeedSeen) => boolean) =>
         invoke<HeedAnswer | null>("heed_choose", {
           seen,
           senses: { scene: nemu.scene, sitting: nemu.seated, canSit: nemu.canSitHere, standUp: nemu.mayStandUp, walk: strollLevel !== "off" && !nemu.seated, dance: false, pace: willLevel === "off" ? "low" : willLevel },
-          body: { typing: heedTyping(), busy: stroll.phase !== "off" || nemu.idleMotion !== null || will.active, asleep: nemu.idleMotion?.act === "doze", free: free(seen) },
+          body: { typing: heedTyping(), busy: stroll.phase !== "off" || nemu.idleMotion !== null || will.active, asleep: nemu.idleMotion?.act === "doze", free: free(seen), learn: learns(localStorage.getItem(HEED_LEARN_KEY)) },
         })
     : mockHeed;
+const missedReact = (answer: HeedAnswer) => {
+  if (answer.id != null) void invoke("heed_missed", { id: answer.id }).catch(console.error);
+};
 const heed = new Heeder(
   chooseReact(heedFree),
   {
@@ -398,6 +401,7 @@ const heed = new Heeder(
       stroll.cancel("やめてと言われた");
       nemu.halt();
     },
+    missed: missedReact,
   },
 );
 const ears = new HeedEars(heed);
@@ -420,8 +424,11 @@ const touch = new Touch(
     face: (emotion) => nemu.setEmotion(emotion),
     calling: async () => backend.name === "tauri" && invoke<boolean>("heed_call"),
     say: (words, over) => {
-      if (over || !bubble.shown) speak([words], "neutral", () => {});
+      if (!over && bubble.shown) return false;
+      speak([words], "neutral", () => {});
+      return true;
     },
+    missed: missedReact,
     look: (head) => {
       heedLook = 1.6;
       nemu.lookAt({ ...lastDragPoint, weight: head ? 0.8 : 0 });

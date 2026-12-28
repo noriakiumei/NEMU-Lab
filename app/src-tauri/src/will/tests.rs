@@ -767,3 +767,31 @@ fn asked_to_dance_she_answers_from_how_she_feels() {
     mind.pass(later);
     assert_ne!(mind.dance_urge(&CALM, Feeling::default(), later).1, "さっき踊ったばかりで、疲れた");
 }
+
+#[test]
+fn what_the_user_stopped_is_neither_unhappy_nor_unfinished() {
+    let a = around(CALM);
+    let stop = |hushed: Option<i64>| {
+        let mut mind = Mind::new(1);
+        let will = mind.force("walk", &a).unwrap();
+        if let Some(seconds) = hushed {
+            mind.hushed(a.now - Duration::seconds(seconds));
+        }
+        mind.finished(will.id, End::Stopped, a.now);
+        assert_eq!(mind.recent.back().unwrap().outcome, Outcome::Stopped);
+        mind
+    };
+    let mut fresh = Mind::new(1);
+    fresh.force("walk", &a).unwrap();
+    let grow = |mind: &Mind| serde_json::to_string(&mind.grow).unwrap();
+    let hushed = stop(Some(1));
+    assert!(hushed.unfinished.is_none() && grow(&hushed) == grow(&fresh));
+    // ほかの理由で止まったなら、前のまま
+    for other in [stop(None), stop(Some(60))] {
+        assert!(other.unfinished.is_some() && grow(&other) != grow(&fresh));
+    }
+    // 前にしかけていたことの続きも、したがらない
+    let mut mind = stop(None);
+    mind.hushed(a.now);
+    assert!(mind.unfinished.is_none());
+}
