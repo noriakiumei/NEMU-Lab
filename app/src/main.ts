@@ -330,7 +330,7 @@ window.addEventListener("storage", (event) => {
   // 「意思を試す」：書いた時刻が付いているので、同じ種類を続けて頼んでも届く
   if (event.key === WILL_TRY_KEY && event.newValue && isNemu() && !inRoom) will.try(event.newValue.split("@")[0]);
 });
-// ---- 気づいて、反応を選ぶ（heed.ts、決定 096）。「ネムが決める」「前のまま」は設定の画面（localStorage） ----
+// ---- 気づいて、反応を選ぶ（heed.ts、決定 098）。「ネムが決める」「前のまま」は設定の画面（localStorage） ----
 let heedMusic = heeds(localStorage.getItem(HEED_MUSIC_KEY));
 let heedSound = heeds(localStorage.getItem(HEED_SOUND_KEY));
 let heedTouch = heeds(localStorage.getItem(HEED_TOUCH_KEY));
