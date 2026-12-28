@@ -610,7 +610,7 @@ fn chose(what: What, good: impl Fn(React) -> bool) -> (Heed, Answer) {
 
 #[test]
 fn stop_and_petting_go_to_what_was_really_shown() {
-    let stopped = Some("止められた".to_string());
+    let stopped = [Some("止められた".to_string())];
     // 笑ったのは、だいぶ前。会話で決めた踊りや鼻歌を止められても、関係ない
     let (mut heed, _) = chose(What::Back, |r| r == React::Smile);
     heed.stopped(false, true, at(22, 0));
@@ -623,7 +623,7 @@ fn stop_and_petting_go_to_what_was_really_shown() {
     let mut riding = heed;
     riding.did.back_mut().unwrap().until = at(21, 29);
     riding.stopped(false, true, at(21, 30));
-    assert_eq!(afters(&riding), [stopped.clone()]);
+    assert_eq!(afters(&riding), stopped);
     // 選んでいる途中で止められた・先に見せられなかった：どちらの順でも「見せられなかった」
     let id = ride.id.unwrap();
     for stop_first in [true, false] {
