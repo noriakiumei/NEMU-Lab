@@ -207,6 +207,8 @@ pub fn run() {
             will::will_cared,
             will::body::body_now,
             will::body::body_chose,
+            will::heed_choose,
+            will::heed_call,
             will::will_view,
             will::will_log_open,
             dances::dances_list,

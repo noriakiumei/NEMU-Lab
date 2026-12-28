@@ -546,7 +546,12 @@ impl Mind {
             && self.calls.last.is_none_or(|t| around.now - t >= Duration::minutes(gap))
     }
 
-    fn may_say(&self, around: &Around) -> bool {
+    /// 意思のほかで、つぶやいた（`heed.rs`）。つぶやきの間隔を一緒に数える
+    pub fn spoke(&mut self, now: NaiveDateTime) {
+        self.said = Some(now);
+    }
+
+    pub fn may_say(&self, around: &Around) -> bool {
         // 沈んでいるときは、口数が減る
         let low = self.feeling(&self.lacks(&around.life), around.talk, around.now).tone() == Tone::Low;
         let (_, beside, alone) = around.pace.gaps();

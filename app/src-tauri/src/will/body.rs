@@ -330,17 +330,23 @@ fn keep_watch(app: &AppHandle, mut room: Room) {
 /// 使う人のことばを聞いた（返事を考え始める前）。「やめて」なら、頭脳を待たずに止める
 pub fn heard(app: &AppHandle, room: Room, said: &str) {
     let out = out();
-    let stop = with(|s| {
+    let quiet = asks_quiet(said);
+    let halt = out && (quiet || asks_to_halt(said));
+    let (moving, stop) = with(|s| {
         s.turn = Some(Turn { room, said: said.into() });
         let moving = s.chosen || s.body.as_ref().is_some_and(|b| b.doing.to_music() || b.dancing_by_choice());
-        let stop = out && asks_to_stop(said, moving);
-        if stop {
+        let stop = out && (asks_to_stop(said, moving) || (moving && halt));
+        if stop || (out && quiet) {
             s.hush(What::Stop);
         }
-        stop
+        (moving, stop)
     });
     if stop {
         send_to_body(app, BodyCommand::Choose { id: None, what: What::Stop });
+    }
+    if stop || halt {
+        super::told_to_stop(quiet, moving);
+        send_to_body(app, BodyCommand::Hush { quiet });
     }
 }
 
@@ -369,7 +375,6 @@ fn asks_to_stop(text: &str, moving: bool) -> bool {
     const BETWEEN: &[&str] = &["もう", "は", "を", "も", "ちょっと", "いったん", "一旦", "一回", "そろそろ", "、", " ", "　"];
     const STOP: &[&str] = &["やめて", "やめろ", "やめよ", "止めて", "とめて", "ストップ", "おしまいに", "終わりに", "終わって"];
     const DONT: &[&str] = &["踊らないで", "踊んないで", "おどらないで", "揺れないで", "ゆれないで", "動かないで"];
-    const ALONE: &[&str] = &["やめて", "もうやめて", "ちょっとやめて", "ストップ", "止まって", "とまって", "じっとして", "じっとしてて"];
     // 「やめても（いい・大丈夫）」「やめてた」「やめてから」「やめてほしくない」「やめてって言ったけど」は、やめてではない
     const NOT: &[&str] = &["もい", "もよ", "もO", "もＯ", "もお", "も大", "も構", "もかま", "た", "かな", "から", "ほしくな", "欲しくな", "いい", "いる", "いた", "って言った", "って言って"];
     // あとで「やっぱり踊って」と言い直していたら、そちらを聞く
@@ -385,9 +390,36 @@ fn asks_to_stop(text: &str, moving: bool) -> bool {
         })
     });
     let dont = DONT.iter().any(|w| text.match_indices(w).any(|(at, _)| really(&text[at + w.len()..])));
-    let whole = text.trim_matches(|c: char| c.is_whitespace() || "。、！!？?…〜ー".contains(c));
-    let whole = ["ネム、", "ねむ、", "ネム", "ねむ"].iter().find_map(|name| whole.strip_prefix(name)).unwrap_or(whole);
-    found || dont || (moving && ALONE.contains(&whole.trim_end_matches(['ね', 'よ'])))
+    found || dont || (moving && STOP_ALONE.contains(&whole(text)))
+}
+
+/// それだけ言われたら、「やめて」と受け取ることば
+const STOP_ALONE: &[&str] = &["やめて", "もうやめて", "ちょっとやめて", "ストップ", "止まって", "とまって", "じっとして", "じっとしてて"];
+
+/// 呼びかけと、おわりの印・「ね」「よ」を除いた、ことばの全体
+fn whole(text: &str) -> &str {
+    let marks = |c: char| c.is_whitespace() || "。、！!？?…〜ー".contains(c);
+    let text = text.trim_matches(marks);
+    let text = ["ネム", "ねむ"].iter().find_map(|name| text.strip_prefix(name)).unwrap_or(text);
+    text.trim_start_matches(marks).trim_end_matches(['ね', 'よ'])
+}
+
+/// 「やめて」「待って」だけを言われたか。踊っていなくても、自分から選んだ反応（`heed.rs`）をやめる
+fn asks_to_halt(text: &str) -> bool {
+    const WAIT: &[&str] = &["待って", "まって", "ちょっと待って", "ちょっとまって"];
+    let text = whole(text);
+    STOP_ALONE.contains(&text) || WAIT.contains(&text)
+}
+
+/// 「静かに」と言われたか。「静かにしてた」「静かな曲」や、ほかの話の途中は入れない
+fn asks_quiet(text: &str) -> bool {
+    const QUIET: &[&str] = &["静かに", "静かにして", "静かにしてて", "しずかに", "しずかにして", "しずかにしてて", "しーっ", "しっ", "うるさい", "黙って", "だまって"];
+    const BEFORE: &[&str] = &["もう少し", "もうちょっと", "ちょっと", "少し", "いまは", "今は", "いま", "今"];
+    let mut text = whole(text);
+    while let Some(rest) = BEFORE.iter().find_map(|w| text.strip_prefix(w)) {
+        text = rest.trim_start_matches(['、', ' ', '　']);
+    }
+    QUIET.contains(&text)
 }
 
 /// 会話 `conversation` で話しかける前に渡す文：体のいまの様子と、できること。前に渡したときと変わらなければ空
@@ -510,6 +542,22 @@ mod tests {
         }
         for text in ["さっき踊ってたね", "踊ってるの？", "いま踊っていた？", "この曲いいよね", "踊ったことある？"] {
             assert!(!asks_to_move(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn hears_quiet_and_wait_only_when_that_is_all() {
+        for text in ["静かに", "ネム、静かにして！", "ちょっと静かにしてね", "いまは、しずかにして", "うるさい", "しーっ"] {
+            assert!(asks_quiet(text), "{text}");
+        }
+        for text in ["静かな曲かけて", "静かにしてたね", "図書館では静かにするんだよ", "あの人うるさいよね", "黙ってると思った", "静かにしてって言われた"] {
+            assert!(!asks_quiet(text), "{text}");
+        }
+        for text in ["やめて", "ネム、待って。", "ちょっと待ってね", "ストップ！"] {
+            assert!(asks_to_halt(text), "{text}");
+        }
+        for text in ["待ってた？", "バス待ってる", "待って、それどういうこと？", "会社をやめてきた"] {
+            assert!(!asks_to_halt(text), "{text}");
         }
     }
 

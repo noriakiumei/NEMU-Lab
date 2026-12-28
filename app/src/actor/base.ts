@@ -203,7 +203,7 @@ export class ActorBase {
   /** マウスカーソルとのかかわり方。chase は追いかける、become はカーソルになる（指先がカーソルにつく） */
   protected follow: "chase" | "become" | null = null;
   /** 後ろを向いて跳んで押すとき、近づくところから見続ける押す場所（CSS ピクセル） */
-  protected gaze: { x: number; y: number } | null = null;
+  protected gaze: { x: number; y: number; weight?: number; eyes?: number } | null = null;
   /** マウスカーソルの位置（ウィンドウの左上からの CSS ピクセル）。ウィンドウの外なら null */
   protected cursor: { x: number; y: number } | null = null;
   /**

@@ -68,6 +68,11 @@ impl Tone {
 }
 
 impl Feeling {
+    #[cfg(test)]
+    pub const fn of(good: f64, stir: f64) -> Self {
+        Self { good, stir, moved: stir }
+    }
+
     pub fn tone(self) -> Tone {
         let stirred = self.moved >= 0.05;
         match self.good {
