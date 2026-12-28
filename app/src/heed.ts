@@ -16,6 +16,9 @@ export const HEED_SOUND_KEY = "nemu.heed.sound";
 export const HEED_TOUCH_KEY = "nemu.heed.touch";
 export const HEED_WORK_KEY = "nemu.heed.work";
 export const HEED_BEFORE = "before";
+/** 結果を覚えて、次に使うか。"off" なら、覚えず、使わない */
+export const HEED_LEARN_KEY = "nemu.heed.learn";
+export const learns = (value: string | null) => value !== "off";
 export const heeds = (value: string | null) => value !== HEED_BEFORE;
 
 /** heed.rs の What・React・Seen・Answer と同じ */
@@ -28,7 +31,16 @@ export interface HeedSeen {
   calm: boolean | null;
   now: HeedReact | null;
 }
+/** 答えを `ms` ミリ秒まで待つ。遅れて届いた答えは `late` に渡し、使わない */
+export function within(answer: Promise<HeedAnswer | null>, ms: number, late: (answer: HeedAnswer) => void): Promise<HeedAnswer | null> {
+  let over = false;
+  void answer.then((a) => over && a && late(a));
+  return Promise.race([answer, new Promise<null>((done) => setTimeout(() => ((over = true), done(null)), ms))]);
+}
+
 export interface HeedAnswer {
+  /** 覚えた結果の番号。見せられなかったら、これで知らせる（missed） */
+  id?: number | null;
   react: HeedReact;
   words: string | null;
   /** まだ続いていたら、これだけたってから、また選ぶ（秒） */
@@ -53,13 +65,15 @@ export interface HeedStage {
   /** 曲にどれだけ乗ってよいか。null は、前のまま（必ず乗る） */
   ride(how: Ride | null): void;
   /** まわりのほうを、目だけで・顔も向けて、少し見る */
-  look(head: boolean, seconds: number): void;
+  look(head: boolean, seconds: number): boolean;
   act(act: IdleAct): void;
   face(emotion: Emotion): void;
   say(words: string): void;
   leave(): void;
   /** いましている反応（見る・待機の動き・歩く）を、途中でやめる */
   halt(): void;
+  /** 選んだ反応を、見せられなかった */
+  missed(answer: HeedAnswer): void;
 }
 
 /** 知らんぷりしてから、ちらっと見るまで（秒） */
@@ -125,11 +139,8 @@ export class Heeder {
   async news(what: HeedWhat, usual: () => void) {
     if (!this.stage.decides(what)) return usual();
     const { stops } = this;
-    const answer = await Promise.race([
-      this.choose({ what, sudden: false, calm: null, now: null }).catch(() => null),
-      new Promise<null>((done) => setTimeout(done, SLOW, null)),
-    ]);
-    if (stops !== this.stops) return;
+    const answer = await within(this.choose({ what, sudden: false, calm: null, now: null }).catch(() => null), SLOW, (a) => this.stage.missed(a));
+    if (stops !== this.stops) return answer ? this.stage.missed(answer) : undefined;
     if (answer && answer.react !== "usual") this.show(answer);
     // 打っている・通話中は、選べなくても、体は動かさない
     else if (!answer && (this.stage.typing || this.items.has("call"))) this.stage.look(true, 1.6);
@@ -187,10 +198,9 @@ export class Heeder {
       console.error("反応を選べなかった", error);
       return null;
     });
-    if (token !== this.token) return;
-    this.asking = false;
-    // 聞いているあいだに、終わった・別の 1 件になった
-    if (this.items.get(what) !== item) return;
+    if (token === this.token) this.asking = false;
+    // 聞いているあいだに、止められた・終わった・別の 1 件になった
+    if (token !== this.token || this.items.get(what) !== item) return answer ? this.stage.missed(answer) : undefined;
     if (!answer) {
       item.wait = RETRY;
       if (item.once) this.items.delete(what);
@@ -200,6 +210,7 @@ export class Heeder {
     }
     // 聞いているあいだに、打ち始めた・話し始めた：見せずに、空いてから聞き直す
     if (!this.stage.ready) {
+      this.stage.missed(answer);
       item.wait = 0;
       return;
     }
@@ -212,7 +223,8 @@ export class Heeder {
     else if (!again) this.show(answer);
   }
 
-  private show({ react, words }: HeedAnswer) {
+  private show(answer: HeedAnswer) {
+    const { react, words } = answer;
     const { stage } = this;
     switch (react) {
       case "ignore":
@@ -230,9 +242,9 @@ export class Heeder {
         this.later = LATER[0] + this.random() * (LATER[1] - LATER[0]);
         return;
       case "eyes":
-        return stage.look(false, 0.9);
+        return stage.look(false, 0.9) ? undefined : stage.missed(answer);
       case "glance":
-        return stage.look(true, 1.6);
+        return stage.look(true, 1.6) ? undefined : stage.missed(answer);
       case "smile":
         return stage.face("happy");
       case "say":
@@ -241,10 +253,9 @@ export class Heeder {
       case "annoyed":
         return stage.face("angry");
       case "away":
-        if (stage.free) stage.leave();
-        return;
+        return stage.free ? stage.leave() : stage.missed(answer);
       default:
-        if (stage.free) stage.act(ACTS[react]);
+        return stage.free ? stage.act(ACTS[react]) : stage.missed(answer);
     }
   }
 

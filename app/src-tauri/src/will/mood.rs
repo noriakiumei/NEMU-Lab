@@ -38,7 +38,7 @@ pub struct Feeling {
 }
 
 /// 気分の名前
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Tone {
     Usual,

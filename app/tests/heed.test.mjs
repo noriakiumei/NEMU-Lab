@@ -24,6 +24,7 @@ const answer = (react, over = {}) => ({ react, words: null, again: 100, ...over 
 function stand(answers, over = {}) {
   const asked = [];
   const did = [];
+  const missed = [];
   const stage = {
     ready: true, free: true, typing: false, before: [], rides: null,
     decides: (what) => !stage.before.includes(what),
@@ -34,13 +35,14 @@ function stand(answers, over = {}) {
     say: (words) => did.push(words),
     leave: () => did.push("leave"),
     halt: () => did.push("halt"),
+    missed: (answer) => missed.push(answer.id),
     ...over,
   };
   const heed = new Heeder(async (seen) => {
     asked.push(seen);
     return answers.length > 1 ? answers.shift() : answers[0];
   }, stage, () => 0.5);
-  return { heed, stage, asked, did };
+  return { heed, stage, asked, did, missed };
 }
 async function pass(heed, seconds) {
   for (let t = 0; t < seconds; t += 0.5) {
@@ -475,4 +477,25 @@ test("知らせは、忙しくてもすぐ選ぶ。選べなければ、いつ�
   heed.stop();
   await waiting;
   assert.equal(did.filter((d) => d === "hop").length, 3, "待っているあいだに止められたら、動かない");
+});
+
+test("選んだのに見せられなかった反応は、そう知らせる", async () => {
+  const shown = stand([answer("glance", { id: 1 })]);
+  shown.heed.once("window", 30);
+  await pass(shown.heed, 1);
+  assert.deepEqual([shown.did, shown.missed], [["glance"], []]);
+
+  // 体が、ほかのことをしていた
+  const busy = stand([answer("tilt", { id: 2 })], { free: false });
+  busy.heed.once("window", 30);
+  await pass(busy.heed, 1);
+  assert.deepEqual([busy.did, busy.missed], [[], [2]]);
+
+  // 選んでいるあいだに「やめて」と言われた
+  const hushed = stand([answer("glance", { id: 3 })]);
+  hushed.heed.once("window", 30);
+  hushed.heed.tick(0.5);
+  hushed.heed.stop();
+  await pass(hushed.heed, 1);
+  assert.deepEqual(hushed.missed, [3]);
 });
