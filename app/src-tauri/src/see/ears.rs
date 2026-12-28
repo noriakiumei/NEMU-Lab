@@ -29,17 +29,19 @@ const LEAST: Duration = Duration::from_secs(2);
 /// 自分から聞きたくなるまでに、聞いている長さ
 const ENOUGH: Duration = Duration::from_secs(60);
 
-/// 音を出している動画
+/// 音を出している動画か、人と話すアプリ・ページ
 #[derive(Debug, Clone, PartialEq)]
-struct Place {
-    pid: u32,
-    tab: i64,
-    url: String,
+pub struct Place {
+    pub pid: u32,
+    /// Chrome のタブ。アプリの音なら 0
+    pub tab: i64,
+    /// ページの場所。アプリの音なら、アプリの名前
+    pub url: String,
 }
 
 /// 聞かないわけ。NEMU. が言う
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Why {
+pub enum Why {
     /// 通話中か、人と話すアプリが音を出している。確かめられないときも
     Talking,
     /// シークレットウィンドウがないと確かめられない
@@ -61,10 +63,14 @@ impl Why {
     }
 }
 
+/// 文字にしたことばか、渡せないわけ
+pub type Taken = Result<String, &'static str>;
+pub type Take = fn(&AppHandle, u64, Duration) -> Taken;
+
 const NOTHING: &str = "この 2 分に聞いた動画の声がない。聞けるのは、拡張をつないだ Chrome で開いた、YouTube みたいな動画のサイトだけだよ。";
 const NOT_READY: &str = "ことばを文字にする用意が、まだできてない。一度、声で話しかけてくれたら用意するね。";
 const SLOW: &str = "ことばを文字にするのが間に合わなかった。もう一回言って。";
-const CANNOT_OPEN: &str = "この PC だと、Chrome の音だけを聞けないみたい。";
+pub const CANNOT_OPEN: &str = "この PC だと、アプリの音だけを聞けないみたい。";
 
 /// 聞いた音
 struct Tape {
@@ -121,56 +127,105 @@ struct Reader {
     since: Instant,
 }
 
-static TAPE: Mutex<Tape> = Mutex::new(Tape::new());
-static READER: Mutex<Option<Reader>> = Mutex::new(None);
-
-fn tape() -> MutexGuard<'static, Tape> {
-    TAPE.lock().unwrap_or_else(|e| e.into_inner())
+/// 1 つのアプリの音を聞く耳。動画と、ほかの人の声（`talk.rs`）で 1 つずつ持つ
+pub struct Ear {
+    tape: Mutex<Tape>,
+    reader: Mutex<Option<Reader>>,
 }
 
-/// 聞くのをやめて、聞いた音を全部捨てる
+static EAR: Ear = Ear::new();
+
+impl Ear {
+    pub const fn new() -> Self {
+        Self { tape: Mutex::new(Tape::new()), reader: Mutex::new(None) }
+    }
+
+    fn tape(&self) -> MutexGuard<'_, Tape> {
+        self.tape.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 聞くのをやめて、聞いた音を全部捨てる
+    pub fn clear(&'static self) {
+        self.read_from(None);
+        *self.tape() = Tape::new();
+    }
+
+    /// 確かめはじめる前に呼ぶ
+    pub fn check(&self) {
+        self.tape().check();
+    }
+
+    /// `at` に確かめはじめた答え。聞いてよいところがあれば、そこを聞く
+    pub fn checked(&'static self, at: Instant, place: Option<Place>) {
+        self.read_from(place.as_ref().map(|place| place.pid));
+        self.tape().checked(at, place);
+    }
+
+    /// 聞いている長さ
+    fn length(&self) -> Duration {
+        let mut tape = self.tape();
+        tape.trim(Instant::now());
+        tape.length()
+    }
+
+    /// いま、確かめながら聞いているか
+    pub fn listening(&self) -> bool {
+        self.tape().streak >= 1
+    }
+
+    /// 音を開けなかったか
+    pub fn failed(&self) -> bool {
+        self.reader.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|reader| reader.failed.load(Ordering::SeqCst))
+    }
+
+    /// 直近の音。短すぎれば None
+    pub fn sound(&self) -> Option<Vec<f32>> {
+        let mut tape = self.tape();
+        tape.trim(Instant::now());
+        (tape.length() >= LEAST).then(|| tape.kept.iter().flat_map(|(_, sound)| sound).copied().collect())
+    }
+
+    /// `pid` の音を読む（None なら、やめる）。もう読んでいれば、そのまま
+    fn read_from(&'static self, pid: Option<u32>) {
+        let mut reader = self.reader.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(now) = &*reader {
+            let failed = now.failed.load(Ordering::SeqCst);
+            if pid == Some(now.pid) && (!failed || now.since.elapsed() < AGAIN) {
+                return;
+            }
+            // 音を足すところは、`tape` のロックの中でこの印を見る
+            let _tape = self.tape();
+            now.stop.store(true, Ordering::SeqCst);
+        }
+        *reader = pid.map(|pid| {
+            let (stop, failed) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+            let (stopped, trouble) = (stop.clone(), failed.clone());
+            std::thread::spawn(move || {
+                read(self, pid, &stopped);
+                trouble.store(true, Ordering::SeqCst);
+            });
+            Reader { pid, stop, failed, since: Instant::now() }
+        });
+    }
+}
+
+/// 聞いた動画の音を捨てる
 pub fn clear() {
-    read_from(None);
-    *tape() = Tape::new();
+    EAR.clear();
 }
 
 /// 自分から聞きたくなるだけの長さを、聞いているか
 pub fn plenty() -> bool {
-    let mut tape = tape();
-    tape.trim(Instant::now());
-    tape.length() >= ENOUGH
-}
-
-/// `pid` の音を読む（None なら、やめる）。もう読んでいれば、そのまま
-fn read_from(pid: Option<u32>) {
-    let mut reader = READER.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(now) = &*reader {
-        let failed = now.failed.load(Ordering::SeqCst);
-        if pid == Some(now.pid) && (!failed || now.since.elapsed() < AGAIN) {
-            return;
-        }
-        // 音を足すところは、`TAPE` のロックの中でこの印を見る
-        let _tape = tape();
-        now.stop.store(true, Ordering::SeqCst);
-    }
-    *reader = pid.map(|pid| {
-        let (stop, failed) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
-        let (stopped, trouble) = (stop.clone(), failed.clone());
-        std::thread::spawn(move || {
-            read(pid, &stopped);
-            trouble.store(true, Ordering::SeqCst);
-        });
-        Reader { pid, stop, failed, since: Instant::now() }
-    });
+    EAR.length() >= ENOUGH
 }
 
 /// 止められるか、読めなくなるまで読む
 #[cfg(windows)]
-fn read(pid: u32, stop: &AtomicBool) {
+fn read(ear: &Ear, pid: u32, stop: &AtomicBool) {
     let Some(mut app) = super::sound::AppSound::open(pid) else { return };
     let mut sound = Vec::new();
     while !stop.load(Ordering::SeqCst) && app.read(&mut sound) {
-        let mut tape = tape();
+        let mut tape = ear.tape();
         if !stop.load(Ordering::SeqCst) {
             tape.fresh.append(&mut sound);
         }
@@ -178,7 +233,7 @@ fn read(pid: u32, stop: &AtomicBool) {
 }
 
 #[cfg(not(windows))]
-fn read(_: u32, _: &AtomicBool) {}
+fn read(_: &Ear, _: u32, _: &AtomicBool) {}
 
 /// オンのあいだ、動画だと分かる音を聞く
 pub fn watch(app: &AppHandle) {
@@ -198,7 +253,7 @@ pub fn watch(app: &AppHandle) {
             }
             idle = false;
             let at = Instant::now();
-            tape().check();
+            EAR.check();
             // 何も再生していなければ、ほかは調べない
             let place = if player.plays() {
                 match check(&app) {
@@ -213,8 +268,7 @@ pub fn watch(app: &AppHandle) {
             } else {
                 None
             };
-            read_from(place.as_ref().map(|place| place.pid));
-            tape().checked(at, place);
+            EAR.checked(at, place);
             // 調べているあいだにオフにされていたら、捨て直す
             if !may(&app, Kind::Video) {
                 clear();
@@ -288,16 +342,8 @@ fn nobody_talks(mics: Option<Vec<String>>, speakers: Option<Vec<String>>) -> boo
     mics.is_some_and(|mics| mics.is_empty()) && speakers.is_some_and(|speakers| speakers.iter().all(|exe| !exe.is_empty() && !except::may_talk(exe)))
 }
 
-/// 聞いてはいけないときでなければ、いま鳴っている動画（動画だと言い切れるものがなければ None）
-fn check(app: &AppHandle) -> Result<Option<Place>, Why> {
-    use crate::hear::call;
-    match crate::confirm::known_blocked_apps(app) {
-        Some(blocked) if !crate::blocked::is_blocked("chrome.exe", &blocked) => {}
-        _ => return Err(Why::Blocked),
-    }
-    if !nobody_talks(call::apps(false).map(names), call::apps(true).map(names)) {
-        return Err(Why::Talking);
-    }
+/// Chrome の番号と、音を出しているタブ。シークレットウィンドウがないと確かめられたときだけ
+pub fn chrome() -> Result<(u32, Vec<Tab>), Why> {
     if !crate::extension::connected() {
         return Err(Why::Extension);
     }
@@ -312,13 +358,26 @@ fn check(app: &AppHandle) -> Result<Option<Place>, Why> {
             _ => Err(Why::Private),
         }
     };
-    let (pid, tabs) = match look() {
+    match look() {
         Err(Why::Private) => {
             std::thread::sleep(Duration::from_millis(250));
-            look()?
+            look()
         }
-        answer => answer?,
-    };
+        answer => answer,
+    }
+}
+
+/// 聞いてはいけないときでなければ、いま鳴っている動画（動画だと言い切れるものがなければ None）
+fn check(app: &AppHandle) -> Result<Option<Place>, Why> {
+    use crate::hear::call;
+    match crate::confirm::known_blocked_apps(app) {
+        Some(blocked) if !crate::blocked::is_blocked("chrome.exe", &blocked) => {}
+        _ => return Err(Why::Blocked),
+    }
+    if !nobody_talks(call::apps(false).map(names), call::apps(true).map(names)) {
+        return Err(Why::Talking);
+    }
+    let (pid, tabs) = chrome()?;
     Ok(match tabs.as_slice() {
         // 2 つ以上のタブが鳴っていれば、動画でない音も混ざっている
         [tab] if except::video(tab) => Some(Place { pid, tab: tab.id, url: tab.url.clone() }),
@@ -328,7 +387,7 @@ fn check(app: &AppHandle) -> Result<Option<Place>, Why> {
 
 /// アプリの名前。画面を WebView2 で描くアプリ（Teams など）は、音も WebView2 が出すので、そのもとのアプリの名前。分からなければ空
 #[cfg(windows)]
-fn names(pids: Vec<Option<u32>>) -> Vec<String> {
+pub fn names(pids: Vec<Option<u32>>) -> Vec<String> {
     use crate::screen::process_name;
     let mut parents = None;
     let mut name = |mut pid: u32| {
@@ -347,12 +406,22 @@ fn names(pids: Vec<Option<u32>>) -> Vec<String> {
 }
 
 #[cfg(not(windows))]
-fn names(pids: Vec<Option<u32>>) -> Vec<String> {
+pub fn names(pids: Vec<Option<u32>>) -> Vec<String> {
     vec![String::new(); pids.len()]
 }
 
+/// 音の中の話し声を、`until` までに文字にする。止められたら（`ticket` から変わる・`kind` がオフになる）、わけも言わずにやめる
+pub fn write(app: &AppHandle, kind: Kind, ticket: u64, until: Instant, sound: Vec<f32>) -> Result<Vec<String>, &'static str> {
+    let stopped = || super::look::ticket() != ticket || !may(app, kind);
+    let words = crate::hear::words(app, sound, RATE, until, &stopped).ok_or(NOT_READY)?.map_err(|_| "うまく聞き取れなかった。もう一回言って。")?;
+    if stopped() {
+        return Err("");
+    }
+    words.ok_or(SLOW)
+}
+
 /// `take` を、`limit` で切り上げる。拡張やモデルの読み込みを待って、一緒に見せる画面まで遅らせないため
-pub fn take_in_time(app: &AppHandle, ticket: u64, limit: Duration) -> Result<String, &'static str> {
+pub fn take_in_time(app: &AppHandle, ticket: u64, limit: Duration, take: Take) -> Taken {
     let (send, taken) = std::sync::mpsc::channel();
     let app = app.clone();
     std::thread::spawn(move || {
@@ -362,27 +431,14 @@ pub fn take_in_time(app: &AppHandle, ticket: u64, limit: Duration) -> Result<Str
 }
 
 /// 直近の動画の話し声を、`limit` までに文字にする。渡せなければ、わけ。`ticket` から変わったら（止められたら）、途中でやめる
-fn take(app: &AppHandle, ticket: u64, limit: Duration) -> Result<String, &'static str> {
+pub fn take(app: &AppHandle, ticket: u64, limit: Duration) -> Taken {
     let until = Instant::now() + limit;
     if !may(app, Kind::Video) {
         return Err("いまは、聞かせてもらってないよ。");
     }
     check(app).map_err(Why::text)?;
-    let failed = READER.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|reader| reader.failed.load(Ordering::SeqCst));
-    let sound = {
-        let mut tape = tape();
-        tape.trim(Instant::now());
-        if tape.length() < LEAST {
-            return Err(if failed { CANNOT_OPEN } else { NOTHING });
-        }
-        tape.kept.iter().flat_map(|(_, sound)| sound).copied().collect()
-    };
-    let stopped = || super::look::ticket() != ticket || !may(app, Kind::Video);
-    let words = crate::hear::words(app, sound, RATE, until, &stopped).ok_or(NOT_READY)?.map_err(|_| "うまく聞き取れなかった。もう一回言って。")?;
-    if stopped() {
-        return Err("");
-    }
-    let Some(words) = words else { return Err(SLOW) };
+    let sound = EAR.sound().ok_or(if EAR.failed() { CANNOT_OPEN } else { NOTHING })?;
+    let words = write(app, Kind::Video, ticket, until, sound)?;
     // 文字にしているあいだに、通話が始まったり、シークレットウィンドウが開いたりしていないか
     check(app).map_err(Why::text)?;
     if words.is_empty() {
@@ -391,7 +447,7 @@ fn take(app: &AppHandle, ticket: u64, limit: Duration) -> Result<String, &'stati
     Ok(words.join("\n"))
 }
 
-/// `TAPE` を触る試験を、1 つずつにする
+/// `EAR` を触る試験を、1 つずつにする
 #[cfg(test)]
 pub static ALONE: Mutex<()> = Mutex::new(());
 
@@ -506,9 +562,9 @@ mod tests {
     #[test]
     fn stopping_drops_everything() {
         let _one = ALONE.lock();
-        tape().kept.push((Instant::now(), vec![0.1; RATE as usize * 61]));
-        assert!(plenty());
+        EAR.tape().kept.push((Instant::now(), vec![0.1; RATE as usize * 61]));
+        assert!(plenty() && EAR.sound().is_some());
         clear();
-        assert!(!plenty() && tape().kept.is_empty());
+        assert!(!plenty() && EAR.sound().is_none());
     }
 }

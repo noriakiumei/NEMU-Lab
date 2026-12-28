@@ -155,6 +155,7 @@
     "allow-see-pause",
     "allow-see-app",
     "allow-see-clear",
+    "allow-see-others",
     "allow-see-look",
     "allow-see-told",
     "core:event:allow-listen",

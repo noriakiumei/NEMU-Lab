@@ -194,6 +194,7 @@ fn main() {
             "see_pause",
             "see_app",
             "see_clear",
+            "see_others",
             "see_look",
             "see_told",
         ]),

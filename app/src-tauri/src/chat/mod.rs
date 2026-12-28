@@ -433,7 +433,7 @@ pub fn chat_refuse(app: AppHandle, text: String) -> bool {
 /// チャットの「見せる」が押された：書いてあることばと一緒に、いま使っているウィンドウを見る係に見せる
 #[tauri::command]
 pub async fn chat_look(app: AppHandle, brain: Option<Brain>, model: Option<String>, effort: Option<String>, text: String) -> Result<(), String> {
-    look(app, brain, Setup { model, effort }, Some(text.trim().to_string()), Wish::Look).await
+    look(app, brain, Setup { model, effort }, Some(text.trim().to_string()), Wish::Show).await
 }
 
 /// ネムが見たくなった。いまの話を止めないように、返事を考えているあいだは見ない
@@ -509,7 +509,7 @@ async fn look(app: AppHandle, brain: Option<Brain>, setup: Setup, asked: Option<
         let (brain, exe) = pick(Some(brain))?;
         // 返事まで数秒かかるので、先にひとこと。何も見せられないときは、すぐあとにわけを言う
         if !wanted && memory::active() == Owner::Nemu {
-            let short = if ask == Wish::Listen { "聞くね。" } else { "見るね。" }.to_string();
+            let short = if matches!(ask, Wish::Listen | Wish::Talk) { "聞くね。" } else { "見るね。" }.to_string();
             send_to_body(&worker, BodyCommand::ChatReply { text: short.clone(), said: short, mood: None, felt: false, seen: true });
         }
         crate::see::show_and_ask(&worker, ticket, brain, &exe, &setup, asked.as_deref(), ask)
@@ -537,6 +537,13 @@ async fn look(app: AppHandle, brain: Option<Brain>, setup: Setup, asked: Option<
     let _ = app.emit_to("settings", "chat-done", ());
     settle_forgotten(&app);
     Ok(())
+}
+
+/// 決まった文を、声も記録も残さずに、吹き出しだけに出す（中身は入らない）
+pub fn say_lightly(app: &AppHandle, text: &str) {
+    if memory::active() == Owner::Nemu {
+        send_to_body(app, BodyCommand::ChatReply { text: text.to_string(), said: text.to_string(), mood: None, felt: false, seen: true });
+    }
 }
 
 /// 決まった文を、ネムのことばとしてチャットと吹き出しに出す（中身は入らない）

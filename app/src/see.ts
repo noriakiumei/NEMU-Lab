@@ -5,7 +5,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { DOUBLE_MS, onDelete } from "./ask-twice";
 import { foldList } from "./fold";
-import { CONTENTS, SIGNS, canShow, lookText, mark, sentText, stateText, type Kind, type Seen, type View } from "./see-view";
+import { AGREE, CONTENTS, SIGNS, canShow, lookText, mark, sentText, stateText, type Kind, type Seen, type View } from "./see-view";
 
 /** 見分けを試すとき、ウィンドウを替えるのを待つ秒数 */
 const TRY_SECONDS = 5;
@@ -18,12 +18,14 @@ const sample: View = {
   apps: [],
   unknown: ["some-game.exe", "drawing-tool.exe"],
   brain: null,
+  listening: false,
   sent: allReady ? [{ at: Date.now() / 1000 - 300, kind: "pc", why: "talked" }] : [],
 };
 /** ブラウザで開いたときの見本 */
 const MOCK: Record<string, (args: Record<string, unknown>) => unknown> = {
   see_view: () => sample,
   see_switch: ({ kind, on }) => Object.assign(sample, { on: [...sample.on.filter((k) => k !== kind), ...(on ? [kind as Kind] : [])] }),
+  see_others: () => Object.assign(sample, { on: [...sample.on, "others"] }),
   see_pause: ({ on }) => Object.assign(sample, { pausedUntil: on ? Date.now() / 1000 + 3600 : null }),
   see_app: ({ name, show }) =>
     Object.assign(sample, {
@@ -53,11 +55,13 @@ export async function setupSee() {
   const pauseButton = $<HTMLButtonElement>("pause");
   const switches = new Map<Kind, { box: HTMLInputElement; waiting: HTMLElement }>();
   let paused = false;
+  let listening = false;
   /** 止めた印に替わったとき */
   let pausedAt = -Infinity;
   const show = (view: View) => {
     if (!paused && view.pausedUntil !== null) pausedAt = performance.now();
     paused = view.pausedUntil !== null;
+    listening = view.listening;
     for (const [kind, { box, waiting }] of switches) {
       const ready = view.ready.includes(kind);
       box.checked = view.on.includes(kind);
@@ -106,6 +110,25 @@ export async function setupSee() {
     return item;
   }
 
+  function agreeRow(): HTMLElement {
+    const row = document.createElement("div");
+    row.className = "row";
+    row.hidden = true;
+    row.setAttribute("role", "alert");
+    const text = span("row-text", "");
+    text.append(span("row-title", AGREE));
+    const button = (label: string, className: string, press: () => void) => {
+      const element = Object.assign(document.createElement("button"), { type: "button", className, textContent: label });
+      element.addEventListener("click", () => {
+        row.hidden = true;
+        press();
+      });
+      return element;
+    };
+    row.append(text, button("やめる", "button is-text is-small", () => {}), button("了解を取った", "button is-tonal is-small", () => void act("see_others", { agreed: true })));
+    return row;
+  }
+
   for (const [list, kinds] of [["contents", CONTENTS], ["signs", SIGNS]] as const) {
     for (const [kind, { label, note, leaks }] of kinds) {
       const row = document.createElement("label");
@@ -119,10 +142,21 @@ export async function setupSee() {
       box.type = "checkbox";
       box.className = "switch";
       box.setAttribute("role", "switch");
-      box.addEventListener("change", () => void act("see_switch", { kind, on: box.checked }));
+      // ほかの人の声は、断りの文を読んでから、別のボタンでオンにする
+      const agree = kind === "others" ? agreeRow() : null;
+      box.addEventListener("change", () => {
+        if (agree && box.checked) {
+          box.checked = false;
+          agree.hidden = false;
+          return;
+        }
+        if (agree) agree.hidden = true;
+        void act("see_switch", { kind, on: box.checked });
+      });
       switches.set(kind, { box, waiting });
       row.append(text, box);
       $(list).append(row);
+      if (agree) $(list).append(agree);
     }
   }
   foldList($("sent"), "see-sent");
@@ -131,7 +165,8 @@ export async function setupSee() {
     if (paused && performance.now() - pausedAt < DOUBLE_MS) return;
     void act("see_pause", { on: !paused });
   };
-  markButton.addEventListener("click", togglePause);
+  // 通話の相手の声を聞いているあいだは、それだけを 1 回で止める
+  markButton.addEventListener("click", () => (listening ? void act("see_switch", { kind: "others", on: false }) : togglePause()));
   pauseButton.addEventListener("click", togglePause);
   onDelete($<HTMLButtonElement>("clear"), () => void act("see_clear"));
 

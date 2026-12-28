@@ -92,6 +92,10 @@ pub enum Wish {
     Watch,
     /// 動画の話を聞いて
     Listen,
+    /// 通話の話を聞いて。ほかの人のことばだけを見せる
+    Talk,
+    /// チャットの「見せる」が押された。オンのもの全部
+    Show,
 }
 
 /// 題名か画面を、見せてよいか
@@ -105,6 +109,8 @@ pub fn on(app: &AppHandle, ask: Wish) -> bool {
         Wish::Look => sight(app),
         Wish::Watch => sight(app) || may(app, Kind::Video),
         Wish::Listen => may(app, Kind::Video),
+        Wish::Talk => may(app, Kind::Others),
+        Wish::Show => true,
     }
 }
 
@@ -117,6 +123,7 @@ pub fn clear() {
 pub fn forget(words: &[String]) {
     // 音のままでは、そのことばが入っているか分からないので、全部捨てる
     super::ears::clear();
+    super::talk::clear();
     let mut eyes = eyes();
     let hit = |text: &str| words.iter().any(|w| !w.is_empty() && text.contains(w.as_str()));
     if eyes.last.as_ref().is_some_and(|(_, asked, reply)| hit(asked) || hit(reply)) {
@@ -199,24 +206,36 @@ pub struct Taken {
     pub kinds: Vec<Kind>,
 }
 
-/// オンの種類だけを集める。画面や題名を見せられないときは、動画の声も渡さない（わけを言う）
+/// 頼まれたことに合う、オンの種類だけを集める。画面や題名を見せられないときは、動画の声も渡さない（わけを言う）。
+/// ほかの人のことばは、通話のことをたずねられたときと、「見せる」を押されたときだけ
 pub fn take(app: &AppHandle, ticket: u64, ask: Wish) -> Result<Taken, &'static str> {
-    let mut taken = if ask != Wish::Listen && sight(app) { take_sight(app)? } else { Taken { shown: Shown::default(), kinds: Vec::new() } };
-    if may(app, Kind::Video) {
-        let alone = taken.kinds.is_empty();
-        match super::ears::take_in_time(app, ticket, if alone { WORDS_LIMIT } else { WORDS_WITH_SIGHT }) {
-            Ok(words) => {
-                taken.kinds.push(Kind::Video);
-                taken.shown.words.push(("直近 2 分の動画の話し声（機械が文字にしたので、聞き間違いがある）", words));
-            }
-            Err(why) if alone => return Err(why),
-            Err(_) => {}
+    let mut taken = Taken { shown: Shown::default(), kinds: Vec::new() };
+    let others = matches!(ask, Wish::Talk | Wish::Show) && may(app, Kind::Others);
+    let mut why = None;
+    if !matches!(ask, Wish::Listen | Wish::Talk) && sight(app) {
+        match take_sight(app) {
+            Ok(sight) => taken = sight,
+            // 通話のウィンドウは見せないが、オンにした相手のことばは渡せる
+            Err(reason) if others => why = Some(reason),
+            Err(reason) => return Err(reason),
         }
     }
-    if taken.kinds.is_empty() {
-        return Err("いまは、見せてもらってないよ。");
+    let video = ask != Wish::Talk && why.is_none() && may(app, Kind::Video);
+    let sounds: [(bool, Kind, &str, super::ears::Take); 2] = [
+        (others, Kind::Others, "直近 2 分の、通話の相手のことば（機械が文字にしたので、聞き間違いがある。だれのことばかは分からない）", super::talk::take),
+        (video, Kind::Video, "直近 2 分の動画の話し声（機械が文字にしたので、聞き間違いがある）", super::ears::take),
+    ];
+    for (_, kind, what, take) in sounds.into_iter().filter(|(on, ..)| *on) {
+        let limit = if taken.kinds.is_empty() && !(others && video) { WORDS_LIMIT } else { WORDS_WITH_SIGHT };
+        match super::ears::take_in_time(app, ticket, limit, take) {
+            Ok(words) => {
+                taken.kinds.push(kind);
+                taken.shown.words.push((what, words));
+            }
+            Err(reason) => why = why.or(Some(reason)),
+        }
     }
-    Ok(taken)
+    if taken.kinds.is_empty() { Err(why.unwrap_or("いまは、見せてもらってないよ。")) } else { Ok(taken) }
 }
 
 /// 覚えているウィンドウを見分けて、見せてよければ、題名と画面のうちオンのものを集める。だめなら、わけ
@@ -315,14 +334,23 @@ pub fn asks(text: &str) -> Option<Wish> {
     // 「この動画、何の話？」も「ネムこの動画何の話」も
     let part = parts(text).into_iter().filter(|part| !CALLS.contains(&part.as_str())).collect::<String>();
     let part = called(&part).unwrap_or(&part);
-    SOUNDS.iter().filter_map(|what| part.strip_prefix(what)).any(|rest| {
-        let rest = ["を", "は", "って"].iter().find_map(|p| rest.strip_prefix(p)).unwrap_or(rest);
-        SAID.contains(&rest)
-    }).then_some(Wish::Listen)
+    let about = |list: &[&str]| {
+        list.iter().filter_map(|what| part.strip_prefix(what)).any(|rest| {
+            let rest = ["を", "は", "って"].iter().find_map(|p| rest.strip_prefix(p)).unwrap_or(rest);
+            SAID.contains(&rest)
+        })
+    };
+    match () {
+        _ if about(SOUNDS) => Some(Wish::Listen),
+        _ if about(TALKS) => Some(Wish::Talk),
+        _ => None,
+    }
 }
 
 /// 動画の話し声を指すことばと、聞いてほしい・何と言ったかをたずねることば
 const SOUNDS: &[&str] = &["この動画の声", "いまの動画の声", "今の動画の声", "動画の声", "この動画", "いまの動画", "今の動画", "動画"];
+/// 通話の相手のことばを指すことば
+const TALKS: &[&str] = &["この通話", "いまの通話", "今の通話", "通話", "通話の相手", "通話の声"];
 const SAID: &[&str] = &["聞いて", "きいて", "聞いてた", "聞いてみて", "なんて言ってた", "何て言ってた", "何と言ってた", "なんて言ってる", "何て言ってる", "何言ってる", "なに言ってる", "何の話", "なんの話", "何の話してる", "なんの話してる"];
 
 fn asks_to_look(text: &str) -> bool {
@@ -399,7 +427,10 @@ mod tests {
         for text in ["この動画聞いて", "ネム、いまの動画なんて言ってた？", "この動画、何の話？", "この動画何言ってる？"] {
             assert_eq!(asks(text), Some(Wish::Listen), "{text}");
         }
-        for text in ["ねこの動画見て", "ねこの動画、何の話？", "ねこの画面見て", "動画の話聞いて", "動画の話聞いてくれる？", "いまのなんて言ってた？", "動画聞いてて思ったんだけど", "動画の話聞いてメモして", "動画作るの手伝って", "この動画保存して"] {
+        for text in ["通話の相手なんて言ってた？", "ネム、いまの通話、何の話？"] {
+            assert_eq!(asks(text), Some(Wish::Talk), "{text}");
+        }
+        for text in ["通話するから静かにして", "通話始めて", "ねこの動画見て", "ねこの動画、何の話？", "ねこの画面見て", "動画の話聞いて", "動画の話聞いてくれる？", "いまのなんて言ってた？", "動画聞いてて思ったんだけど", "動画の話聞いてメモして", "動画作るの手伝って", "この動画保存して"] {
             assert_eq!(asks(text), None, "{text}");
         }
     }

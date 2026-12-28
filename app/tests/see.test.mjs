@@ -12,7 +12,7 @@ const vite = await createServer({
   appType: "custom",
 });
 after(() => vite.close());
-const { CONTENTS, SIGNS, canShow, lookText, mark, sentText, stateText } = await vite.ssrLoadModule("/src/see-view.ts");
+const { AGREE, CONTENTS, SIGNS, canShow, lookText, mark, sentText, stateText } = await vite.ssrLoadModule("/src/see-view.ts");
 const rust = (file) => readFileSync(new URL(`../src-tauri/src/see/${file}`, import.meta.url), "utf8");
 /** Rust の enum の項目を、画面に渡る名前（camelCase）で */
 const variants = (text, name) =>
@@ -42,6 +42,14 @@ test("the mark shows only while something is on, and one press stops it", () => 
   assert.match(stateText({ on: ["screen"], pausedUntil: 100 }), /何も見せません/);
 });
 
+test("others' voices need their own yes and show their own mark", () => {
+  assert.match(mark({ on: ["screen", "others"], pausedUntil: null, listening: true }).text, /通話を聞いている/);
+  assert.doesNotMatch(mark({ on: ["others"], pausedUntil: null, listening: false }).text, /通話を聞いている/);
+  assert.equal(AGREE.replaceAll(" ", ""), "相手のことばが、文字になって外のAIの会社へ送られます。相手に了解を取ってから使ってください");
+  // 断りの文を通らずにオンにできるところがない
+  assert.match(rust("mod.rs"), /if on && kind == Kind::Others \{\s+return Err/);
+});
+
 test("the button to show appears only while a window may be shown", () => {
   assert.equal(canShow({ on: ["pc", "voice"], pausedUntil: null }), false);
   assert.equal(canShow({ on: ["titles"], pausedUntil: null }), true);
@@ -52,7 +60,7 @@ test("the button to show appears only while a window may be shown", () => {
 
 test("what cannot be prevented is written next to the switch", () => {
   const text = Object.fromEntries(CONTENTS);
-  assert.ok(text.screen.leaks && text.titles.leaks && text.video.leaks);
+  assert.ok(text.screen.leaks && text.titles.leaks && text.video.leaks && text.others.leaks);
 });
 
 test("the extension answers only for one normal page in use", async () => {

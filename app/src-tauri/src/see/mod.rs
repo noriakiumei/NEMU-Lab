@@ -13,6 +13,7 @@ pub mod eyes;
 mod front;
 pub mod look;
 pub mod signs;
+mod talk;
 #[cfg(windows)]
 mod sound;
 pub mod told;
@@ -58,7 +59,7 @@ pub enum Kind {
 
 /// 渡すところまで作った種類。ここにない種類は、オンにできず、ファイルにオンと書いてあってもオフとみる。
 /// 作る前にオンにしておくと、アプリを新しくしたときに、知らないうちに渡りはじめるため
-const READY: &[Kind] = &[Kind::Video, Kind::Titles, Kind::Screen, Kind::Voice, Kind::Work, Kind::Touch, Kind::Pc, Kind::Own];
+const READY: &[Kind] = &[Kind::Video, Kind::Others, Kind::Titles, Kind::Screen, Kind::Voice, Kind::Work, Kind::Touch, Kind::Pc, Kind::Own];
 
 /// なぜ渡したか
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,7 +153,10 @@ fn file(app: &AppHandle) -> Option<PathBuf> {
 
 /// 読めない・壊れているときは、全部オフ
 fn parse(text: Option<String>) -> Settings {
-    text.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    let mut settings: Settings = text.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    // 相手に了解を取ったのは、その通話だけ。アプリを開き直したら、オフに戻す
+    settings.on.retain(|kind| *kind != Kind::Others);
+    settings
 }
 
 fn settings(app: &AppHandle) -> Settings {
@@ -283,6 +287,12 @@ pub fn show_and_ask(app: &AppHandle, ticket: u64, brain: Brain, exe: &std::path:
 pub fn clear() {
     eyes::clear();
     ears::clear();
+    talk::clear();
+}
+
+/// 通話が終わった：「ほかの人の声」をオフに戻して、聞いた音を捨てる
+fn end_others(app: &AppHandle) {
+    let _ = turn(app, Kind::Others, false);
 }
 
 /// 「見ないで」と言われた：何かがオンなら、「ちょっと見ないで」にして true
@@ -325,6 +335,9 @@ fn pause(app: &AppHandle, on: bool) -> Result<(), String> {
     }
     let saved = change(app, on, |s| {
         s.paused_until = on.then(|| now() + PAUSE);
+        if on {
+            s.on.retain(|kind| *kind != Kind::Others);
+        }
         Ok(())
     });
     if on {
@@ -333,6 +346,7 @@ fn pause(app: &AppHandle, on: bool) -> Result<(), String> {
         signs::drop(Kind::Touch);
         eyes::clear();
         ears::clear();
+        talk::clear();
         show_when_over(app);
     }
     saved
@@ -343,6 +357,7 @@ pub fn init(app: &AppHandle) {
     signs::watch(app);
     eyes::watch(app);
     ears::watch(app);
+    talk::watch(app);
     if paused(app) {
         show_when_over(app);
     }
@@ -380,6 +395,8 @@ pub struct View {
     sent: Vec<Sent>,
     /// いまの頭脳では中身を見せられないわけ。見せられるなら None
     brain: Option<&'static str>,
+    /// いま、通話の相手の声を聞いているか
+    listening: bool,
 }
 
 fn view(app: &AppHandle) -> View {
@@ -394,6 +411,7 @@ fn view(app: &AppHandle) -> View {
         unknown,
         sent: s.sent.into_iter().rev().collect(),
         brain: crate::chat::chosen_brain().and_then(|brain| look::usable(brain).err()),
+        listening: talk::listening(),
     }
 }
 
@@ -404,19 +422,42 @@ pub fn see_view(app: AppHandle) -> View {
 
 #[tauri::command]
 pub fn see_switch(app: AppHandle, kind: Kind, on: bool) -> Result<View, String> {
-    let saved = change(&app, !on, |s| s.switch(kind, on, READY));
+    if on && kind == Kind::Others {
+        return Err("相手に了解を取ったことを確かめてから、オンにする".into());
+    }
+    turn(&app, kind, on)?;
+    Ok(view(&app))
+}
+
+/// 「ほかの人の声・通話」をオンにする。画面が、断りの文を読んでから押したときだけ呼ぶ
+#[tauri::command]
+pub fn see_others(app: AppHandle, agreed: bool) -> Result<View, String> {
+    if !agreed {
+        return Err("相手に了解を取ってから使う".into());
+    }
+    if paused(&app) {
+        return Err("「ちょっと見ないで」のあいだは、オンにできない".into());
+    }
+    turn(&app, Kind::Others, true)?;
+    Ok(view(&app))
+}
+
+/// スイッチを替える。オフにしたら、その種類の集めたものを捨てる
+fn turn(app: &AppHandle, kind: Kind, on: bool) -> Result<(), String> {
+    let saved = change(app, !on, |s| s.switch(kind, on, READY));
     if !on {
         signs::drop(kind);
-        if matches!(kind, Kind::Titles | Kind::Screen | Kind::Video) {
+        if matches!(kind, Kind::Titles | Kind::Screen | Kind::Video | Kind::Others) {
             look::stop();
             eyes::clear();
         }
-        if kind == Kind::Video {
-            ears::clear();
+        match kind {
+            Kind::Video => ears::clear(),
+            Kind::Others => talk::clear(),
+            _ => {}
         }
     }
-    saved?;
-    Ok(view(&app))
+    saved
 }
 
 #[tauri::command]
@@ -524,7 +565,8 @@ mod tests {
         assert!(!s.paused(100 + PAUSE));
         // アプリを開き直しても、止めたまま
         let again = parse(Some(serde_json::to_string(&s).unwrap()));
-        assert_eq!(again, s);
+        s.on.retain(|kind| *kind != Kind::Others);
+        assert_eq!(again, s, "ほかの人の声だけは、開き直すとオフに戻る");
     }
 
     /// 集めているあいだに、オフや「ちょっと見ないで」にされたものは、渡さず、記録もしない

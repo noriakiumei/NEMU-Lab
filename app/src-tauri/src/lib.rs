@@ -267,6 +267,7 @@ pub fn run() {
             see::see_pause,
             see::see_app,
             see::see_clear,
+            see::see_others,
             see::see_look,
             see::told::see_told
         ])
