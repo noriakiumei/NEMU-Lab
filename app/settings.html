@@ -355,7 +355,7 @@
             </section>
             <section id="hear-who" class="card" data-ui="hear-who" aria-labelledby="hear-who-title" hidden>
               <h3 id="hear-who-title" class="card-title">声の聞き分け</h3>
-              <p class="card-note">待ち受けで聞こえた声のうち、あなたが NEMU. に話しかけたものにだけ答えます。友達との通話・ひとりごと・ゲームや動画の声は、この PC の中で見分けて流し、AI には送りません。キーを押して話すときは、見分けずに送ります。どう見分けたかは、この PC の中に残します。残すのは、日時・点数・声の長さと調子の数・そのときの NEMU. の動きとそのわけ、下でオンにしていれば聞き取ったセリフです。声の録音は残しません。声の特徴・点数・セリフの記録は、外へ送りません。</p>
+              <p class="card-note">待ち受けで聞こえた声のうち、あなたが NEMU. に話しかけたものにだけ答えます。友達との通話・ひとりごと・ゲームや動画の声は、この PC の中で見分けて流し、AI には送りません。キーを押して話すときは、見分けずに送ります。どう見分けたかは、この PC の中に残します。残すのは、日時・点数・声の長さと調子の数・そのときの NEMU. の動きとそのわけ、下でオンにしていれば聞き取ったセリフです。声の録音は残しません。声の特徴・点数・セリフの記録は、外へ送りません。声そのものを送るのは、下の「話した声を、そのまま Antigravity に渡す」をオンにしたときだけです。</p>
               <label class="row">
                 <span class="row-text">
                   <span class="row-title">登録した声だけに答える</span>
@@ -384,6 +384,14 @@
                 </span>
                 <input id="hear-who-feel-on" class="switch" type="checkbox" role="switch" />
               </label>
+              <label class="row">
+                <span class="row-text">
+                  <span class="row-title">話した声を、そのまま Antigravity に渡す</span>
+                  <span class="row-note"><strong>オンにすると、あなたの声が Google に送られます。</strong>歌や笑い声も NEMU. の頭脳に伝わります。送るのは、待ち受けで NEMU. に話しかけたと分かった、登録した声だけです。頭脳に Antigravity を選んでいるときだけ使います。文字と声が食い違ったときは、頼みごとを進めずに聞き返します。声を渡せないときは、今までどおり文字で渡します。</span>
+                </span>
+                <input id="hear-who-send-voice" class="switch" type="checkbox" role="switch" />
+              </label>
+              <p id="hear-who-send-refused" class="card-note" role="status" hidden>いまは声を渡せないので、文字で渡しています。一度オフにしてからオンにすると、もう一度試します。</p>
               <p id="hear-who-limits-note" class="card-note" role="status"></p>
               <details>
                 <summary>見分ける境（仮の値）</summary>
@@ -1058,7 +1066,7 @@
                   <tr><th scope="row">Antigravity（Google）</th><td>同じ</td><td>この PC の Antigravity のログイン（Google アカウント）</td></tr>
                 </tbody>
               </table>
-              <p class="card-note">使うのは、この PC に入っている頭脳のうち、選んだ 1 つです。話しかけた声は、この PC の中で文字にしてから送ります。声（音声）そのものは外へ送りません。</p>
+              <p class="card-note">使うのは、この PC に入っている頭脳のうち、選んだ 1 つです。話しかけた声は、この PC の中で文字にしてから送ります。声（音声）そのものは、「声の聞き分け」の「話した声を、そのまま Antigravity に渡す」をオンにしたときだけ、Google に送ります（はじめはオフ）。</p>
         <div class="card is-attention setup-notice" role="note">
           <p class="row-title">トークンの消費と料金について</p>
           <p class="row-note">AI に接続すると、話しかけるたび、また NEMU. が自分から話しかけるとき（ルーティン）にも、接続先のトークン（利用量）を消費します。契約しているプランによっては、利用料金が発生する場合があります。NEMU. は使った量を数えていないので、使った量と料金は、それぞれのサービスの画面で確かめてください。</p>

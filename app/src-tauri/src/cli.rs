@@ -175,6 +175,13 @@ pub fn agy_split(slug: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// agy の `agy acp` で選ぶ、モデルの名前とエフォート（別々に選ぶ。`agy_model_arg` と同じ選び方）
+pub fn agy_choice(setup: &Setup) -> (Option<String>, Option<String>) {
+    let Some(model) = setup.model.as_deref() else { return (None, None) };
+    let (base, own) = agy_split(model);
+    (Some(base.into()), setup.effort.as_deref().or(own).map(str::to_string))
+}
+
 /// agy の `--model` に渡す名前。エフォートを選んでいれば、うしろに付ける（もう付いていれば付け替える）
 fn agy_model_arg(model: Option<&str>, effort: Option<&str>) -> Option<String> {
     let model = model?;

@@ -62,6 +62,10 @@ type Turn = {
   scene?: string;
   photo?: string;
   files?: FileCard[];
+  /** 話した声と、文字にしたことばが食い違った（決定 092）。声で聞こえたことば（分からなければ空） */
+  misheard?: string;
+  /** 声で話しかけられたことばの番号（食い違いの印を付ける発言を見分ける） */
+  heard?: number;
 };
 /** chat/ の Answer と同じ。reaction は、その部屋でこの子でない人の最後の発言に付ける（本文が空ならリアクションだけ） */
 type Answer = {
@@ -86,7 +90,9 @@ type ChatStatus = {
   partial: string;
   done: Answer[];
   forgot: string[];
-  heard: { room: Room; text: string }[];
+  heard: { id: number; room: Room; text: string }[];
+  /** 話した声と文字が食い違った（決定 092）。id は heard と同じ番号、voice は声で聞こえたことば */
+  misheard?: { id: number; room: Room; voice: string }[];
 };
 
 const ROOMS: Room[] = ["nemu", "nelka", "group"];
@@ -399,6 +405,12 @@ function bubble(turn: Turn, prev?: Turn, live = false): HTMLLIElement {
     const note = document.createElement("small");
     note.className = "stopped-note";
     note.textContent = "（ここで止めたよ）";
+    text.append(note);
+  }
+  if (turn.misheard !== undefined) {
+    const note = document.createElement("small");
+    note.className = "stopped-note";
+    note.textContent = turn.misheard ? `（声では「${turn.misheard}」と聞こえた）` : "（声では、ちがうことばに聞こえた）";
     text.append(note);
   }
   const silent = unspoken.note(turn.id);
@@ -1197,10 +1209,15 @@ async function collect() {
   // 声で話しかけられたことばは、返事より先に出す
   for (const heard of status.heard ?? []) {
     const to = ROOMS.includes(heard.room) ? heard.room : "nemu";
-    push(to, { from: "user", text: heard.text });
+    push(to, { from: "user", text: heard.text, heard: heard.id });
     // 声で話しかけたことばも、失敗したらもう一度頼める（前に失敗した文と取り違えない）
     retryable = null;
     lastSent = lastHeard = { to, text: heard.text, photo: null, files: [], filed: true };
+  }
+  // 声と文字が食い違ったら、その発言に印を付ける
+  for (const { id, room: to, voice } of status.misheard ?? []) {
+    const said = [...turns(to)].reverse().find((turn) => turn.heard === id);
+    if (said) said.misheard = voice;
   }
   for (const answer of status.done) {
     const to = ROOMS.includes(answer.room) ? answer.room : "nemu";
@@ -1510,7 +1527,7 @@ input.addEventListener("keydown", (event) => {
 function forgetTurns(words: string[]) {
   let gone = 0;
   for (const r of ROOMS) {
-    const kept = turns(r).filter((turn) => !words.some((word) => turn.text.includes(word) || turn.files?.some((file) => file.path.includes(word) || file.name.includes(word))));
+    const kept = turns(r).filter((turn) => !words.some((word) => turn.text.includes(word) || turn.misheard?.includes(word) || turn.files?.some((file) => file.path.includes(word) || file.name.includes(word))));
     gone += turns(r).length - kept.length;
     histories.set(r, kept);
   }

@@ -21,12 +21,13 @@
 //! Web の 2 つにしぼり（`ROUTINE_TOOLS`）、チャットの会話にルーティンのやりとりを積もらせない。使う人が「！」を読んだら、
 //! 何と話しかけたかを、次にチャットで話しかけられたときに頭脳に渡す（`NOTES`）ので、返事はそのまま話の続きになる。
 
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -41,6 +42,7 @@ use crate::memory::{self, Owner};
 use crate::voice::{self, VoiceRequest};
 use crate::messages::{send_to_body, show_state, AgentState, BodyCommand, Emotion};
 
+mod acp;
 mod agent;
 mod antigravity;
 mod board;
@@ -55,6 +57,7 @@ pub mod history;
 pub(crate) mod eval;
 mod models;
 mod room;
+pub mod sound;
 
 pub use room::{Origin, Room};
 use room::{speaker_id, Speaker, GROUP_CONTEXT, GROUP_LINES};
@@ -199,6 +202,7 @@ static INBOX: Mutex<Inbox> = Mutex::new(Inbox {
     done: Vec::new(),
     forgot: Vec::new(),
     heard: Vec::new(),
+    misheard: Vec::new(),
 });
 
 struct Inbox {
@@ -210,11 +214,24 @@ struct Inbox {
     forgot: Vec<String>,
     /// 声で話しかけられたが、まだチャットの画面に出していないことば（#569）
     heard: Vec<Heard>,
+    /// 声と文字が食い違ったが、まだチャットの画面で印を付けていないことば（決定 092）
+    misheard: Vec<Misheard>,
+}
+
+/// 話した声と、文字にしたことば `text` が食い違った。`voice` は、声で聞こえたことば。画面は、その発言に印を付ける
+#[derive(Debug, Clone, Serialize)]
+pub struct Misheard {
+    /// `Heard` と同じ番号
+    id: u64,
+    room: Room,
+    text: String,
+    voice: String,
 }
 
 /// 声で話しかけられたことば。チャットの画面は、使う人の発言として出す（#569）
 #[derive(Debug, Clone, Serialize)]
 pub struct Heard {
+    id: u64,
     room: Room,
     text: String,
 }
@@ -306,6 +323,8 @@ pub struct ChatStatus {
     forgot: Vec<String>,
     /// 声で話しかけられたことば（渡したら消す。#569）
     heard: Vec<Heard>,
+    /// 声と文字が食い違ったことば（渡したら消す）
+    misheard: Vec<Misheard>,
 }
 
 /// 返事の途中（チャットの画面の `chat-delta` イベント）。`all` はそこまでの全部
@@ -461,6 +480,8 @@ async fn send(
     if let Ok(mut inbox) = INBOX.lock() {
         inbox.partial.clear();
     }
+    let id = voiced.map_or(0, |said| heard_id(said.closed));
+    let sound = voiced.and_then(|said| sound::take(said.closed, &spoken));
     let worker = app.clone();
     let setup = Setup { model, effort };
     // 声の会話では、言うことがなければ黙っていてよい（決定 086）。文字で送られたことばには、必ず答える
@@ -469,15 +490,19 @@ async fn send(
         let first = room.partner().unwrap_or(Owner::Nemu);
         let (brain, exe) = pick(brain).map_err(|e| (first, e))?;
         let setup = setup.resolved(brain);
-        crate::persona::heard(&worker, room, &spoken);
         let hint = crate::tasks::toasted(room).map(|(c, _)| c.keys).unwrap_or_default();
-        crate::talk::heard(room, &spoken, &hint);
+        let heard = Voiced { id, spoken, hint, sound: sound.filter(|_| brain == Brain::Antigravity && room != Room::Group), done: Cell::new(false) };
+        if heard.sound.is_none() {
+            heard.keep(&worker, room);
+        }
         let result = match room {
             Room::Group => group(&worker, brain, &exe, &setup, &text),
-            _ => answer(&worker, room, first, brain, &exe, &setup, Ask::direct(&text), may_pass, false)
+            _ => answer(&worker, room, first, brain, &exe, &setup, Ask::Direct { text: &text, request: Some(&text), heard: heard.sound.is_some().then_some(&heard) }, may_pass, false)
                 .map(|r| r.map(|r| vec![(first, r)]).unwrap_or_default())
                 .map_err(|e| (first, e)),
         };
+        // 声を渡す前に失敗したときも、話したことは覚える（食い違ったときは、`answer` が覚えないと決めている）
+        heard.keep(&worker, room);
         // いまの話で合わなくなった雑談を捨て、「！」を引っこめる
         crate::tasks::refresh(&worker);
         result
@@ -636,14 +661,39 @@ fn group(app: &AppHandle, brain: Brain, exe: &std::path::Path, setup: &Setup, te
 /// 頭脳に話しかける中身
 enum Ask<'a> {
     /// そのまま渡す文（個チャ・ルーティン）。`request` は使う人のことば（作業を任せられる。ルーティンなら None）
-    Direct { text: &'a str, request: Option<&'a str> },
+    /// `heard` は、声を添えるときの、話したことば（まだ覚えていない）
+    Direct { text: &'a str, request: Option<&'a str>, heard: Option<&'a Voiced> },
     /// グループで、前に話してから言われたことを渡す。`turn` はこの話しかけで何回目の返事か
     Group { turn: usize, request: Option<&'a str> },
 }
 
-impl<'a> Ask<'a> {
-    fn direct(text: &'a str) -> Ask<'a> {
-        Ask::Direct { text, request: Some(text) }
+/// `closed` に話し終わったことばの番号。チャットの画面が、食い違いの印を付ける発言を見分ける
+fn heard_id(closed: Instant) -> u64 {
+    static FROM: LazyLock<Instant> = LazyLock::new(|| Instant::now() - Duration::from_secs(1));
+    closed.saturating_duration_since(*FROM).as_micros() as u64
+}
+
+/// 使う人の話したことばと、添える声
+struct Voiced {
+    /// 声で話しかけられたことばの番号（`heard_id`。文字なら 0）
+    id: u64,
+    spoken: String,
+    /// 通知で見せたひとことの手がかり（`talk::heard`）
+    hint: Vec<String>,
+    /// 頭脳に渡す声（`sound`）。渡さなければ None
+    sound: Option<String>,
+    /// 覚えたか、覚えないと決めた
+    done: Cell<bool>,
+}
+
+impl Voiced {
+    /// 聞いたこととして、1 回だけ覚える。声を添えるときは、文字と食い違わないと分かってから呼ぶ
+    fn keep(&self, app: &AppHandle, room: Room) {
+        if self.done.replace(true) {
+            return;
+        }
+        crate::persona::heard(app, room, &self.spoken);
+        crate::talk::heard(room, &self.spoken, &self.hint);
     }
 }
 
@@ -678,8 +728,10 @@ fn answer(
         return Err(e);
     }
     let agent = slot.as_mut().expect("直前に起動した");
+    let mut voice = None;
     let (prompt, said, request) = match ask {
-        Ask::Direct { text, request } => {
+        Ask::Direct { text, request, heard } => {
+            voice = heard;
             let prompt = if request.is_some() && VOICE_TURN.swap(false, Ordering::SeqCst) { voice_prompt(text) } else { text.to_string() };
             (prompt, text.to_string(), request)
         }
@@ -703,7 +755,35 @@ fn answer(
     *SPEAKING.lock().unwrap_or_else(|e| e.into_inner()) = Some((room, owner, may_pass));
     let aloud = !QUIET.load(Ordering::SeqCst);
     let speech = aloud.then(|| begin_speech(app, owner, room));
-    let result = speak(app, slot, room, &prompt, &said, request);
+    // 声を受け取れる会話を始められなかったら、文字だけで話す
+    if let Some(heard) = voice.filter(|_| !slot.as_ref().is_some_and(|agent| agent.acp)) {
+        heard.keep(app, room);
+        voice = None;
+    }
+    let turn = voice.map(|_| sound::Turn::begin());
+    let mut result = speak(app, slot, room, &prompt, &said, request, voice);
+    // 声を渡したら CLI が落ちた：何も言わないうちなら、文字だけで頼み直す
+    if result.is_err() && voice.is_some() && !STOP.load(Ordering::SeqCst) && sound::may_retry() && SPEECH.lock().is_ok_and(|speech| speech.0.is_empty()) {
+        sound::refuse(true);
+        sound::text_only();
+        result = prepare(slot, owner, brain, exe, setup, light, crate::confirm::full_access(app)).and_then(|_| speak(app, slot, room, &prompt, &said, request, None));
+        // 文字でもだめなら、声のせいではない
+        if result.is_err() {
+            sound::refuse(false);
+        }
+    }
+    let misheard = sound::differs();
+    drop(turn);
+    if let (Some(heard), Some(words)) = (voice, &misheard) {
+        heard.done.set(true);
+        if let Ok(mut inbox) = INBOX.lock() {
+            inbox.misheard.push(Misheard { id: heard.id, room, text: heard.spoken.clone(), voice: words.clone() });
+        }
+        // 食い違ったのに黙っていると、無視したように見える
+        if let Some(reply) = result.as_mut().ok().filter(|r| !r.stopped && (r.text.trim().is_empty() || room::is_pass(&r.text))) {
+            reply.text = sound::ask_back(words);
+        }
+    }
     *SPEAKING.lock().unwrap_or_else(|e| e.into_inner()) = None;
     drop(agents);
     if aloud {
@@ -786,6 +866,10 @@ fn prepare(slot: &mut Option<Agent>, owner: Owner, brain: Brain, exe: &std::path
     if slot.as_ref().is_some_and(|a| a.brain != Brain::Codex && a.full != full) {
         *slot = None;
     }
+    // 声のまま渡すかの設定が替わった。声を断られただけなら、会話を続ける
+    if !light && slot.as_ref().is_some_and(|a| a.brain == Brain::Antigravity && if a.acp { !sound::chosen() } else { sound::on() }) {
+        *slot = None;
+    }
     if light && slot.as_ref().is_some_and(|a| a.context_tokens > ROUTINE_CONTEXT_LIMIT) {
         *slot = None;
     }
@@ -794,7 +878,16 @@ fn prepare(slot: &mut Option<Agent>, owner: Owner, brain: Brain, exe: &std::path
     }
     if slot.is_none() {
         let url = memory::serve(owner)?;
-        let mut agent = Agent::start(brain, exe, owner, &url, setup, true, light, full)?;
+        let hears = (brain == Brain::Antigravity && !light && sound::on()).then(|| Agent::start_acp(exe, owner, &url, setup, full));
+        let mut agent = match hears {
+            Some(Ok(agent)) => agent,
+            Some(Err(e)) => {
+                eprintln!("声を受け取れる Antigravity を起動できなかったので、文字で渡す: {e}");
+                sound::refuse(true);
+                Agent::start(brain, exe, owner, &url, setup, true, light, full)?
+            }
+            None => Agent::start(brain, exe, owner, &url, setup, true, light, full)?,
+        };
         agent.conversation = NEXT_CONVERSATION.fetch_add(1, Ordering::SeqCst);
         // ルーティンの会話は、チャットの会話（任せた作業の結果を部屋に返す先）として数えない
         if !light {
@@ -852,7 +945,7 @@ pub async fn send_heard(app: AppHandle, text: String, said: Said) -> Result<(), 
     let room = Room::with(memory::active());
     let (brain, setup) = LAST_CHOICE.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
     if let Ok(mut inbox) = INBOX.lock() {
-        inbox.heard.push(Heard { room, text: text.clone() });
+        inbox.heard.push(Heard { id: heard_id(said.closed), room, text: text.clone() });
     }
     // チャットの画面が開いていれば、すぐ使う人の発言として出してもらう
     let _ = app.emit_to("settings", "chat-done", ());
@@ -881,7 +974,7 @@ pub fn ask_quietly(app: &AppHandle, brain: Option<Brain>, text: &str, request: O
     let brain = brain.or(current.as_ref().map(|(b, _)| *b));
     let result = pick(brain).and_then(|(brain, exe)| {
         let setup = current.filter(|(b, _)| *b == brain).map(|(_, s)| s).unwrap_or_default().resolved(brain);
-        let ask = Ask::Direct { text, request };
+        let ask = Ask::Direct { text, request, heard: None };
         match answer(app, Room::with(owner), owner, brain, &exe, &setup, ask, false, true)? {
             Some(r) if !r.stopped => Ok(r.text),
             _ => Err("途中で止めたよ".into()),
@@ -1001,7 +1094,7 @@ pub fn follow_up(app: &AppHandle, origin: Origin, brain: Brain, setup: Setup, (i
         // チャットの画面に「考え中」を出してもらう（chat_status の busy が true になる）
         let _ = app.emit_to("settings", "chat-done", ());
         let speech = begin_speech(&app, owner, origin.room);
-        let answer = speak(&app, &mut agents[index], origin.room, &text, &said, None);
+        let answer = speak(&app, &mut agents[index], origin.room, &text, &said, None, None);
         *SPEAKING.lock().unwrap_or_else(|e| e.into_inner()) = None;
         drop(agents);
         end_speech(&app, owner, &answer);
@@ -1179,6 +1272,7 @@ pub fn chat_status() -> ChatStatus {
             done: Vec::new(),
             forgot: Vec::new(),
             heard: Vec::new(),
+            misheard: Vec::new(),
         };
     };
     // 頭のリアクションは外し、PASS になるかもしれないあいだは、途中の文字を見せない
@@ -1192,6 +1286,7 @@ pub fn chat_status() -> ChatStatus {
         done: std::mem::take(&mut inbox.done),
         forgot: std::mem::take(&mut inbox.forgot),
         heard: std::mem::take(&mut inbox.heard),
+        misheard: std::mem::take(&mut inbox.misheard),
     }
 }
 
@@ -1230,6 +1325,8 @@ pub fn chat_forget(app: AppHandle) -> Result<(), String> {
         inbox.partial.clear();
         inbox.done.clear();
         inbox.forgot.clear();
+        inbox.heard.clear();
+        inbox.misheard.clear();
     }
     if let Ok(mut forgot) = FORGOT.lock() {
         *forgot = None;
@@ -1319,6 +1416,8 @@ fn settle_forgotten(app: &AppHandle) {
     }
     if let Ok(mut inbox) = INBOX.lock() {
         inbox.done.retain(|a| !has(&a.text));
+        inbox.heard.retain(|h| !has(&h.text));
+        inbox.misheard.retain(|h| !has(&h.text) && !has(&h.voice));
         inbox.forgot.extend(words.iter().cloned());
     }
     crate::routine::forget_told(&words);
@@ -1389,7 +1488,8 @@ fn compose(app: &AppHandle, agent: &mut Agent, room: Room, prompt: &str, request
 
 /// 起動している頭脳に、部屋 `room` で 1 回話しかける。`said` は日記に残す「聞いたこと」（使う人のことば、グループならだれが何を言ったか）。
 /// `request` は使う人のことば（作業を任せる道具 `start_task` が引き継ぐ。ルーティンや結果の知らせなら None）
-fn speak(app: &AppHandle, slot: &mut Option<Agent>, room: Room, prompt: &str, said: &str, request: Option<&str>) -> Result<Reply, String> {
+/// `voice` は添える声。文字と食い違わなければ、返事のあとに、聞いたこととして覚える。食い違えば、日記にも残さない
+fn speak(app: &AppHandle, slot: &mut Option<Agent>, room: Room, prompt: &str, said: &str, request: Option<&str>, voice: Option<&Voiced>) -> Result<Reply, String> {
     let agent = slot.as_mut().ok_or("依頼元の会話が終了した")?;
     let origin = Origin { conversation: agent.conversation, room };
     memory::set_chat(app, agent.brain, agent.setup.clone(), origin, request);
@@ -1403,19 +1503,27 @@ fn speak(app: &AppHandle, slot: &mut Option<Agent>, room: Room, prompt: &str, sa
         *slot = None;
         return Err(e);
     }
-    let sent = if agent.asked { String::new() } else { compose(app, agent, room, prompt, request, When::Now).0 };
+    let sent = if agent.asked { String::new() } else { compose(app, agent, room, prompt, request, voice.map_or(When::Now, |heard| When::Ahead(&heard.spoken))).0 };
     // 返事の頭のリアクション（［👍］）は、本文から外して別に持つ
-    let result = agent.turn(Some(app), &sent).map(|r| match room::split_reaction(&r.text) {
+    let result = match voice.and_then(|heard| heard.sound.as_deref()) {
+        Some(sound) => agent.acp_turn(Some(app), &sent, Some(sound)),
+        None => agent.turn(Some(app), &sent),
+    };
+    let result = result.map(|r| match room::split_reaction(&r.text) {
         (Some(emoji), rest) => Reply { text: rest.to_string(), reaction: Some(emoji), ..r },
         (None, _) => r,
     });
     memory::end_turn();
-    if request.is_some() {
+    let differs = sound::differs().is_some();
+    if let Some(heard) = voice.filter(|_| !differs) {
+        heard.keep(app, room);
+    }
+    if request.is_some() && !differs {
         crate::persona::replied(room, result.as_ref().ok().filter(|r| !r.stopped && !room::is_pass(&r.text)).map(|r| r.text.as_str()));
     }
     match &result {
         // 使う人とのやりとりは、会話が終わったときに日記に残す（ルーティンや日記の頼み・PASS・リアクションだけの返事は残さない）
-        Ok(r) if !QUIET.load(Ordering::SeqCst) && !room::is_pass(&r.text) && !r.text.trim().is_empty() => agent.transcript.push((said.to_string(), outline(&r.text))),
+        Ok(r) if !differs && !QUIET.load(Ordering::SeqCst) && !room::is_pass(&r.text) && !r.text.trim().is_empty() => agent.transcript.push((said.to_string(), outline(&r.text))),
         Ok(_) => {}
         // 失敗したら、次は起動し直す（止まったまま固まっているかもしれないので）
         Err(_) => *slot = None,
@@ -1513,6 +1621,8 @@ struct Agent {
     login: u64,
     /// Antigravity：最後に返事の文が来た手順の番号（道具のあとの文と区切るため）
     agy_step: Option<u64>,
+    /// Antigravity：声を受け取れる `agy acp` で起動した（`acp.rs`）
+    acp: bool,
     /// 先に渡して、返事を用意させていることば（`early.rs`）
     early: Option<early::Early>,
     /// 先の用意に入っていなかった手がかり。頼み直すときに渡す

@@ -11,7 +11,7 @@ type Spread = [number, number, number];
 type Group = { labels: WhoLabel[]; part: WhoPart; count: number; voice: Spread | null; reacted: number; right: number; missed: number; wrong: number; slips: number; letters: number };
 type Why = "off" | "called" | "going-on" | "asking" | "other-voice" | "unsure-voice" | "not-for-nemu" | "no-words";
 /** 答えるかを決める境（hear/gate.rs の Limits） */
-export type WhoLimits = { voice_on: boolean; words_on: boolean; voice: number; words: number; keep_words: boolean; feel_on: boolean };
+export type WhoLimits = { voice_on: boolean; words_on: boolean; voice: number; words: number; keep_words: boolean; feel_on: boolean; send_voice: boolean };
 type Check = "right" | "missed" | "wrong";
 /** 声の調子の印 */
 export type WhoMood = "usual" | "lively" | "tired" | "irritated" | "laugh-only" | "laugh-talk" | "singing" | "laughing";
@@ -29,7 +29,7 @@ type MoodGroup = { moods: WhoMood[]; count: number; counts: number[]; tone: (Spr
 type Row = { at: string; part: WhoPart; label: WhoLabel; also?: WhoLabel[]; said?: string; meant?: string; check: Check | null; slips: [number, number] | null; voice: number | null; seconds: number; pc: boolean; reading: boolean; did: Did; why?: Why; points?: number; call: boolean; mood?: WhoMood; mood_also?: WhoMood[]; heard: Heard | null; kinds?: { talk: number; laugh: number; song: number }; kind: WhoKind | null; felt?: WhoFeel };
 export type WhoState = {
   ready: boolean; size: number; got: number; phase: "idle" | "fetching" | "recording" | "making"; seconds: number | null;
-  registered: string | null; error: string | null; limits: WhoLimits; call: boolean; label: WhoLabel; label_left: number | null; total: number; kept: boolean; words_kept: boolean; groups: Group[]; usual: Tone; moods: MoodGroup[]; lacking: number; kind_groups: KindGroup[]; kind_model: KindModel; recent: Row[]; ms: number | null;
+  registered: string | null; error: string | null; limits: WhoLimits; send_refused: boolean; call: boolean; label: WhoLabel; label_left: number | null; total: number; kept: boolean; words_kept: boolean; groups: Group[]; usual: Tone; moods: MoodGroup[]; lacking: number; kind_groups: KindGroup[]; kind_model: KindModel; recent: Row[]; ms: number | null;
 };
 
 const LABEL_IDS = ["none", "me", "aside", "friend", "game", "phone", "tv", "other"] as const;
@@ -360,6 +360,8 @@ export async function setupHearWho() {
   const wordsOn = find<HTMLInputElement>("-words-on");
   const keepWords = find<HTMLInputElement>("-keep-words");
   const feelOn = find<HTMLInputElement>("-feel-on");
+  const sendVoice = find<HTMLInputElement>("-send-voice");
+  const sendRefused = find("-send-refused");
   const voice = find<HTMLInputElement>("-voice");
   const words = find<HTMLInputElement>("-words");
   const showLimits = () => {
@@ -423,6 +425,8 @@ export async function setupHearWho() {
     wordsOn.checked = state.limits.words_on;
     keepWords.checked = state.limits.keep_words;
     feelOn.checked = state.limits.feel_on;
+    sendVoice.checked = state.limits.send_voice;
+    sendRefused.hidden = !state.send_refused;
     // 動かしている途中のつまみを、戻さない
     if (document.activeElement !== voice) voice.value = String(state.limits.voice);
     if (document.activeElement !== words) words.value = String(state.limits.words);
@@ -487,8 +491,8 @@ export async function setupHearWho() {
     void look();
   });
   label.addEventListener("change", () => void ask("hear_who_label", { label: label.value }));
-  const setLimits = () => void ask("hear_who_limits", { limits: { voice_on: voiceOn.checked, words_on: wordsOn.checked, voice: Number(voice.value), words: Number(words.value), keep_words: keepWords.checked, feel_on: feelOn.checked } });
-  for (const input of [voiceOn, wordsOn, keepWords, feelOn, voice, words]) input.addEventListener("change", setLimits);
+  const setLimits = () => void ask("hear_who_limits", { limits: { voice_on: voiceOn.checked, words_on: wordsOn.checked, voice: Number(voice.value), words: Number(words.value), keep_words: keepWords.checked, feel_on: feelOn.checked, send_voice: sendVoice.checked } });
+  for (const input of [voiceOn, wordsOn, keepWords, feelOn, sendVoice, voice, words]) input.addEventListener("change", setLimits);
   for (const input of [voice, words]) input.addEventListener("input", showLimits);
   find("-reset").addEventListener("click", () => {
     voice.value = "0.36";
