@@ -1,9 +1,10 @@
-//! まわりで気づいたことを、1 か所にまとめる（NEMU-Lab #313。決定 096）。いまは音だけ。
+//! まわりで気づいたことを、1 か所にまとめる（NEMU-Lab #313。決定 097）。いまは音だけ。
 //! 1 件は「何か（札）・どれだけ確かか・出どころ・始まり・続いた長さ・手がかり」。音のほかの情報も、同じ欄で足せるようにしておく。
 //! メモリーにだけ置き、ファイルにも外にも出さない。聞き取ったことばは入れない。頭脳にはまだ渡さない
 
 #[cfg(windows)]
 pub mod ear;
+pub mod mic;
 mod pc;
 mod shelf;
 
@@ -26,6 +27,11 @@ fn shelf() -> MutexGuard<'static, Shelf> {
 /// アプリを開いてからの秒
 pub fn seconds() -> f64 {
     START.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Instant::now).elapsed().as_secs_f64()
+}
+
+/// `at` は、アプリを開いてからの何秒か
+pub fn seconds_at(at: Instant) -> f64 {
+    seconds() - at.elapsed().as_secs_f64()
 }
 
 /// 棚を変え、変わっていれば、全部のウィンドウに知らせる（中身は `notices` と同じ）
@@ -69,7 +75,7 @@ pub struct Shown {
 }
 
 /// いま聞こえている音と、少し前の音（新しい順）
-#[cfg_attr(not(windows), allow(dead_code))]
+#[tauri::command]
 pub fn notices() -> Vec<Shown> {
     let now = seconds();
     let clock = chrono::Local::now();
