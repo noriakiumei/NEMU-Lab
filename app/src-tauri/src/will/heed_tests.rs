@@ -319,7 +319,17 @@ fn touch_keeps_the_same_lines_not_to_cross() {
         assert!(by(Place { typing: true, ..place() }).iter().all(|a| !new(a.react)), "{what:?}");
         assert!(by(Place { call: true, ..place() }).iter().all(|a| a.words.is_none() && a.react != React::Usual), "{what:?}");
         assert!(by(Place { scene: Scene::Beside, ..place() }).iter().all(|a| a.react.face_only() || a.react == React::Usual), "{what:?}");
-        assert!(by(Place { heavy: true, ..place() }).iter().all(|a| !matches!(a.react, React::Annoyed | React::Enough | React::Smile)), "{what:?}");
+        assert!(by(Place { heavy: true, ..place() }).iter().all(|a| !fed_up(a.react) && a.react != React::Smile), "{what:?}");
+        // 「やめて」と言われた返しは、1 時間しない
+        for seed in 0..200 {
+            let mut heed = Heed::new(seed);
+            let first = heed.choose(&seen(what), &place()).react;
+            heed.stopped(false, false, at(21, 1));
+            for minutes in 2..60 {
+                let react = heed.choose(&seen(what), &Place { now: at(21, minutes), ..place() }).react;
+                assert!(react != first || first.passes() || first == React::Glance, "{what:?} {first:?}");
+            }
+        }
     }
     // 触られたときだけの返しは、ほかのことには選ばない
     for what in [What::Music, What::Talk, What::Other, What::Call] {

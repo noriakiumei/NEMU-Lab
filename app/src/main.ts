@@ -346,13 +346,13 @@ let heedLook = 0;
 let heedNap = 0;
 const HEED_NAP = 120;
 /** `free` は、待機の動き・歩くことを始めてよいか */
-const chooseReact = (free: () => boolean) =>
+const chooseReact = (free: (seen: HeedSeen) => boolean) =>
   backend.name === "tauri"
     ? (seen: HeedSeen) =>
         invoke<HeedAnswer | null>("heed_choose", {
           seen,
           senses: { scene: nemu.scene, sitting: nemu.seated, canSit: nemu.canSitHere, standUp: nemu.mayStandUp, walk: strollLevel !== "off" && !nemu.seated, dance: false, pace: willLevel === "off" ? "low" : willLevel },
-          body: { typing: heedTyping(), busy: stroll.phase !== "off" || nemu.idleMotion !== null || will.active, asleep: nemu.idleMotion?.act === "doze", free: free() },
+          body: { typing: heedTyping(), busy: stroll.phase !== "off" || nemu.idleMotion !== null || will.active, asleep: nemu.idleMotion?.act === "doze", free: free(seen) },
         })
     : mockHeed;
 const heed = new Heeder(
@@ -384,7 +384,7 @@ const heed = new Heeder(
     face: (emotion) => nemu.setEmotion(emotion),
     say: (words) => bubble.show(words),
     leave: () => {
-      if (strollLevel !== "off" && !nemu.seated) stroll.startSelf();
+      if (strollLevel !== "off") nemu.stepAway();
     },
     halt: () => {
       if (heedLook > 0) nemu.lookAt(null);
@@ -396,8 +396,8 @@ const heed = new Heeder(
 );
 const ears = new HeedEars(heed);
 const touch = new Touch(
-  // 触られているあいだは動けないので、離れるかは、手が離れたあとに動けそうかで見る
-  chooseReact(() => !notice.shown && !inRoom && !nemu.seated && stroll.phase === "off"),
+  // なでられているあいだは動けないので、離れるかは、手が離れたあとに動けそうかで見る
+  chooseReact((seen) => (seen.what === "pat" ? !notice.shown && !nemu.seated && nemu.onFloor && !nemu.inMusic : heedFree())),
   {
     get decides() {
       return heedTouch && heedPresent();
@@ -409,8 +409,9 @@ const touch = new Touch(
       return heed.stage.free;
     },
     face: (emotion) => nemu.setEmotion(emotion),
-    say: (words, emotion) => {
-      if (!bubble.shown) speak([words], emotion, () => {});
+    calling: async () => backend.name === "tauri" && invoke<boolean>("heed_call"),
+    say: (words, over) => {
+      if (over || !bubble.shown) speak([words], "neutral", () => {});
     },
     look: (head) => {
       heedLook = 1.6;
@@ -418,7 +419,7 @@ const touch = new Touch(
     },
     tilt: () => heed.stage.act("crossLookUp"),
     leave: () => heed.stage.leave(),
-    enough: () => nemu.patEnough(),
+    enough: (on) => nemu.patEnough(on),
   },
 );
 /** 設定・キャラが変わった：ネムが決めない種類は、前のままに戻す */
@@ -451,7 +452,7 @@ window.addEventListener("storage", (event) => {
   // 「ネムが決める」に戻したら、いま続いているものから、また気づく
   if (music !== heedMusic) ears.again("music");
   if (sound !== heedSound) ears.again("call");
-  if (touched !== heedTouch) touch.stop();
+  if (touched !== heedTouch) touch.settings();
   [heedMusic, heedSound, heedTouch] = [music!, sound!, touched!];
   heed.settings();
 });
@@ -886,6 +887,8 @@ function handle(command: BodyCommand) {
   // 指示が来たら、すぐ動けるように描く回数を上げる（家にいて休んでいるあいだも、ここで起きる）
   keepBusy(COMMAND_BUSY);
   interruptForCommand(command, commandActivities);
+  // ほかのセリフ・いなくなる指示のあとに、触られたことへの返しを出さない
+  if (command.type !== "poked" && command.type !== "task") touch.cancel();
   const id = "id" in command ? command.id : undefined;
   const done = (interrupted: boolean) => {
     if (id != null) void backend.send({ type: "done", id, interrupted });
@@ -1056,7 +1059,10 @@ function handle(command: BodyCommand) {
       stroll.startNow();
       break;
     case "poked":
-      void touch.clicked(() => speak(["！"], "surprised", () => {}));
+      void touch.clicked(() => {
+        if (nemu.panelAmount > 0.02) panel.step("！");
+        speak(["！"], "surprised", done);
+      });
       break;
     case "say":
       if (nemu.panelAmount > 0.02) panel.step(command.text);
@@ -1201,6 +1207,7 @@ function handle(command: BodyCommand) {
 await backend.onCommand(receive);
 await backend.onPlace((place) => {
   inRoom = place === "room";
+  touch.cancel();
   keepBusy(COMMAND_BUSY);
 });
 window.nemu = { send: receive };
@@ -1401,9 +1408,10 @@ function dropOnOtherMonitor(): boolean {
         await nextResize();
         await syncStage();
         nemu.dragTo(at.x, at.y);
+        lastDragPoint = at;
       }
     } finally {
-      if (nemu.holding) nemu.letGo();
+      if (nemu.holding && nemu.letGo()) touch.moved("carry");
     }
   })();
   return true;

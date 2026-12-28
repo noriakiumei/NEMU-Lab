@@ -357,8 +357,8 @@ const LINES: &[&str] = &["この曲、いいじゃん", "……これ、好き�
 /// もういい、と言うことば。責めない・頼まない
 fn enough(what: What) -> &'static [&'static str] {
     match what {
-        What::Pat => &["……もう、じゅうぶん", "髪、ぐしゃぐしゃになった", "はいはい、そこまで"],
-        What::Click => &["……はいはい、いるよ", "つついても、何も出ないよ", "聞こえてるって"],
+        What::Pat => &["……もう、じゅうぶん", "……なんか、おなかいっぱい", "ん、もう満足"],
+        What::Click => &["……はいはい、いるよ", "つついても、何も出ないよ", "うん、聞こえてる聞こえてる"],
         What::Spin => &["……目、回った", "もう、回るのはいいや", "世界が、ぐるぐるしてる……"],
         _ => &["……今日は、よく運ばれるなあ", "もう、ここでいいや", "……ただいま。さっきぶり"],
     }
@@ -451,7 +451,8 @@ impl Heed {
         if react == React::Say && (place.call || !place.may_say) || react == React::Enough && place.call {
             return false;
         }
-        if place.heavy && matches!(react, React::Groove | React::Say | React::Smile | React::Startle | React::Annoyed | React::Enough) {
+        // 触られて離れるのは、いやがることになる
+        if place.heavy && (what.touch() && react == React::Away || matches!(react, React::Groove | React::Say | React::Smile | React::Startle | React::Annoyed | React::Enough)) {
             return false;
         }
         if place.scene == Scene::Beside && !(react.face_only() || matches!(react, React::Faint | React::Groove)) {

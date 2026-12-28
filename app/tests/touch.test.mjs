@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { Scene, Vector3 } from "three";
 import { createServer } from "vite";
 
 // 触られたことへの返しの、体の側（src/touch.ts、決定 096）。何を選ぶかは Rust の試験（will/heed_tests.rs）で確かめる
@@ -12,6 +13,9 @@ const vite = await createServer({
 });
 after(() => vite.close());
 const { Touch } = await vite.ssrLoadModule("/src/touch.ts");
+const { Actor } = await vite.ssrLoadModule("/src/actor.ts");
+const { createPlaceholderBody } = await vite.ssrLoadModule("/src/characters/placeholder.ts");
+const { PX_PER_METER } = await vite.ssrLoadModule("/src/stage.ts");
 const { PatClock } = await vite.ssrLoadModule("/src/actor/pat.ts");
 
 const answer = (react, over = {}) => ({ react, words: null, again: 8, ...over });
@@ -19,13 +23,14 @@ function stand(answers, over = {}) {
   const asked = [];
   const did = [];
   const stage = {
-    decides: true, ready: true, free: true,
+    decides: true, ready: true, free: true, call: false,
+    calling: async () => stage.call,
     face: (emotion) => did.push(emotion),
-    say: (words) => did.push(words),
+    say: (words, over) => did.push(over ? `${words}（替えて）` : words),
     look: (head) => did.push(head ? "glance" : "eyes"),
     tilt: () => did.push("tilt"),
     leave: () => did.push("leave"),
-    enough: () => did.push("enough"),
+    enough: (on) => did.push(on ? "enough" : "again"),
     ...over,
   };
   const touch = new Touch(async (seen) => {
@@ -112,6 +117,91 @@ test("回された・運ばれたあとは、落ち着いてから返す。落�
   touch.stop();
   await pass(touch, 3);
   assert.equal(asked.length, 1, "やめてと言われたら、返さない");
+});
+
+test("続けてクリックされて「もういい」なら、出ている吹き出しに替えて言う", async () => {
+  const { touch, did } = stand([answer("enough", { words: "……はいはい、いるよ" })]);
+  await touch.clicked(() => assert.fail("いつもの返しではない"));
+  assert.ok(did.includes("……はいはい、いるよ（替えて）"));
+});
+
+test("答えを待つあいだに、ほかの指示が来た・いなくなったら、返さない", async () => {
+  for (const leave of [(touch) => touch.cancel(), (touch) => touch.stop(), (_, stage) => (stage.decides = false)]) {
+    let give;
+    const { touch, stage, did } = stand([() => new Promise((done) => (give = done))]);
+    const click = touch.clicked(() => did.push("！"));
+    leave(touch, stage);
+    give(answer("usual"));
+    await click;
+    assert.deepEqual(did, []);
+  }
+});
+
+test("選べなかったとき、通話中なら声を出さない", async () => {
+  const { touch, stage, did } = stand([null]);
+  stage.call = true;
+  await touch.clicked(() => assert.fail("声を出す"));
+  assert.deepEqual(did, ["glance"]);
+  touch.patBegan();
+  await settle();
+  assert.ok(!touch.chatty);
+});
+
+test("なでられている途中で止められたら、そのあとは黙っている", async () => {
+  let give;
+  const { touch, stage, asked, did } = stand([() => new Promise((done) => (give = done)), answer("usual")]);
+  touch.patBegan();
+  touch.stop();
+  give(answer("enough", { words: "……もう、じゅうぶん" }));
+  await pass(touch, 10);
+  assert.deepEqual(did, [], "前に聞いた答えは使わない");
+  assert.equal(asked.length, 1);
+  assert.ok(!touch.chatty);
+  touch.settings();
+  assert.deepEqual(did, ["again"], "設定を変えたら、顔も戻す");
+  stage.decides = false;
+  assert.ok(touch.chatty, "前のままなら、いつものセリフ");
+});
+
+test("離れると決めたら、長くなでられても、手が離れてから離れる。なで直したらやめる", async () => {
+  const { touch, did } = stand([answer("away"), answer("away"), answer("away"), answer("away"), answer("mute")]);
+  touch.patBegan();
+  await pass(touch, 20);
+  touch.patEnded();
+  await pass(touch, 1);
+  assert.equal(did.at(-1), "leave");
+  did.length = 0;
+  touch.patBegan();
+  await settle();
+  touch.patEnded();
+  touch.patBegan();
+  await pass(touch, 3);
+  touch.patEnded();
+  await pass(touch, 6);
+  assert.ok(!did.includes("leave"));
+});
+
+test("かまわれてすぐでも、カーソルと反対へ少し離れる。首をかしげるのは、動けるときだけ", async () => {
+  const ground = { width: 1600, height: 900, floorY: 850, scene: new Scene(), clipInside() {}, toWorld: (x, y) => new Vector3(x / PX_PER_METER, (900 - y) / PX_PER_METER, 0) };
+  const actor = new Actor(ground, createPlaceholderBody());
+  const run = (seconds) => { for (let t = 0; t < seconds; t += 1 / 60) actor.update(1 / 60); };
+  run(0.1);
+  actor.placeAt(800);
+  run(1);
+  actor.setCursor({ x: actor.x + 40, y: 400 });
+  actor.grab(actor.x, 700);
+  actor.letGo();
+  run(1);
+  assert.equal(actor.scene, "together");
+  const from = actor.x;
+  actor.stepAway();
+  run(4);
+  assert.ok(actor.x < from - 60, `${from} → ${actor.x}`);
+
+  const { touch, did } = stand([answer("tilt")], { free: false });
+  touch.moved("spin");
+  await pass(touch, 3);
+  assert.deepEqual(did, []);
 });
 
 test("もういい、と思ったら、とろけず、余韻も出さない。なで直せば元に戻る", () => {

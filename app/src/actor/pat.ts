@@ -88,10 +88,10 @@ export class PatClock {
     return this.pat;
   }
 
-  /** 撫でられるのは、もういい */
-  enough() {
-    this.fed = true;
-    this.afterT = -1;
+  /** 撫でられるのは、もういい（false なら、元に戻す） */
+  enough(on = true) {
+    this.fed = on;
+    if (on) this.afterT = -1;
   }
 
   /** ほかの動きが始まった。すぐやめる（余韻も出さない） */
