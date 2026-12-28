@@ -4,7 +4,7 @@
 // ブラウザで開いたとき（npm run dev）は、見本を見せる。
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { element, facts } from "./persona-view";
-import { HEED_BEFORE, HEED_MUSIC_KEY, HEED_SOUND_KEY, HEED_TOUCH_KEY, heeds } from "./heed";
+import { HEED_BEFORE, HEED_MUSIC_KEY, HEED_SOUND_KEY, HEED_TOUCH_KEY, HEED_WORK_KEY, heeds } from "./heed";
 import { HUM_KEY, readHumOn } from "./hum";
 import { readWillLevel, WILL_KEY, WILL_TRY_KEY } from "./will";
 
@@ -93,7 +93,7 @@ export function setupWillView() {
   showLevel();
   window.addEventListener("storage", (event) => {
     if (event.key === WILL_KEY || event.key === null) showLevel();
-    if (event.key === HEED_MUSIC_KEY || event.key === HEED_SOUND_KEY || event.key === HEED_TOUCH_KEY || event.key === null) showHeeds();
+    if (event.key === HEED_MUSIC_KEY || event.key === HEED_SOUND_KEY || event.key === HEED_TOUCH_KEY || event.key === HEED_WORK_KEY || event.key === null) showHeeds();
   });
   const hum = document.querySelector<HTMLInputElement>("#will-hum")!;
   const showHum = () => (hum.checked = readHumOn(localStorage.getItem(HUM_KEY)));
@@ -108,6 +108,7 @@ export function setupWillView() {
     [document.querySelector<HTMLSelectElement>("#heed-music")!, HEED_MUSIC_KEY],
     [document.querySelector<HTMLSelectElement>("#heed-sound")!, HEED_SOUND_KEY],
     [document.querySelector<HTMLSelectElement>("#heed-touch")!, HEED_TOUCH_KEY],
+    [document.querySelector<HTMLSelectElement>("#heed-work")!, HEED_WORK_KEY],
   ];
   const heeded = document.querySelector<HTMLElement>("#heed-recent")!;
   const showHeeds = () => {

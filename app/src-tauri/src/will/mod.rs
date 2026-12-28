@@ -257,7 +257,7 @@ fn around(now: NaiveDateTime, senses: Option<&Senses>) -> Around {
         stand_up: senses.is_none_or(|s| s.stand_up),
         walk: senses.is_none_or(|s| s.walk),
         dance: senses.is_none_or(|s| s.dance),
-        hum: senses.is_none_or(|s| s.hum && !crate::hear::call::on()),
+        hum: senses.is_none_or(|s| s.hum && !crate::hear::call::on() && crate::music::quiet()),
         pace: senses.map_or(Pace::Mid, |s| s.pace),
     }
 }
@@ -553,6 +553,14 @@ fn note(will: &Will, now: NaiveDateTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 画面側（`main.ts` の `chooseReact`）から届く形を読めるか。1 つでも足りないと、反応を選べず、ずっと「前のまま」になる
+    #[test]
+    fn reads_what_the_screen_sends_to_choose_a_reaction() {
+        serde_json::from_str::<heed::Seen>(r#"{"what":"music","sudden":false,"calm":null,"now":null}"#).unwrap();
+        serde_json::from_str::<Senses>(r#"{"scene":"alone","sitting":false,"canSit":true,"standUp":false,"walk":true,"dance":false,"hum":false,"pace":"mid"}"#).unwrap();
+        serde_json::from_str::<Body>(r#"{"typing":false,"busy":false,"asleep":false,"free":true}"#).unwrap();
+    }
 
     #[test]
     fn she_talks_about_her_tastes_only_when_asked() {

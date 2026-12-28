@@ -20,8 +20,8 @@ function stand(over = {}) {
     chooseSong(what) { stage.song = what; },
     alone() { if (stage.canStart) stage.dancingAlone = true; return stage.canStart; },
     endAlone() { stage.dancingAlone = false; },
-    humWhy: null, humming: false,
-    hum() { stage.humming = true; return true; },
+    humWhy: null, humEnough: false, humming: false, own: null,
+    hum(own) { stage.humming = true; stage.own = own; return true; },
     endHum() { stage.humming = false; },
     ...over,
   };
@@ -146,6 +146,16 @@ test("口ずさむのも、返事を言い終えてから。「やめて」と�
   choice.settle(true);
   assert.equal(stage.humming, false);
   assert.equal(stand({ humWhy: "humOff" }).choice.choose("hum"), "humOff");
+  // 頼まれずに口ずさむのは、1 日の数まで。頼まれたら、そのあとでもできる
+  const enough = stand({ music: false, humEnough: true });
+  assert.equal(enough.choice.choose("hum", true), "humEnough");
+  assert.equal(enough.choice.choose("hum"), "hum");
+  pass(enough.choice, 2);
+  assert.equal(enough.stage.own, false);
+  const own = stand({ music: false });
+  own.choice.choose("hum", true);
+  pass(own.choice, 2);
+  assert.equal(own.stage.own, true);
   // 踊ると決め直したら、口ずさまない
   choice.choose("hum");
   choice.choose("dance");
