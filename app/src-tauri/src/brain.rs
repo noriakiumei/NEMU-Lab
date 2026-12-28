@@ -98,14 +98,7 @@ pub fn body_event(app: AppHandle, event: BodyEvent) {
         return;
     }
     match event {
-        BodyEvent::Clicked => send_to_body(
-            &app,
-            BodyCommand::Say {
-                id: None,
-                text: "！".into(),
-                emotion: Some(Emotion::Surprised),
-            },
-        ),
+        BodyEvent::Clicked => send_to_body(&app, BodyCommand::Poked),
         // デモの外で押す動きを試したとき（開発者ツールから pressAt を送ったとき）は、本当には押さずにすぐ戻す
         BodyEvent::Touched { id } => send_to_body(&app, BodyCommand::Release { id }),
         BodyEvent::Ready

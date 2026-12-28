@@ -149,6 +149,7 @@ const FACES: Record<PatMood, [string, string, number]> = {
   tickled: ["squeeze", "happy", 1],
   melty: ["relaxed", "relaxed", 0.6],
   sleepy: ["drowsy", "relaxed", 0.85],
+  enough: ["angry", "angry", 0],
   more: ["teary", "sad", 0],
   shy: ["cat", "happy", 0],
 };

@@ -1,0 +1,338 @@
+use super::*;
+
+fn at(hour: u32, minute: u32) -> NaiveDateTime {
+    chrono::NaiveDate::from_ymd_opt(2026, 12, 26).unwrap().and_hms_opt(hour, minute, 0).unwrap()
+}
+
+/// 夜、ひとりで立っている
+fn place() -> Place {
+    Place { now: at(21, 0), sleepy: 0.3, feeling: Feeling::default(), scene: Scene::Alone, heavy: false, typing: false, call: false, busy: false, asleep: false, free: true, walk: true, may_say: true }
+}
+
+fn seen(what: What) -> Seen {
+    Seen { what, sudden: false, calm: None, now: None }
+}
+
+/// 同じことが、毎回はじめて起きたときの反応
+fn often(seen: &Seen, place: &Place) -> Vec<Answer> {
+    (0..600).map(|seed| Heed::new(seed).choose(seen, place)).collect()
+}
+
+fn share(all: &[Answer], test: impl Fn(React) -> bool) -> f64 {
+    all.iter().filter(|a| test(a.react)).count() as f64 / all.len() as f64
+}
+
+/// 1 日分の出来事：（時, 分, 何が, 急か, 静かか, 何分続くか）
+fn day() -> Vec<(u32, u32, What, bool, Option<bool>, i64)> {
+    use What::*;
+    let mut all = Vec::new();
+    // 午前：動画を見て、通話。昼と夜：曲を続けて聞く。あいだに物音
+    for (hour, minute) in [(9, 10), (9, 40), (13, 5), (17, 20), (22, 40)] {
+        all.push((hour, minute, Talk, false, None, 12));
+    }
+    for (hour, minute) in [(10, 30), (16, 0)] {
+        all.push((hour, minute, Call, false, None, 25));
+    }
+    for i in 0..10 {
+        all.push((14, i * 4, Music, false, Some(i % 3 == 0), 4));
+        all.push((21, i * 4, Music, false, Some(i % 3 == 1), 4));
+    }
+    for (hour, minute, sudden) in [(9, 0, false), (11, 15, true), (11, 50, false), (12, 40, false), (15, 10, true), (18, 30, false), (19, 5, false), (20, 10, true), (23, 20, false), (23, 45, false)] {
+        all.push((hour, minute, Other, sudden, None, 0));
+    }
+    all.sort_by_key(|e| (e.0, e.1));
+    all
+}
+
+/// 1 日を過ごす。続いているあいだは、選び直す
+fn live(seed: u64, sleepy: f64, feeling: Feeling, over: impl Fn(&mut Place)) -> Vec<(What, Answer)> {
+    let mut heed = Heed::new(seed);
+    let mut out = Vec::new();
+    for (hour, minute, what, sudden, calm, minutes) in day() {
+        let (start, mut said) = (at(hour, minute), None);
+        let (mut t, mut now) = (start, None);
+        loop {
+            let mut p = Place { now: t, sleepy, feeling, call: what == What::Call, may_say: said.is_none(), ..place() };
+            over(&mut p);
+            let answer = heed.choose(&Seen { what, sudden: sudden && now.is_none(), calm, now }, &p);
+            if answer.words.is_some() {
+                said = Some(t);
+            }
+            // 同じ反応が続いているだけなら、1 件
+            if now != Some(answer.react) {
+                out.push((what, answer.clone()));
+            }
+            now = Some(answer.react);
+            t += Duration::seconds(answer.again as i64);
+            if t >= start + Duration::minutes(minutes) {
+                break;
+            }
+        }
+    }
+    out
+}
+
+const LIVELY: Feeling = Feeling::of(0.35, 0.4);
+const WEARY: Feeling = Feeling::of(-0.1, -0.35);
+
+#[test]
+fn the_same_day_goes_differently_when_she_is_sleepy() {
+    let rate = |sleepy, feeling, test: &dyn Fn(What, React) -> bool| {
+        let all: Vec<_> = (0..40).flat_map(|seed| live(seed, sleepy, feeling, |_| {})).collect();
+        all.iter().filter(|(what, a)| test(*what, a.react)).count() as f64 / all.len() as f64
+    };
+    let passes = |_: What, r: React| r.passes();
+    let (awake, drowsy) = (rate(0.2, LIVELY, &passes), rate(0.85, WEARY, &passes));
+    println!("流した割合：元気な日 {awake:.2}・眠い日 {drowsy:.2}");
+    let wired = |sleepy, feeling| {
+        let all: Vec<_> = (0..40).flat_map(|seed| live(seed, sleepy, feeling, |_| {})).filter(|(what, _)| matches!(what, What::Music | What::Call)).collect();
+        all.iter().filter(|(_, a)| a.react.passes()).count() as f64 / all.len() as f64
+    };
+    println!("曲と通話だけで流した割合：元気な日 {:.2}・ふつうの日 {:.2}・眠い日 {:.2}", wired(0.2, LIVELY), wired(0.4, Feeling::default()), wired(0.85, WEARY));
+    for (day, x) in [("元気な日", awake), ("ふつうの日", rate(0.4, Feeling::default(), &passes)), ("眠い日", drowsy)] {
+        assert!((0.5..=0.8).contains(&x), "{day}：{x:.2}");
+    }
+    assert!(drowsy > awake + 0.05);
+    let ride = |what: What, r: React| what == What::Music && r == React::Groove;
+    let (up, down) = (rate(0.2, LIVELY, &ride), rate(0.85, WEARY, &ride));
+    println!("曲に大きく乗った割合：元気な日 {up:.2}・眠い日 {down:.2}");
+    assert!(up > 2.5 * down, "{up:.2} {down:.2}");
+    // 同じ日・同じ種でも、選ぶものが変わる
+    assert_ne!(live(1, 0.2, LIVELY, |_| {}), live(1, 0.85, WEARY, |_| {}));
+}
+
+#[test]
+fn she_mostly_rides_music_she_is_in_the_mood_for() {
+    let all = often(&Seen { calm: Some(false), ..seen(What::Music) }, &Place { feeling: LIVELY, ..place() });
+    let rides = share(&all, React::rides);
+    assert!((0.5..0.9).contains(&rides), "{rides:.2}");
+    // だるいときは、はずむ曲より静かな曲
+    let tired = Place { feeling: WEARY, ..place() };
+    let by = |calm| share(&often(&Seen { calm: Some(calm), ..seen(What::Music) }, &tired), React::rides);
+    assert!(by(true) > by(false) + 0.05);
+}
+
+#[test]
+fn what_her_body_cannot_show_is_not_chosen() {
+    for what in [What::Music, What::Talk, What::Other, What::Call] {
+        let busy = often(&Seen { sudden: true, ..seen(what) }, &Place { free: false, ..place() });
+        assert!(busy.iter().all(|a| !a.react.moves()), "{what:?}");
+        let still = often(&seen(what), &Place { walk: false, feeling: WEARY, ..place() });
+        assert!(still.iter().all(|a| a.react != React::Away), "{what:?}");
+    }
+}
+
+#[test]
+fn only_music_is_ridden() {
+    for what in [What::Talk, What::Other, What::Call] {
+        for sudden in [false, true] {
+            assert!(often(&Seen { sudden, ..seen(what) }, &Place { feeling: LIVELY, ..place() }).iter().all(|a| !matches!(a.react, React::Groove | React::Faint | React::Say)));
+        }
+    }
+}
+
+#[test]
+fn while_the_user_types_nothing_new_begins() {
+    for what in [What::Music, What::Talk, What::Other, What::Call] {
+        let all = often(&Seen { sudden: true, ..seen(what) }, &Place { typing: true, ..place() });
+        assert!(all.iter().all(|a| a.react.passes()), "{what:?}");
+    }
+}
+
+#[test]
+fn during_a_call_she_says_nothing_and_keeps_small() {
+    for what in [What::Music, What::Talk, What::Other, What::Call] {
+        let all = often(&Seen { sudden: true, ..seen(what) }, &Place { call: true, feeling: LIVELY, ..place() });
+        assert!(all.iter().all(|a| a.words.is_none() && !matches!(a.react, React::Say | React::Groove | React::Startle | React::Away | React::Listen)), "{what:?}");
+    }
+}
+
+#[test]
+fn beside_a_working_user_only_face_and_riding() {
+    for what in [What::Music, What::Talk, What::Other] {
+        let all = often(&Seen { sudden: true, ..seen(what) }, &Place { scene: Scene::Beside, feeling: LIVELY, ..place() });
+        assert!(all.iter().all(|a| a.react.face_only() || matches!(a.react, React::Faint | React::Groove)), "{what:?}");
+    }
+}
+
+#[test]
+fn when_the_user_is_down_she_does_not_frolic() {
+    let all = often(&seen(What::Music), &Place { heavy: true, feeling: LIVELY, ..place() });
+    assert!(all.iter().all(|a| !matches!(a.react, React::Groove | React::Say | React::Smile | React::Startle | React::Annoyed)));
+}
+
+#[test]
+fn what_was_stopped_is_not_chosen_for_an_hour() {
+    for seed in 0..60 {
+        let (mut heed, mut p) = (Heed::new(seed), Place { feeling: LIVELY, ..place() });
+        let music = Seen { calm: Some(false), ..seen(What::Music) };
+        while !heed.choose(&music, &p).react.rides() {
+            p.now += Duration::minutes(4);
+        }
+        heed.stopped(false, true, p.now);
+        let stopped = p.now;
+        for minutes in (1..60).step_by(3) {
+            p.now = stopped + Duration::minutes(minutes);
+            assert!(!heed.choose(&music, &p).react.rides(), "seed {seed}: {minutes} 分");
+        }
+        // 1 時間たてば、また乗ることがある
+        assert!((0..60).any(|i| {
+            p.now = stopped + Duration::minutes(61 + i * 5);
+            heed.choose(&music, &p).react.rides()
+        }));
+    }
+}
+
+#[test]
+fn quiet_bars_everything_that_stands_out() {
+    for what in [What::Music, What::Talk, What::Other] {
+        for seed in 0..200 {
+            let mut heed = Heed::new(seed);
+            heed.stopped(true, false, at(21, 0));
+            let answer = heed.choose(&Seen { sudden: true, ..seen(what) }, &Place { now: at(21, 30), ..place() });
+            assert!(answer.react.passes() || matches!(answer.react, React::Glance | React::Near), "{answer:?}");
+        }
+    }
+}
+
+#[test]
+fn she_gets_used_to_it_and_big_reactions_stay_rare() {
+    for seed in 0..30 {
+        let mut heed = Heed::new(seed);
+        let all: Vec<_> = (0..60).map(|m| heed.choose(&Seen { sudden: true, ..seen(What::Other) }, &Place { now: at(21, m), ..place() })).collect();
+        let count = |r| all.iter().filter(|a| a.react == r).count();
+        assert!(count(React::Startle) <= 6 && count(React::Tilt) <= 3 && count(React::Annoyed) <= 1);
+    }
+    let first = share(&often(&seen(What::Talk), &place()), React::passes);
+    let later: Vec<_> = (0..600)
+        .map(|seed| {
+            let mut heed = Heed::new(seed);
+            for m in 0..6 {
+                heed.choose(&seen(What::Talk), &Place { now: at(20, 50 + m), ..place() });
+            }
+            heed.choose(&seen(What::Talk), &place())
+        })
+        .collect();
+    assert!(share(&later, React::passes) > first + 0.08);
+}
+
+#[test]
+fn a_song_that_goes_on_is_one_thing() {
+    for seed in 0..50 {
+        let mut heed = Heed::new(seed);
+        let mut now = None;
+        for m in 0..6 {
+            now = Some(heed.choose(&Seen { now, ..seen(What::Music) }, &Place { now: at(21, m), ..place() }).react);
+        }
+        // 同じ反応が続くあいだは増えず、慣れも 1 回分
+        assert!(heed.did.iter().zip(heed.did.iter().skip(1)).all(|(a, b)| a.react != b.react));
+        assert!(heed.used_to[&What::Music] <= HABIT);
+    }
+}
+
+#[test]
+fn a_clock_set_back_does_not_bar_her_forever() {
+    let mut heed = Heed::new(1);
+    heed.stopped(true, true, at(23, 0));
+    heed.pass(at(9, 0));
+    heed.pass(at(10, 1));
+    assert!(heed.barred.is_empty());
+}
+
+#[test]
+fn her_lines_blame_and_ask_nothing() {
+    let touched = [What::Pat, What::Click, What::Spin, What::Carry].map(enough);
+    for line in touched.iter().copied().flatten().chain(LINES) {
+        assert!(!["てよ", "ないで", "！", "あなた", "もっと"].iter().any(|w| line.contains(w)), "{line}");
+    }
+}
+
+const TOUCHES: [What; 4] = [What::Pat, What::Click, What::Spin, What::Carry];
+
+/// `gap` 秒おきに `times` 回触られたときの、最後の反応
+fn touched(what: What, times: i64, gap: i64, place: &Place) -> Vec<Answer> {
+    (0..600)
+        .map(|seed| {
+            let mut heed = Heed::new(seed);
+            (0..times).map(|i| heed.choose(&seen(what), &Place { now: place.now + Duration::seconds(i * gap), ..place.clone() })).last().unwrap()
+        })
+        .collect()
+}
+
+fn fed_up(react: React) -> bool {
+    matches!(react, React::Annoyed | React::Enough | React::Away)
+}
+
+#[test]
+fn a_first_touch_is_answered_as_before_and_many_are_not() {
+    for what in TOUCHES {
+        let (first, many) = (touched(what, 1, 20, &place()), touched(what, 8, 20, &place()));
+        println!("{what:?}：もういい、の割合 1 回め {:.2}・8 回め {:.2}", share(&first, fed_up), share(&many, fed_up));
+        assert!(share(&first, fed_up) < 0.05, "{what:?}");
+        // 運ぶのは、どいてほしいときにもするので、いやがることは少なめ
+        assert!(share(&many, fed_up) > if what == What::Carry { 0.15 } else { 0.4 }, "{what:?}");
+        // 間をあければ、また、はじめのように返す
+        assert!(share(&touched(what, 8, 30 * 60, &place()), fed_up) < 0.12, "{what:?}");
+    }
+    for what in [What::Pat, What::Click] {
+        assert!(share(&touched(what, 1, 20, &place()), |r| r == React::Usual) > 0.5, "{what:?}");
+    }
+}
+
+#[test]
+fn patting_on_and_on_changes_her_mind_halfway() {
+    let turned = (0..200).filter(|seed| {
+        let (mut heed, mut now, mut t) = (Heed::new(*seed), None, 0.0);
+        while t < 90.0 {
+            let answer = heed.choose(&Seen { now, ..seen(What::Pat) }, &Place { now: at(21, 0) + Duration::seconds(t as i64), ..place() });
+            now = Some(answer.react);
+            t += answer.again;
+            if fed_up(answer.react) {
+                return true;
+            }
+        }
+        false
+    });
+    let turned = turned.count();
+    assert!((120..=199).contains(&turned), "{turned}");
+}
+
+#[test]
+fn a_click_is_never_ignored() {
+    let (mut barred, mut called) = (Heed::new(3), place());
+    barred.stopped(true, false, called.now);
+    called.call = true;
+    for (heed, place) in [(barred, place()), (Heed::new(4), called), (Heed::new(5), Place { typing: true, heavy: true, sleepy: 0.95, asleep: true, busy: true, ..place() })] {
+        let mut heed = heed;
+        for i in 0..100 {
+            let react = heed.choose(&seen(What::Click), &Place { now: place.now + Duration::seconds(i * 5), ..place.clone() }).react;
+            assert!(!react.passes(), "{react:?}");
+        }
+    }
+}
+
+#[test]
+fn touch_keeps_the_same_lines_not_to_cross() {
+    for what in TOUCHES {
+        let by = |place: Place| touched(what, 8, 20, &place);
+        let new = |r: React| !(r.passes() || r == React::Usual || (what == What::Click && r == React::Glance));
+        assert!(by(Place { typing: true, ..place() }).iter().all(|a| !new(a.react)), "{what:?}");
+        assert!(by(Place { call: true, ..place() }).iter().all(|a| a.words.is_none() && a.react != React::Usual), "{what:?}");
+        assert!(by(Place { scene: Scene::Beside, ..place() }).iter().all(|a| a.react.face_only() || a.react == React::Usual), "{what:?}");
+        assert!(by(Place { heavy: true, ..place() }).iter().all(|a| !fed_up(a.react) && a.react != React::Smile), "{what:?}");
+        // 「やめて」と言われた返しは、1 時間しない
+        for seed in 0..200 {
+            let mut heed = Heed::new(seed);
+            let first = heed.choose(&seen(what), &place()).react;
+            heed.stopped(false, false, at(21, 1));
+            for minutes in 2..60 {
+                let react = heed.choose(&seen(what), &Place { now: at(21, minutes), ..place() }).react;
+                assert!(react != first || first.passes() || first == React::Glance, "{what:?} {first:?}");
+            }
+        }
+    }
+    // 触られたときだけの返しは、ほかのことには選ばない
+    for what in [What::Music, What::Talk, What::Other, What::Call] {
+        assert!(often(&seen(what), &place()).iter().all(|a| !matches!(a.react, React::Usual | React::Mute | React::Enough)));
+    }
+}

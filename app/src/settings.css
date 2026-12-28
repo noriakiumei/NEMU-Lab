@@ -250,7 +250,7 @@ html,
 .consent-table tbody th { font: var(--type-label-md); white-space: nowrap; }
 #hear-who > .field { margin-top: var(--space-md); }
 #hear-who-groups :is(th, td), #hear-pace :is(th, td) { white-space: nowrap; }
-#hear-who-recent, #hear-pace-recent { margin: 0; padding: 0; list-style: none; }
+#hear-who-recent, #hear-pace-recent, #notices ul { margin: 0; padding: 0; list-style: none; }
 .who-record { display: grid; gap: var(--space-xs); padding: var(--space-md) 0; border-top: 1px solid var(--color-outline-variant); }
 .who-said { margin: 0; font: var(--type-body-md); overflow-wrap: anywhere; }
 .who-said.is-empty { color: var(--color-on-surface-variant); font: var(--type-body-sm); }

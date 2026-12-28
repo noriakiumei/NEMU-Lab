@@ -291,9 +291,24 @@ export type GrooveKind = "twist" | "swing" | "march" | "clap" | "jump" | "rock" 
  */
 export type SongChoice = "dance" | "groove" | "still";
 
+/** 曲にどれだけ乗るか（heed.ts。決定 098）。still：乗らない。faint：控えめにうなずくだけ。full：いつものように乗る */
+export type Ride = "still" | "faint" | "full";
+
 export class GrooveClock {
   /** ネムが、いまの曲をどうするか決めていれば、それ。決めていなければ null（曲の設定のとおり） */
   choice: SongChoice | null = null;
+  /** ネムが気づいて選んだ、乗る強さ。null は、必ず乗る（前のまま）。会話の中で決めたこと（choice）と、曲に決めた踊りがあれば、そちらが勝つ */
+  ride: Ride | null = null;
+  /** 前のコマで、乗らないでいたか */
+  private wasHeld = false;
+  /** 選んだ強さを使うか（見本・会話で決めたこと・曲に決めた踊りがあれば、使わない） */
+  private get rideNow(): Ride | null {
+    return this.only || this.trial || this.choice !== null || this.assigned ? null : this.ride;
+  }
+  /** 選んで、乗らないでいる */
+  private get held(): boolean {
+    return this.rideNow === "still";
+  }
   /** 見本（「動きを見る」・検証画面）：鳴り始めを短くして、この乗り方だけをする。mixes は、組み合わせた乗り方を順に全部 */
   only: GrooveKind | Dance | GroovePart | GrooveMix | "mixes" | null = null;
   /** サビだけ・一部だけで踊る見本のとき、その踊り（曲に決めてある踊りの代わり） */
@@ -389,12 +404,12 @@ export class GrooveClock {
 
   /** 曲が流れていて、乗るつもりでいる（ほかの動きが終わるのを待っているときも） */
   get wants(): boolean {
-    return this.choice !== "still" && (this.phase === "notice" || this.phase === "intro" || this.phase === "groove");
+    return this.choice !== "still" && !this.held && (this.phase === "notice" || this.phase === "intro" || this.phase === "groove");
   }
 
   /** 控えめにうなずいているだけで、待機の動きに場所をゆずれる（曲が静かなとき） */
   get yields(): boolean {
-    return this.choice !== "still" && this.phase === "quiet";
+    return this.choice !== "still" && !this.held && this.phase === "quiet";
   }
 
   /** 覚えた踊りを入れかえる。いま踊っているものがなくなったら、別の乗り方へ移る */
@@ -514,6 +529,8 @@ export class GrooveClock {
     if (music.playing && (music.song !== this.song || !this.music?.playing)) {
       const again = music.round === undefined ? music.song === this.song : music.round === this.round;
       this.song = music.song;
+      // 曲に決めた踊りがあるかは、新しい曲のほうで見る
+      this.music = music;
       this.startSong(again);
     } else if (music.playing && music.round !== this.round) this.songLevel.start();
     if (music.playing) this.round = music.round;
@@ -539,8 +556,14 @@ export class GrooveClock {
     this.songLevel.start(again);
     this.danceTurn = -Infinity;
     this.level = this.songLevel.level;
+    this.notice();
+  }
+
+  /** 「お？」と気づいて、これから乗る。乗らないでいるあいだは、段階だけ進める */
+  private notice() {
     this.phase = "notice";
     this.left = between(NOTICE);
+    if (this.held) return;
     this.noticeT = 0;
     this.onSongStart?.();
   }
@@ -558,6 +581,9 @@ export class GrooveClock {
     this.time += dt;
     const m = this.music;
     if (m && this.time - this.heardAt > STALE) this.stopSong();
+    // 流れている途中で乗ることになった（選び直した・曲に決めた踊りの知らせが遅れて届いた）：鳴り始めと同じに、気づいてから乗る
+    if (this.wasHeld && !this.held && this.phase !== "off" && this.choice !== "still") this.notice();
+    this.wasHeld = this.held;
     const locked = !!m && m.bpm > 0 && m.confidence >= LOCK;
     // テンポ：体を揺らすのに合う速さにそろえる（倍・半分）
     let scale = 1;
@@ -652,8 +678,8 @@ export class GrooveClock {
 
     // 鳴り始めの乗り方は、テンポが分かってから決める（分かるまでは、横にゆったり揺れる）
     if (this.phase === "intro") this.style = locked && !this.slow ? INTRO : INTRO_SLOW;
-    const on = this.phase !== "off" && this.phase !== "notice" && !this.waitBeat && allowed && this.choice !== "still";
-    const chosen = on ? this.style : STILL;
+    const on = this.phase !== "off" && this.phase !== "notice" && !this.waitBeat && allowed && this.choice !== "still" && !this.held;
+    const chosen = !on ? STILL : this.rideNow === "faint" ? FAINT : this.style;
     const s = !free && (chosen.dance || chosen.part || chosen.clap + chosen.jump + chosen.lull + chosen.snap + chosen.akimbo + chosen.heart > 0) ? LISTENING : chosen;
     // 拍に合わせられないときは、うなずきとひざを控えめに
     const sure = locked ? 1 : 0.4;

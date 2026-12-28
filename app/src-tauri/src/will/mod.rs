@@ -6,12 +6,14 @@
 //! 昔の 50 話（`episodes.rs`）と毎日の出来事は、きっかけで浮かんで意思を傾け（`past.rs`）、聞かれたらチャットの頭脳に渡す。
 //! 体が空いていないあいだは、ここの時計が代わりに考える（`ponder`。思うだけ）。出た意思は全部、`log.rs` が記録に残す（決定 075）。
 //! 楽しかったことは少しずつ好きになり、毎晩の整理で「このごろの自分」になる（`grow.rs`。決定 077）。
+//! 曲・通話などに気づいて、流す・聞く・乗るなどを選ぶのは `heed.rs`（決定 098）。
 //! 状態は `will.json`（アプリのデータのフォルダ）。ネムがしたこと・思い出したことだけで、使う人のことばは入れない。
 
 pub mod body;
 mod core;
 mod episodes;
 mod grow;
+mod heed;
 mod hidden;
 mod kinds;
 mod log;
@@ -67,6 +69,8 @@ struct Runtime {
     page: String,
     /// 記録を書く人
     log: log::Writer,
+    /// 気づいたことと、選んだ反応（ファイルには残さない）
+    heed: heed::Heed,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -129,13 +133,14 @@ fn log_dir() -> PathBuf {
 pub fn init(app: &AppHandle) {
     let path = app.path().app_data_dir().ok().map(|d| d.join("will.json"));
     let now = now();
+    let seed = now.and_utc().timestamp() as u64 ^ u64::from(std::process::id());
     let mut mind: Mind = path
         .as_deref()
         .and_then(crate::improvements::read_json)
-        .unwrap_or_else(|| Mind::new(now.and_utc().timestamp() as u64 ^ u64::from(std::process::id())));
+        .unwrap_or_else(|| Mind::new(seed));
     // 状態を残す前に終わっていても、同じ意思を 2 回書かない・同じ番号を使わない
     mind.logged(log::last_id(&log_dir()));
-    *RUNTIME.lock().unwrap_or_else(|e| e.into_inner()) = Some(Runtime { mind, path, saved: now, told: HashMap::new(), learned: None, talk: None, thought: None, seen: None, page: String::new(), log: log::Writer::start(log_dir()) });
+    *RUNTIME.lock().unwrap_or_else(|e| e.into_inner()) = Some(Runtime { mind, path, saved: now, told: HashMap::new(), learned: None, talk: None, thought: None, seen: None, page: String::new(), log: log::Writer::start(log_dir()), heed: heed::Heed::new(seed ^ 0x6865_6564) });
     std::thread::spawn(|| loop {
         std::thread::sleep(PONDER_EVERY);
         if crate::tray::is_quitting() {
@@ -200,6 +205,7 @@ pub fn clear() {
     let now = now();
     with(|rt| {
         rt.mind.clear(now);
+        rt.heed.clear();
         rt.log.scrub(Vec::new(), past::Past::topics());
         rt.save(now);
     });
@@ -302,6 +308,63 @@ pub fn will_cared(much: f64, talk: bool) {
     }
 }
 
+/// 体の様子のほかに、反応を選ぶのに要ること（`app/src/heed.ts` が渡す）
+#[derive(Debug, Clone, Deserialize)]
+pub struct Body {
+    /// 使う人が打っている・ネムがほかのことをしている・眠っている
+    typing: bool,
+    busy: bool,
+    asleep: bool,
+    /// 待機の動き・歩くことを始めてよい
+    free: bool,
+}
+
+/// `seen` に気づいて、どう反応するかを選ぶ（決定 098）。ネムがデスクトップにいなければ None
+#[tauri::command(async)]
+pub fn heed_choose(seen: heed::Seen, senses: Senses, body: Body) -> Option<heed::Answer> {
+    if crate::place::out() != Some(Who::Nemu) {
+        return None;
+    }
+    let now = now();
+    let around = around(now, Some(&senses));
+    // `on` の答えは古いことがあるので、その場で調べる。鍵を持つ前に聞く
+    let call = seen.what == heed::What::Call || crate::hear::call::now();
+    with(|rt| {
+        let mind = rt.mind.at(now);
+        let lacks = mind.lacks(&around.life);
+        let place = heed::Place {
+            now,
+            sleepy: lacks[self::core::Need::Sleep as usize],
+            feeling: mind.feeling(&lacks, around.talk, now),
+            scene: around.scene,
+            heavy: around.heavy,
+            typing: body.typing,
+            call,
+            busy: body.busy,
+            asleep: body.asleep,
+            free: body.free,
+            walk: around.walk,
+            may_say: mind.may_say(&around),
+        };
+        let answer = rt.heed.choose(&seen, &place);
+        if answer.words.is_some() {
+            rt.mind.spoke(now);
+        }
+        answer
+    })
+}
+
+/// 使う人が通話しているか。前に調べた答えを返し、古ければ裏で調べ直す
+#[tauri::command]
+pub fn heed_call() -> bool {
+    crate::hear::call::on()
+}
+
+/// 使う人に「やめて」「静かに」と言われた（`body.rs`）。`riding` は、曲に乗っていたか
+fn told_to_stop(quiet: bool, riding: bool) {
+    with(|rt| rt.heed.stopped(quiet, riding, now()));
+}
+
 /// 会話の中で決めて、踊り始めた（`body.rs`）。意思で踊ったときと同じだけ、軽くなって飽きる
 fn danced() {
     let now = now();
@@ -342,6 +405,8 @@ pub struct View {
     needs: Vec<(&'static str, f64)>,
     /// 新しい順
     recent: Vec<Will>,
+    /// 最近、気づいたこと（新しい順。いつ, 何に, どうした, なぜ）
+    heeded: Vec<(NaiveDateTime, &'static str, &'static str, &'static str)>,
     /// いま思っていること（新しい順）
     thoughts: Vec<Will>,
     /// 最近浮かんだ記憶（新しい順）
@@ -369,6 +434,7 @@ pub fn will_view() -> Option<View> {
             grown: mind.grow.story(true).into_iter().take(5).collect(),
             needs: self::core::named(&lacks),
             recent: rt.mind.recent.iter().rev().take(10).cloned().collect(),
+            heeded: rt.heed.recent().into_iter().take(8).collect(),
             thoughts: rt.mind.thoughts.iter().rev().take(3).cloned().collect(),
             memories: rt.mind.past.shown(now).into_iter().take(5).collect(),
             not_yet: rt.mind.wishes(),

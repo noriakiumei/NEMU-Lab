@@ -57,7 +57,7 @@ import { FollowActor } from "./actor/follow";
 import type { WalkPace } from "./actor/base";
 import { CursorWatch } from "./actor/watch";
 import type { GroovePart } from "./actor/groove-parts";
-import { GrooveClock, type GrooveKind, type GrooveMix, type SongChoice } from "./actor/groove";
+import { GrooveClock, type GrooveKind, type GrooveMix, type Ride, type SongChoice } from "./actor/groove";
 import { Links } from "./actor/links";
 import { linkNumber, SETTINGS } from "./behavior-record";
 import type { DeskWindow } from "./desk";
@@ -326,6 +326,10 @@ export class Actor extends FollowActor {
   /** 流れている曲に、覚えている踊りがあるか */
   get knowsSongDance(): boolean {
     return this.hearsMusic && this.grooveClock.find(this.liveMusic?.dance) !== null;
+  }
+  /** 流れている曲に、どれだけ乗るか（heed.ts）。null で、必ず乗る（前のまま） */
+  rideMusic(how: Ride | null) {
+    this.grooveClock.ride = how;
   }
   /** 曲に合わせて、いま何をしているか */
   get musicMove(): "dance" | "groove" | null {
@@ -1138,11 +1142,21 @@ export class Actor extends FollowActor {
     this.wasTucked = tucked;
     if (!first || this.backOffWait > 0 || !this.canStroll || this.idle || this.random() > 0.4) return;
     this.backOffWait = 10;
-    const step = 0.16 * PX_PER_METER;
-    let dir = watch!.x > this.x ? -1 : 1;
+    this.stepFrom(watch!.x, 0.16);
+  }
+
+  /** x と反対の側（狭ければ、空いている側）へ、meters だけ歩く。作業の場所にかかるなら動かない */
+  private stepFrom(x: number, meters: number) {
+    const step = meters * PX_PER_METER;
+    let dir = x > this.x ? -1 : 1;
     if (Math.abs(this.clampX(this.x + dir * step) - this.x) < step * 0.9) dir = -dir;
     if (!this.clearWay(this.x + dir * step)) return;
     this.walkTo(this.x + dir * step, undefined, "free");
+  }
+
+  /** マウスカーソルから、少し離れる（heed.ts・touch.ts）。かまわれてすぐでも歩く */
+  stepAway() {
+    if (this.canReact && !this.sitClock.active && this.onFloor) this.stepFrom(this.cursor?.x ?? this.stage.width / 2, 0.45);
   }
 
   private emotionAge = 0;
@@ -1230,6 +1244,27 @@ export class Actor extends FollowActor {
     return (!this.sitClock.active || this.sitClock.seated) && this.canLeave && !this.idle && !this.gaze && !this.inMusic && this.scene !== "together";
   }
 
+  /** 指示された動き・考え中などでなく、顔と目を自由にしてよいか（heed.ts） */
+  get atEase(): boolean {
+    return !this.commandActive && !this.dragging && (this.state === "idle" || this.state === "done") && !this.follow && !this.patted;
+  }
+
+  /** 撫でられるのは、もういい（touch.ts）：顔と余韻を変える。false なら、元に戻す */
+  patEnough(on = true) {
+    this.patClock.enough(on);
+  }
+
+  /** 使う人に「やめて」と言われた：指示されたのではない歩き（散歩・ふらっと歩く）と、待機の動きをやめる */
+  halt() {
+    if (this.walk && !this.walk.dodge && (this.walk.own || this.walk.autonomous)) this.interruptMotion()();
+    if (this.idle) this.wake();
+  }
+
+  /** まわりのことに気づいて、待機の動きで反応してよいか（heed.ts）。していた待機の動きは、そこでやめてよい */
+  get canReact(): boolean {
+    return (!this.sitClock.active || this.sitClock.seated) && this.canLeave && !this.grooveClock.moving && !this.walk;
+  }
+
   /** いまのところに座れるか（足場のない宙では座らない） */
   get canSitHere(): boolean {
     return this.ledgeAt(this.x, this.groundY).id !== AIR_LEDGE;
@@ -1267,8 +1302,8 @@ export class Actor extends FollowActor {
     return this.idleClock.idleFor;
   }
 
-  /** 画面の (x, y) を見る（散歩で眺める）。null で見るのをやめる。ほかの動きが始まると消える */
-  lookAt(point: { x: number; y: number } | null) {
+  /** 画面の (x, y) を見る（散歩で眺める）。weight は頭を向ける度合い（0 なら目だけ。省くと 1）。null で見るのをやめる。ほかの動きが始まると消える */
+  lookAt(point: { x: number; y: number; weight?: number } | null) {
     this.gaze = point;
   }
 

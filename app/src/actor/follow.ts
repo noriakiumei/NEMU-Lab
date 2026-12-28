@@ -48,11 +48,13 @@ export class FollowActor extends PressActor {
     this.spin += dx * SPIN_PER_PX;
   }
 
-  /** 回すのをやめる。動かしていなければ（Ctrl＋クリック）正面へ戻す */
-  endSpin() {
+  /** 回すのをやめる。動かしていなければ（Ctrl＋クリック）正面へ戻し、false を返す */
+  endSpin(): boolean {
     const d = this.spinDrag;
     this.spinDrag = null;
-    if (d && d.moved < DRAG_START) this.resetSpin();
+    const spun = d !== null && d.moved >= DRAG_START;
+    if (d && !spun) this.resetSpin();
+    return spun;
   }
 
   /** 回した向きを、近いほうから回って正面へゆっくり戻す */

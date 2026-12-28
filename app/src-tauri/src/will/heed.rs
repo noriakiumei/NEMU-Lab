@@ -1,0 +1,606 @@
+//! 気づいて、反応を選ぶ（決定 098）：曲・まわりの音・通話などに、ネムが「気づくか → 気になるか → どうするか」を決める。
+//!
+//! 画面・時計・OS には触らない。あったこと（`Seen`）と、そのときのネムとまわり（`Place`）を受け取り、一覧（`ROWS`）から 1 つ選ぶだけ。
+//! 無視も、選んだことの 1 つ。理由は、決まった一覧（`Why`）から 1 つ付ける。AI は使わず、AI にも渡さない。
+//! 気分・眠さは、意思（`core.rs`）と同じものを読む。ここでは変えない。いつ聞くか・体での見せ方は `app/src/heed.ts`。
+//!
+//! 「外側の決まり」（打っている・通話中・となりで作業中・使う人の気持ちが重い・止められた）は、`allowed` で先に外す。気分がどうでも越えない。
+
+use std::collections::{BTreeMap, VecDeque};
+
+use chrono::{Duration, NaiveDateTime};
+use serde::{Deserialize, Serialize};
+
+use super::core::{next, Scene};
+use super::mood::{Feeling, Tone};
+
+/// 何があったか
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum What {
+    Music,
+    /// 動画などの話し声。中のことばは扱わない
+    Talk,
+    /// そのほかの音
+    Other,
+    /// 使う人が通話している
+    Call,
+    /// 頭をなでられている
+    Pat,
+    /// クリックされた（呼びかけなので、何もしないことはない）
+    Click,
+    /// 体を回された
+    Spin,
+    /// つかんで運ばれ、置かれた
+    Carry,
+}
+
+impl What {
+    fn name(self) -> &'static str {
+        match self {
+            What::Music => "曲",
+            What::Talk => "話し声の音",
+            What::Other => "物音",
+            What::Call => "通話",
+            What::Pat => "なでられたこと",
+            What::Click => "クリック",
+            What::Spin => "回されたこと",
+            What::Carry => "運ばれたこと",
+        }
+    }
+
+    /// 使う人に触られたこと。必ず気づき、続くと、前とちがう反応になる
+    fn touch(self) -> bool {
+        matches!(self, What::Pat | What::Click | What::Spin | What::Carry)
+    }
+
+    /// 慣れが半分に戻るまで（分）
+    fn habit_half(self) -> f64 {
+        if self.touch() { TOUCH_HALF } else { HABIT_HALF }
+    }
+
+    /// 気づきやすさと、もともとの好み（0〜1）
+    fn usual(self) -> (f64, f64) {
+        match self {
+            What::Music => (0.9, 0.62),
+            What::Talk => (0.6, 0.4),
+            What::Other => (0.35, 0.3),
+            What::Call => (0.9, 0.3),
+            What::Pat => (1.0, 0.65),
+            What::Click => (1.0, 0.45),
+            What::Spin | What::Carry => (1.0, 0.35),
+        }
+    }
+}
+
+/// 選べる反応。いまある動きで見せられるものだけ
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum React {
+    /// 何もしない
+    Ignore,
+    /// 目だけ、一瞬向ける
+    Eyes,
+    /// 知らんぷりして、あとでちらっと見る
+    Later,
+    /// 気づいたけれど、今回は乗らない
+    Pass,
+    Glance,
+    /// 動きを止めて、耳をすます
+    Listen,
+    /// 首をかしげる
+    Tilt,
+    /// 小さく乗る・いつものように乗る（曲だけ）
+    Faint,
+    Groove,
+    /// 短くつぶやく（`LINES` から）
+    Say,
+    Startle,
+    Smile,
+    /// うるさそうにする
+    Annoyed,
+    /// 少し離れる
+    Away,
+    /// うとうとする
+    Nap,
+    /// 黙って、そばにいる
+    Near,
+    /// 触られたとき：前からある、いつもの返し
+    Usual,
+    /// 触られたとき：されるままで、何も言わない
+    Mute,
+    /// 触られたとき：もういい、と言う（`ENOUGH` から）
+    Enough,
+}
+
+impl React {
+    pub fn name(self) -> &'static str {
+        match self {
+            React::Ignore => "気にしなかった",
+            React::Eyes => "目だけ向けた",
+            React::Later => "あとでちらっと見た",
+            React::Pass => "乗らなかった",
+            React::Glance => "ちらっと見た",
+            React::Listen => "耳をすました",
+            React::Tilt => "首をかしげた",
+            React::Faint => "小さく乗った",
+            React::Groove => "乗った",
+            React::Say => "つぶやいた",
+            React::Startle => "びくっとした",
+            React::Smile => "少し笑った",
+            React::Annoyed => "うるさそうにした",
+            React::Away => "少し離れた",
+            React::Nap => "うとうとした",
+            React::Near => "黙ってそばにいた",
+            React::Usual => "いつものように返した",
+            React::Mute => "何も言わなかった",
+            React::Enough => "もういい、と言った",
+        }
+    }
+
+    /// 流す（無視と聞き流し）
+    pub fn passes(self) -> bool {
+        matches!(self, React::Ignore | React::Eyes | React::Later | React::Pass | React::Mute)
+    }
+
+    /// 曲に乗る
+    fn rides(self) -> bool {
+        matches!(self, React::Faint | React::Groove | React::Say | React::Smile)
+    }
+
+    /// 目と顔だけで見せるもの。となりで作業中は、これと、曲に乗ることだけ（決定 049）
+    fn face_only(self) -> bool {
+        self.passes() || matches!(self, React::Glance | React::Smile | React::Annoyed | React::Near)
+    }
+
+    /// 待機の動きか歩きで見せるもの
+    fn moves(self) -> bool {
+        matches!(self, React::Listen | React::Tilt | React::Startle | React::Away | React::Nap)
+    }
+
+    /// 続けてしないための、（何回まで, 何分のあいだに）
+    fn at_most(self) -> Option<(usize, i64)> {
+        match self {
+            React::Listen | React::Tilt => Some((3, 60)),
+            React::Enough => Some((3, 30)),
+            React::Startle => Some((1, 10)),
+            React::Annoyed | React::Away | React::Nap => Some((1, 60)),
+            _ => None,
+        }
+    }
+}
+
+/// 選んだ理由
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Why {
+    Missed,
+    Absorbed,
+    Sleepy,
+    Quiet,
+    Told,
+    Surprised,
+    Tired,
+    Moody,
+    Liked,
+    Curious,
+    NotMine,
+    Called,
+    Enough,
+}
+
+impl Why {
+    pub fn name(self) -> &'static str {
+        match self {
+            Why::Missed => "気づかなかったから",
+            Why::Absorbed => "ほかのことをしていたから",
+            Why::Sleepy => "眠かったから",
+            Why::Quiet => "じゃましたくなかったから",
+            Why::Told => "さっき、止められたから",
+            Why::Surprised => "急だったから",
+            Why::Tired => "もう慣れたから",
+            Why::Moody => "そういう気分じゃなかったから",
+            Why::Liked => "いい感じだったから",
+            Why::Curious => "ちょっと気になったから",
+            Why::NotMine => "そんなに気にならなかったから",
+            Why::Called => "かまってもらったから",
+            Why::Enough => "何度も続いたから",
+        }
+    }
+}
+
+/// あったこと 1 つ（`app/src/heed.ts` が渡す）
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Seen {
+    pub what: What,
+    /// 急に始まった・急に大きくなった
+    pub sudden: bool,
+    /// 静かな曲か、はずむ曲か。分からなければ None
+    pub calm: Option<bool>,
+    /// 同じことが続いているあいだの、いまの反応。始まったところなら None
+    pub now: Option<React>,
+}
+
+/// そのときの、ネムとまわり
+#[derive(Debug, Clone)]
+pub struct Place {
+    pub now: NaiveDateTime,
+    /// 眠さ（0〜1）
+    pub sleepy: f64,
+    pub feeling: Feeling,
+    pub scene: Scene,
+    /// 使う人の気持ちが重そうか
+    pub heavy: bool,
+    pub typing: bool,
+    pub call: bool,
+    /// ほかのこと（スマホ・散歩など）をしている・眠っている
+    pub busy: bool,
+    pub asleep: bool,
+    /// 待機の動きを始めてよいか・歩いてよいか
+    pub free: bool,
+    pub walk: bool,
+    /// つぶやいてよいか（意思のつぶやきと同じ間隔を守る）
+    pub may_say: bool,
+}
+
+/// 選んだ反応
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Answer {
+    pub react: React,
+    pub why: Why,
+    /// つぶやくなら、そのことば
+    pub words: Option<&'static str>,
+    /// まだ続いていたら、これだけたってから、また選ぶ（秒）
+    pub again: f64,
+}
+
+/// 最近の反応 1 つ（設定に見せる。ファイルには残さない）
+#[derive(Debug, Clone)]
+struct Did {
+    at: NaiveDateTime,
+    what: What,
+    react: React,
+    why: Why,
+}
+
+/// 反応 1 つの、選ばれやすさ
+struct Row {
+    what: What,
+    react: React,
+    /// ふだんの選ばれやすさ
+    usual: f64,
+    /// 気になるほど・眠いほど・元気なほど、どれだけ選ばれやすくなるか
+    like: f64,
+    sleepy: f64,
+    stir: f64,
+    /// 何度も続くほど、どれだけ選ばれやすくなるか
+    worn: f64,
+}
+
+const fn row(what: What, react: React, usual: f64, like: f64, sleepy: f64, stir: f64) -> Row {
+    Row { what, react, usual, like, sleepy, stir, worn: 0.0 }
+}
+
+impl Row {
+    const fn worn(self, worn: f64) -> Row {
+        Row { worn, ..self }
+    }
+}
+
+/// 反応の一覧。増やすときは、ここに 1 行足す
+const ROWS: &[Row] = &[
+    row(What::Music, React::Ignore, 0.8, -3.0, 1.0, -0.5),
+    row(What::Music, React::Eyes, 0.5, -1.0, 0.0, 0.0),
+    row(What::Music, React::Later, 0.4, -0.5, 0.0, 0.0),
+    row(What::Music, React::Pass, 0.6, -2.5, 0.8, -0.5),
+    row(What::Music, React::Listen, 0.4, 1.0, 0.0, -0.5),
+    row(What::Music, React::Tilt, 0.12, 0.5, 0.0, 0.0),
+    row(What::Music, React::Faint, 0.9, 1.5, 0.5, -0.5),
+    row(What::Music, React::Groove, 1.7, 3.0, -2.5, 1.5),
+    row(What::Music, React::Smile, 0.15, 2.5, -1.0, 0.5),
+    row(What::Music, React::Say, 0.15, 2.5, -1.0, 0.0),
+    row(What::Music, React::Annoyed, 0.05, -5.0, 1.5, 0.0),
+    row(What::Music, React::Nap, 0.03, 0.0, 5.0, -1.0),
+    row(What::Talk, React::Ignore, 2.4, -2.5, 1.0, 0.0),
+    row(What::Talk, React::Eyes, 0.9, 0.0, 0.0, 0.0),
+    row(What::Talk, React::Later, 0.7, 0.5, 0.0, 0.0),
+    row(What::Talk, React::Glance, 0.9, 1.5, -1.0, 0.5),
+    row(What::Talk, React::Listen, 0.35, 2.0, -1.0, 0.0),
+    row(What::Talk, React::Tilt, 0.3, 1.5, -1.0, 0.0),
+    row(What::Talk, React::Smile, 0.2, 2.5, -1.0, 0.5),
+    row(What::Talk, React::Annoyed, 0.05, -5.0, 1.5, 0.0),
+    row(What::Talk, React::Away, 0.06, -4.0, 0.0, 0.0),
+    row(What::Other, React::Ignore, 2.4, -2.0, 1.0, -0.5),
+    row(What::Other, React::Eyes, 0.9, 0.0, 0.0, 0.0),
+    row(What::Other, React::Later, 0.4, 0.5, 0.0, 0.0),
+    row(What::Other, React::Glance, 0.8, 1.5, -1.0, 0.5),
+    row(What::Other, React::Tilt, 0.2, 1.5, -1.0, 0.0),
+    row(What::Other, React::Startle, 0.0, 0.0, -1.0, 0.5),
+    row(What::Other, React::Annoyed, 0.05, -5.0, 1.5, 0.0),
+    row(What::Call, React::Near, 1.6, 0.0, 0.0, 0.0),
+    row(What::Call, React::Ignore, 1.2, -1.0, 1.0, 0.0),
+    row(What::Call, React::Eyes, 0.7, 0.0, 0.0, 0.0),
+    row(What::Call, React::Glance, 0.4, 1.0, 0.0, 0.0),
+    row(What::Call, React::Away, 0.15, -1.0, 0.0, 0.0),
+    row(What::Pat, React::Usual, 2.4, 1.0, 0.0, 0.0).worn(-1.5),
+    row(What::Pat, React::Mute, 0.8, -1.0, 1.0, -0.5),
+    row(What::Pat, React::Annoyed, 0.05, -2.0, 0.5, 0.5).worn(6.0),
+    row(What::Pat, React::Enough, 0.08, -2.0, 0.0, 0.0).worn(7.0),
+    row(What::Pat, React::Away, 0.02, -2.0, -1.0, 0.0).worn(7.0),
+    // 呼びかけなので、気にしない・黙っているは入れない。ちらっと見るのは、いつでも選べる
+    row(What::Click, React::Usual, 2.4, 0.5, -0.5, 0.0).worn(-2.0),
+    row(What::Click, React::Glance, 0.5, 0.0, 0.5, 0.0),
+    row(What::Click, React::Smile, 0.4, 2.0, -1.0, 0.5).worn(-1.0),
+    row(What::Click, React::Annoyed, 0.05, -2.0, 0.5, 0.0).worn(5.0),
+    row(What::Click, React::Enough, 0.1, -1.0, 0.0, 0.0).worn(7.0),
+    row(What::Spin, React::Ignore, 1.4, -1.0, 0.5, -0.5),
+    row(What::Spin, React::Glance, 0.5, 0.0, 0.0, 0.0),
+    row(What::Spin, React::Tilt, 0.5, 0.5, -0.5, 0.0),
+    row(What::Spin, React::Smile, 0.4, 2.0, -1.0, 1.5).worn(-1.0),
+    row(What::Spin, React::Annoyed, 0.1, -2.0, 0.5, 0.0).worn(6.0),
+    row(What::Spin, React::Enough, 0.12, -1.0, 0.0, 0.0).worn(7.0),
+    row(What::Spin, React::Away, 0.02, -2.0, -1.0, 0.0).worn(7.0),
+    row(What::Carry, React::Ignore, 2.4, -1.0, 0.5, -0.5),
+    row(What::Carry, React::Eyes, 0.8, 0.0, 0.0, 0.0),
+    row(What::Carry, React::Glance, 0.7, 1.0, -0.5, 0.0),
+    row(What::Carry, React::Tilt, 0.3, 1.0, -0.5, 0.0),
+    row(What::Carry, React::Smile, 0.2, 2.0, -1.0, 1.0),
+    row(What::Carry, React::Annoyed, 0.04, -2.0, 0.5, 0.0).worn(5.0),
+    row(What::Carry, React::Enough, 0.06, -1.0, 0.0, 0.0).worn(6.0),
+];
+
+/// 曲へのつぶやき。使う人への頼み・評価は入れない
+const LINES: &[&str] = &["この曲、いいじゃん", "……これ、好きかも", "あ、これいい", "いい音してる"];
+
+/// もういい、と言うことば。責めない・頼まない
+fn enough(what: What) -> &'static [&'static str] {
+    match what {
+        What::Pat => &["……もう、じゅうぶん", "……なんか、おなかいっぱい", "ん、もう満足"],
+        What::Click => &["……はいはい、いるよ", "つついても、何も出ないよ", "うん、聞こえてる聞こえてる"],
+        What::Spin => &["……目、回った", "もう、回るのはいいや", "世界が、ぐるぐるしてる……"],
+        _ => &["……今日は、よく運ばれるなあ", "もう、ここでいいや", "……ただいま。さっきぶり"],
+    }
+}
+
+/// 1 回あるごとに増える慣れと、半分に戻るまで（分）
+const HABIT: f64 = 0.22;
+const HABIT_HALF: f64 = 40.0;
+const TOUCH_HALF: f64 = 15.0;
+/// なでられ続けているあいだ、選び直すたびに増える慣れ
+const HABIT_ON: f64 = 0.12;
+/// 何度も続いている、とみる慣れ
+const WORN: f64 = 0.35;
+/// 急なことには、びくっとする・見る
+const STARTLE: f64 = 1.4;
+/// 続いているあいだに選び直すとき、いまの反応を続けやすくする倍率
+const KEEP_ON: f64 = 3.0;
+/// 止められた反応を選ばない長さ（分）。止められる前のことは、これより前なら関係がないとみる（分）
+const BARRED_FOR: i64 = 60;
+const JUST_NOW: i64 = 3;
+/// 眠くて気づきにくくなり始める眠さ
+const DROWSY: f64 = 0.5;
+/// 覚えておく最近の反応の数（回数の上限を数えるのにも使う）
+const KEEP: usize = 120;
+
+/// 気づき・慣れ・止められたことの状態。アプリを閉じたら忘れる
+#[derive(Debug, Clone, Default)]
+pub struct Heed {
+    seed: u64,
+    clock: Option<NaiveDateTime>,
+    /// 慣れ（0〜1）
+    used_to: BTreeMap<What, f64>,
+    /// 止められた反応と、それを選んでよくなるとき
+    barred: BTreeMap<React, NaiveDateTime>,
+    did: VecDeque<Did>,
+    line: usize,
+}
+
+impl Heed {
+    pub fn new(seed: u64) -> Self {
+        Self { seed, ..Self::default() }
+    }
+
+    fn pass(&mut self, now: NaiveDateTime) {
+        let minutes = self.clock.replace(now).map_or(0.0, |t| (now - t).num_seconds() as f64 / 60.0).max(0.0);
+        for (what, used) in &mut self.used_to {
+            *used *= 0.5f64.powf(minutes / what.habit_half());
+        }
+        // PC の時計が戻ったら、先の時刻を今にする（止めたままにならないように）
+        for did in &mut self.did {
+            did.at = now.min(did.at);
+        }
+        for until in self.barred.values_mut() {
+            *until = (*until).min(now + Duration::minutes(BARRED_FOR));
+        }
+        self.barred.retain(|_, until| *until > now);
+    }
+
+    /// 使う人に「やめて」「待って」と言われた。すぐ前の反応を、しばらく選ばない。`quiet`（「静かに」）なら、体と声で目立つものを全部。
+    /// `riding` は、いま曲に乗っているか
+    pub fn stopped(&mut self, quiet: bool, riding: bool, now: NaiveDateTime) {
+        self.pass(now);
+        let last = self.did.back().filter(|d| now - d.at <= Duration::minutes(JUST_NOW)).map(|d| d.react);
+        for row in ROWS {
+            let react = row.react;
+            let same = last == Some(react) || (riding && react.rides());
+            if (same && !react.passes()) || (quiet && !react.passes() && !matches!(react, React::Near | React::Glance)) {
+                self.barred.insert(react, now + Duration::minutes(BARRED_FOR));
+            }
+        }
+    }
+
+    /// 外側の決まり。気分がどうでも、ここは越えない
+    fn allowed(&self, what: What, react: React, place: &Place) -> bool {
+        // 呼びかけには、いつでも、目は向ける
+        if react.passes() || (what == What::Click && react == React::Glance) {
+            return true;
+        }
+        // いつもの返しは、使う人が触ったことへの答え。打っている・気持ちが重いときも、前からしている
+        if react == React::Usual {
+            return !place.call && !self.barred.contains_key(&react);
+        }
+        if place.typing || self.barred.contains_key(&react) {
+            return false;
+        }
+        // 見せられない反応は、選ばない（したことにならないように）
+        if (react.moves() && !place.free) || (react == React::Away && !place.walk) {
+            return false;
+        }
+        if react == React::Say && (place.call || !place.may_say) || react == React::Enough && place.call {
+            return false;
+        }
+        // 触られて離れるのは、いやがることになる
+        if place.heavy && (what.touch() && react == React::Away || matches!(react, React::Groove | React::Say | React::Smile | React::Startle | React::Annoyed | React::Enough)) {
+            return false;
+        }
+        if place.scene == Scene::Beside && !(react.face_only() || matches!(react, React::Faint | React::Groove)) {
+            return false;
+        }
+        // 通話中は、体も大きく動かさない
+        if place.call && !(react.face_only() || react == React::Faint) {
+            return false;
+        }
+        react.at_most().is_none_or(|(most, minutes)| self.did.iter().filter(|d| d.react == react && place.now - d.at < Duration::minutes(minutes)).count() < most)
+    }
+
+    /// 気づく見込み（0〜1）
+    fn noticing(&self, seen: &Seen, place: &Place, used: f64) -> f64 {
+        let drowsy = (place.sleepy - DROWSY).max(0.0) / (1.0 - DROWSY);
+        let first = if used < 0.05 { 0.1 } else { 0.0 };
+        let p = seen.what.usual().0 + first + if seen.sudden { 0.5 } else { 0.0 } - 0.35 * drowsy - if place.busy { 0.25 } else { 0.0 } - 0.25 * used;
+        (p * if place.asleep { 0.25 } else { 1.0 }).clamp(0.03, 1.0)
+    }
+
+    /// どれだけ気になるか（0〜1）
+    fn caring(seen: &Seen, place: &Place, used: f64) -> f64 {
+        let Feeling { good, stir, .. } = place.feeling;
+        // 元気なときははずむ曲、だるいときは静かな曲が合う
+        let suits = seen.calm.map_or(0.0, |calm| if calm { -stir } else { stir });
+        (seen.what.usual().1 + 0.3 * good + 0.25 * suits - 0.35 * used - 0.2 * (place.sleepy - DROWSY).max(0.0)).clamp(0.0, 1.0)
+    }
+
+    /// 気づいて、選ぶ
+    pub fn choose(&mut self, seen: &Seen, place: &Place) -> Answer {
+        self.pass(place.now);
+        let used = self.used_to.get(&seen.what).copied().unwrap_or(0.0);
+        let gain = if seen.now.is_none() { HABIT } else if seen.what.touch() { HABIT_ON } else { 0.0 };
+        if gain > 0.0 {
+            let more = self.used_to.entry(seen.what).or_default();
+            *more += gain * (1.0 - *more);
+        }
+        let (react, why) = self.pick(seen, place, used);
+        let lines = match react {
+            React::Say => LINES,
+            React::Enough => enough(seen.what),
+            _ => &[],
+        };
+        // 前と同じことばを続けない
+        let words = (!lines.is_empty()).then(|| {
+            self.line = (self.line + 1 + (next(&mut self.seed) * (lines.len() - 1) as f64) as usize) % lines.len();
+            lines[self.line]
+        });
+        // 同じ反応が続いているだけなら、1 件のまま
+        if seen.now != Some(react) || self.did.back().is_none_or(|d| d.what != seen.what) {
+            self.did.push_back(Did { at: place.now, what: seen.what, react, why });
+            while self.did.len() > KEEP {
+                self.did.pop_front();
+            }
+        }
+        let again = match react {
+            React::Listen => 9.0,
+            React::Groove | React::Say => 150.0,
+            React::Faint | React::Smile => 100.0,
+            _ if seen.what == What::Pat => 8.0,
+            _ => 70.0,
+        };
+        Answer { react, why, words, again: again * (0.7 + 0.6 * next(&mut self.seed)) }
+    }
+
+    fn pick(&mut self, seen: &Seen, place: &Place, used: f64) -> (React, Why) {
+        // 乗っている途中で気づかなくなることはない
+        let riding = seen.now.is_some_and(React::rides);
+        if !riding && !seen.what.touch() && next(&mut self.seed) >= self.noticing(seen, place, used) {
+            let why = if place.asleep || place.sleepy > 0.75 { Why::Sleepy } else if place.busy { Why::Absorbed } else { Why::Missed };
+            return (React::Ignore, why);
+        }
+        let care = Self::caring(seen, place, used);
+        let tone = place.feeling.tone();
+        let weights: Vec<(React, f64)> = ROWS
+            .iter()
+            .filter(|r| r.what == seen.what && self.allowed(r.what, r.react, place))
+            .map(|r| {
+                let mut w = r.usual * (r.like * (care - 0.5) + r.sleepy * (place.sleepy - 0.4) + r.stir * place.feeling.stir + r.worn * (used - WORN)).exp();
+                match r.react {
+                    React::Startle if seen.sudden => w = STARTLE,
+                    React::Glance if seen.sudden => w *= 2.0,
+                    React::Ignore if seen.sudden => w *= 0.4,
+                    // 気が立っているとき・沈んでいるときは、うるさく感じやすい
+                    React::Annoyed if matches!(tone, Tone::Prickly | Tone::Low) => w *= 3.0,
+                    // うとうとするのは、本当に眠いときの、静かな曲だけ
+                    React::Nap if place.sleepy < 0.6 || seen.calm != Some(true) => w = 0.0,
+                    _ => {}
+                }
+                // 続いているあいだは、いまの反応を続けやすい
+                if seen.now == Some(r.react) || (riding && r.react == React::Groove) || (seen.now.is_some_and(React::passes) && r.react == React::Ignore) {
+                    w *= KEEP_ON;
+                }
+                // 耳をすましたら、次は決める
+                if seen.now == Some(React::Listen) && r.react == React::Listen {
+                    w = 0.0;
+                }
+                (r.react, w)
+            })
+            .collect();
+        let mut at = next(&mut self.seed) * weights.iter().map(|w| w.1).sum::<f64>();
+        let react = weights.iter().find(|(_, w)| { at -= w; at < 0.0 }).map_or(React::Ignore, |w| w.0);
+        (react, self.why(react, seen, place, used, care))
+    }
+
+    fn why(&self, react: React, seen: &Seen, place: &Place, used: f64, care: f64) -> Why {
+        if !react.passes() {
+            return match react {
+                React::Enough => Why::Enough,
+                React::Annoyed | React::Away if seen.what.touch() && used >= WORN => Why::Enough,
+                React::Usual => Why::Called,
+                React::Glance if seen.what == What::Click => Why::Called,
+                React::Startle => Why::Surprised,
+                React::Near => Why::Quiet,
+                React::Nap => Why::Sleepy,
+                React::Annoyed | React::Away => Why::Moody,
+                React::Faint if place.scene == Scene::Beside || place.call => Why::Quiet,
+                React::Faint | React::Groove | React::Smile | React::Say => Why::Liked,
+                _ if seen.sudden => Why::Surprised,
+                _ => Why::Curious,
+            };
+        }
+        if place.typing || place.call {
+            Why::Quiet
+        } else if ROWS.iter().any(|r| r.what == seen.what && r.react != React::Near && self.barred.contains_key(&r.react)) {
+            Why::Told
+        } else if place.sleepy >= 0.7 {
+            Why::Sleepy
+        } else if used >= WORN {
+            Why::Tired
+        } else if care < seen.what.usual().1 - 0.05 {
+            Why::Moody
+        } else {
+            Why::NotMine
+        }
+    }
+
+    /// 最近の反応（新しい順。いつ, 何に, どうした, なぜ）
+    pub fn recent(&self) -> Vec<(NaiveDateTime, &'static str, &'static str, &'static str)> {
+        self.did.iter().rev().map(|d| (d.at, d.what.name(), d.react.name(), d.why.name())).collect()
+    }
+
+    /// 最近の反応を忘れる（設定の「チャットの記録を消す」）。止められたことは、残しておく
+    pub fn clear(&mut self) {
+        self.did.clear();
+    }
+}
+
+#[cfg(test)]
+#[path = "heed_tests.rs"]
+mod tests;
