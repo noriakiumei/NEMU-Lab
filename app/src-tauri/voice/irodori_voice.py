@@ -283,10 +283,11 @@ def stage(name):
     print(json.dumps({"stage": name}, ensure_ascii=False), flush=True)
 
 
-def sounding(on):
+def sounding(on, hum=False):
     """Tell the app that a clip is about to sound (True) or has ended (False). While it is True the app's
-    hands-free listening drops the microphone, so that it does not answer this voice (hear.rs)."""
-    print(json.dumps({"sounding": on}), flush=True)
+    hands-free listening drops the microphone, so that it does not answer this voice (hear.rs).
+    `hum` tells that the clip is one of her hums, so that the app does not take it for a song (music/mod.rs)."""
+    print(json.dumps({"sounding": on, **({"hum": True} if hum else {})}), flush=True)
 
 
 def tell_started(answer, waited):
@@ -1487,7 +1488,7 @@ class Reader:
             whole = False
             try:
                 if not job.nod:
-                    sounding(True)  # before the output opens; the finally below always tells the end
+                    sounding(True, self.hummed(job.key[0]))  # before the output opens; the finally below always tells the end
                 output = WindowsOutput(wave, self.volume)
                 facts = self.play_facts(wave, output)  # read before the lock: Windows is asked for its volume
                 with self.changed:

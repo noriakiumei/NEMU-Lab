@@ -287,9 +287,11 @@ struct Sounding {
     ended: Option<std::time::Instant>,
     /// 声を作っている・鳴らすのを待っている・鳴っている
     voicing: bool,
+    /// 鳴っている声（鳴り終えていれば、最後に鳴った声）が、鼻歌か（決定 094）
+    hum: bool,
 }
 
-static SOUNDING: Mutex<Sounding> = Mutex::new(Sounding { worker: 0, on: false, ended: None, voicing: false });
+static SOUNDING: Mutex<Sounding> = Mutex::new(Sounding { worker: 0, on: false, ended: None, voicing: false, hum: false });
 
 impl Sounding {
     /// 新しいワーカーになった。その番号を返す
@@ -306,6 +308,9 @@ impl Sounding {
         if worker == self.worker {
             if let Some(on) = sounding {
                 self.set(on, now);
+                if on {
+                    self.hum = read("hum").unwrap_or(false);
+                }
             }
             self.voicing = voicing.unwrap_or(self.voicing);
         }
@@ -344,6 +349,13 @@ fn sounding() -> std::sync::MutexGuard<'static, Sounding> {
 /// from からいままでに声が鳴ったか（鳴り終えてから tail まで入れる）。待ち受け（#624）は、from から録った音を捨てる
 pub fn sounded_since(from: std::time::Instant, tail: std::time::Duration) -> bool {
     sounding().within(tail, from)
+}
+
+/// ネムの鼻歌が鳴っているか、鳴り終えてから tail がたっていないか
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn humming(tail: std::time::Duration) -> bool {
+    let now = sounding();
+    now.hum && now.within(tail, std::time::Instant::now())
 }
 
 /// 声が最後に鳴り終えた時刻
@@ -972,7 +984,7 @@ mod tests {
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
         let tail = Duration::from_millis(800);
-        let mut voice = Sounding { worker: 0, on: false, ended: None, voicing: false };
+        let mut voice = Sounding { worker: 0, on: false, ended: None, voicing: false, hum: false };
         // 一度も話していない：起動してすぐでも聞く
         assert!(!voice.within(tail, start));
         voice.set(true, at(0));
@@ -990,7 +1002,7 @@ mod tests {
     fn only_the_worker_in_use_says_when_the_voice_is_made_and_sounds() {
         use std::time::{Duration, Instant};
         let now = Instant::now();
-        let mut voice = Sounding { worker: 0, on: false, ended: None, voicing: false };
+        let mut voice = Sounding { worker: 0, on: false, ended: None, voicing: false, hum: false };
         let first = voice.next_worker(now);
         assert!(voice.report(first, &json!({"voicing": true}), now));
         assert!(voice.voicing && !voice.on);
@@ -1006,6 +1018,11 @@ mod tests {
         assert!(voice.report(first, &json!({"sounding": false}), now));
         voice.worker_ended(first, now);
         assert!(voice.on);
+        assert!(!voice.hum);
+        voice.report(second, &json!({"sounding": true, "hum": true}), now);
+        // 作っているかの知らせと、鳴り終わりでは、変わらない（余韻のあいだも、鼻歌とみる）
+        voice.report(second, &json!({"voicing": false}), now);
+        assert!(voice.hum);
         // 録りはじめたあとに鳴り終えた声も、その音に混ざっている
         voice.report(second, &json!({"sounding": false}), now + Duration::from_secs(5));
         assert!(voice.within(Duration::ZERO + Duration::from_millis(1), now));

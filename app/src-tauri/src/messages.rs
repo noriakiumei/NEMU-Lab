@@ -169,6 +169,9 @@ pub enum BodyCommand {
         #[serde(skip_serializing_if = "Option::is_none")]
         id: Option<u32>,
         what: crate::will::body::What,
+        /// 頼まれずに、自分から口ずさむ（1 日の数と長さを守る。決定 094）
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        own: bool,
     },
     /// 会話で決めた踊りを、まだ始めていなければ取り消す（返事を止めた・失敗した）。`dancing` なら、踊っている途中でもやめる（通話が始まった・使う人の気持ちが重い）
     Settle { dancing: bool },

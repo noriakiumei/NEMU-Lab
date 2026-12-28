@@ -251,7 +251,7 @@ fn around(now: NaiveDateTime, senses: Option<&Senses>) -> Around {
         stand_up: senses.is_none_or(|s| s.stand_up),
         walk: senses.is_none_or(|s| s.walk),
         dance: senses.is_none_or(|s| s.dance),
-        hum: senses.is_none_or(|s| s.hum && !crate::hear::call::on()),
+        hum: senses.is_none_or(|s| s.hum && !crate::hear::call::on() && crate::music::quiet()),
         pace: senses.map_or(Pace::Mid, |s| s.pace),
     }
 }

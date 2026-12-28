@@ -630,4 +630,26 @@ mod tests {
         assert!(!same_words("", "あいう"));
         assert!(!same_words("うん", ""));
     }
+
+    /// 鼻歌の最中に話しかけた声が、落ちずに残る（決定 094）。声のかわりは雑音なので、文字にできるかは実機で見る
+    #[test]
+    fn a_voice_over_her_hum_stays() {
+        let bytes = std::fs::read(format!("{}/voice/hum-6.wav", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        // 48 kHz を 16 kHz に
+        let played: Vec<f32> = bytes[44..].chunks_exact(6).map(|b| (0..3).map(|i| f32::from(i16::from_le_bytes([b[i * 2], b[i * 2 + 1]]))).sum::<f32>() / 3.0 / 32768.0).take(12 * S).collect();
+        let voice: Vec<f32> = sound(9, 2).iter().map(|s| s * 0.4).collect();
+        let mut both = echo(&played);
+        both[6 * S..8 * S].iter_mut().zip(&voice).for_each(|(m, v)| *m += v);
+        let tape = run(&played, &both);
+        assert!(!tape.only_played(6 * S, 8 * S));
+        let kept = power(tape.voice(6 * S, 8 * S)) / power(&voice);
+        assert!((0.5..2.0).contains(&kept), "{kept}");
+        // 鼻歌だけなら、声とみなさない
+        let alone = run(&played, &echo(&played));
+        assert!(power(alone.voice(6 * S, 8 * S)) < power(&voice) * 0.05);
+        // 話しかけたことば・「やめて」は、鼻歌のことばと違うと分かる
+        for hum in ["ふんふんふーん", "うーん", "ん"] {
+            assert!(other_words("ねえ、明日の天気教えて", hum) && other_words("やめて", hum) && asks_to_stop("やめて", hum), "{hum}");
+        }
+    }
 }

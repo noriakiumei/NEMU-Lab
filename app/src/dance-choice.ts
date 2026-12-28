@@ -11,7 +11,7 @@ import type { HumWhy } from "./hum";
 /** 頭脳が選べること（src-tauri/src/will/body.rs の What と同じ） */
 export type DanceWhat = "dance" | "groove" | "stop" | "decline" | "hum";
 /** 体の答え（body.rs の Answer と同じ）。頭脳には、body.rs がことばにして返す */
-export type DanceAnswer = "danceSong" | "danceAlone" | "grooveInstead" | "groove" | "stopped" | "declined" | "noMusic" | "noDance" | "held" | "hum" | "humOff" | "noHumVoice" | "humMusic";
+export type DanceAnswer = "danceSong" | "danceAlone" | "grooveInstead" | "groove" | "stopped" | "declined" | "noMusic" | "noDance" | "held" | "hum" | "humOff" | "noHumVoice" | "humMusic" | "humEnough";
 /** 体が何をしているか（body.rs の Doing と同じ） */
 export type Doing = "dance" | "danceAlone" | "groove" | "hum" | "walk" | "nap" | "phone" | "sit" | "stand" | "held";
 /** 頭脳に渡す体の様子（body.rs の Body と同じ） */
@@ -53,7 +53,10 @@ export interface DanceStage {
   /** 短い鼻歌を口ずさむ（hum.ts）。humWhy は、口ずさめないわけ */
   readonly humWhy: HumWhy | null;
   readonly humming: boolean;
-  hum(): boolean;
+  /** 今日は、自分からはもう口ずさまないか */
+  readonly humEnough: boolean;
+  /** own なら、頼まれずに自分から */
+  hum(own: boolean): boolean;
   endHum(): void;
 }
 
@@ -70,7 +73,7 @@ const START_LIMIT = 20;
 
 export class DanceChoice {
   /** これから踊る：返事を言い終えるのを待っている */
-  private pending: { hum: boolean; music: boolean; round: number | undefined; quiet: number; waited: number } | null = null;
+  private pending: { hum: boolean; own: boolean; music: boolean; round: number | undefined; quiet: number; waited: number } | null = null;
   /** 返事を待っている残り（秒） */
   private reply = 0;
   private hush = 0;
@@ -108,7 +111,7 @@ export class DanceChoice {
     if (stage.song === "dance") stage.chooseSong("groove");
   }
 
-  choose(what: DanceWhat): DanceAnswer {
+  choose(what: DanceWhat, own = false): DanceAnswer {
     const { stage } = this;
     if (what === "stop" || what === "decline") {
       this.pending = null;
@@ -122,7 +125,8 @@ export class DanceChoice {
     if (stage.doing === "held") return "held";
     if (what === "hum") {
       if (stage.humWhy) return stage.humWhy;
-      this.pending = { hum: true, music: false, round: stage.round, quiet: 0, waited: 0 };
+      if (own && stage.humEnough) return "humEnough";
+      this.pending = { hum: true, own, music: false, round: stage.round, quiet: 0, waited: 0 };
       return "hum";
     }
     if (what === "groove") {
@@ -139,7 +143,7 @@ export class DanceChoice {
       return "grooveInstead";
     }
     this.hush = 0;
-    this.pending = { hum: false, music: stage.music, round: stage.round, quiet: 0, waited: 0 };
+    this.pending = { hum: false, own: false, music: stage.music, round: stage.round, quiet: 0, waited: 0 };
     return stage.music ? "danceSong" : "danceAlone";
   }
 
@@ -163,7 +167,7 @@ export class DanceChoice {
     if (pending.quiet < AFTER) return;
     if (pending.hum) {
       this.pending = null;
-      stage.hum();
+      stage.hum(pending.own);
       return;
     }
     if (pending.music) {

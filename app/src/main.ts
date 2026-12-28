@@ -198,6 +198,8 @@ const hum = new Hum({
 /** 会話の中で決めた踊り・曲の乗り方・鼻歌（決定 093・094） */
 let voicing = false;
 if (backend.name === "tauri") void listen<boolean>("voice-voicing", (event) => (voicing = event.payload));
+// 口ずさんでいるあいだに、使う人が曲や動画を流し始めた（Rust の music/mod.rs）
+if (backend.name === "tauri") void listen("hum-yield", () => hum.stop());
 const danceChoice = new DanceChoice({
   get music() {
     return nemu.hearsMusic;
@@ -250,7 +252,10 @@ const danceChoice = new DanceChoice({
   get humming() {
     return hum.active;
   },
-  hum: () => !quitting && !inRoom && !nemu.holding && script === null && hum.start(),
+  get humEnough() {
+    return hum.enough;
+  },
+  hum: (own) => !quitting && !inRoom && !nemu.holding && script === null && hum.start(own),
   endHum: () => hum.stop(),
 });
 /** 体の様子を、変わったときだけ Rust に知らせる（頭脳が「いま何してる？」に本当のことを答えるため） */
@@ -308,7 +313,7 @@ const will = new WillRunner(
       return nemu.sampling;
     },
     endDance: () => nemu.leaveSample(),
-    hum: () => void hum.start(),
+    hum: () => void hum.start(true),
     get humming() {
       return hum.active;
     },
@@ -907,7 +912,7 @@ function handle(command: BodyCommand) {
       nemu.feelAlong(asFeeling(command.mood));
       break;
     case "choose": {
-      const answer = danceChoice.choose(command.what);
+      const answer = danceChoice.choose(command.what, command.own);
       if (command.id != null) void invoke("body_chose", { id: command.id, answer }).catch(console.error);
       break;
     }

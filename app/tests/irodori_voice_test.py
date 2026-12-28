@@ -335,7 +335,7 @@ class SoundingTests(unittest.TestCase):
         reader.lip_for = lambda *_: None
         told = self.told = []
         with mock.patch.object(voice, "WindowsOutput", output), \
-                mock.patch.object(voice, "sounding", told.append), \
+                mock.patch.object(voice, "sounding", lambda on, hum=False: told.append(on)), \
                 redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             with reader.changed:
                 job = mock.Mock(turn=reader.turn, nod=False, answer=answer, expiry=None, key=("あ", "neutral"), queued=time.monotonic())
@@ -467,7 +467,8 @@ class SoundingTests(unittest.TestCase):
         with redirect_stdout(out):
             voice.sounding(True)
             voice.sounding(False)
-        self.assertEqual([json.loads(line) for line in out.getvalue().splitlines()], [{"sounding": True}, {"sounding": False}])
+            voice.sounding(True, hum=True)
+        self.assertEqual([json.loads(line) for line in out.getvalue().splitlines()], [{"sounding": True}, {"sounding": False}, {"sounding": True, "hum": True}])
 
 
 class LipTests(unittest.TestCase):
