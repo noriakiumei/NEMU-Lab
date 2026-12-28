@@ -147,13 +147,18 @@ export class Links {
     return this.interest && { x: this.interest.x, y: this.interest.y, phase: this.interest.phase };
   }
 
+  /** 新しいものに気づけるか（前のものを見ていない・気づいたばかりでない） */
+  get ready(): boolean {
+    return this.body.facing !== undefined && !this.interest && this.sinceNotice >= NOTICE_GAP;
+  }
+
   /**
    * GUI の中の (x, y)（CSS ピクセル）に、新しく開いたものがある。気づいて、そちらを見る（指示なしで目的あり）。
    * link を省くと、行動記録ファイルから、向きの差と距離に合うつなぎ方を選ぶ。気づけなかったら false
    */
   notice(at: { x: number; y: number }, link?: Link | null, stay = false): boolean {
     const facing = this.body.facing;
-    if (facing === undefined || this.interest || this.sinceNotice < NOTICE_GAP) return false;
+    if (facing === undefined || !this.ready) return false;
     const dx = (at.x - this.body.x) / PX_PER_METER;
     // 画面の中の場所は、体の後ろ側（GUI の側）にある
     const turn = Math.abs(wrap(Math.atan2(dx, -GAZE_DEPTH) - facing));
