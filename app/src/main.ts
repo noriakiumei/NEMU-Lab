@@ -354,7 +354,7 @@ const heed = new Heeder(
   },
 );
 /** 設定・キャラが変わった：ネムが決めない種類は、前のままに戻す */
-let heedDecided = isNemu();
+let heedDecided = true;
 function tickHeed(dt: number) {
   if (isNemu() !== heedDecided) {
     heedDecided = isNemu();
