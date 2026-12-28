@@ -289,6 +289,12 @@ def sounding(on):
     print(json.dumps({"sounding": on}), flush=True)
 
 
+def tell_started(answer, waited):
+    """Tell the app that a sentence of its answer number `answer` now sounds, `waited` seconds after it was handed
+    over. The app measures how long an answer takes (hear/pace.rs)."""
+    print(json.dumps({"started": {"answer": answer, "waited": round(waited, 3)}}), flush=True)
+
+
 def voicing(on):
     """Tell the app whether anything is being made, waits or sounds. The app does not answer a voice it hears
     meanwhile, so that an answer is not stopped between its sentences (hear.rs). Unlike the stages, which are for
@@ -1462,6 +1468,8 @@ class Reader:
                     started = time.monotonic()
                     if not job.nod:
                         stage("読み上げ中")
+                    if job.answer is not None:
+                        tell_started(job.answer, started - job.queued)
                     self.output = output
                     if job.counted:
                         self.played += 1

@@ -155,6 +155,7 @@ pub fn start(app: &AppHandle, text: &str, still: impl Fn() -> bool) {
     let fresh = agent.fresh;
     // 前の先の用意が残っていれば、先に片づける
     let result = agent.drop_early().and_then(|_| {
+        crate::hear::pace::ahead();
         let (sent, told) = compose(app, agent, room, &voice_prompt(text), Some(text), When::Ahead(text));
         let early = Early { room, text: text.to_string(), fresh, told };
         agent.ask_early(early, &sent, step)
@@ -197,6 +198,9 @@ impl Agent {
             }
             let Some(j) = self.receive(Duration::from_millis(30))? else { continue };
             let stop = acts(&j);
+            if j["event"]["delta"]["text"].as_str().is_some_and(|text| !text.is_empty()) {
+                crate::hear::pace::came_ahead();
+            }
             self.replay.push_back(j);
             if stop {
                 return self.drop_early();
@@ -238,6 +242,7 @@ impl Agent {
             return Ok(());
         }
         DROPS.fetch_add(1, Ordering::SeqCst);
+        crate::hear::pace::dropped();
         let settled = self.settle();
         open();
         settled

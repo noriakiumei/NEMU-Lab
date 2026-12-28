@@ -423,6 +423,37 @@
               </div>
               <p class="card-note">声を見分けるモデル：WeSpeaker の ResNet34-LM（https://github.com/wenet-e2e/wespeaker、VoxCeleb で学習、CC BY 4.0 https://creativecommons.org/licenses/by/4.0/）。sherpa-onnx が配っている形のまま使います。</p>
             </section>
+            <section id="hear-pace" class="card" data-ui="hear-pace" aria-labelledby="hear-pace-title" hidden>
+              <h3 id="hear-pace-title" class="card-title">返事の速さと食い違い</h3>
+              <p class="card-note">声で話しかけてから返事の声が鳴るまでの時間を、段階ごとに測ります。会話と合わない返事には、下の一覧で印を付けてください。どこを直せばよいかを、数で比べるためのものです。残すのは、日時・秒数・字数・使った頭脳とモデル・印だけで、この PC の中に置き、外へ送りません。会話のことばは、見分けるために、アプリを閉じるまでここに出します。ファイルには残しません。</p>
+              <p id="hear-pace-empty" class="card-note">まだ記録がありません。声で話しかけると、ここに出ます。</p>
+              <div id="hear-pace-log" hidden>
+                <table id="hear-pace-stages" class="consent-table">
+                  <thead><tr><th>段階</th><th>回数</th><th>真ん中</th><th>遅いほう</th></tr></thead>
+                  <tbody></tbody>
+                </table>
+                <p class="card-note">真ん中は、半分の返事がこれより早い値です。遅いほうは、10 回のうち 9 回がこれより早い値です。</p>
+                <p id="hear-pace-held" class="card-note"></p>
+                <details>
+                  <summary>かかった仕事の時間</summary>
+                  <table id="hear-pace-work" class="consent-table">
+                    <thead><tr><th>仕事</th><th>回数</th><th>真ん中</th><th>遅いほう</th></tr></thead>
+                    <tbody></tbody>
+                  </table>
+                  <p class="card-note">話し終わりを待つあいだに先に進めた分もふくむので、上の表とは足し合わせません。</p>
+                </details>
+                <p id="hear-pace-early" class="card-note"></p>
+                <p id="hear-pace-causes" class="card-note" role="status"></p>
+                <details open>
+                  <summary>新しい返事</summary>
+                  <p class="card-note">会話と合わない返事があったら、いちばん近い原因を押します。もう一度押すと外れます。</p>
+                  <ul id="hear-pace-recent"></ul>
+                  <button id="hear-pace-more" class="button is-text" type="button" hidden>もっと前の返事を出す</button>
+                </details>
+                <div class="cue-actions"><button id="hear-pace-clear" class="button is-text" type="button">記録をすべて消す</button></div>
+              </div>
+              <p id="hear-pace-trouble" class="card-note" role="status"></p>
+            </section>
             <section class="card" data-ui="voice-cloud" aria-labelledby="voice-cloud-title">
               <h3 id="voice-cloud-title" class="card-title">ElevenLabs ですぐ話す</h3>
               <p class="card-note">ElevenLabs の API キーと声を入れると、返事の声が 1 秒ほどで出はじめます。読む文は ElevenLabs に送られます。つながらないときや使える量を超えたときは、この PC の声で読みます。</p>
