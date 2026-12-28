@@ -294,9 +294,20 @@ export class Actor extends FollowActor {
     this.notice(() => this.links.notice({ x, y }));
   }
 
+  /** 眠っていない・ほかの動きをしていない */
+  private get mayNotice(): boolean {
+    const act = this.idle?.act;
+    return act !== "doze" && act !== "nodOff" && !this.busy && !this.dragging;
+  }
+
+  /** 新しく開いたウィンドウに気づけるか（heed.ts） */
+  get canNotice(): boolean {
+    return this.mayNotice && this.links.ready;
+  }
+
   private notice(start: () => boolean) {
     const act = this.idle?.act;
-    if (act === "doze" || act === "nodOff" || this.busy || this.dragging || !start()) return;
+    if (!this.mayNotice || !start()) return;
     // していた待機の動きは、そこでやめる
     if (act) this.idleClock.drop(act);
   }

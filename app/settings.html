@@ -240,7 +240,7 @@
                 </select>
               </label>
               <label class="field">
-                <span class="field-label">通話しているとき</span>
+                <span class="field-label">動画の声・通話</span>
                 <select id="heed-sound" class="select">
                   <option value="decide">ネムが決める</option>
                   <option value="before">前のまま（反応しない）</option>
@@ -253,7 +253,14 @@
                   <option value="before">前のまま（いつも同じように返す）</option>
                 </select>
               </label>
-              <p class="row-note">「ネムが決める」では、気分・眠さ・慣れで、乗る・小さく乗る・目だけ向ける・気にしない、などを選びます。踊ると決めてある曲では、いつもどおり踊ります。なでる・クリック・回す・運ぶを何度も続けると、途中から返しが変わります。あなたが打っているあいだは、新しい反応を始めません。「やめて」「待って」「静かに」とだけ言うとすぐやめて、1 時間ほどは同じ反応をしません（「前のまま」でも、すぐやめます）。AI は使わず、この PC の中だけで決めます。</p>
+              <label class="field">
+                <span class="field-label">作業のようす・知らせ・時刻</span>
+                <select id="heed-work" class="select">
+                  <option value="decide">ネムが決める</option>
+                  <option value="before">前のまま（開いたウィンドウを見る・知らせで跳ねる）</option>
+                </select>
+              </label>
+              <p class="row-note">「ネムが決める」では、気分・眠さ・慣れで、乗る・小さく乗る・目だけ向ける・気にしない、などを選びます。踊ると決めてある曲では、いつもどおり踊ります。なでる・クリック・回す・運ぶを何度も続けると、途中から返しが変わります。作業のようすは、ウィンドウが開いた・打ち終えた・しばらくして戻ってきた、だけを見ます。題名や打った中身は見ません。「！」の知らせは、いつも出ます。あなたが打っているあいだは、新しい反応を始めません。「やめて」「待って」「静かに」とだけ言うとすぐやめて、1 時間ほどは同じ反応をしません（「前のまま」でも、すぐやめます）。AI は使わず、この PC の中だけで決めます。</p>
               </div>
               <h4 class="memory-group">最近、気づいたこと</h4>
               <div id="heed-recent" class="memory-list"></div>
