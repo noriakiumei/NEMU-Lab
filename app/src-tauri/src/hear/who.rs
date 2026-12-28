@@ -431,7 +431,7 @@ fn usual(rows: &[Row], limit: f32) -> Tone {
     std::array::from_fn(|i| Some(middle(recent.iter().map(|tone| tone[i]))).filter(|(count, _)| *count >= ENOUGH_ROWS).and_then(|(_, middle)| Some(middle?.1)))
 }
 
-/// 数のある記録の件数と、真ん中の半分：下から 4 分の 1・真ん中・上から 4 分の 1 の値。いちばん端の 1 件に引っぱられない
+/// 数のある記録の件数と、真ん中の半分：下から 4 分の 1・真ん中・上から 4 分の 1 の値。5 件からは、いちばん端の 1 件に引っぱられない
 fn middle(numbers: impl Iterator<Item = Option<f32>>) -> (usize, Option<Spread>) {
     let mut numbers: Vec<f32> = numbers.flatten().collect();
     numbers.sort_by(f32::total_cmp);

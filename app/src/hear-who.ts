@@ -115,6 +115,9 @@ export function rowNote(r: Row): string {
   return [PARTS[r.part], `声の点数 ${score(r.voice)}`, `ことばの点数 ${score(r.points ?? null)}`, `${r.seconds.toFixed(1)} 秒`, ...around].filter(Boolean).join("・");
 }
 
+/** 真ん中の半分の範囲を出す、いちばん少ない件数。これより少ないと、離れた 1 件が範囲を広げる */
+const ENOUGH_RANGE = 5;
+
 const signed = (value: number) => {
   const text = Math.abs(value).toFixed(1);
   return text === "0.0" ? "±0.0" : `${value > 0 ? "＋" : "−"}${text}`;
@@ -140,7 +143,7 @@ export function moodRows(groups: MoodGroup[]): string[][] {
     ...TONES.map(([, unit, digits, apartUnit], i) => {
       const [value, apart, count] = [g.tone[i], g.apart[i], g.counts[i]];
       if (!value) return "—";
-      const range = apart && count > 1 ? `（${signed(apart[0])}〜${signed(apart[2])}）` : "";
+      const range = apart && count >= ENOUGH_RANGE ? `（${signed(apart[0])}〜${signed(apart[2])}）` : "";
       return `${apart ? `${signed(apart[1])} ${apartUnit}${range}` : "差はまだ出せない"}／${plain(value[1], digits)} ${unit}${apart ? `・${count} 件` : ""}`;
     }),
   ]);
@@ -175,6 +178,8 @@ function recordItem(first: Row, send: (row: Row, change: Change) => Promise<stri
   let row = first;
   /** 保存できなかったわけ。次に保存できるまで、入れた文を消さない */
   let trouble = "";
+  /** 笑い方を分ける前の印が、付いていたか */
+  let older = false;
   // 続けて押しても前の印が消えないように、手元の記録を先に直す
   const save = (now: Row, change: Change) => {
     trouble = "";
@@ -256,8 +261,8 @@ function recordItem(first: Row, send: (row: Row, change: Change) => Promise<stri
     for (const { label, button } of buttons) press(button, labels.includes(label));
     for (const { mood, button } of moodButtons) {
       press(button, moodsOf(row).includes(mood));
-      // 笑い方を分ける前の印は、付いている記録でだけ出す（外せるように）
-      if (mood === "laughing") button.hidden = !moodsOf(row).includes(mood);
+      // 笑い方を分ける前の印は、付いていた記録でだけ出す（外したり、まちがえて外したのを戻したりできるように）
+      if (mood === "laughing") button.hidden = !(older ||= moodsOf(row).includes(mood));
     }
     // 別の人の声には、調子の印を付けない
     moods.hidden = !row.heard;
