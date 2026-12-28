@@ -396,8 +396,14 @@ impl Row {
 
     /// 聞き取りの誤りの字数と、正しい文の字数。セリフを残していないか、正しい文がなければ None
     fn slips(&self) -> Option<(usize, usize)> {
-        let (said, meant) = (letters(self.said.as_deref()?), letters(self.meant.as_deref()?));
-        (!meant.is_empty()).then(|| (distance(&said, &meant), meant.len()))
+        let (said, meant) = (self.said.as_deref()?, self.meant.as_deref()?);
+        let slips = |letters: fn(&str) -> Vec<char>| {
+            let (said, meant) = (letters(said), letters(meant));
+            (!meant.is_empty()).then(|| (distance(&said, &meant), meant.len()))
+        };
+        // 笑いの印と見分けにくいことば（「wキー」と「Wキー」）を誤りにしないように、除かないほうが合っていれば、そちらを使う
+        let without = slips(spoken_letters)?;
+        Some(slips(letters).filter(|with| with.0 < without.0).unwrap_or(without))
     }
 }
 
@@ -464,42 +470,50 @@ fn moods(rows: &[Row], limit: f32) -> Vec<MoodGroup> {
     alone.into_iter().chain(several).map(group).collect()
 }
 
-/// 比べる字だけにする（句読点・空白・全角と半角・大文字と小文字の違いと、笑いの印は、誤りに数えない）
+fn half(c: char) -> char {
+    if ('！'..='～').contains(&c) { char::from_u32(c as u32 - 0xFEE0).unwrap_or(c) } else { c }
+}
+
+/// 笑いの印を除いた、比べる字
+fn spoken_letters(text: &str) -> Vec<char> {
+    letters(&without_laughs(&text.chars().map(half).collect::<Vec<_>>()))
+}
+
+/// 比べる字だけにする（句読点・空白・全角と半角・大文字と小文字の違いは、誤りに数えない）
 fn letters(text: &str) -> Vec<char> {
-    let half = |c: char| if ('！'..='～').contains(&c) { char::from_u32(c as u32 - 0xFEE0).unwrap_or(c) } else { c };
-    without_laughs(&text.chars().map(half).collect::<Vec<_>>()).into_iter().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+    text.chars().map(half).filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
 /// 使う人が正しい文に書き足した、笑いの印を除く：「w」「www」「（笑）」「（笑ってる）」、文の終わりの「笑」。
 /// 英単語の中の w・大文字 1 つの W（「Wキー」）・「www.」・「笑って」「爆笑」のことばは残す。`text` は半角にそろえたもの
-fn without_laughs(text: &[char]) -> Vec<char> {
-    let is = |at: Option<usize>, test: fn(&char) -> bool| at.and_then(|at| text.get(at)).is_some_and(test);
-    let (mut left, mut at) = (Vec::with_capacity(text.len()), 0);
+fn without_laughs(text: &[char]) -> String {
+    /// かっこの中が、これだけなら笑いの印とみる
+    const ASIDES: [&str; 13] = ["笑", "笑笑", "笑い", "笑う", "笑って", "笑ってる", "笑っている", "笑い声", "爆笑", "大笑い", "苦笑", "苦笑い", "失笑"];
+    /// 「笑」の前にあれば、ひとつのことば（爆笑・苦笑など）
+    const JOINED: &str = "爆苦微失談冷嘲大一哄朗";
+    let is = |at: Option<usize>, test: fn(char) -> bool| at.and_then(|at| text.get(at)).is_some_and(|c| test(*c));
+    let word = |c: char| c.is_ascii_alphanumeric();
+    let (mut left, mut at) = (String::new(), 0);
     while at < text.len() {
-        let run = |same: fn(&char) -> bool| text[at..].iter().take_while(|c| same(c)).count();
-        let (before, w, laughs) = (at.checked_sub(1), run(|c| matches!(c, 'w' | 'W')), run(|c| *c == '笑'));
-        let skip = if w > 0 {
-            let word = is(before, char::is_ascii_alphanumeric) || is(Some(at + w + usize::from(is(Some(at + w), |c| *c == '.'))), char::is_ascii_alphanumeric);
-            if word || text[at..at + w] == ['W'] { 0 } else { w }
+        let run = |same: fn(char) -> bool| text[at..].iter().take_while(|c| same(**c)).count();
+        let (before, w, laughs) = (at.checked_sub(1), run(|c| matches!(c, 'w' | 'W')), run(|c| c == '笑'));
+        let after = at + w.max(laughs);
+        let (length, laugh) = if w > 0 {
+            let dot = usize::from(is(Some(after), |c| c == '.'));
+            // 英数字のすぐあとの 1 つは、「now」と見分けられないので残す
+            let inside = is(Some(after + dot), word) || w == 1 && is(before, word);
+            (w, !inside && text[at..after] != ['W'])
         } else if laughs > 0 {
-            let ends = !is(Some(at + laughs), |c| c.is_alphanumeric() && !matches!(c, 'w' | 'W'));
-            let compound = is(before, |c| ('一'..='龥').contains(c));
-            if ends && !compound { laughs } else { 0 }
-        } else if text[at] == '(' {
-            let inside = text[at + 1..].iter().position(|c| *c == ')').unwrap_or(0);
-            let words: String = text[at + 1..at + 1 + inside].iter().collect();
-            if words.starts_with('笑') || words == "爆笑" { inside + 2 } else { 0 }
+            let ends = !is(Some(after), |c| c.is_alphanumeric() && !matches!(c, 'w' | 'W'));
+            (laughs, ends && !is(before, |c| JOINED.contains(c)))
         } else {
-            0
+            let aside = ASIDES.iter().find(|aside| text[at] == '(' && text[at + 1..].iter().copied().take(aside.chars().count() + 1).eq(aside.chars().chain([')'])));
+            (aside.map_or(1, |aside| aside.chars().count() + 2), aside.is_some())
         };
-        if skip == 0 {
-            // 英単語の途中の w を、次に見たときに笑いとみないように、続きごと残す
-            let keep = w.max(laughs).max(1);
-            left.extend(&text[at..at + keep]);
-            at += keep;
-        } else {
-            at += skip;
+        if !laugh {
+            left.extend(&text[at..at + length]);
         }
+        at += length;
     }
     left
 }
@@ -1232,17 +1246,19 @@ mod tests {
 
     #[test]
     fn laugh_marks_are_not_words() {
-        let kept = |text: &str| letters(text).into_iter().collect::<String>();
-        for text in ["それなw", "それなｗｗｗ", "それなWW", "wそれな", "それｗな", "それな（笑）", "それな(笑)", "それな（爆笑）ww", "それな（笑ってる）", "それな笑", "それな笑笑。", "それな、笑w", "それな（笑"] {
+        let kept = |text: &str| spoken_letters(text).into_iter().collect::<String>();
+        for text in ["それなw", "それなｗｗｗ", "それなWW", "wそれな", "それｗな", "それな（笑）", "それな(笑)", "それな（爆笑）ww", "それな（笑ってる）", "それな笑", "それな笑笑。", "それな、笑w", "それな（笑", "それな(ww)"] {
             assert_eq!(kept(text), "それな", "{text}");
         }
-        for (text, same) in [("windowとnow", "windowとnow"), ("WiFi", "wifi"), ("Wキー", "wキー"), ("www.example", "wwwexample"), ("w3c", "w3c"), ("笑って", "笑って"), ("爆笑した", "爆笑した"), ("大爆笑", "大爆笑"), ("（右）です", "右です")] {
+        for (text, same) in [("windowとnow", "windowとnow"), ("WiFi", "wifi"), ("Wキー", "wキー"), ("www.example", "wwwexample"), ("w3c", "w3c"), ("笑って", "笑って"), ("爆笑した", "爆笑した"), ("最高笑", "最高"), ("大丈夫笑笑", "大丈夫"), ("OKww", "ok"), ("100www", "100"), ("now", "now"), ("（笑えないけど本当）", "笑えないけど本当"), ("それな（笑 明日（土）行く", "それな明日土行く"), ("大爆笑", "大爆笑"), ("（右）です", "右です")] {
             assert_eq!(kept(text), same, "{text}");
         }
         assert_eq!(kept("ww"), "");
         let slips = |said: &str, meant: &str| Row { said: Some(said.into()), meant: Some(meant.into()), ..row(Label::Me, Part::Talk, None) }.slips();
         assert_eq!(slips("それな。", "それなww"), Some((0, 3)));
         assert_eq!(slips("それだ。", "それな（笑）"), Some((1, 3)));
+        assert_eq!(slips("Wキー", "wキー"), Some((0, 3)), "大文字と小文字の違いは数えない");
+        assert_eq!(slips("うん", "www"), None, "笑いだけの文とは比べない");
     }
 
     #[test]
