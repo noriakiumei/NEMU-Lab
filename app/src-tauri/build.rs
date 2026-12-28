@@ -135,6 +135,8 @@ fn main() {
             "will_think",
             "will_finished",
             "will_cared",
+            "body_now",
+            "body_chose",
             "will_view",
             "will_log_open",
             "dances_list",

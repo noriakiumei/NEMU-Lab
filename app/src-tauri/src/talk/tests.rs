@@ -37,7 +37,7 @@ impl Desk {
     }
 
     fn nemu(&mut self, text: &str) {
-        self.talks.room_mut(Room::Nemu).said(Owner::Nemu, text, Source::Chat, self.now);
+        self.talks.room_mut(Room::Nemu).said(Owner::Nemu, text, Source::Chat, false, self.now);
     }
 
     fn rev(&self) -> u64 {
@@ -362,6 +362,80 @@ fn test_10_secrets_stay_in_their_room() {
     d.pass(10);
     d.makes("お茶にしない？");
     assert!(!serde_json::to_string(&d.talks.traces).unwrap().contains("お茶"));
+}
+
+#[test]
+fn a_question_or_a_wish_about_a_secret_is_not_kept() {
+    let mut d = Desk::new();
+    d.user("ないしょだけど、水族館の試験を受けるんだ");
+    d.nemu("水族館の試験、いつなの？");
+    d.user("内緒だけど、転校の話はしたくない");
+    let saved = String::from_utf8(d.talks.saved()).unwrap();
+    assert!(!saved.contains("水族館") && !saved.contains("転校"), "{saved}");
+}
+
+#[test]
+fn saying_so_afterwards_hides_what_was_just_said() {
+    let mut d = Desk::new();
+    d.user("プリンを買ってきた");
+    d.nemu("いいな");
+    d.pass(1);
+    d.user("大会は水族館であって、準優勝だった");
+    d.nemu("水族館の大会、どうだった？");
+    d.pass(1);
+    d.user("今の内緒ね");
+    let saved = String::from_utf8(d.talks.saved()).unwrap();
+    assert!(!saved.contains("水族館") && !saved.contains("準優勝") && !d.brief().contains("水族館"), "{saved}");
+    assert!(saved.contains("プリン"), "その前の話は残る：{saved}");
+}
+
+#[test]
+fn what_follows_a_secret_stays_secret_until_the_topic_changes() {
+    let mut d = Desk::new();
+    d.user("内緒だけど、水族館の試験を受けた");
+    d.nemu("水族館の試験かあ");
+    d.pass(1);
+    d.user("合格したよ");
+    d.nemu("水族館、おめでとう");
+    d.user("水族館は来月から");
+    d.user("カレーを作った");
+    d.nemu("カレーいいな");
+    let saved = String::from_utf8(d.talks.saved()).unwrap();
+    assert!(!saved.contains("水族館") && !saved.contains("合格"), "{saved}");
+    assert!(saved.contains("カレーを作った") && saved.contains("カレーいいな"), "{saved}");
+}
+
+#[test]
+fn what_comes_after_only_saying_it_is_a_secret_is_the_secret() {
+    let mut d = Desk::new();
+    d.user("内緒の話なんだけど");
+    d.nemu("うん、なに？");
+    d.user("実は来月、転校するんだ");
+    d.nemu("転校かあ");
+    d.user("カレーを作った");
+    let saved = String::from_utf8(d.talks.saved()).unwrap();
+    assert!(!saved.contains("転校") && saved.contains("カレーを作った"), "{saved}");
+    // 「今の内緒ね」のあとの新しい話は、内緒ではない
+    d.user("今の内緒ね");
+    d.user("プリンを買ってきた");
+    assert!(String::from_utf8(d.talks.saved()).unwrap().contains("プリンを買ってきた"));
+}
+
+#[test]
+fn a_request_to_hush_takes_back_the_last_words() {
+    let before = words::open_keys("来月、転校するんだ");
+    for text in [
+        "今の内緒ね", "さっきの話は秘密にして！", "これ、誰にも言わないでね。", "ないしょだよ", "今の話、ネルカには内緒ね", "今言ったことは内緒ね", "さっき言ったの内緒にして",
+        "内緒にしててね", "内緒でお願いします", "誰にも言わないでほしい", "今のはなし、ないしょね", "今のは二人だけの秘密ね", "転校のことは内緒ね",
+    ] {
+        assert!(words::takes_back(text, &before), "{text}");
+    }
+    for text in ["内緒だけど、灯台に引っ越すんだ", "おやすみ", "この話は水族館の人には内緒ね", "パスワードは aaa111", "転校の準備をした"] {
+        assert!(!words::takes_back(text, &before), "{text}");
+    }
+    assert!(words::asks_to_keep("パスワードのヒントは猫って覚えておいて"));
+    assert!(!words::asks_to_keep("内緒だけど覚えておいて") && !words::asks_to_keep("パスワードは aaa111"));
+    assert!(!words::asks_to_keep("前に話したの覚えてる？") && !words::asks_to_keep("パスワードは紙に書いてある"));
 }
 
 #[test]

@@ -17,7 +17,7 @@ impl Drop for Temp {
 }
 
 fn say(db: &mut Store, place: Place, text: &str) -> (Turn, Option<ActionIntent>) {
-    listen(db, place, text, BodySignals::default()).unwrap()
+    listen(db, place, text, false, BodySignals::default()).unwrap()
 }
 
 fn act(db: &mut Store, action: &str) {
@@ -58,6 +58,26 @@ fn what_you_said_comes_back_in_the_same_room_only() {
     let (turn, intent) = say(&mut db, Place::Nemu, "内緒だけどプリンが苦手");
     assert!(turn.notes.is_empty() && intent.is_none());
     assert_eq!(db.listing(Place::Nemu, 50).unwrap().len(), before);
+}
+
+#[test]
+fn a_secret_is_not_learned_even_when_said_afterwards() {
+    let temp = Temp::new("secret");
+    let mut db = temp.open();
+    let texts = |db: &Store| -> Vec<String> { db.listing(Place::Nemu, 50).unwrap().into_iter().map(|n| n.note.text).collect() };
+    say(&mut db, Place::Nemu, "猫が苦手");
+    say(&mut db, Place::Nemu, "ないしょだけど、プリンが苦手");
+    // 内緒の話の続きは、印がなくても覚えない
+    listen(&mut db, Place::Nemu, "ケーキも苦手", true, BodySignals::default()).unwrap();
+    let kept = texts(&db);
+    assert_eq!(kept, ["猫が苦手"]);
+    // あとから言われたら、すぐ前の話しかけで増えたものだけを消す（予定も。後ろが同じ古い記憶は残す）
+    for line in ["黒猫が苦手", "明日発表なんだ"] {
+        let (last, _) = say(&mut db, Place::Nemu, line);
+        assert!(texts(&db).len() > kept.len(), "{line}");
+        unsay(&mut db, &last).unwrap();
+        assert_eq!(texts(&db), kept, "{line}");
+    }
 }
 
 #[test]
@@ -160,7 +180,7 @@ fn reads_the_state_life_writes() {
 fn talking_goes_on_while_a_backup_is_checked() {
     let temp = Temp::new("backup");
     *ENGINE.lock().unwrap() = Some(open(temp.0.clone(), false));
-    let tell = |text: &str| attempt(|_, db| listen(db, Place::Nemu, text, BodySignals::default())).expect("会話の処理ができない");
+    let tell = |text: &str| attempt(|_, db| listen(db, Place::Nemu, text, false, BodySignals::default())).expect("会話の処理ができない");
     tell("紅茶が好き");
     let mut checks = 0;
     let done = back_up(

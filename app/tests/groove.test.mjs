@@ -951,3 +951,42 @@ test("曲に乗っているあいだの顔に、半目（ジト目）を使わ�
     });
   }
 });
+
+test("ネムが会話で決めたことは、曲に決めた踊りより強く、その曲が終わるまで続く", () => {
+  const actor = stand();
+  actor.setDances([{ version: 1, id: "d", name: "d", songs: [], bpm: 120, beats: 16, source: "", frames: PART.dance.frames }]);
+  let clock = 0;
+  /** seconds 秒聞かせて、終わりの 4 秒の「踊った・乗った」の割合を返す */
+  const hear = (seconds, music) => {
+    let danced = 0;
+    let moved = 0;
+    let n = 0;
+    for (let t = 0, sent = -1; t < seconds; t += DT, clock += DT) {
+      if (t - sent >= 0.1) {
+        sent = t;
+        actor.setMusic({ playing: true, song: 1, round: 1, bpm: 120, phase: clock * 2, confidence: 0.6, energy: 1, ...music });
+      }
+      actor.update(DT);
+      if (t < seconds - 4) continue;
+      n++;
+      danced += actor.musicMove === "dance" ? 1 : 0;
+      moved += actor.musicMove !== null ? 1 : 0;
+    }
+    return { danced: danced / n, moved: moved / n };
+  };
+  const song = { dance: "d", part: null };
+  assert.equal(hear(25, song).danced, 1, "曲に決めた踊りを踊る");
+  assert.equal(actor.knowsSongDance, true);
+  actor.chooseSong("groove");
+  assert.deepEqual(hear(12, song), { danced: 0, moved: 1 }, "断ったら、踊らずに乗る");
+  actor.chooseSong("still");
+  assert.deepEqual(hear(12, song), { danced: 0, moved: 0 }, "やめたら、乗りもしない");
+  // 別の曲になったら、前の曲で決めたことは忘れる
+  assert.equal(hear(25, { ...song, song: 2, round: 2 }).danced, 1);
+  assert.equal(actor.chosenSong, null);
+  // サビだけ踊る曲で、サビでなくても、踊ると決めたら踊る
+  const chorus = { ...song, song: 3, round: 3, part: "hype", chorus: -100 };
+  assert.equal(hear(15, chorus).danced, 0);
+  actor.chooseSong("dance");
+  assert.equal(hear(15, chorus).danced, 1);
+});
