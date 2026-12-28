@@ -25,5 +25,5 @@ test("the notes count the answers prepared ahead and the marks", () => {
 test("one answer shows where its time went", () => {
   const row = { wait: 1.2, text: 0.04, held: 0, think: 2, voice: 0.85, total: 4.09, early: "used", cold: false, with: "Claude Code", end: "said" };
   assert.equal(rowNote(row), "待つ 1.2＋文字 0.0＋考える 2.0＋声 0.8＝4.1 秒・先に考えた返事を使った・Claude Code");
-  assert.equal(rowNote({ ...row, wait: null, held: 3, think: null, voice: null, total: null, early: "none", cold: true, with: "", end: "silent" }), "文字 0.0＋前の返事を待つ 3.0（秒）・黙っていた・AI の起動をふくむ");
+  assert.equal(rowNote({ ...row, wait: null, held: 3, think: null, voice: null, total: null, early: "none", cold: true, with: "", end: "silent" }), "文字 0.0＋前の返事を待つ 3.0（秒）・黙っていた・頭脳の起動をふくむ");
 });

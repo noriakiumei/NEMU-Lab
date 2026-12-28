@@ -9,8 +9,11 @@ use super::home;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, VecDeque},
-    path::PathBuf,
-    sync::Mutex,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
     time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter};
@@ -49,8 +52,9 @@ struct Ahead {
     /// 頭脳に先に頼んだ時刻と、その返事の最初の文字が届いた時刻
     asked: Option<Instant>,
     came: Option<Instant>,
-    /// 捨てた用意の数
+    /// 捨てた用意の数と、最後に捨てた時刻
     drops: u32,
+    dropped: Option<Instant>,
     /// 頭脳を起動した
     cold: bool,
 }
@@ -61,9 +65,9 @@ struct Ahead {
 enum Early {
     /// 続きを使った
     Used,
-    /// 捨てて、頼み直した
+    /// 言い終えたところの用意を捨てて、頼み直した
     Dropped,
-    /// 先に考え始めなかった
+    /// 言い終えたところでは、先に考え始めなかった（話の途中で捨てたものは `drops` にだけ数える）
     None,
 }
 
@@ -114,8 +118,8 @@ struct Turn {
     end: Option<End>,
     heard: String,
     reply: String,
-    /// 途中で何かを忘れさせたので、ことばを置かない
-    mute: bool,
+    /// 始めたときの `FORGOTTEN` と `CLEARED`
+    born: [u64; 2],
 }
 
 struct Now {
@@ -123,7 +127,7 @@ struct Now {
     turn: Option<Turn>,
 }
 
-static NOW: Mutex<Now> = Mutex::new(Now { ahead: Ahead { stt: None, asked: None, came: None, drops: 0, cold: false }, turn: None });
+static NOW: Mutex<Now> = Mutex::new(Now { ahead: Ahead { stt: None, asked: None, came: None, drops: 0, dropped: None, cold: false }, turn: None });
 
 /// 残す 1 往復（秒）。会話の中身は入れない
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -188,7 +192,7 @@ impl Turn {
             end: None,
             heard: heard.into(),
             reply: String::new(),
-            mute: false,
+            born: [FORGOTTEN.load(Ordering::SeqCst), CLEARED.load(Ordering::SeqCst)],
         }
     }
 
@@ -231,7 +235,7 @@ impl Now {
     fn asking(&mut self, used: bool, with: String, now: Instant) {
         let ahead = self.ahead;
         let Some(turn) = self.open().filter(|turn| turn.asked.is_none()) else { return };
-        turn.early = if used { Early::Used } else if ahead.drops > 0 { Early::Dropped } else { Early::None };
+        turn.early = if used { Early::Used } else if ahead.dropped >= turn.said.ended && ahead.dropped.is_some() { Early::Dropped } else { Early::None };
         turn.asked = ahead.asked.filter(|_| used).or(Some(now));
         turn.came = ahead.came.filter(|_| used);
         (turn.drops, turn.cold, turn.with) = (ahead.drops, ahead.cold, with);
@@ -282,6 +286,7 @@ pub fn came_ahead() {
 pub fn dropped() {
     let mut now = lock(&NOW);
     now.ahead.drops += 1;
+    now.ahead.dropped = Some(Instant::now());
     (now.ahead.asked, now.ahead.came) = (None, None);
 }
 
@@ -341,7 +346,9 @@ pub fn done(app: &AppHandle, end: End, reply: &str, aloud: bool) {
         let wait = if aloud && end == End::Said { SOUND_WAIT } else { Duration::ZERO };
         loop {
             let late = since.elapsed() >= wait;
-            if let Some(turn) = lock(&NOW).finished(&at, late) {
+            // `NOW` を持ったまま `keep` を呼ばない（ファイルを書くあいだ、会話を待たせる）
+            let turn = lock(&NOW).finished(&at, late);
+            if let Some(turn) = turn {
                 return keep(&app, turn);
             }
             if late {
@@ -352,7 +359,11 @@ pub fn done(app: &AppHandle, end: End, reply: &str, aloud: bool) {
     });
 }
 
-/// 記録のファイルを、1 か所ずつ触る
+/// 何かを忘れさせた回数と、記録を消した回数。始めたあとに増えていたら、その 1 往復のことば・記録は残さない
+static FORGOTTEN: AtomicU64 = AtomicU64::new(0);
+static CLEARED: AtomicU64 = AtomicU64::new(0);
+
+/// 記録のファイルを、1 か所ずつ触る。`NOW` を持ったまま取らない
 static LOG: Mutex<()> = Mutex::new(());
 
 /// 1 往復のことば（いつの・聞いたことば・返事）。アプリを閉じるまで
@@ -363,28 +374,40 @@ fn file(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 fn keep(app: &AppHandle, turn: Turn) {
-    let _turn = lock(&LOG);
     // 書けなくても、会話は続ける
-    if let Err(e) = file(app).and_then(|path| append(&path, &turn.row()).map_err(|e| e.to_string())) {
+    if let Err(e) = file(app).and_then(|path| keep_in(&path, turn).map_err(|e| e.to_string())) {
         eprintln!("返事までの時間を記録できなかった: {e}");
         return;
-    }
-    if !turn.mute {
-        let mut spoken = lock(&SPOKEN);
-        spoken.push_back((turn.at, turn.heard, turn.reply));
-        let extra = spoken.len().saturating_sub(WORDS);
-        spoken.drain(..extra);
     }
     let _ = app.emit_to("settings", "hear-pace", ());
 }
 
+fn keep_in(path: &Path, turn: Turn) -> std::io::Result<()> {
+    let _turn = lock(&LOG);
+    if turn.born[1] != CLEARED.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    append(path, &turn.row())?;
+    let mut spoken = lock(&SPOKEN);
+    // 忘れさせるほうも、`SPOKEN` を取ってから数える
+    if turn.born[0] == FORGOTTEN.load(Ordering::SeqCst) {
+        spoken.push_back((turn.at, turn.heard, turn.reply));
+        let extra = spoken.len().saturating_sub(WORDS);
+        spoken.drain(..extra);
+    }
+    Ok(())
+}
+
 /// 使う人が何かを忘れさせた：ここに置いたことばは、全部忘れる
 pub fn forget_words(app: &AppHandle) {
-    if let Some(turn) = &mut lock(&NOW).turn {
-        turn.mute = true;
-    }
-    lock(&SPOKEN).clear();
+    forget();
     let _ = app.emit_to("settings", "hear-pace", ());
+}
+
+fn forget() {
+    let mut spoken = lock(&SPOKEN);
+    FORGOTTEN.fetch_add(1, Ordering::SeqCst);
+    spoken.clear();
 }
 
 /// 何回分か・真ん中の値・遅いほうの値（10 回のうち 9 回は、これより早い）
@@ -488,12 +511,15 @@ pub fn hear_pace_mark(app: AppHandle, at: String, cause: Option<Cause>) -> Resul
 /// 記録とことばを、すべて消す
 #[tauri::command(async)]
 pub fn hear_pace_clear(app: AppHandle) -> Result<(), String> {
-    let path = file(&app)?;
+    clear_in(&file(&app)?)
+}
+
+fn clear_in(path: &Path) -> Result<(), String> {
     let _turn = lock(&LOG);
-    lock(&NOW).turn = None;
-    lock(&SPOKEN).clear();
-    remove(&crate::download::part_of(&path))?;
-    remove(&path)
+    CLEARED.fetch_add(1, Ordering::SeqCst);
+    forget();
+    remove(&crate::download::part_of(path))?;
+    remove(path)
 }
 
 #[cfg(test)]
@@ -541,16 +567,20 @@ mod tests {
     #[test]
     fn work_done_ahead_is_not_counted_twice() {
         let start = Instant::now();
-        let ahead = Ahead { asked: Some(at(start, 1100)), came: Some(at(start, 3000)), drops: 1, ..Ahead::default() };
+        // 1 つ目の用意は、話の途中で捨てた
+        let ahead = Ahead { asked: Some(at(start, 1100)), came: Some(at(start, 3000)), drops: 1, dropped: start.checked_sub(Duration::from_secs(1)), ..Ahead::default() };
         let mut used = now(start, ahead);
         used.asking(true, String::new(), at(start, 1310));
         let row = finish(used, start);
         assert_eq!((row.early, row.brain, row.think, row.drops), (Early::Used, Some(1.9), Some(2.0), 1));
         assert!((row.total().unwrap() - 4.1).abs() < 1e-4);
-        let mut thrown = now(start, Ahead { asked: None, came: None, ..ahead });
-        thrown.asking(false, String::new(), at(start, 1400));
-        let row = finish(thrown, start);
-        assert_eq!((row.early, row.brain, row.drops), (Early::Dropped, Some(1.9), 1));
+        let without = Ahead { asked: None, came: None, ..ahead };
+        for (ahead, early) in [(Ahead { dropped: Some(at(start, 1350)), ..without }, Early::Dropped), (without, Early::None)] {
+            let mut again = now(start, ahead);
+            again.asking(false, String::new(), at(start, 1400));
+            let row = finish(again, start);
+            assert_eq!((row.early, row.brain, row.drops), (early, Some(1.9), 1));
+        }
     }
 
     #[test]
@@ -619,6 +649,46 @@ mod tests {
         assert_eq!(read_rows::<Row>(&path).iter().map(|row| row.off).collect::<Vec<_>>(), [None, Some(Cause::Voices)]);
         mark(None);
         assert_eq!(read_rows::<Row>(&path), [turn.row(), row(4.0)]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn ended(heard: &str) -> Turn {
+        let mut turn = now(Instant::now(), Ahead::default()).turn.unwrap();
+        (turn.end, turn.heard) = (Some(End::Said), heard.into());
+        turn
+    }
+
+    /// 書いている途中・待っているあいだに消した・忘れさせたものは、あとから戻らない。重なっても止まらない
+    #[test]
+    fn what_was_cleared_or_forgotten_does_not_come_back() {
+        let dir = std::env::temp_dir().join(format!("nemu-pace-clear-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("log.jsonl");
+        let kept = |heard: &str| lock(&SPOKEN).iter().any(|spoken| spoken.1 == heard);
+        keep_in(&path, ended("のこす")).unwrap();
+        assert!(kept("のこす") && read_rows::<Row>(&path).len() == 1);
+        let late = ended("わすれる");
+        forget();
+        assert!(!kept("のこす"));
+        keep_in(&path, late).unwrap();
+        assert!(!kept("わすれる") && read_rows::<Row>(&path).len() == 2, "数は残る");
+        let late = ended("けす");
+        clear_in(&path).unwrap();
+        keep_in(&path, late).unwrap();
+        assert!(!kept("けす") && !path.exists());
+
+        let (done, wait) = std::sync::mpsc::channel();
+        let other = path.clone();
+        let threads = [
+            std::thread::spawn(move || (0..200).for_each(|_| keep_in(&path, ended("かさなる")).unwrap())),
+            std::thread::spawn(move || (0..200).for_each(|_| clear_in(&other).unwrap())),
+            std::thread::spawn(|| (0..2000).for_each(|_| listen())),
+        ];
+        std::thread::spawn(move || {
+            threads.into_iter().for_each(|thread| thread.join().unwrap());
+            done.send(()).unwrap();
+        });
+        wait.recv_timeout(Duration::from_secs(30)).expect("止まらずに終わる");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
