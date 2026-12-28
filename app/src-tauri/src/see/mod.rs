@@ -7,11 +7,14 @@
 //!
 //! 見せない画面の見分けは `except.rs`、いま前にあるウィンドウを読むのは `front.rs`。
 
+mod ears;
 mod except;
 pub mod eyes;
 mod front;
 pub mod look;
 pub mod signs;
+#[cfg(windows)]
+mod sound;
 pub mod told;
 
 use std::path::PathBuf;
@@ -55,7 +58,7 @@ pub enum Kind {
 
 /// 渡すところまで作った種類。ここにない種類は、オンにできず、ファイルにオンと書いてあってもオフとみる。
 /// 作る前にオンにしておくと、アプリを新しくしたときに、知らないうちに渡りはじめるため
-const READY: &[Kind] = &[Kind::Titles, Kind::Screen, Kind::Voice, Kind::Work, Kind::Touch, Kind::Pc, Kind::Own];
+const READY: &[Kind] = &[Kind::Video, Kind::Titles, Kind::Screen, Kind::Voice, Kind::Work, Kind::Touch, Kind::Pc, Kind::Own];
 
 /// なぜ渡したか
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -229,7 +232,7 @@ fn wanted_left(app: &AppHandle) -> u32 {
 /// `ticket` は、頼まれたときの `look::ticket`
 pub fn show_and_ask(app: &AppHandle, ticket: u64, brain: Brain, exe: &std::path::Path, setup: &Setup, asked: Option<&str>) -> Result<String, String> {
     look::usable(brain).map_err(|_| format!("いまの頭脳（{}）では、見せてもらえないんだ。Claude Code にすると見られるよ。", brain.label()))?;
-    let mut taken = eyes::take_in_time(app, ticket)?;
+    let mut taken = eyes::take_in_time(app, ticket, asked.and_then(eyes::asks).unwrap_or(eyes::Ask::Look))?;
     if asked.is_some() {
         taken.shown.words.extend(eyes::earlier());
     }
@@ -274,6 +277,12 @@ pub fn show_and_ask(app: &AppHandle, ticket: u64, brain: Brain, exe: &std::path:
     }
     eyes::told(asked.unwrap_or(""), &answer);
     Ok(answer)
+}
+
+/// チャットの記録を消したとき：覚えているウィンドウ・見た話・聞いた動画の音を捨てる
+pub fn clear() {
+    eyes::clear();
+    ears::clear();
 }
 
 /// 「見ないで」と言われた：何かがオンなら、「ちょっと見ないで」にして true
@@ -323,6 +332,7 @@ fn pause(app: &AppHandle, on: bool) -> Result<(), String> {
         signs::drop(Kind::Work);
         signs::drop(Kind::Touch);
         eyes::clear();
+        ears::clear();
         show_when_over(app);
     }
     saved
@@ -332,6 +342,7 @@ fn pause(app: &AppHandle, on: bool) -> Result<(), String> {
 pub fn init(app: &AppHandle) {
     signs::watch(app);
     eyes::watch(app);
+    ears::watch(app);
     if paused(app) {
         show_when_over(app);
     }
@@ -396,9 +407,12 @@ pub fn see_switch(app: AppHandle, kind: Kind, on: bool) -> Result<View, String> 
     let saved = change(&app, !on, |s| s.switch(kind, on, READY));
     if !on {
         signs::drop(kind);
-        if matches!(kind, Kind::Titles | Kind::Screen) {
+        if matches!(kind, Kind::Titles | Kind::Screen | Kind::Video) {
             look::stop();
             eyes::clear();
+        }
+        if kind == Kind::Video {
+            ears::clear();
         }
     }
     saved?;

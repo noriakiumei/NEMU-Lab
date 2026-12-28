@@ -228,6 +228,18 @@ impl Smtc {
         Self { manager: None }
     }
 
+    /// 名前が `app` で始まるアプリが、再生中と知らせているか
+    pub fn plays(&mut self, app: &str) -> bool {
+        if self.manager.is_none() {
+            self.manager = Manager::RequestAsync().and_then(|a| a.join()).ok();
+        }
+        let Some(sessions) = self.manager.as_ref().and_then(|manager| manager.GetSessions().ok()) else { return false };
+        (0..sessions.Size().unwrap_or(0)).filter_map(|i| sessions.GetAt(i).ok()).any(|s| {
+            s.GetPlaybackInfo().and_then(|p| p.PlaybackStatus()).is_ok_and(|st| st == Status::Playing)
+                && s.SourceAppUserModelId().is_ok_and(|id| id.to_string().to_lowercase().starts_with(app))
+        })
+    }
+
     /// 再生中のアプリがあるかと、その曲
     pub fn read(&mut self) -> Media {
         if self.manager.is_none() {

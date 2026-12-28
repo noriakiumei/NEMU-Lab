@@ -28,40 +28,46 @@ pub fn now() -> bool {
     used
 }
 
-#[cfg(not(windows))]
+/// NEMU. のほかに、マイクの音を取っている最中のアプリがあるか。調べられなければ、ないとみる
 fn used() -> bool {
-    false
+    apps(false).is_some_and(|apps| apps.iter().any(Option::is_some))
 }
 
-/// NEMU. のほかに、マイクの音を取っている最中のアプリがあるか。調べられなければ、ないとみる
+#[cfg(not(windows))]
+pub fn apps(_: bool) -> Option<Vec<Option<u32>>> {
+    None
+}
+
+/// NEMU. のほかに、音を出している（`out`）・マイクの音を取っている最中のアプリの番号。
+/// 調べられなかった相手は、中の None。何も調べられなければ、外の None
 #[cfg(windows)]
-fn used() -> bool {
+pub fn apps(out: bool) -> Option<Vec<Option<u32>>> {
     use windows::core::Interface;
-    use windows::Win32::Media::Audio::{eCapture, AudioSessionStateActive, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE};
+    use windows::Win32::Media::Audio::{eCapture, eRender, AudioSessionStateActive, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE};
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED};
     let own = std::process::id();
     // SAFETY: このスレッドのために COM を用意し、成功した回だけ片づける。中で作ったものは片づける前に捨てる
     unsafe {
         let ready = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
-        let look = || -> windows::core::Result<bool> {
+        let look = || -> windows::core::Result<Vec<Option<u32>>> {
             let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-            let mics = devices.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)?;
-            // 調べられないマイクや相手があっても、ほかを見る
-            let others = |i| -> windows::core::Result<bool> {
-                let sessions = mics.Item(i)?.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)?.GetSessionEnumerator()?;
-                let active = |j| -> windows::core::Result<bool> {
+            let ends = devices.EnumAudioEndpoints(if out { eRender } else { eCapture }, DEVICE_STATE_ACTIVE)?;
+            // 調べられない機器や相手があっても、ほかを見る
+            let on = |i| -> windows::core::Result<Vec<Option<u32>>> {
+                let sessions = ends.Item(i)?.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)?.GetSessionEnumerator()?;
+                let active = |j| -> windows::core::Result<Option<u32>> {
                     let session = sessions.GetSession(j)?;
                     let pid = session.cast::<IAudioSessionControl2>()?.GetProcessId()?;
-                    Ok(session.GetState()? == AudioSessionStateActive && pid != own && pid != 0)
+                    Ok((session.GetState()? == AudioSessionStateActive && pid != own && pid != 0).then_some(pid))
                 };
-                Ok((0..sessions.GetCount()?).any(|j| active(j).unwrap_or(false)))
+                Ok((0..sessions.GetCount()?).filter_map(|j| active(j).map_or(Some(None), |pid| pid.map(Some))).collect())
             };
-            Ok((0..mics.GetCount()?).any(|i| others(i).unwrap_or(false)))
+            Ok((0..ends.GetCount()?).flat_map(|i| on(i).unwrap_or_else(|_| vec![None])).collect())
         };
-        let used = look().unwrap_or(false);
+        let found = look().ok();
         if ready {
             CoUninitialize();
         }
-        used
+        found
     }
 }

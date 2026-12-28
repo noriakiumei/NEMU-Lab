@@ -508,7 +508,8 @@ async fn look(app: AppHandle, brain: Option<Brain>, setup: Setup, asked: Option<
         let (brain, exe) = pick(Some(brain))?;
         // 返事まで数秒かかるので、先にひとこと。何も見せられないときは、すぐあとにわけを言う
         if !wanted && memory::active() == Owner::Nemu {
-            let short = "見るね。".to_string();
+            let listen = asked.as_deref().and_then(crate::see::eyes::asks) == Some(crate::see::eyes::Ask::Listen);
+            let short = if listen { "聞くね。" } else { "見るね。" }.to_string();
             send_to_body(&worker, BodyCommand::ChatReply { text: short.clone(), said: short, mood: None, felt: false, seen: true });
         }
         crate::see::show_and_ask(&worker, ticket, brain, &exe, &setup, asked.as_deref())
@@ -597,7 +598,7 @@ async fn send(
             }
             return Ok(());
         }
-        if crate::see::eyes::asks(&spoken) && crate::see::eyes::on(&app) {
+        if crate::see::eyes::asks(&spoken).is_some_and(|ask| crate::see::eyes::on(&app, ask)) {
             if voiced.is_some() {
                 early::decide(None);
             }
@@ -1604,7 +1605,7 @@ pub fn chat_forget(app: AppHandle) -> Result<(), String> {
     crate::talk::clear();
     crate::see::told::clear();
     crate::see::signs::clear();
-    crate::see::eyes::clear();
+    crate::see::clear();
     crate::will::clear();
     crate::music::clear();
     pace::forget_words(&app);

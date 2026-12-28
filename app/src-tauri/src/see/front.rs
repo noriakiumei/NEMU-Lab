@@ -19,8 +19,7 @@ pub struct Seat {
 }
 
 /// 拡張の答え（`background.js` の `focused`）を読む。欄が欠けていれば、確かめられなかったことにする
-#[cfg(any(windows, test))]
-fn tab(answer: &serde_json::Value) -> Option<Tab> {
+pub fn tab(answer: &serde_json::Value) -> Option<Tab> {
     Some(Tab {
         id: answer["id"].as_i64()?,
         window: answer["windowId"].as_i64()?,
@@ -124,6 +123,17 @@ pub fn picture(seat: &Seat) -> Result<Vec<u8>, ()> {
     (place() == Some(before)).then_some(picture).ok_or(())
 }
 
+/// 開いている Chrome のウィンドウ全部（最小化したもの・別の仮想デスクトップのものも）の、持ち主と題名
+#[cfg(windows)]
+pub fn chromes() -> Vec<(u32, String)> {
+    win::all().into_iter().filter(|w| is_chrome(&crate::screen::process_name(w.pid))).map(|w| (w.pid, w.title)).collect()
+}
+
+#[cfg(not(windows))]
+pub fn chromes() -> Vec<(u32, String)> {
+    Vec::new()
+}
+
 #[cfg(not(windows))]
 pub fn window() -> Option<Window> {
     None
@@ -152,7 +162,7 @@ mod win {
     use super::Window;
     use windows::core::BOOL;
     use windows::Win32::Foundation::{HWND, LPARAM};
-    use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows, GetClassNameW, GetForegroundWindow, GetTopWindow, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindowVisible, GWL_EXSTYLE, GW_HWNDNEXT, WS_EX_TOOLWINDOW, WS_EX_TOPMOST};
+    use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows, EnumWindows, GetClassNameW, GetForegroundWindow, GetTopWindow, GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindowVisible, GWL_EXSTYLE, GW_HWNDNEXT, WS_EX_TOOLWINDOW, WS_EX_TOPMOST};
 
     pub fn front() -> Option<Window> {
         // SAFETY: いま前にあるウィンドウの番号・持ち主・題名を読むだけ。ウィンドウがなくなっていれば 0 が返る
@@ -179,6 +189,23 @@ mod win {
                 hwnd = GetWindow(hwnd, GW_HWNDNEXT).ok()?;
             }
         }
+    }
+
+    /// 題名のある、ふつうのブラウザの仕組みのウィンドウ全部
+    pub fn all() -> Vec<Window> {
+        unsafe extern "system" fn each(hwnd: HWND, found: LPARAM) -> BOOL {
+            // SAFETY: ウィンドウの様子を読むだけ。`found` は、下で渡した一覧を指し、`EnumWindows` が返るまで生きている
+            unsafe {
+                if IsWindowVisible(hwnd).as_bool() && draws_pages(hwnd) {
+                    (*(found.0 as *mut Vec<Window>)).extend(read(hwnd).filter(|w| !w.title.is_empty()));
+                }
+            }
+            BOOL::from(true)
+        }
+        let mut found = Vec::new();
+        // SAFETY: ウィンドウを順に見るだけ。`found` は、この呼び出しのあいだ生きている
+        let _ = unsafe { EnumWindows(Some(each), LPARAM(&mut found as *mut Vec<Window> as isize)) };
+        found
     }
 
     /// 見えているように答えるが、実際には出ていないウィンドウか（別の仮想デスクトップ・止まっているストアのアプリ）

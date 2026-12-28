@@ -30,6 +30,11 @@ impl Voiceprint {
 
 /// 声のあるところだけをつなげる
 pub fn spoken(vad: &Path, sound: &[f32]) -> Result<Vec<f32>, String> {
+    segments(vad, sound).map(|parts| parts.concat())
+}
+
+/// 声のあるところを、息つぎごとに分ける
+pub fn segments(vad: &Path, sound: &[f32]) -> Result<Vec<Vec<f32>>, String> {
     let config = VadModelConfig {
         silero_vad: SileroVadModelConfig {
             model: Some(vad.to_string_lossy().into_owned()),
@@ -51,7 +56,7 @@ pub fn spoken(vad: &Path, sound: &[f32]) -> Result<Vec<f32>, String> {
             // 大きさをそろえる前の音から切り出す
             let from = (segment.start().max(0) as usize).min(sound.len());
             let to = (from + segment.samples().len()).min(sound.len());
-            voice.extend_from_slice(&sound[from..to]);
+            voice.push(sound[from..to].to_vec());
             vad.pop();
         }
     };

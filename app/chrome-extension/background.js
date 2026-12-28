@@ -125,6 +125,15 @@ async function run(m) {
       const split = tab.splitViewId !== undefined && tab.splitViewId !== -1;
       return tab.active && !win.incognito && win.type === "normal" && win.state !== "minimized" && !split ? info(tab) : null;
     }
+    case "sounds": {
+      // 開いているウィンドウ全部の選ばれているタブの題名と、音を出しているタブ（消音は除く）。
+      // NEMU. が、動画の話し声だけを聞けるときかを見分けるのに使う（拡張に見えないシークレットウィンドウが開いていないかも、題名の数で確かめる）
+      const wins = await chrome.windows.getAll({ populate: true, windowTypes: ["normal", "popup", "panel", "app", "devtools"] });
+      return {
+        windows: wins.map((w) => ({ title: (w.tabs || []).find((t) => t.active)?.title ?? "", type: w.type, incognito: !!w.incognito })),
+        tabs: wins.flatMap((w) => w.tabs || []).filter((t) => t.audible && !t.mutedInfo?.muted).map(info),
+      };
+    }
     case "download_start":
       return await downloadStart(m.url, m.tabId);
     case "download_state":

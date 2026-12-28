@@ -45,13 +45,14 @@ test("the mark shows only while something is on, and one press stops it", () => 
 test("the button to show appears only while a window may be shown", () => {
   assert.equal(canShow({ on: ["pc", "voice"], pausedUntil: null }), false);
   assert.equal(canShow({ on: ["titles"], pausedUntil: null }), true);
+  assert.equal(canShow({ on: ["video"], pausedUntil: null }), true);
   assert.equal(canShow({ on: ["screen"], pausedUntil: 100 }), false);
   assert.match(sentText({ at: 0, kind: "screen", why: "asked", took: [4.23, 150_000] }), /4\.2 秒・146 KB/);
 });
 
 test("what cannot be prevented is written next to the switch", () => {
   const text = Object.fromEntries(CONTENTS);
-  assert.ok(text.screen.leaks && text.titles.leaks);
+  assert.ok(text.screen.leaks && text.titles.leaks && text.video.leaks);
 });
 
 test("the extension answers only for one normal page in use", async () => {
@@ -103,4 +104,15 @@ test("the extension answers only for one normal page in use", async () => {
   assert.equal(await still({ incognito: true }), null);
   assert.equal(await still({ type: "popup" }), null);
   assert.equal(await still({ tabs: [tab({ splitViewId: 7 })] }), null);
+
+  // 動画の話し声：開いているウィンドウ全部の題名と、音を出しているタブ
+  const sounds = await focused(
+    [
+      win({ focused: false, tabs: [tab({ audible: true }), tab({ id: 4, active: false, audible: true, mutedInfo: { muted: true } }), tab({ id: 5, active: false })] }),
+      win({ type: "popup", incognito: true, tabs: [tab({ title: "小さい窓" })] }),
+    ],
+    { cmd: "sounds" },
+  );
+  assert.deepEqual(sounds.windows, [{ title: "作ったページ", type: "normal", incognito: false }, { title: "小さい窓", type: "popup", incognito: true }]);
+  assert.deepEqual(sounds.tabs.map((t) => t.id), [3], "消音のタブ・鳴っていないタブは入らない");
 });

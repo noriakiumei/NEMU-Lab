@@ -1015,6 +1015,11 @@ fn heard_audio(app: &AppHandle, audio: engine::Audio, released: std::time::Insta
     }
 }
 
+/// 音の中の話し声を文字にする（ネムが動画を聞くとき。`see/ears.rs`）。モデルの用意がまだなら None
+pub fn words(app: &AppHandle, sound: Vec<f32>, rate: u32, until: std::time::Instant) -> Option<Result<Vec<String>, String>> {
+    (engine::model_ready(app) && engine::vad_ready(app)).then(|| engine::words(app, sound, rate, until))
+}
+
 /// 声を文字にする。モデルがまだなければ取る。できなければ、そう知らせて None
 fn transcribed(app: &AppHandle, audio: &engine::Audio) -> Option<String> {
     let failed = |why: &str| {
@@ -1940,6 +1945,22 @@ mod engine {
         Ok(if echo::same_words(&text, &played) { String::new() } else { text })
     }
 
+    /// `sound`（1 秒に `rate` 個）の中の話し声を、文字にする。新しいほうから、`until` までにできた分だけを、もとの順で返す
+    pub fn words(app: &AppHandle, sound: Vec<f32>, rate: u32, until: Instant) -> Result<Vec<String>, String> {
+        let (model, recognizer) = recognizer(app)?;
+        let sound = Pace::new(rate)?.change(sound);
+        let parts = super::who::voiceprint::segments(&vad_path(app).ok_or("アプリのデータのフォルダがない")?, &sound)?;
+        let mut said = Vec::new();
+        for part in parts.into_iter().rev().take_while(|_| Instant::now() < until) {
+            let text = transcribe_with(model, &recognizer, &Audio { samples: part, rate: echo::RATE, played: None, ended: until })?;
+            if !text.is_empty() {
+                said.push(text);
+            }
+        }
+        said.reverse();
+        Ok(said)
+    }
+
     /// 重なって聞こえたことばと、それが NEMU. のことばと違うか
     pub fn compare(app: &AppHandle, audio: &Audio) -> Result<(Option<super::over::Answer>, String), String> {
         let (model, recognizer) = recognizer(app)?;
@@ -2118,6 +2139,9 @@ mod engine {
     }
     pub fn recognizer(_: &AppHandle) -> Result<(), String> {
         Err("声で話しかけるのは Windows だけ".into())
+    }
+    pub fn words(_: &AppHandle, _: Vec<f32>, _: u32, _: std::time::Instant) -> Result<Vec<String>, String> {
+        Err("Windows でだけ使える".into())
     }
     pub fn compare(_: &AppHandle, _: &Audio) -> Result<(Option<super::over::Answer>, String), String> {
         Err("Windows でだけ使える".into())

@@ -217,6 +217,32 @@ pub fn judge(front: &Front, blocked: &[String], chosen: &[String]) -> Seen {
     }
 }
 
+/// 動画を見るためのページ：ホスト（`www.` は除く。ほかの下のドメインは合わない）と、道の始まり。
+/// ここの音は、通話でもボイスメッセージでもないと分かる。知らないページの音は、使わない
+const VIDEO_PAGES: &[(&str, &str)] = &[
+    ("youtube.com", "/watch"), ("youtube.com", "/shorts/"), ("youtube.com", "/live/"), ("m.youtube.com", "/watch"),
+    ("nicovideo.jp", "/watch/"), ("live.nicovideo.jp", "/watch/"), ("twitch.tv", "/"), ("vimeo.com", "/"), ("dailymotion.com", "/video/"), ("bilibili.com", "/video/"),
+    ("abema.tv", "/"), ("tver.jp", "/"), ("netflix.com", "/watch/"), ("amazon.co.jp", "/gp/video/"), ("primevideo.com", "/"), ("disneyplus.com", "/"), ("hulu.jp", "/"), ("video.unext.jp", "/"),
+    ("animestore.docomo.ne.jp", "/"), ("crunchyroll.com", "/watch/"), ("plus.nhk.jp", "/"), ("ted.com", "/talks/"), ("udemy.com", "/course/"), ("coursera.org", "/learn/"),
+];
+
+/// 音を出しているタブが、動画のページで、見せてよいものか
+pub fn video(tab: &Tab) -> bool {
+    let Ok(url) = tauri::Url::parse(&tab.url) else { return false };
+    let host = url.host_str().unwrap_or("").to_lowercase();
+    let host = host.strip_prefix("www.").unwrap_or(&host);
+    !tab.incognito
+        && url.scheme() == "https"
+        && VIDEO_PAGES.iter().any(|(site, start)| *site == host && url.path().starts_with(start))
+        && page(&tab.url).is_none()
+        && worded(&tab.title).is_none()
+}
+
+/// 人と話すアプリか
+pub fn talks(exe: &str) -> bool {
+    is(TALK_APPS, &stem(exe))
+}
+
 /// 題名（か、読める形に直した URL）の中のことばで、見せないと分かるもの
 fn worded(text: &str) -> Option<Seen> {
     if has_any(text, TALK_TITLES) {

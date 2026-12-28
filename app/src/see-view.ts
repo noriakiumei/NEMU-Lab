@@ -20,7 +20,7 @@ type Text = { label: string; note: string; leaks?: string };
 export const CONTENTS: [Kind, Text][] = [
   ["screen", { label: "画面", note: "いま使っているウィンドウの画像 1 枚。ファイルには残しません。", leaks: "ページの中の DM の小窓、重なって出た通知、配信のコメント、ファイルに書いたパスワードは、写ることがあります。" }],
   ["titles", { label: "アプリやタブの題名", note: "いま使っているものと、そのすぐ前のもの。", leaks: "題名やファイルの名前に入っている人の名前は、そのまま渡ります。" }],
-  ["video", { label: "動画の話し声", note: "文字にしたことば。動画を再生していて、通話中でないと分かるときだけ。" }],
+  ["video", { label: "動画の話し声", note: "直近 2 分を、この PC の中で文字にしたことば。拡張をつないだ Chrome で YouTube などの動画のサイトを再生していて、通話中でなく、シークレットウィンドウもないと分かるときだけ、Chrome の音だけを聞きます。音はメモリにだけ置き、送りません。", leaks: "動画の中で話している人のことばは、名前や番号もそのまま渡ります。" }],
   ["others", { label: "ほかの人の声・通話", note: "文字にした相手のことば。相手に了解を取ってから使うものです。まとめてオンにはなりません。" }],
 ];
 /** 決まった形の短い情報。いつもの頭脳に渡す */
@@ -67,7 +67,7 @@ export function sentText({ at, kind, why, took }: View["sent"][number]): string 
 
 /** 中身を見せる種類が 1 つでもオンで、止めていなければ、チャットに「見せる」を出す */
 export function canShow(view: Pick<View, "on" | "pausedUntil">): boolean {
-  return view.pausedUntil === null && (view.on.includes("screen") || view.on.includes("titles"));
+  return view.pausedUntil === null && (["screen", "titles", "video"] as const).some((kind) => view.on.includes(kind));
 }
 
 /** チャットの上の印。何もオンでなければ出さない。押すと、止める・やめるが 1 回で替わる */
