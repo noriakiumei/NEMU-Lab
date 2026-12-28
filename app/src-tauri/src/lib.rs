@@ -36,6 +36,7 @@ mod mcp;
 mod memory;
 mod messages;
 mod music;
+mod notice;
 mod notify;
 mod outward;
 mod perform;
