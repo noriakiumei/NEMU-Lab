@@ -175,6 +175,9 @@ export function kindNote(row: Pick<Row, "kind" | "kinds">): string {
   return `見立て：${KINDS.find(([id]) => id === kind)![1]}（${KINDS.map(([id, name]) => `${name} ${score(kinds[id])}`).join("・")}）`;
 }
 
+/** 「用意する」を出すか。あるのに使えなかったときも、取り直せるように出す */
+export const needsKinds = (model: KindModel) => !model.fetching && (!model.ready || model.error !== null);
+
 /** 話・笑い・歌を見分けるモデルの、いまの状態 */
 export function kindModelNote(model: KindModel): string {
   if (model.fetching) return "話・笑い・歌を見分けるモデルを取っています…";
@@ -425,7 +428,7 @@ export async function setupHearWho() {
       find("-usual").textContent = usualNote(state.lacking, state.usual);
     }
     find("-kinds-note").textContent = kindModelNote(state.kind_model);
-    kinds.hidden = state.kind_model.ready || state.kind_model.fetching;
+    kinds.hidden = !needsKinds(state.kind_model);
     kinds.textContent = `用意する（${formatSize(state.kind_model.size)} を取る）`;
     // 保存の途中で読んだものは、押したばかりの印を消すので使わない。保存が終わると、読み直す
     if (!saving) showRecent(state.recent);

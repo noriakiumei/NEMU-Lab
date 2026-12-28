@@ -193,16 +193,21 @@ pub fn hear(app: &AppHandle, dir: &Path, sound: &[f32], words: bool) -> Option<K
     Kinds::of(sound, words, |part| tagger.of(part))
 }
 
-/// 中身を確かめてから、モデルを読み込む（形の違うファイルで、アプリごと落ちないように）
-fn open(app: &AppHandle, dir: &Path) -> Result<engine::Tagger, String> {
-    for File(name, _, hash) in [MODEL, LABELS] {
+/// 中身を確かめる。合わないファイルは、残さない
+fn check(dir: &Path, files: &[File]) -> Result<(), String> {
+    for File(name, _, hash) in files {
         let path = dir.join(name);
-        if download::sha256(&path, &NEVER).map_err(why)? != hash {
-            // 設定の画面で、取り直せるように
+        if download::sha256(&path, &NEVER).map_err(why)? != *hash {
             let _ = std::fs::remove_file(&path);
             return Err(format!("{name} の中身が合わない"));
         }
     }
+    Ok(())
+}
+
+/// 中身を確かめてから、モデルを読み込む（形の違うファイルで、アプリごと落ちないように）
+fn open(app: &AppHandle, dir: &Path) -> Result<engine::Tagger, String> {
+    check(dir, &[MODEL, LABELS])?;
     engine::Tagger::open(app, &dir.join(MODEL.0), &dir.join(LABELS.0))
 }
 
@@ -244,6 +249,22 @@ mod tests {
             assert_eq!(part.len(), RATE);
             assert!((level - LEVEL).abs() < 0.001, "{level}");
         }
+    }
+
+    #[test]
+    fn a_file_with_other_contents_is_not_used() {
+        let dir = std::env::temp_dir().join(format!("nemu-kind-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for file in [MODEL, LABELS] {
+            std::fs::write(dir.join(file.0), "abc").unwrap();
+        }
+        // 「abc」の SHA-256
+        let right = File(LABELS.0, 3, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert!(ready(&dir) && check(&dir, &[right]).is_ok());
+        assert!(check(&dir, &[MODEL, LABELS]).unwrap_err().contains(MODEL.0));
+        assert!(!ready(&dir) && !dir.join(MODEL.0).exists(), "取り直せる");
+        assert!(check(&dir, &[MODEL]).is_err(), "ファイルがない");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

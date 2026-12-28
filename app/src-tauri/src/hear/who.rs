@@ -660,10 +660,11 @@ fn record(job: Job) -> Result<(), String> {
     let score = job.score.or_else(|| score(&job.app, &job.clip.voice));
     let measured = job.part == Part::Talk && worth_measuring(job.label, &limits(), score.map(|score| score.value), job.clip.seconds);
     let pitch = measured.then(|| tone::pitch(&job.clip.voice, RATE)).flatten();
-    let Some(profile) = lock(&PROFILE).clone() else { return Ok(()) };
     let dir = folder(&job.app)?;
     // 歌うと声の点数が下がり、別の人と見られやすいので、だれの声でも見分ける
     let kinds = (job.part == Part::Talk).then(|| kind::hear(&job.app, &dir, &job.clip.voice, job.laughs)).flatten();
+    // 重い計算のあとに見る（そのあいだに登録を消されたら、書かない）
+    let Some(profile) = lock(&PROFILE).clone() else { return Ok(()) };
     let turn = lock(&LOG);
     let row = Row {
         at: job.at,

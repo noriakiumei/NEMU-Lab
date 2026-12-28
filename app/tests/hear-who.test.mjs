@@ -5,7 +5,7 @@ import { createServer } from "vite";
 
 const vite = await createServer({ root: fileURLToPath(new URL("../", import.meta.url)), configFile: false, server: { middlewareMode: true, ws: false }, appType: "custom" });
 after(() => vite.close());
-const { agreeNote, checkNote, didText, groupRows, kindModelNote, kindNote, labelNote, limitsNote, moodRows, pressed, rowNote, slipNote, toneNote, usualNote, whoNote } = await vite.ssrLoadModule("/src/hear-who.ts");
+const { agreeNote, checkNote, didText, groupRows, kindModelNote, kindNote, labelNote, limitsNote, moodRows, needsKinds, pressed, rowNote, slipNote, toneNote, usualNote, whoNote } = await vite.ssrLoadModule("/src/hear-who.ts");
 
 const MB = 1024 ** 2;
 const state = (over = {}) => ({ ready: true, size: 25 * MB, got: 0, phase: "idle", seconds: null, registered: null, error: null, label: "none", label_left: null, total: 0, kept: false, groups: [], recent: [], ms: null, ...over });
@@ -96,4 +96,6 @@ test("each record says whether it sounded like talk, a laugh or a song, and mark
   assert.match(kindModelNote({ ready: false, fetching: true, error: null }), /取っています/);
   assert.match(kindModelNote({ ready: false, fetching: false, error: "つながらない" }), /つながらない/);
   assert.equal(kindModelNote({ ready: false, fetching: false, error: null }), "");
+  assert.match(kindModelNote({ ready: true, fetching: false, error: "読み込めない" }), /読み込めない/);
+  assert.deepEqual([[false, false, null], [true, false, "読み込めない"], [true, true, null], [true, false, null]].map(([ready, fetching, error]) => needsKinds({ ready, fetching, error })), [true, true, false, false]);
 });
