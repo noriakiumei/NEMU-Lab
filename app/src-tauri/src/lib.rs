@@ -36,6 +36,7 @@ mod mcp;
 mod memory;
 mod messages;
 mod music;
+mod notice;
 mod notify;
 mod outward;
 mod perform;
@@ -262,7 +263,8 @@ pub fn run() {
             see::see_pause,
             see::see_app,
             see::see_clear,
-            see::see_look
+            see::see_look,
+            see::told::see_told
         ])
         .setup(|app| {
             let window = app

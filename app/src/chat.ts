@@ -26,6 +26,7 @@ import { icon, type IconName } from "./icons";
 import { improved, watchImprovements } from "./improvements";
 import { afterLogin, setupLogin } from "./login";
 import { renderMarkdown } from "./markdown";
+import { dropTold, loadTold, shownText } from "./seen-told";
 import { setupTasks } from "./tasks";
 import { CHAT_TYPING_KEY } from "./will";
 
@@ -62,6 +63,8 @@ type Turn = {
   scene?: string;
   photo?: string;
   files?: FileCard[];
+  /** 見たものの話の番号（決定 095）。返事そのものは記録に入れず、開いているあいだだけ出す */
+  seen?: string;
   /** 話した声と、文字にしたことばが食い違った（決定 092）。声で聞こえたことば（分からなければ空） */
   misheard?: string;
   /** 声で話しかけられたことばの番号（食い違いの印を付ける発言を見分ける） */
@@ -80,6 +83,8 @@ type Answer = {
   files?: FileCard[];
   /** 読み上げた返事の番号（声を出せなかったときの印に使う） */
   speech?: number | null;
+  /** 見たものの話の番号。text は、記録に残す決まった文 */
+  seen?: string | null;
 };
 /** chat/ の ChatStatus と同じ */
 /** heard は、声で話しかけられたことば（#569）。使う人の発言として出す */
@@ -389,7 +394,8 @@ function bubble(turn: Turn, prev?: Turn, live = false): HTMLLIElement {
     item.append(name);
   }
   // ネムとネルカの返事は Markdown と数式で見せる（markdown.ts）。考え中・失敗・使う人の発言は、そのままの文字
-  const rich = character && !turn.failed && turn.text !== "";
+  // 見たものの話は、画面に出ていたことばが混ざるので、リンクなどにせず、そのままの文字で出す
+  const rich = character && !turn.failed && !turn.seen && turn.text !== "";
   // 写真の発言は、LINE のように写真だけ（押すと大きく開く）
   const text = turn.photo ? photoFrame(turn) : turn.files?.length ? fileCards(turn.files, openFile) : document.createElement(rich ? "div" : "p");
   if (turn.photo || turn.files?.length) {
@@ -399,7 +405,7 @@ function bubble(turn: Turn, prev?: Turn, live = false): HTMLLIElement {
     renderMarkdown(text, turn.text, live);
     if (!live && improved("copy")) addCopyButtons(text, turn.text);
   } else {
-    text.textContent = turn.text;
+    text.textContent = shownText(turn);
   }
   if (turn.stopped) {
     const note = document.createElement("small");
@@ -1198,6 +1204,11 @@ function failed(to: Room, id: string) {
   lastSent = null;
 }
 
+/** 見たものの話の返事を、番号で読む（記録には、番号と決まった文しか入っていない） */
+async function readTold() {
+  if (desktop) await loadTold(ROOMS.flatMap((r) => turns(r)), (id) => invoke<string | null>("see_told", { id }));
+}
+
 /** バックエンドから、届いた返事と、いま考えているかを受け取って出す */
 async function collect() {
   const status = await invoke<ChatStatus>("chat_status").catch((error) => {
@@ -1232,6 +1243,7 @@ async function collect() {
         failed: answer.failed,
         scene: answer.scene ?? undefined,
         photo: answer.photo ?? undefined,
+        seen: answer.seen ?? undefined,
       });
       if (answer.failed) failed(to, id);
       // グループで 1 人でも答えていたら、もう一度は頼まない（同じことに 2 回答えるため）
@@ -1245,7 +1257,9 @@ async function collect() {
   busyRoom = status.busy ? status.room : null;
   busySpeaker = status.busy ? status.speaker : null;
   showWaiting(status.busy);
+  // 受け取った返事を、待たずに記録に残してから読む
   save();
+  await readTold();
   render();
 }
 
@@ -1525,6 +1539,7 @@ input.addEventListener("keydown", (event) => {
  * そのことばをふくむやりとりを消し、忘れたことと、会話の流れを新しくしたことを 1 行残す
  */
 function forgetTurns(words: string[]) {
+  dropTold(words);
   let gone = 0;
   for (const r of ROOMS) {
     const kept = turns(r).filter((turn) => !words.some((word) => turn.text.includes(word) || turn.misheard?.includes(word) || turn.files?.some((file) => file.path.includes(word) || file.name.includes(word))));
@@ -1542,6 +1557,7 @@ function forgetTurns(words: string[]) {
 /** チャットの記録（全部の部屋）と NEMU. の記憶を消す（設定画面のボタン）。消せなかったらエラーを投げる */
 export async function clearChat() {
   if (desktop) await invoke("chat_forget");
+  dropTold();
   for (const r of ROOMS) histories.set(r, []);
   unread.clear();
   drafts.clear();

@@ -191,6 +191,7 @@ fn main() {
             "see_app",
             "see_clear",
             "see_look",
+            "see_told",
         ]),
     ))
     .expect("tauri-build に失敗した");
