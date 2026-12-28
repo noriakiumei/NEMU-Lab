@@ -123,6 +123,8 @@ pub fn wary() -> bool {
 /// 点数を出す音
 #[derive(Clone)]
 pub struct Clip {
+    /// 終わりの `SCORED` 秒より前の声。`SCORED` 秒ずつ（はじめは、次と重なる）。声のまま渡す前に、全部が本人の声かを見る
+    earlier: Box<[Vec<f32>]>,
     /// 終わりの `SCORED` 秒。PC の音を弱く消したもの（文字にするのと同じ）
     pub voice: Vec<f32>,
     /// 声の全体の長さ（秒）
@@ -149,8 +151,11 @@ impl Clip {
     /// `sound` は、間を除いてつないだ声
     pub fn new(mut sound: Vec<f32>, pc: bool, reading: bool) -> Self {
         let seconds = sound.len() as f32 / RATE as f32;
-        sound.drain(..sound.len().saturating_sub(SCORED * RATE));
-        Self { voice: sound, seconds, pc, reading, measured: None }
+        let scored = SCORED * RATE;
+        let before = sound.len().saturating_sub(scored);
+        let earlier = (0..before).step_by(scored).map(|back| before.saturating_sub(back + scored)).map(|from| sound[from..from + scored].to_vec()).collect();
+        sound.drain(..before);
+        Self { earlier, voice: sound, seconds, pc, reading, measured: None }
     }
 }
 
@@ -710,9 +715,12 @@ fn worth_feeling(limits: &Limits, clip: &Clip) -> bool {
     limits.feel_on && !clip.pc && !clip.reading
 }
 
-/// 声のまま頭脳に渡してよいか（決定 092）：登録した本人の声とみたもので、PC の音にも読み上げにも重なっていない
-pub fn may_send(clip: Option<&Clip>, score: Option<Score>) -> bool {
-    sendable(&limits(), clip, score.and_then(|score| score.value))
+/// 声のまま頭脳に渡してよいか（決定 092）：登録した本人の声とみたもので、PC の音にも読み上げにも重なっていない。
+/// 点数は終わりの `SCORED` 秒だけで出しているので、長い声は、その前も全部見る（先に話したほかの人の声を送らない）
+pub fn may_send(app: &AppHandle, clip: Option<&Clip>, score: Option<Score>) -> bool {
+    let limits = limits();
+    sendable(&limits, clip, score.and_then(|score| score.value))
+        && clip.is_some_and(|clip| clip.earlier.iter().all(|sound| self::score(app, sound).and_then(|score| score.value).is_some_and(|score| score >= limits.voice)))
 }
 
 fn sendable(limits: &Limits, clip: Option<&Clip>, score: Option<f32>) -> bool {
@@ -1559,7 +1567,7 @@ mod tests {
     #[test]
     fn only_a_sure_voice_of_the_registered_person_is_felt() {
         let kinds = Some(serde_json::from_value(serde_json::json!({ "talk": 0.2, "laugh": 0.8, "song": 0.0, "words": false })).unwrap());
-        let clip = Clip { voice: vec![0.1; 1600], seconds: 2.0, pc: false, reading: false, measured: Some(Measured { kinds, pitch: None, ways: [None; 4] }) };
+        let clip = Clip { earlier: Box::default(), voice: vec![0.1; 1600], seconds: 2.0, pc: false, reading: false, measured: Some(Measured { kinds, pitch: None, ways: [None; 4] }) };
         let limits = Limits::default();
         assert_eq!(felt(&limits, &clip, Some(limits.voice), "あはは"), Some(Feel::Laughing));
         assert_eq!(felt(&limits, &clip, Some(limits.voice - 0.01), "あはは"), None, "本人とはっきりしない声");
@@ -1572,7 +1580,7 @@ mod tests {
 
     #[test]
     fn only_the_registered_persons_clear_voice_is_sent_and_only_when_chosen() {
-        let clip = Clip { voice: vec![0.1; 1600], seconds: 2.0, pc: false, reading: false, measured: None };
+        let clip = Clip { earlier: Box::default(), voice: vec![0.1; 1600], seconds: 2.0, pc: false, reading: false, measured: None };
         assert!(!sendable(&Limits::default(), Some(&clip), Some(0.9)), "はじめはオフ");
         let on = Limits { send_voice: true, ..Limits::default() };
         assert!(sendable(&on, Some(&clip), Some(on.voice)));
@@ -1652,7 +1660,11 @@ mod tests {
     fn only_the_end_of_a_long_talk_is_scored() {
         let clip = Clip::new((0..RATE * 8).map(|i| i as f32).collect(), false, false);
         assert_eq!((clip.seconds, clip.voice.len(), clip.voice[0]), (8.0, SCORED * RATE, (RATE * 2) as f32));
-        assert_eq!(Clip::new(vec![0.0; RATE], false, false).voice.len(), RATE);
+        assert_eq!((clip.earlier.len(), clip.earlier[0].len(), clip.earlier[0][0]), (1, SCORED * RATE, 0.0));
+        let long = Clip::new((0..RATE * 20).map(|i| i as f32).collect(), false, false);
+        assert_eq!(long.earlier.iter().map(|sound| sound[0] as usize / RATE).collect::<Vec<_>>(), [8, 2, 0], "前の声を、すき間なく見る");
+        let short = Clip::new(vec![0.0; RATE], false, false);
+        assert_eq!((short.voice.len(), short.earlier.len()), (RATE, 0));
     }
 
     #[test]

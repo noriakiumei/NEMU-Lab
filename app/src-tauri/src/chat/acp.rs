@@ -100,7 +100,8 @@ impl Agent {
     fn acp_answer(&mut self, app: Option<&AppHandle>, j: &Value) -> Result<bool, String> {
         let (Some(id), Some(method)) = (j.get("id"), j["method"].as_str()) else { return Ok(false) };
         let answer = if method == "session/request_permission" {
-            let ok = tool_allowed(app, &j["params"]["toolCall"]);
+            sound::used();
+            let ok = tool_allowed(app, self.full, &j["params"]["toolCall"]);
             let kind = if ok { "allow_once" } else { "reject_once" };
             let option = j["params"]["options"].as_array().into_iter().flatten().find(|option| option["kind"] == kind);
             let outcome = option.map_or(json!({ "outcome": "cancelled" }), |option| json!({ "outcome": "selected", "optionId": option["optionId"] }));
@@ -112,7 +113,7 @@ impl Agent {
         Ok(true)
     }
 
-    /// `voice` は、添える声（WAV の base64）。声を断られたら、文字だけで頼み直す
+    /// `voice` は、添える声（WAV の base64）。声を断られたら、文字だけで頼み直す（道具を使ったあとは、しない）
     pub(super) fn acp_turn(&mut self, app: Option<&AppHandle>, text: &str, voice: Option<&str>) -> Result<Reply, String> {
         let text = super::antigravity::with_photo_paths(text);
         let mut mark = voice.map(|_| sound::Mark::default());
@@ -150,6 +151,7 @@ impl Agent {
                         say(app, &mut streamed, &mut apart, &shown);
                     }
                     Some("tool_call") => {
+                        sound::used();
                         if let Some(mark) = mark.as_mut() {
                             say(app, &mut streamed, &mut apart, &mark.end());
                             mark.again();
@@ -168,7 +170,8 @@ impl Agent {
                 continue;
             }
             if let Some(error) = j.get("error") {
-                if mark.take().is_some() && streamed.is_empty() && sound::differs().is_none() {
+                if mark.is_some() && streamed.is_empty() && sound::may_retry() {
+                    mark = None;
                     sound::refuse(true);
                     sound::text_only();
                     id = self.acp_send("session/prompt", prompt(json!([{ "type": "text", "text": text }]), &self.thread_id))?;
@@ -209,8 +212,9 @@ fn say(app: Option<&AppHandle>, streamed: &mut String, apart: &mut bool, delta: 
     }
 }
 
-/// agy の道具 `call` を使ってよいか。NEMU. の道具は、変えてよいかを道具の側（`memory`）でも見る
-fn tool_allowed(app: Option<&AppHandle>, call: &Value) -> bool {
+/// agy の道具 `call` を使ってよいか。NEMU. の道具は、変えてよいかを道具の側（`memory`）でも見る。
+/// フルアクセス（`full`）でなければ、stream-json のときと同じく、ほかの道具は断る
+fn tool_allowed(app: Option<&AppHandle>, full: bool, call: &Value) -> bool {
     let input = &call["rawInput"];
     let own = call["name"] == "call_mcp_tool";
     let name = if own {
@@ -225,5 +229,5 @@ fn tool_allowed(app: Option<&AppHandle>, call: &Value) -> bool {
     };
     // 声と文字が食い違ったとき・比べた結果が届いていないときは、読むだけの道具と NEMU. の道具のほかは使わせない
     let reads = matches!(action, Action::Tool { .. }) && crate::confirm::looks_read_only(&name);
-    (reads || crate::outward::own_tool(&name) || sound::settled().is_ok()) && permitted(app, &action)
+    (crate::outward::own_tool(&name) || full && (reads || sound::settled().is_ok())) && permitted(app, &action)
 }

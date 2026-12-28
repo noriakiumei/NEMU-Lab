@@ -4,7 +4,7 @@
 //! - 結果が届くまでと、食い違ったときは、何かを変える道具を使わせず、聞いたことを覚えない
 //! - 渡せなかったら、文字だけで頼み直し、設定を入れ直すかアプリを開き直すまで文字で渡す
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -13,7 +13,7 @@ use base64::Engine;
 use crate::hear::who;
 
 /// 声と一緒に渡す頼み（チャットの記録には残さない）
-pub(super) const HINT: &str = "（話した声そのものも添えた。返事の 1 行目に、声と、上の文字にしたことばを比べた結果だけを書く。名前・日時・数・頼みごとが同じなら［同じ］、どれかが違えば［違う：声で聞こえたことば］。漢字とかな・句読点・言いよどみの違いは、同じとする。1 行目は使う人には見えない。道具を使うなら、その前に書く。\
+pub(super) const HINT: &str = "（話した声そのものも添えた。返事の 1 行目に、声と、上の文字にしたことばを比べた結果だけを書く。名前・日時・数・頼みごとが同じなら［同じ］、どれかが違えば［違う：声で聞こえた、違うところのことば］（短く）。漢字とかな・句読点・言いよどみの違いは、同じとする。1 行目は使う人には見えない。道具を使うなら、その前に書く。リアクションを付けるなら、そのあとに書く。\
 ［違う］のときは、頼みごとを進めず、覚えもせず、どちらが正しいかを短く聞き返す。\
 笑い・歌・間と話の流れは、声のほうを信じる。声色から気持ちを決めつけない。わけを当てたり、心配したりしない）";
 
@@ -37,6 +37,10 @@ struct Heard {
 static HEARD: Mutex<Option<Heard>> = Mutex::new(None);
 /// 声を添えて頼んでいるあいだの、比べた結果。声を添えていなければ None
 static COMPARED: Mutex<Option<Compared>> = Mutex::new(None);
+/// 比べている頼みの番号。終わるか、文字だけで頼み直すと進む（待っていた道具を、次の頼みとして通さない）
+static TURN: AtomicU64 = AtomicU64::new(0);
+/// 声を添えた頼みで、道具を使ったか。使ったあとは、同じことを 2 回しないように、頼み直さない
+static USED: AtomicBool = AtomicBool::new(false);
 /// 声を渡せなかった
 static REFUSED: AtomicBool = AtomicBool::new(false);
 
@@ -112,20 +116,38 @@ pub(super) struct Turn;
 
 impl Turn {
     pub(super) fn begin() -> Self {
-        *lock(&COMPARED) = Some(Compared::Waiting);
+        USED.store(false, Ordering::SeqCst);
+        change(Some(Compared::Waiting));
         Self
     }
 }
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        *lock(&COMPARED) = None;
+        change(None);
     }
+}
+
+/// 比べる頼みを、始める・終える
+fn change(to: Option<Compared>) {
+    let mut now = lock(&COMPARED);
+    TURN.fetch_add(1, Ordering::SeqCst);
+    *now = to;
+}
+
+/// 頭脳が道具を使った（使ってよいかを聞いてきた）
+pub(super) fn used() {
+    USED.store(true, Ordering::SeqCst);
+}
+
+/// 失敗したとき、文字だけで頼み直してよいか。道具を使ったか、食い違ったあとなら、頼み直さない
+pub(super) fn may_retry() -> bool {
+    !USED.load(Ordering::SeqCst) && differs().is_none()
 }
 
 /// 声を渡せず、文字だけで頼み直す。比べるものがないので、道具はふだんどおり使える
 pub(super) fn text_only() {
-    *lock(&COMPARED) = None;
+    change(None);
 }
 
 /// 食い違ったなら、声で聞こえたことば
@@ -138,7 +160,11 @@ pub(super) fn differs() -> Option<String> {
 
 /// いま、何かを変えてよいか。だめなら、頭脳に返すことば
 pub(super) fn settled() -> Result<(), &'static str> {
-    match &*lock(&COMPARED) {
+    allowed(&lock(&COMPARED))
+}
+
+fn allowed(compared: &Option<Compared>) -> Result<(), &'static str> {
+    match compared {
         None | Some(Compared::Same) => Ok(()),
         Some(Compared::Waiting) => Err("声と文字を比べた結果（［同じ］か［違う：…］）が、まだ届いていないので使えない。先にそれだけを書いてから、もう一度使う"),
         Some(Compared::Differs(_)) => Err("声と文字が食い違っているので、使えない。どちらが正しいかを、使う人に短く聞き返す"),
@@ -148,11 +174,19 @@ pub(super) fn settled() -> Result<(), &'static str> {
 /// 記憶の道具が、何かを変えてよいか。比べた結果は、道具の頼みとほぼ同時に届くことがあるので、少し待つ（tokio のスレッドの外で呼ぶ）
 pub fn may_change() -> Result<(), &'static str> {
     let since = Instant::now();
+    let turn = TURN.load(Ordering::SeqCst);
     loop {
-        let waiting = *lock(&COMPARED) == Some(Compared::Waiting);
-        if !waiting || since.elapsed() > WAIT {
-            return settled();
+        let now = lock(&COMPARED);
+        if TURN.load(Ordering::SeqCst) != turn {
+            return Err("この頼みは終わったので、使えない");
         }
+        if *now != Some(Compared::Waiting) || since.elapsed() > WAIT {
+            if now.is_some() {
+                used();
+            }
+            return allowed(&now);
+        }
+        drop(now);
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -167,7 +201,7 @@ pub(super) struct Mark {
     trim: bool,
 }
 
-/// これだけ書いても閉じないかっこは、印とみない（字）
+/// これだけ書いても閉じないかっこは、印とみない（字）。「違う」と書きはじめたものは、閉じなくても食い違いとみる
 const LONG_MARK: usize = 300;
 
 impl Mark {
@@ -183,32 +217,39 @@ impl Mark {
         }
         self.held.push_str(delta);
         let all = self.held.trim_start();
-        if all.is_empty() {
+        // リアクションを先に書いたら、その次を見る
+        let body = super::room::split_reaction(all).1;
+        let front = all[..all.len() - body.len()].trim_end().to_string();
+        if body.is_empty() {
             return String::new();
         }
-        if !all.starts_with(['［', '[']) {
-            return self.end();
-        }
-        let Some((inner, rest)) = all[all.chars().next().map_or(0, char::len_utf8)..].split_once(['］', ']']) else {
-            return if all.chars().count() > LONG_MARK { self.end() } else { String::new() };
+        let Some(open) = body.strip_prefix(['［', '[']) else { return self.end() };
+        let Some((inner, rest)) = open.split_once(['］', ']']) else {
+            // 閉じるのを待たずに、道具を止める
+            if let Some(found @ Compared::Differs(_)) = compared(open) {
+                settle(found);
+                return String::new();
+            }
+            return if open.chars().count() > LONG_MARK { self.end() } else { String::new() };
         };
         let Some(found) = compared(inner) else { return self.end() };
-        let rest = rest.to_string();
+        let shown = front + rest.trim_start();
         self.held.clear();
         (self.done, self.trim) = (true, true);
-        let mut now = lock(&COMPARED);
-        // 食い違いと決まったら、同じ頼みのあいだは戻さない
-        if !matches!(*now, None | Some(Compared::Differs(_))) {
-            *now = Some(found);
-        }
-        drop(now);
-        self.shown(&rest)
+        settle(found);
+        self.shown(&shown)
     }
 
-    /// 印ではなかった・ここで終わり：ためていた分を全部返す
+    /// 印ではなかった・ここで終わり：ためていた分を返す。閉じなかった［違う：… は見せない
     pub(super) fn end(&mut self) -> String {
         self.done = true;
         let held = std::mem::take(&mut self.held);
+        let all = held.trim_start();
+        let body = super::room::split_reaction(all).1;
+        if body.strip_prefix(['［', '[']).is_some_and(|open| !open.contains(['］', ']']) && matches!(compared(open), Some(Compared::Differs(_)))) {
+            let front = all[..all.len() - body.len()].to_string();
+            return self.shown(&front);
+        }
         self.shown(&held)
     }
 
@@ -216,6 +257,23 @@ impl Mark {
         let text = if self.trim { text.trim_start() } else { text };
         self.trim &= text.is_empty();
         text.to_string()
+    }
+}
+
+/// 比べた結果を置く。食い違いと決まったら、同じ頼みのあいだは［同じ］に戻さない
+fn settle(found: Compared) {
+    let mut now = lock(&COMPARED);
+    if now.is_some() && (!matches!(*now, Some(Compared::Differs(_))) || matches!(&found, Compared::Differs(words) if !words.is_empty())) {
+        *now = Some(found);
+    }
+}
+
+/// 食い違ったのに、頭脳が何も言わなかったときの聞き返し
+pub(super) fn ask_back(words: &str) -> String {
+    if words.is_empty() || words.chars().count() > 40 {
+        "うまく聞き取れなかったみたい。もう一度言ってくれる？".into()
+    } else {
+        format!("「{words}」って聞こえたけど、合ってる？")
     }
 }
 
@@ -258,9 +316,35 @@ mod tests {
         let _one = lock(&IN_TESTS);
         assert_eq!(read(&["［👍］", "いいね"]), ("［👍］いいね".into(), Some(Compared::Waiting)));
         assert_eq!(read(&["おは", "よう［同じ］"]), ("おはよう［同じ］".into(), Some(Compared::Waiting)));
-        assert_eq!(read(&["［違う：とちゅう"]), ("［違う：とちゅう".into(), Some(Compared::Waiting)));
         let long = format!("［{}", "あ".repeat(LONG_MARK));
         assert_eq!(read(&[&long, "い"]).0, format!("{long}い"));
+    }
+
+    #[test]
+    fn a_mark_after_a_reaction_or_without_its_end_still_counts() {
+        let _one = lock(&IN_TESTS);
+        let differs = |words: &str| Some(Compared::Differs(words.into()));
+        assert_eq!(read(&["［👍", "］", "\n［違う：1", "時］\n", "1時？"]), ("［👍］1時？".into(), differs("1時")));
+        assert_eq!(read(&["［👍］［同じ］", "\nいいね"]), ("［👍］\nいいね".into(), Some(Compared::Same)));
+        assert_eq!(read(&["［👍］"]), ("［👍］".into(), Some(Compared::Waiting)));
+        assert_eq!(read(&["［違う：とちゅう"]), (String::new(), differs("とちゅう")), "閉じなくても、見せない");
+        let long = "あ".repeat(LONG_MARK * 2);
+        assert_eq!(read(&[&format!("［違う：{long}"), "］どっち？"]), ("どっち？".into(), differs(&long)));
+        assert!(ask_back("1時").contains("1時") && !ask_back(&long).contains('あ'));
+    }
+
+    /// 比べた結果を待っている道具は、止めた・文字で頼み直した・次の頼みが始まったときに、通らない
+    #[test]
+    fn a_waiting_tool_is_refused_when_its_turn_ends() {
+        let _one = lock(&IN_TESTS);
+        for end in [|turn: Turn| drop(turn), |turn: Turn| { text_only(); std::mem::forget(turn) }, |turn: Turn| { drop(turn); std::mem::forget(Turn::begin()); settle(Compared::Same) }] {
+            let turn = Turn::begin();
+            let tool = std::thread::spawn(may_change);
+            std::thread::sleep(Duration::from_millis(200));
+            end(turn);
+            assert!(tool.join().unwrap().unwrap_err().contains("終わった"));
+            change(None);
+        }
     }
 
     #[test]

@@ -21,6 +21,7 @@
 //! Web の 2 つにしぼり（`ROUTINE_TOOLS`）、チャットの会話にルーティンのやりとりを積もらせない。使う人が「！」を読んだら、
 //! 何と話しかけたかを、次にチャットで話しかけられたときに頭脳に渡す（`NOTES`）ので、返事はそのまま話の続きになる。
 
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -201,6 +202,7 @@ static INBOX: Mutex<Inbox> = Mutex::new(Inbox {
     done: Vec::new(),
     forgot: Vec::new(),
     heard: Vec::new(),
+    misheard: Vec::new(),
 });
 
 struct Inbox {
@@ -212,6 +214,16 @@ struct Inbox {
     forgot: Vec<String>,
     /// 声で話しかけられたが、まだチャットの画面に出していないことば（#569）
     heard: Vec<Heard>,
+    /// 声と文字が食い違ったが、まだチャットの画面で印を付けていないことば（決定 092）
+    misheard: Vec<Misheard>,
+}
+
+/// 話した声と、文字にしたことば `text` が食い違った。`voice` は、声で聞こえたことば。画面は、その発言に印を付ける
+#[derive(Debug, Clone, Serialize)]
+pub struct Misheard {
+    room: Room,
+    text: String,
+    voice: String,
 }
 
 /// 声で話しかけられたことば。チャットの画面は、使う人の発言として出す（#569）
@@ -283,14 +295,12 @@ pub struct Answer {
     scene: Option<String>,
     /// 読み上げた返事の番号（`begin_speech`）。声を出せなかったとき、画面がどの返事かを見分ける（NEMU-Lab #75）
     speech: Option<u64>,
-    /// 話した声と、文字にしたことばが食い違った：声で聞こえたことば（決定 092）。画面は、使う人の発言に印を付ける
-    misheard: Option<String>,
 }
 
 impl Answer {
     fn new(room: Room, owner: Owner, text: String, stopped: bool, failed: bool) -> Answer {
         let files = if failed { Vec::new() } else { crate::files::named_in(&text) };
-        Answer { text, stopped, failed, room, speaker: speaker_id(owner), reaction: None, photo: None, files, scene: None, speech: None, misheard: None }
+        Answer { text, stopped, failed, room, speaker: speaker_id(owner), reaction: None, photo: None, files, scene: None, speech: None }
     }
 }
 
@@ -310,6 +320,8 @@ pub struct ChatStatus {
     forgot: Vec<String>,
     /// 声で話しかけられたことば（渡したら消す。#569）
     heard: Vec<Heard>,
+    /// 声と文字が食い違ったことば（渡したら消す）
+    misheard: Vec<Misheard>,
 }
 
 /// 返事の途中（チャットの画面の `chat-delta` イベント）。`all` はそこまでの全部
@@ -475,7 +487,7 @@ async fn send(
         let (brain, exe) = pick(brain).map_err(|e| (first, e))?;
         let setup = setup.resolved(brain);
         let hint = crate::tasks::toasted(room).map(|(c, _)| c.keys).unwrap_or_default();
-        let heard = Voiced { spoken, hint, sound: sound.filter(|_| brain == Brain::Antigravity && room != Room::Group) };
+        let heard = Voiced { spoken, hint, sound: sound.filter(|_| brain == Brain::Antigravity && room != Room::Group), done: Cell::new(false) };
         if heard.sound.is_none() {
             heard.keep(&worker, room);
         }
@@ -485,6 +497,8 @@ async fn send(
                 .map(|r| r.map(|r| vec![(first, r)]).unwrap_or_default())
                 .map_err(|e| (first, e)),
         };
+        // 声を渡す前に失敗したときも、話したことは覚える（食い違ったときは、`answer` が覚えないと決めている）
+        heard.keep(&worker, room);
         // いまの話で合わなくなった雑談を捨て、「！」を引っこめる
         crate::tasks::refresh(&worker);
         result
@@ -656,11 +670,16 @@ struct Voiced {
     hint: Vec<String>,
     /// 頭脳に渡す声（`sound`）。渡さなければ None
     sound: Option<String>,
+    /// 覚えたか、覚えないと決めた
+    done: Cell<bool>,
 }
 
 impl Voiced {
-    /// 聞いたこととして覚える。声を添えるときは、文字と食い違わないと分かってから呼ぶ
+    /// 聞いたこととして、1 回だけ覚える。声を添えるときは、文字と食い違わないと分かってから呼ぶ
     fn keep(&self, app: &AppHandle, room: Room) {
+        if self.done.replace(true) {
+            return;
+        }
         crate::persona::heard(app, room, &self.spoken);
         crate::talk::heard(room, &self.spoken, &self.hint);
     }
@@ -732,7 +751,7 @@ fn answer(
     let turn = voice.map(|_| sound::Turn::begin());
     let mut result = speak(app, slot, room, &prompt, &said, request, voice);
     // 声を渡したら CLI が落ちた：何も言わないうちなら、文字だけで頼み直す
-    if result.is_err() && voice.is_some() && !STOP.load(Ordering::SeqCst) && sound::differs().is_none() && SPEECH.lock().is_ok_and(|speech| speech.0.is_empty()) {
+    if result.is_err() && voice.is_some() && !STOP.load(Ordering::SeqCst) && sound::may_retry() && SPEECH.lock().is_ok_and(|speech| speech.0.is_empty()) {
         sound::refuse(true);
         sound::text_only();
         result = prepare(slot, owner, brain, exe, setup, light, crate::confirm::full_access(app)).and_then(|_| speak(app, slot, room, &prompt, &said, request, None));
@@ -743,6 +762,16 @@ fn answer(
     }
     let misheard = sound::differs();
     drop(turn);
+    if let (Some(heard), Some(words)) = (voice, &misheard) {
+        heard.done.set(true);
+        if let Ok(mut inbox) = INBOX.lock() {
+            inbox.misheard.push(Misheard { room, text: heard.spoken.clone(), voice: words.clone() });
+        }
+        // 食い違ったのに黙っていると、無視したように見える
+        if let Some(reply) = result.as_mut().ok().filter(|r| !r.stopped && (r.text.trim().is_empty() || room::is_pass(&r.text))) {
+            reply.text = sound::ask_back(words);
+        }
+    }
     *SPEAKING.lock().unwrap_or_else(|e| e.into_inner()) = None;
     drop(agents);
     if aloud {
@@ -784,7 +813,7 @@ fn answer(
                 let parts = if reply.stopped { vec![reply.text.as_str()] } else { room::split_burst(&reply.text) };
                 let (first, rest) = parts.split_first().map_or(("", &[][..]), |(f, r)| (*f, r));
                 let answer = Answer::new(room, owner, first.to_string(), reply.stopped, false);
-                inbox.done.push(Answer { reaction: reply.reaction.clone(), speech, misheard, ..answer });
+                inbox.done.push(Answer { reaction: reply.reaction.clone(), speech, ..answer });
                 burst = rest.iter().map(|p| p.to_string()).collect();
                 crate::notify::reply(app, room, owner, first);
             }
@@ -1231,6 +1260,7 @@ pub fn chat_status() -> ChatStatus {
             done: Vec::new(),
             forgot: Vec::new(),
             heard: Vec::new(),
+            misheard: Vec::new(),
         };
     };
     // 頭のリアクションは外し、PASS になるかもしれないあいだは、途中の文字を見せない
@@ -1244,6 +1274,7 @@ pub fn chat_status() -> ChatStatus {
         done: std::mem::take(&mut inbox.done),
         forgot: std::mem::take(&mut inbox.forgot),
         heard: std::mem::take(&mut inbox.heard),
+        misheard: std::mem::take(&mut inbox.misheard),
     }
 }
 

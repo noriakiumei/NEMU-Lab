@@ -312,7 +312,7 @@ mod tests {
                 continue;
             }
             // 声を受け取る Antigravity（agy acp）。形は、agy 1.6.4 とのやりとりの記録（NEMU-Lab #308）に合わせる。
-            // 声が付いた頼みは、`NEMU_FAKE_SAYS` の「|」で区切った順に答える（「道具：名前」なら使ってよいか聞き、「断る」なら失敗を返す）
+            // 声が付いた頼みは、`NEMU_FAKE_SAYS` の「|」で区切った順に答える（「道具：名前」なら使ってよいか聞き、何も言わないなら「黙って：名前」。「断る」なら失敗を返す）
             if kind.starts_with("acp") {
                 let mut said = |v: Value| {
                     let _ = writeln!(out, "{v}");
@@ -343,7 +343,7 @@ mod tests {
                         for part in std::env::var("NEMU_FAKE_SAYS").unwrap_or_default().split('|') {
                             if part == "断る" {
                                 said(json!({ "jsonrpc": "2.0", "id": j["id"], "error": { "code": -32602, "message": "audio" } }));
-                            } else if let Some(tool) = part.strip_prefix("道具：") {
+                            } else if let Some(tool) = part.strip_prefix("道具：").or_else(|| part.strip_prefix("黙って：")) {
                                 let call = match tool.split_once('/') {
                                     Some((server, tool)) => json!({ "name": "call_mcp_tool", "rawInput": { "Arguments": {}, "ServerName": server, "ToolName": tool } }),
                                     None => json!({ "name": tool, "rawInput": {} }),
@@ -352,6 +352,9 @@ mod tests {
                                 said(json!({ "jsonrpc": "2.0", "id": "1", "method": "session/request_permission", "params": { "sessionId": "s1", "toolCall": call,
                                     "options": [{ "optionId": "allow", "kind": "allow_once" }, { "optionId": "deny", "kind": "reject_once" }] } }));
                                 let answer: Value = lines.next().and_then(|line| serde_json::from_str(&line.ok()?).ok()).unwrap_or_default();
+                                if part.starts_with("黙って") {
+                                    continue;
+                                }
                                 said(text(&format!("{}。", answer["result"]["outcome"]["optionId"].as_str().unwrap_or("なし"))));
                             } else {
                                 said(text(part));
@@ -512,6 +515,7 @@ mod tests {
         command.env("NEMU_FAKE_SAYS", says);
         let mut agent = Agent::spawn(Brain::Antigravity, command, work_dir().unwrap()).unwrap();
         agent.setup = Brain::Antigravity.default_setup();
+        agent.full = true;
         agent
     }
 
@@ -533,6 +537,12 @@ mod tests {
         assert_eq!(heard("［違う：1時に起こして］\n|道具：run_command|1時？ 7時？"), ("deny。1時？ 7時？".into(), Some("1時に起こして".into())));
         assert_eq!(heard("［違う：1時］|道具：nemu_memory/memory_write|道具：read_file").0, "allow。\nallow。");
         assert_eq!(heard("道具：run_command|［同じ］").0, "deny。［同じ］", "印は、返事の頭でだけ読む");
+        // フルアクセスでなければ、stream-json のときと同じく、NEMU. の道具しか使わせない
+        let mut agent = acp("acp", "［同じ］|道具：read_file|道具：nemu_memory/memory_write");
+        agent.full = false;
+        agent.acp_open("").unwrap();
+        let _turn = sound::Turn::begin();
+        assert_eq!(agent.acp_turn(None, "ねえ", Some("UklGRg==")).unwrap().text, "deny。\nallow。");
     }
 
     /// 声を断られたら、同じ会話に文字だけで頼み直す。道具はふだんどおり使える
@@ -544,6 +554,11 @@ mod tests {
         assert_eq!(heard("断る"), ("聞いた：7時に起こして".into(), None));
         assert!(sound::refused(), "次からは、はじめから文字で渡す");
         sound::refuse(false);
+        // 道具を使ったあとの失敗は、同じことを 2 回しないように、頼み直さない
+        let _turn = sound::Turn::begin();
+        let mut done = acp("acp", "［同じ］|黙って：nemu_memory/memory_write|断る");
+        done.acp_open("").unwrap();
+        assert!(done.acp_turn(None, "7時に起こして", Some("UklGRg==")).is_err() && !sound::may_retry() && !sound::refused());
         // 文字でも断られたら、声のせいにしない（次も声で渡す）
         let mut out = acp("acp-out", "");
         out.acp_open("").unwrap();
