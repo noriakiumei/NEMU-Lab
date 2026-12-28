@@ -1,11 +1,12 @@
 //! 聞こえた声が、登録した声とどれだけ似ているかを点数にして、この PC の中に記録する（NEMU-Lab #285。決定 082）。
-//! 点数を使って答えるかを決めるのは gate.rs（決定 083）。声の調子（決定 089）は、記録するだけで、答えるかにも頭脳にも使わない。
+//! 点数を使って答えるかを決めるのは gate.rs（決定 083）。声の調子（決定 089）と、話・笑い・歌の見立て（決定 090）は、記録するだけで、答えるかにも頭脳にも使わない。
 //! 音声は残さない。聞き取ったセリフは、評価のために残す（決定 084。友達のことばも入る。設定でオフにできる）。
 //! セリフ・声の特徴・点数は、外へ送らない。ログにも書かない
 
 use super::over::{self, Act};
 use super::gate::{Limits, Verdict, Why};
 use super::pause::Span;
+use super::kind::{self, Kind, Kinds};
 use super::{call, engine, gate, home, tone};
 use crate::download::{self, Trouble};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -273,6 +274,17 @@ pub enum Mood {
     Laughing,
 }
 
+impl Mood {
+    /// この印の声なら、話・笑い・歌のどれとみるのが合っているか
+    fn kind(self) -> Kind {
+        match self {
+            Mood::LaughOnly | Mood::LaughTalk | Mood::Laughing => Kind::Laugh,
+            Mood::Singing => Kind::Song,
+            Mood::Usual | Mood::Lively | Mood::Tired | Mood::Irritated => Kind::Talk,
+        }
+    }
+}
+
 /// 選んだ印と、選んだ時刻。閉じたら印なしに戻す
 static LABEL: Mutex<Option<(Label, Instant)>> = Mutex::new(None);
 
@@ -320,6 +332,9 @@ struct Row {
     pitch: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     swing: Option<f32>,
+    /// 話・笑い・歌の点数（kind.rs）。モデルを用意していない・短すぎる・話の区切りでない・前の版の記録は None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kinds: Option<Kinds>,
     /// 使う人が付けた、声の調子の印
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mood: Option<Mood>,
@@ -361,6 +376,11 @@ impl Row {
         let mut labels = labels.into_iter();
         self.label = labels.next().unwrap_or(Label::None);
         self.also = labels.collect();
+    }
+
+    /// 話・笑い・歌の、どれとみたか
+    fn kind(&self) -> Option<Kind> {
+        self.kinds.map(|kinds| kinds.kind())
     }
 
     fn moods(&self) -> Vec<Mood> {
@@ -420,9 +440,11 @@ type Tone = [Option<f32>; 4];
 const RECENT: usize = 50;
 const ENOUGH_ROWS: usize = 10;
 
-/// ふだんの値に使う記録か。ふだんと違う印を付けたものは使わない
+/// ふだんの値に使う記録か。ふだんと違う印を付けたものと、印がなくて、笑いか歌とみたものは使わない
 fn everyday(row: &Row, limit: f32) -> bool {
-    row.own(limit) && row.pitch.is_some() && row.moods().iter().all(|mood| *mood == Mood::Usual)
+    let moods = row.moods();
+    let plain = if moods.is_empty() { row.kind().is_none_or(|kind| kind == Kind::Talk) } else { moods.iter().all(|mood| *mood == Mood::Usual) };
+    row.own(limit) && row.pitch.is_some() && plain
 }
 
 /// 最近の記録から出した、ふだんの値（真ん中の値）。どの記録・どの印も、この 1 つと比べる。`rows` は古い順。数ごとに、足りなければ None
@@ -466,22 +488,28 @@ struct MoodGroup {
     counts: [usize; 4],
     tone: [Option<Spread>; 4],
     apart: [Option<Spread>; 4],
+    /// 話・笑い・歌とみた件数と、そのうち印と合っていた件数。印が 2 つ以上なら、どれかと合っていればよい
+    kinds: [usize; 3],
+    agreed: usize,
 }
 
 fn moods(rows: &[Row], usual: &Tone, limit: f32) -> Vec<MoodGroup> {
-    let mut by: std::collections::BTreeMap<Vec<Mood>, Vec<Heard>> = Default::default();
+    let mut by: std::collections::BTreeMap<Vec<Mood>, Vec<(Heard, Option<Kind>)>> = Default::default();
     for row in rows.iter().filter(|row| row.mood.is_some()) {
         if let Some(heard) = heard(row, usual, limit) {
-            by.entry(row.moods()).or_default().push(heard);
+            by.entry(row.moods()).or_default().push((heard, row.kind()));
         }
     }
-    let group = |(moods, all): (Vec<Mood>, Vec<Heard>)| {
-        let apart: [_; 4] = std::array::from_fn(|i| middle(all.iter().map(|heard| heard.apart[i])));
+    let group = |(moods, all): (Vec<Mood>, Vec<(Heard, Option<Kind>)>)| {
+        let apart: [_; 4] = std::array::from_fn(|i| middle(all.iter().map(|(heard, _)| heard.apart[i])));
+        let seen = |wanted: &dyn Fn(Kind) -> bool| all.iter().filter(|(_, kind)| kind.is_some_and(wanted)).count();
         MoodGroup {
+            kinds: [Kind::Talk, Kind::Laugh, Kind::Song].map(|kind| seen(&|seen| seen == kind)),
+            agreed: seen(&|kind| moods.iter().any(|mood| mood.kind() == kind)),
             moods,
             count: all.len(),
             counts: std::array::from_fn(|i| apart[i].0),
-            tone: std::array::from_fn(|i| middle(all.iter().map(|heard| heard.tone[i])).1),
+            tone: std::array::from_fn(|i| middle(all.iter().map(|(heard, _)| heard.tone[i])).1),
             apart: apart.map(|(_, middle)| middle),
         }
     };
@@ -587,6 +615,8 @@ struct Job {
     label: Label,
     at: String,
     said: Option<String>,
+    /// 聞き取ったセリフが、笑い声の形か
+    laughs: bool,
     erased: u64,
 }
 
@@ -596,7 +626,7 @@ static QUEUE: Mutex<Option<SyncSender<Job>>> = Mutex::new(None);
 /// 記録するように頼む。待たない。追いつかないときは、記録しない。`score` がなければ、点数もここで出す
 pub fn note(app: &AppHandle, clip: Option<Clip>, part: Part, did: Did, score: Option<Score>, judged: Option<Judgement>, said: Option<&str>) {
     let Some(clip) = clip.filter(|_| watching()) else { return };
-    let job = Job { app: app.clone(), clip, score, judged, call: call::on(), part, did, label: labeled(*lock(&LABEL), Instant::now()).0, at: now(), said: kept_words(said, &limits()), erased: ERASED.load(Ordering::SeqCst) };
+    let job = Job { app: app.clone(), clip, score, judged, call: call::on(), part, did, label: labeled(*lock(&LABEL), Instant::now()).0, at: now(), said: kept_words(said, &limits()), laughs: said.is_some_and(kind::laughs), erased: ERASED.load(Ordering::SeqCst) };
     let queue = lock(&QUEUE)
         .get_or_insert_with(|| {
             let (queue, jobs) = sync_channel::<Job>(8);
@@ -630,8 +660,11 @@ fn record(job: Job) -> Result<(), String> {
     let score = job.score.or_else(|| score(&job.app, &job.clip.voice));
     let measured = job.part == Part::Talk && worth_measuring(job.label, &limits(), score.map(|score| score.value), job.clip.seconds);
     let pitch = measured.then(|| tone::pitch(&job.clip.voice, RATE)).flatten();
-    let Some(profile) = lock(&PROFILE).clone() else { return Ok(()) };
     let dir = folder(&job.app)?;
+    // 歌うと声の点数が下がり、別の人と見られやすいので、だれの声でも見分ける
+    let kinds = (job.part == Part::Talk).then(|| kind::hear(&job.app, &dir, &job.clip.voice, job.laughs)).flatten();
+    // 重い計算のあとに見る（そのあいだに登録を消されたら、書かない）
+    let Some(profile) = lock(&PROFILE).clone() else { return Ok(()) };
     let turn = lock(&LOG);
     let row = Row {
         at: job.at,
@@ -652,6 +685,7 @@ fn record(job: Job) -> Result<(), String> {
         pace: job.judged.map(|judged| judged.letters as f32 / job.clip.seconds.max(0.1)),
         pitch: pitch.map(|pitch| pitch.middle),
         swing: pitch.map(|pitch| pitch.swing),
+        kinds,
         mood: None,
         mood_also: Vec::new(),
         call: job.call,
@@ -714,7 +748,7 @@ fn open(app: &AppHandle, dir: &Path) -> Result<engine::Matcher, String> {
     }
 }
 
-fn why(trouble: Trouble) -> String {
+pub(super) fn why(trouble: Trouble) -> String {
     match trouble {
         Trouble::Failed(why) => why,
         Trouble::Stopped => "やめた".into(),
@@ -854,6 +888,8 @@ struct Shown {
     slips: Option<(usize, usize)>,
     /// 声の調子と、ふだんとの差。本人の声と分からなければ None
     heard: Option<Heard>,
+    /// 話・笑い・歌の、どれとみたか
+    kind: Option<Kind>,
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize)]
@@ -927,6 +963,8 @@ pub struct State {
     usual: Tone,
     moods: Vec<MoodGroup>,
     lacking: usize,
+    /// 話・笑い・歌を見分けるモデル
+    kind_model: kind::State,
     /// 新しいものから
     recent: Vec<Shown>,
     /// 消せるセリフ・正しい文があるか（前の登録のものも合わせて）
@@ -961,7 +999,8 @@ pub fn hear_who(app: AppHandle, limit: usize) -> Option<State> {
     // `RUN` は待ち受けの耳も見るので、取る前に計算しておく
     let usual = usual(&rows, mine);
     let (moods, lacking) = (moods(&rows, &usual, mine), ENOUGH_ROWS.saturating_sub(rows.iter().filter(|row| everyday(row, mine)).count()));
-    let recent = rows.iter().rev().take(limit).map(|row| Shown { check: row.check(), slips: row.slips(), heard: heard(row, &usual, mine), row: row.clone() }).collect();
+    let recent = rows.iter().rev().take(limit).map(|row| Shown { check: row.check(), slips: row.slips(), heard: heard(row, &usual, mine), kind: row.kind(), row: row.clone() }).collect();
+    let kind_model = kind::state(&dir);
     let run = lock(&RUN);
     Some(State {
         ready: model.is_file(),
@@ -980,6 +1019,7 @@ pub fn hear_who(app: AppHandle, limit: usize) -> Option<State> {
         usual,
         moods,
         lacking,
+        kind_model,
         recent,
         words_kept,
         total: rows.len(),
@@ -1015,6 +1055,19 @@ pub fn hear_who_start(app: AppHandle) -> Result<(), String> {
         *lock(&RUN) = Run { phase: Phase::Idle, since: None, error };
         changed(&app);
     });
+    Ok(())
+}
+
+/// 話・笑い・歌を見分けるモデルを取る
+#[tauri::command]
+pub fn hear_who_kinds(app: AppHandle) -> Result<(), String> {
+    let dir = folder(&app)?;
+    if kind::may_fetch() {
+        std::thread::spawn(move || {
+            kind::fetch(&dir);
+            changed(&app);
+        });
+    }
     Ok(())
 }
 
@@ -1185,7 +1238,7 @@ mod tests {
     }
 
     fn row(label: Label, part: Part, voice: Option<f32>) -> Row {
-        Row { at: "2026-12-27T18:00:00+09:00".into(), registered: "a".into(), part, label, also: Vec::new(), voice, mic: None, seconds: 2.0, pc: false, reading: false, did: Did::Sent, ms: 60, why: None, points: None, loud: None, pace: None, pitch: None, swing: None, mood: None, mood_also: Vec::new(), call: false, said: None, meant: None }
+        Row { at: "2026-12-27T18:00:00+09:00".into(), registered: "a".into(), part, label, also: Vec::new(), voice, mic: None, seconds: 2.0, pc: false, reading: false, did: Did::Sent, ms: 60, why: None, points: None, loud: None, pace: None, pitch: None, swing: None, kinds: None, mood: None, mood_also: Vec::new(), call: false, said: None, meant: None }
     }
 
     /// 本人の声の記録
@@ -1283,6 +1336,24 @@ mod tests {
         let old: Mood = serde_json::from_str(r#""laughing""#).unwrap();
         assert_eq!(old, Mood::Laughing);
         assert_eq!(serde_json::to_string(&[Mood::LaughOnly, Mood::LaughTalk, Mood::Singing, Mood::Usual]).unwrap(), r#"["laugh-only","laugh-talk","singing","usual"]"#);
+    }
+
+    #[test]
+    fn laughs_and_songs_stay_out_of_the_usual_and_are_counted_against_the_marks() {
+        let seen = |kinds: &str, mood| Row { kinds: serde_json::from_str(kinds).unwrap(), mood, ..spoken(-10.0, 300.0) };
+        let [talk, laugh, song] = [r#"{"talk":0.9,"laugh":0.0,"song":0.0,"words":false}"#, r#"{"talk":0.1,"laugh":0.6,"song":0.0,"words":true}"#, r#"{"talk":0.1,"laugh":0.0,"song":0.6,"words":false}"#];
+        let everyday = |row: &Row| super::everyday(row, 0.36);
+        assert!(everyday(&seen(talk, None)) && everyday(&spoken(-10.0, 300.0)));
+        assert!(!everyday(&seen(laugh, None)) && !everyday(&seen(song, None)));
+        assert!(everyday(&seen(laugh, Some(Mood::Usual))), "見立てより、本人の印");
+        assert!(!everyday(&seen(talk, Some(Mood::Singing))));
+        let mut both = seen(laugh, None);
+        both.feel(vec![Mood::Tired, Mood::LaughTalk]);
+        let rows = [seen(laugh, Some(Mood::LaughOnly)), seen(talk, Some(Mood::LaughOnly)), Row { mood: Some(Mood::LaughOnly), ..spoken(-10.0, 300.0) }, seen(song, Some(Mood::Singing)), both];
+        let found: Vec<_> = moods(&rows, &[None; 4], 0.36).into_iter().map(|group| (group.count, group.kinds, group.agreed)).collect();
+        assert_eq!(found, [(3, [1, 1, 0], 1), (1, [0, 0, 1], 1), (1, [0, 1, 0], 1)]);
+        let again: Row = serde_json::from_str(&serde_json::to_string(&rows[0]).unwrap()).unwrap();
+        assert_eq!((again.kind(), spoken(0.0, 1.0).kind()), (Some(Kind::Laugh), None));
     }
 
     #[test]
