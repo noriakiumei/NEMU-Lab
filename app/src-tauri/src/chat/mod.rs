@@ -162,7 +162,7 @@ static YIELDS: Mutex<bool> = Mutex::new(false);
 static VOICE_TURN: AtomicBool = AtomicBool::new(false);
 /// いまの話しかけの、声の調子（決定 091）。はっきり分かったときだけ。その返事の顔と話し方に使う
 static VOICE_FEEL: Mutex<Option<Feel>> = Mutex::new(None);
-/// それを頭脳に伝える文（決定 095）。伝えないときは空
+/// それを頭脳に伝える文（決定 096）。伝えないときは空
 static VOICE_TOLD: Mutex<&'static str> = Mutex::new("");
 
 /// `VOICE_FEEL` と `VOICE_TOLD` を、返事 1 回のあいだだけ入れておく。次の返事（任せた作業の結果など）に残さない

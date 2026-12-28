@@ -750,7 +750,7 @@ fn felt(limits: &Limits, clip: &Clip, score: Option<f32>, said: &str) -> Option<
     feel::of(kinds, apart(&tone, &ways), clip.seconds)
 }
 
-/// 頭脳に文字で伝えてよい調子（決定 095）。本人の声かと調子は、終わりの `SCORED` 秒だけで見ているので、それより長い声では伝えない
+/// 頭脳に文字で伝えてよい調子（決定 096）。本人の声かと調子は、終わりの `SCORED` 秒だけで見ているので、それより長い声では伝えない
 pub fn told(clip: Option<&Clip>, feel: Option<Feel>) -> Option<Feel> {
     tellable(&limits(), clip?, feel)
 }
@@ -1596,7 +1596,7 @@ mod tests {
         }
     }
 
-    /// 決定 095：オンにしたときだけ、声の全体を見て分かった笑い・歌だけを、頭脳に伝える
+    /// 決定 096：オンにしたときだけ、声の全体を見て分かった笑い・歌だけを、頭脳に伝える
     #[test]
     fn laughs_and_songs_are_told_only_when_chosen() {
         let clip = Clip::new(vec![0.1; RATE * 2], false, false);

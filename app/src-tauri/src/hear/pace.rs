@@ -39,7 +39,7 @@ pub struct Said {
     stt: Option<f32>,
     /// はっきり分かった、声の調子（決定 091）
     pub feel: Option<Feel>,
-    /// そのうち、頭脳に文字で伝えるもの（決定 095）
+    /// そのうち、頭脳に文字で伝えるもの（決定 096）
     pub told: Option<Feel>,
 }
 
