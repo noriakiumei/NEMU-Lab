@@ -713,9 +713,15 @@ impl Voiced {
     }
 }
 
+/// いまの話しかけの声の調子を、頭脳に伝える文（決定 095）。伝えないときは空
+fn told_tone() -> &'static str {
+    let feel = *VOICE_FEEL.lock().unwrap_or_else(|e| e.into_inner());
+    feel.filter(|_| crate::hear::who::limits().tell_feel).and_then(Feel::told).unwrap_or("")
+}
+
 /// 声で話しかけられたことばを、頭脳に渡す形にする
-fn voice_prompt(text: &str) -> String {
-    format!("{text}\n\n{VOICE_HINT}")
+fn voice_prompt(text: &str, tone: &str) -> String {
+    format!("{text}\n\n{tone}{VOICE_HINT}")
 }
 
 /// `owner` に部屋 `room` で 1 回話しかけて、返事を記録に足す（ルーティンのひとことのときは足さない）。
@@ -746,10 +752,17 @@ fn answer(
     }
     let agent = slot.as_mut().expect("直前に起動した");
     let mut voice = None;
+    let mut tone = "";
     let (prompt, said, request) = match ask {
         Ask::Direct { text, request, heard } => {
             voice = heard;
-            let prompt = if request.is_some() && VOICE_TURN.swap(false, Ordering::SeqCst) { voice_prompt(text) } else { text.to_string() };
+            let prompt = if request.is_some() && VOICE_TURN.swap(false, Ordering::SeqCst) {
+                // 声のまま渡すときは、頭脳が自分で聞く
+                tone = if heard.is_none() { told_tone() } else { "" };
+                voice_prompt(text, tone)
+            } else {
+                text.to_string()
+            };
             (prompt, text.to_string(), request)
         }
         Ask::Group { turn, request } => {
@@ -760,8 +773,10 @@ fn answer(
             (room::group_prompt(owner, &heard, turn), room::heard_line(&heard), request)
         }
     };
+    // 先の用意は、声の調子が分かる前に頼んでいる。伝えるときは頼み直す
+    let kept = request.filter(|_| tone.is_empty());
     // 先の用意を止められなければ、起動し直して、はじめから話しかける
-    if agent.take_early(room, request, |a, e| a.cues_for(room, request, e.fresh, [When::After { told: e.told[0] }, When::After { told: e.told[1] }]).concat()).is_err() {
+    if agent.take_early(room, kept, |a, e| a.cues_for(room, request, e.fresh, [When::After { told: e.told[0] }, When::After { told: e.told[1] }]).concat()).is_err() {
         *slot = None;
         prepare(slot, owner, mind, light, crate::confirm::full_access(app))?;
     }
@@ -1874,8 +1889,11 @@ mod follow_up_tests {
     /// 声の会話では、黙っていられることを頼みに書く（決定 086）
     #[test]
     fn voice_turns_say_that_silence_is_allowed() {
-        let prompt = super::voice_prompt("ねえ");
+        let prompt = super::voice_prompt("ねえ", "");
         assert!(prompt.starts_with("ねえ\n\n（") && prompt.contains(super::room::PASS), "{prompt}");
+        let laughing = super::voice_prompt("ねえ", Feel::Laughing.told().unwrap());
+        assert!(laughing.starts_with("ねえ\n\n（NEMU. のアプリから：") && laughing.ends_with(VOICE_HINT), "{laughing}");
+        assert!(Feel::Singing.told().unwrap().contains("歌って") && Feel::Quiet.told().is_none() && Feel::Lively.told().is_none(), "わけの分からない調子は伝えない");
     }
 
     #[test]

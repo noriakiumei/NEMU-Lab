@@ -156,7 +156,7 @@ pub fn start(app: &AppHandle, text: &str, still: impl Fn() -> bool) {
     // 前の先の用意が残っていれば、先に片づける
     let result = agent.drop_early().and_then(|_| {
         crate::hear::pace::ahead();
-        let (sent, told) = compose(app, agent, room, &voice_prompt(text), Some(text), When::Ahead(text));
+        let (sent, told) = compose(app, agent, room, &voice_prompt(text, ""), Some(text), When::Ahead(text));
         let early = Early { room, text: text.to_string(), fresh, told };
         agent.ask_early(early, &sent, step)
     });
