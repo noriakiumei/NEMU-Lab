@@ -126,6 +126,17 @@ impl Settings {
         }
     }
 
+    /// ほかの人の声をオンにする。相手に了解を取り、止めていないときだけ
+    fn agree(&mut self, agreed: bool, now: i64) -> Result<(), String> {
+        if !agreed {
+            return Err("相手に了解を取ってから使う".into());
+        }
+        if self.paused(now) {
+            return Err("「ちょっと見ないで」のあいだは、オンにできない".into());
+        }
+        self.switch(Kind::Others, true, READY)
+    }
+
     /// `day` に、ネムがあと何回、自分から見てよいか
     fn wanted_left(&self, day: &str) -> u32 {
         eyes::DAILY.saturating_sub(self.wanted.as_ref().filter(|(d, _)| d == day).map_or(0, |(_, n)| *n))
@@ -298,17 +309,17 @@ pub fn show_and_ask(app: &AppHandle, ticket: u64, brain: Brain, exe: &std::path:
 }
 
 /// チャットの記録を消したとき：覚えているウィンドウ・見た話・聞いた動画の音を捨てる
-pub fn clear() {
+pub fn clear(app: &AppHandle) {
     eyes::clear();
     ears::clear();
-    talk::clear();
+    talk::clear(app);
 }
 
 /// 通話が終わった：「ほかの人の声」をオフに戻して、聞いた音を捨てる
 fn end_others(app: &AppHandle) {
     // ほかのものを見ている途中かもしれないので、見る係は止めない。相手のことばを渡していたら、答えを出す前の見直しで捨てる
     let _ = change(app, true, |s| s.switch(Kind::Others, false, READY));
-    talk::clear();
+    talk::clear(app);
     eyes::forget_others();
 }
 
@@ -342,7 +353,8 @@ pub fn paused(app: &AppHandle) -> bool {
 
 /// タスクトレイから：チェックは古いことがあるので、いま本当に止めているかで決める
 pub fn toggle_pause(app: &AppHandle) -> Result<(), String> {
-    pause(app, !paused(app))
+    // 相手の声を聞いているあいだは、必ず止める側
+    pause(app, talk::listening() || !paused(app))
 }
 
 /// 「ちょっと見ないで」を始める・やめる。止めているあいだに始めると、そこから 1 時間に延びる
@@ -360,7 +372,7 @@ fn pause(app: &AppHandle, on: bool) -> Result<(), String> {
         signs::drop(Kind::Touch);
         eyes::clear();
         ears::clear();
-        talk::clear();
+        talk::clear(app);
         show_when_over(app);
     }
     saved
@@ -443,19 +455,25 @@ pub fn see_switch(app: AppHandle, kind: Kind, on: bool) -> Result<View, String> 
     Ok(view(&app))
 }
 
-/// 「ほかの人の声・通話」をオンにする。画面が、断りの文を読んでから押したときだけ呼ぶ
+/// いま通話していそうなところ。使う人は、この中から了解を取った 1 つを選ぶ
 #[tauri::command]
-pub fn see_others(app: AppHandle, agreed: bool) -> Result<View, String> {
-    if !agreed {
-        return Err("相手に了解を取ってから使う".into());
-    }
-    change(&app, false, |s| {
-        if s.paused(now()) {
-            return Err("「ちょっと見ないで」のあいだは、オンにできない".into());
+pub async fn see_callers(app: AppHandle) -> Result<Vec<talk::Caller>, String> {
+    tauri::async_runtime::spawn_blocking(move || talk::callers(&app)).await.map_err(|e| e.to_string())
+}
+
+/// 「ほかの人の声・通話」をオンにする。画面が、断りの文を読んでから、通話を選んで押したときだけ呼ぶ
+#[tauri::command]
+pub async fn see_others(app: AppHandle, agreed: bool, caller: String) -> Result<View, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        settings(&app).agree(agreed, now())?;
+        if !talk::choose(&app, &caller) {
+            return Err("その通話が見つからない。通話が始まってから、もう一度押してください".into());
         }
-        s.switch(Kind::Others, true, READY)
-    })?;
-    Ok(view(&app))
+        change(&app, false, |s| s.agree(agreed, now()))?;
+        Ok(view(&app))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// スイッチを替える。オフにしたら、その種類の集めたものを捨てる
@@ -469,7 +487,7 @@ fn turn(app: &AppHandle, kind: Kind, on: bool) -> Result<(), String> {
         }
         match kind {
             Kind::Video => ears::clear(),
-            Kind::Others => talk::clear(),
+            Kind::Others => talk::clear(app),
             _ => {}
         }
     }
@@ -569,6 +587,13 @@ mod tests {
         assert!(!s.may(Kind::Video, ALL, 0));
     }
 
+    fn s_agree(agreed: bool, paused_until: Option<i64>) -> Result<(), String> {
+        let mut s = Settings { paused_until, ..Default::default() };
+        let answer = s.agree(agreed, 50);
+        assert_eq!(s.on.contains(&Kind::Others), answer.is_ok());
+        answer
+    }
+
     #[test]
     fn pausing_stops_everything_and_keeps_the_switches() {
         let mut s = Settings { on: ALL.to_vec(), ..Default::default() };
@@ -587,6 +612,7 @@ mod tests {
         s.pause(true, 0);
         s.pause(false, 1);
         assert_eq!((s.on, s.paused_until), (vec![Kind::Pc], None), "了解は、止めたら終わり");
+        assert!(s_agree(false, None).is_err() && s_agree(true, Some(100)).is_err() && s_agree(true, None).is_ok());
     }
 
     /// 集めているあいだに、オフや「ちょっと見ないで」にされたものは、渡さず、記録もしない

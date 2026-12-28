@@ -12,7 +12,7 @@ const vite = await createServer({
   appType: "custom",
 });
 after(() => vite.close());
-const { AGREE, CONTENTS, SIGNS, canShow, lookText, mark, sentText, stateText } = await vite.ssrLoadModule("/src/see-view.ts");
+const { AGREE, CONTENTS, SIGNS, callersText, canShow, lookText, mark, sentText, stateText } = await vite.ssrLoadModule("/src/see-view.ts");
 const rust = (file) => readFileSync(new URL(`../src-tauri/src/see/${file}`, import.meta.url), "utf8");
 /** Rust の enum の項目を、画面に渡る名前（camelCase）で */
 const variants = (text, name) =>
@@ -46,6 +46,8 @@ test("others' voices need their own yes and show their own mark", () => {
   assert.match(mark({ on: ["screen", "others"], pausedUntil: null, listening: true }).text, /通話を聞いている/);
   assert.doesNotMatch(mark({ on: ["others"], pausedUntil: null, listening: false }).text, /通話を聞いている/);
   assert.equal(AGREE.replaceAll(" ", ""), "相手のことばが、文字になって外のAIの会社へ送られます。相手に了解を取ってから使ってください");
+  assert.match(callersText([]), /見つかりません/);
+  assert.match(callersText([{ key: "a", name: "A" }]), /選んだ通話だけ/);
   // 断りの文を通らずにオンにできるところがない
   assert.match(rust("mod.rs"), /if on && kind == Kind::Others \{\s+return Err/);
 });

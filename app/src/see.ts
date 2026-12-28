@@ -5,7 +5,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { DOUBLE_MS, onDelete } from "./ask-twice";
 import { foldList } from "./fold";
-import { AGREE, CONTENTS, SIGNS, canShow, lookText, mark, sentText, stateText, type Kind, type Seen, type View } from "./see-view";
+import { AGREE, CONTENTS, SIGNS, callersText, canShow, lookText, mark, sentText, stateText, type Caller, type Kind, type Seen, type View } from "./see-view";
 
 /** 見分けを試すとき、ウィンドウを替えるのを待つ秒数 */
 const TRY_SECONDS = 5;
@@ -25,6 +25,7 @@ const sample: View = {
 const MOCK: Record<string, (args: Record<string, unknown>) => unknown> = {
   see_view: () => sample,
   see_switch: ({ kind, on }) => Object.assign(sample, { on: [...sample.on.filter((k) => k !== kind), ...(on ? [kind as Kind] : [])] }),
+  see_callers: () => [{ key: "discord.exe", name: "Discord" }, { key: "tab:1", name: "Chrome の meet.google.com" }] satisfies Caller[],
   see_others: () => Object.assign(sample, { on: [...sample.on, "others"] }),
   see_pause: ({ on }) => Object.assign(sample, { pausedUntil: on ? Date.now() / 1000 + 3600 : null }),
   see_app: ({ name, show }) =>
@@ -110,23 +111,42 @@ export async function setupSee() {
     return item;
   }
 
-  function agreeRow(): HTMLElement {
+  /** 断りの文と、いま通話していそうなところ。了解を取った 1 つを押すと、その通話だけを聞く */
+  function agreeRow(): { row: HTMLElement; open: () => Promise<void>; close: () => void } {
     const row = document.createElement("div");
     row.className = "row";
     row.hidden = true;
     row.setAttribute("role", "alert");
     const text = span("row-text", "");
-    text.append(span("row-title", AGREE));
+    const note = span("row-note", "");
+    text.append(span("row-title", AGREE), note);
+    const choices = span("see-callers", "");
+    const close = () => void (row.hidden = true);
     const button = (label: string, className: string, press: () => void) => {
-      const element = Object.assign(document.createElement("button"), { type: "button", className, textContent: label });
-      element.addEventListener("click", () => {
-        row.hidden = true;
-        press();
-      });
+      const element = Object.assign(document.createElement("button"), { type: "button", className: `button ${className} is-small`, textContent: label });
+      element.addEventListener("click", press);
       return element;
     };
-    row.append(text, button("やめる", "button is-text is-small", () => {}), button("了解を取った", "button is-tonal is-small", () => void act("see_others", { agreed: true })));
-    return row;
+    const open = async () => {
+      row.hidden = false;
+      note.textContent = "通話を探しています";
+      const cancel = button("やめる", "is-text", close);
+      choices.replaceChildren(cancel);
+      const callers = await call<Caller[]>("see_callers").catch(() => []);
+      note.textContent = callersText(callers);
+      choices.replaceChildren(
+        cancel,
+        ...callers.map(({ key, name }) =>
+          button(`${name} の相手に了解を取った`, "is-tonal", () => {
+            close();
+            void act("see_others", { agreed: true, caller: key });
+          }),
+        ),
+        ...(callers.length === 0 ? [button("もう一度探す", "is-tonal", () => void open())] : []),
+      );
+    };
+    row.append(text, choices);
+    return { row, open, close };
   }
 
   for (const [list, kinds] of [["contents", CONTENTS], ["signs", SIGNS]] as const) {
@@ -147,16 +167,16 @@ export async function setupSee() {
       box.addEventListener("change", () => {
         if (agree && box.checked) {
           box.checked = false;
-          agree.hidden = false;
+          void agree.open();
           return;
         }
-        if (agree) agree.hidden = true;
+        agree?.close();
         void act("see_switch", { kind, on: box.checked });
       });
       switches.set(kind, { box, waiting });
       row.append(text, box);
       $(list).append(row);
-      if (agree) $(list).append(agree);
+      if (agree) $(list).append(agree.row);
     }
   }
   foldList($("sent"), "see-sent");

@@ -168,10 +168,11 @@ impl Ear {
         tape.length()
     }
 
-    /// いま、確かめながら聞けているか（音が届いていなければ false）
-    pub fn listening(&self) -> bool {
-        let tape = self.tape();
-        tape.streak >= 2 && !tape.kept.is_empty()
+    /// 聞いているか、聞いた音をまだ持っているか
+    pub fn holding(&self) -> bool {
+        let mut tape = self.tape();
+        tape.trim(Instant::now());
+        tape.streak >= 1 || !tape.kept.is_empty()
     }
 
     /// 音を開けなかったか
@@ -411,31 +412,41 @@ pub fn names(pids: Vec<Option<u32>>) -> Vec<String> {
     vec![String::new(); pids.len()]
 }
 
-/// 音を扱っているプロセスの、もとのアプリの番号と名前。声と通知音を別の子が出すアプリもあるので、同じ名前が続くいちばん上まで上る
+/// 音を扱っているプロセスの、もとのアプリ
+#[derive(Debug, Clone, PartialEq)]
+pub struct Owner {
+    pub pid: u32,
+    pub exe: String,
+    /// さらに上の、別のアプリの番号（このアプリを起動したもの）
+    pub above: Vec<u32>,
+}
+
+/// 声と通知音を別の子が出すアプリもあるので、同じ名前が続くいちばん上まで上る
 #[cfg(windows)]
-pub fn owners(pids: Vec<u32>) -> Vec<(u32, String)> {
+pub fn owners(pids: Vec<u32>) -> Vec<Owner> {
     use crate::screen::process_name;
     if pids.is_empty() {
         return Vec::new();
     }
     let parents: std::collections::HashMap<u32, u32> = crate::care::process::entries().unwrap_or_default().into_iter().collect();
+    let up = |pid: u32| parents.get(&pid).copied().filter(|parent| *parent != 0 && *parent != pid);
     let top = |mut pid: u32| {
-        let mut name = process_name(pid);
+        let mut exe = process_name(pid);
         for _ in 0..8 {
-            let Some(parent) = parents.get(&pid).copied() else { break };
-            let above = process_name(parent);
-            if above.is_empty() || !(above.eq_ignore_ascii_case(&name) || name.eq_ignore_ascii_case("msedgewebview2.exe")) {
+            let Some(parent) = up(pid) else { break };
+            let name = process_name(parent);
+            if name.is_empty() || !(name.eq_ignore_ascii_case(&exe) || exe.eq_ignore_ascii_case("msedgewebview2.exe")) {
                 break;
             }
-            (pid, name) = (parent, above);
+            (pid, exe) = (parent, name);
         }
-        (pid, name)
+        Owner { pid, exe, above: std::iter::successors(up(pid), |pid| up(*pid)).take(16).collect() }
     };
     pids.into_iter().map(top).collect()
 }
 
 #[cfg(not(windows))]
-pub fn owners(_: Vec<u32>) -> Vec<(u32, String)> {
+pub fn owners(_: Vec<u32>) -> Vec<Owner> {
     Vec::new()
 }
 

@@ -135,7 +135,7 @@ pub fn clear() {
 pub fn forget(words: &[String]) {
     // 音のままでは、そのことばが入っているか分からないので、全部捨てる
     super::ears::clear();
-    super::talk::clear();
+    super::talk::drop_sound();
     let mut eyes = eyes();
     let hit = |text: &str| words.iter().any(|w| !w.is_empty() && text.contains(w.as_str()));
     if eyes.last.as_ref().is_some_and(|(_, asked, reply, _)| hit(asked) || hit(reply)) {
@@ -153,7 +153,7 @@ pub fn watch(app: &AppHandle) {
         let mut dice = chrono::Utc::now().timestamp_subsec_nanos();
         loop {
             std::thread::sleep(EVERY);
-            if !on(&app, Wish::Watch) {
+            if !on(&app, Wish::Watch) && !may(&app, Kind::Others) {
                 clear();
                 continue;
             }

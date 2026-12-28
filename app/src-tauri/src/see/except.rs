@@ -238,22 +238,28 @@ pub fn video(tab: &Tab) -> bool {
         && worded(&tab.title).is_none()
 }
 
-/// 人と話すアプリか
-pub fn talks(exe: &str) -> bool {
-    is(TALK_APPS, &stem(exe))
-}
-
-/// 通話できるページ：ホスト（下のドメインも）と、道の始まり。見せない見分け（`TALK_PAGES`）は広めなので、聞いてよいほうは別に、短く決める
-const CALL_PAGES: &[(&str, &str)] = &[
-    ("meet.google.com", "/"), ("teams.microsoft.com", "/"), ("teams.live.com", "/"), ("teams.cloud.microsoft", "/"), ("discord.com", "/channels/"), ("app.zoom.us", "/wc/"),
-    ("whereby.com", "/"), ("webex.com", "/"), ("app.slack.com", "/"), ("messenger.com", "/"), ("web.whatsapp.com", "/"), ("app.gather.town", "/"), ("ovice.com", "/"),
+/// 通話のアプリ。見せない見分け（`TALK_APPS`）は広めなので、聞いてよいほうは別に、短く決める
+const CALL_APPS: &[&str] = &[
+    "discord", "discordptb", "discordcanary", "vesktop", "line", "slack", "teams", "ms-teams", "msteams", "zoom", "skype", "webex", "ciscocollabhost", "telegram", "whatsapp", "whatsapp.root", "signal", "messenger",
+    "wechat", "weixin", "kakaotalk", "viber", "element", "guilded", "teamspeak", "teamspeak3", "ts3client_win64", "mumble",
+];
+/// 通話できるページ：ホスト（下のドメインも）・道の始まり・道が会議を表すか（表さないものは、通話したまま別の会話を開くと道が変わる）
+const CALL_PAGES: &[(&str, &str, bool)] = &[
+    ("meet.google.com", "/", true), ("teams.microsoft.com", "/", false), ("teams.live.com", "/", false), ("teams.cloud.microsoft", "/", false), ("discord.com", "/channels/", false), ("app.zoom.us", "/wc/", true),
+    ("whereby.com", "/", true), ("webex.com", "/", true), ("app.slack.com", "/", false), ("messenger.com", "/", false), ("web.whatsapp.com", "/", false), ("app.gather.town", "/", true), ("ovice.com", "/", true),
 ];
 
-/// 通話できるページか（シークレットウィンドウのものは除く）
-pub fn call_page(tab: &Tab) -> bool {
-    let Ok(url) = tauri::Url::parse(&tab.url) else { return false };
+/// 通話のアプリか
+pub fn calls(exe: &str) -> bool {
+    is(CALL_APPS, &stem(exe))
+}
+
+/// 通話できるページなら、そのサイトと、会議を表す道
+pub fn call_place(url: &str) -> Option<(&'static str, String)> {
+    let url = tauri::Url::parse(url).ok().filter(|url| url.scheme() == "https")?;
     let host = url.host_str().unwrap_or("").to_lowercase();
-    !tab.incognito && url.scheme() == "https" && CALL_PAGES.iter().any(|(site, start)| (host == *site || host.ends_with(&format!(".{site}"))) && url.path().starts_with(start))
+    let (site, _, meeting) = CALL_PAGES.iter().find(|(site, start, _)| (host == *site || host.ends_with(&format!(".{site}"))) && url.path().starts_with(start))?;
+    Some((*site, if *meeting { url.path().to_string() } else { String::new() }))
 }
 
 /// 音を出していたら、だれかと話しているかもしれないアプリか。Chrome のほかのブラウザと、中で何が動いているか分からないものも（聞くだけの通話かもしれない）

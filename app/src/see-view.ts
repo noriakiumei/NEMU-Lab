@@ -19,6 +19,18 @@ export type View = {
 /** 「ほかの人の声・通話」をオンにする前に読む文 */
 export const AGREE = "相手のことばが、文字になって外の AI の会社へ送られます。相手に了解を取ってから使ってください";
 
+/** いま通話していそうなところ */
+export interface Caller {
+  key: string;
+  name: string;
+}
+
+export function callersText(callers: Caller[]): string {
+  return callers.length === 0
+    ? "いま聞ける通話が見つかりません。相手の声が聞こえているときに、もう一度探してください"
+    : "聞くのは、選んだ通話だけです。通話が終わるか、しばらく音がないと、オフに戻ります";
+}
+
 type Text = { label: string; note: string; leaks?: string };
 
 /** 中身を渡すもの。道具を持たず、会話を残さない、1 回だけの呼び出しに渡す */
