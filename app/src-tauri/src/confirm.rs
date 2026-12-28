@@ -58,6 +58,8 @@ static FULL_ACCESS: AtomicBool = AtomicBool::new(true);
 static BACKGROUND: AtomicBool = AtomicBool::new(true);
 /// 触らせないアプリ（実行ファイルの名前。#187）
 static BLOCKED_APPS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// 触らせないアプリを書いたファイルがあるのに、読めなかった（使う人が書き直すまで）
+static BLOCKED_UNREAD: AtomicBool = AtomicBool::new(false);
 static LOADED: OnceLock<()> = OnceLock::new();
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -165,10 +167,11 @@ fn file(app: &AppHandle) -> Option<PathBuf> {
 
 fn load(app: &AppHandle) {
     LOADED.get_or_init(|| {
-        let settings: AiSettings = file(app)
-            .and_then(|f| std::fs::read_to_string(f).ok())
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default();
+        let text = file(app).map(std::fs::read);
+        let read: Option<AiSettings> = text.as_ref().and_then(|t| t.as_ref().ok()).and_then(|t| serde_json::from_slice(t).ok());
+        let first_time = matches!(&text, Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound);
+        BLOCKED_UNREAD.store(read.is_none() && !first_time, Ordering::Relaxed);
+        let settings = read.unwrap_or_default();
         FULL_ACCESS.store(settings.full_access, Ordering::Relaxed);
         BACKGROUND.store(settings.background, Ordering::Relaxed);
         if let Ok(mut blocked) = BLOCKED_APPS.lock() {
@@ -196,6 +199,12 @@ pub fn set_background_mode(app: &AppHandle, on: bool) -> Result<(), String> {
 pub fn blocked_apps(app: &AppHandle) -> Vec<String> {
     load(app);
     BLOCKED_APPS.lock().map(|b| b.clone()).unwrap_or_default()
+}
+
+/// 触らせないアプリ。設定のファイルがあるのに読めなかったときは、分からないので None（使う人が書き直すまで）
+pub fn known_blocked_apps(app: &AppHandle) -> Option<Vec<String>> {
+    let apps = blocked_apps(app);
+    (!BLOCKED_UNREAD.load(Ordering::Relaxed)).then_some(apps)
 }
 
 /// いまの設定をファイルに残す
@@ -274,7 +283,9 @@ pub fn set_blocked_apps(app: AppHandle, apps: Vec<String>) -> Result<(), String>
     if let Ok(mut blocked) = BLOCKED_APPS.lock() {
         *blocked = apps;
     }
-    save(&app)
+    save(&app)?;
+    BLOCKED_UNREAD.store(false, Ordering::Relaxed);
+    Ok(())
 }
 
 #[cfg(test)]

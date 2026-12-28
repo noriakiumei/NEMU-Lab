@@ -385,11 +385,10 @@ pub fn setup(app: &App) -> tauri::Result<()> {
                     eprintln!("裏操作モードを残せなかった: {e}");
                 }
             }
-            // チェックはメニューが先に切り替えている。残せなかったときは、`show_see_pause` が実際の様子に合わせる
+            // チェックはメニューが先に切り替えている。`show_see_pause` が、実際の様子に合わせ直す
             "see-pause" => {
-                let on = app.state::<SeePauseItem>().0.is_checked().unwrap_or(true);
-                if let Err(e) = crate::see::pause(app, on) {
-                    eprintln!("「ちょっと見ないで」を残せなかった: {e}");
+                if let Err(e) = crate::see::toggle_pause(app) {
+                    crate::perform::say(app, &e, crate::messages::Emotion::Sad);
                 }
             }
             "hide" => {

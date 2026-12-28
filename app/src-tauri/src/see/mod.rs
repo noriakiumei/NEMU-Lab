@@ -144,7 +144,7 @@ fn change(app: &AppHandle, stops: bool, edit: impl FnOnce(&mut Settings) -> Resu
     }
     drop(slot);
     show(app);
-    saved
+    saved.map_err(|e| if stops { format!("いまは止めたけれど、アプリを開き直すと元に戻ります。{e}") } else { e })
 }
 
 fn save(app: &AppHandle, settings: &Settings) -> Result<(), String> {
@@ -182,21 +182,36 @@ pub fn paused(app: &AppHandle) -> bool {
     settings(app).paused(now())
 }
 
-/// 「ちょっと見ないで」を始める・やめる（設定・チャットの印・タスクトレイから）
-pub fn pause(app: &AppHandle, on: bool) -> Result<(), String> {
-    change(app, on, |s| {
+/// 「ちょっと見ないで」を始める・やめる（設定・チャットの印・タスクトレイから）。
+/// 押した側の印は古いことがあるので、いま本当に止めているかで決める（止めたつもりで止まらないことがないように）
+pub fn toggle_pause(app: &AppHandle) -> Result<(), String> {
+    let on = !paused(app);
+    let saved = change(app, on, |s| {
         s.paused_until = on.then(|| now() + PAUSE);
         Ok(())
-    })?;
+    });
     if on {
-        // 1 時間たったら、印を戻す
-        let app = app.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(PAUSE as u64 + 1));
-            show(&app);
-        });
+        show_when_over(app);
     }
-    Ok(())
+    saved
+}
+
+/// 起動したとき：前から止めていれば、終わったときに印を戻す
+pub fn init(app: &AppHandle) {
+    if paused(app) {
+        show_when_over(app);
+    }
+}
+
+/// 「ちょっと見ないで」が終わったら、印を戻す。PC が眠っていたあともすぐ合うように、短く見直す
+fn show_when_over(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        while paused(&app) {
+            std::thread::sleep(std::time::Duration::from_secs(15));
+        }
+        show(&app);
+    });
 }
 
 fn remember_unknown(list: &mut Vec<String>, app: &str) {
@@ -246,8 +261,8 @@ pub fn see_switch(app: AppHandle, kind: Kind, on: bool) -> Result<View, String> 
 }
 
 #[tauri::command]
-pub fn see_pause(app: AppHandle, on: bool) -> Result<View, String> {
-    pause(&app, on)?;
+pub fn see_pause(app: AppHandle) -> Result<View, String> {
+    toggle_pause(&app)?;
     Ok(view(&app))
 }
 
@@ -292,7 +307,11 @@ pub struct Look {
 pub async fn see_look(app: AppHandle) -> Result<Look, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let front = front::read();
-        let seen = except::judge(&front, &crate::confirm::blocked_apps(&app), &settings(&app).apps);
+        // 触らせないアプリが読めないときは、どれがそうか分からないので、全部見せない
+        let seen = match crate::confirm::known_blocked_apps(&app) {
+            Some(blocked) => except::judge(&front, &blocked, &settings(&app).apps),
+            None => except::Seen::Hidden(except::Hide::Blocked),
+        };
         if seen == except::Seen::Hidden(except::Hide::UnknownApp) && except::may_choose(&front.exe) {
             remember_unknown(&mut UNKNOWN.lock().unwrap_or_else(|e| e.into_inner()), &front.exe);
         }
@@ -349,6 +368,8 @@ mod tests {
         assert!(ALL.iter().all(|k| s.may(*k, ALL, 100 + PAUSE)));
         // 時計が戻っても、止めたまま
         assert!(!s.may(Kind::Pc, ALL, 0));
+        // 時間が過ぎてから開き直したら、止めていない
+        assert!(!s.paused(100 + PAUSE));
         // アプリを開き直しても、止めたまま
         let again = parse(Some(serde_json::to_string(&s).unwrap()));
         assert_eq!(again, s);

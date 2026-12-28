@@ -304,6 +304,7 @@ pub fn run() {
             routine::start(app.handle().clone());
             // ビルドの片づけをオンにしていれば、古いビルドを消す
             care::start(app.handle().clone());
+            see::init(app.handle());
             // 使っていないあいだに、自分から踊りを覚える（はじめは「しない」）
             dances::practice::start(app.handle().clone());
             // クラウドにつないでいれば同期を始める。箱庭を進める PC かどうかを、箱庭より前に決める

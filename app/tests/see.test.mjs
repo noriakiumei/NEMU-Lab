@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { createContext, runInContext } from "node:vm";
 import { createServer } from "vite";
 
 const vite = await createServer({
@@ -44,4 +45,46 @@ test("the mark shows only while something is on, and one press stops it", () => 
 test("what cannot be prevented is written next to the switch", () => {
   const text = Object.fromEntries(CONTENTS);
   assert.ok(text.screen.leaks && text.titles.leaks);
+});
+
+test("the extension answers only for one normal page in use", async () => {
+  const tab = (more) => ({ id: 3, windowId: 1, title: "作ったページ", url: "https://example.com/", active: true, ...more });
+  /** 拡張に「いま使っているタブは」と聞いたときの答え */
+  const focused = async (windows) => {
+    const answers = [];
+    const event = { addListener() {} };
+    class Socket {
+      static OPEN = 1;
+      static CONNECTING = 0;
+      readyState = 1;
+      constructor() {
+        Socket.last = this;
+      }
+      send(text) {
+        answers.push(JSON.parse(text));
+      }
+      close() {}
+    }
+    const events = new Proxy({}, { get: (_, name) => (String(name).startsWith("on") ? event : async () => []) });
+    const chrome = new Proxy(
+      { windows: new Proxy({ getAll: async (filter) => windows.filter((w) => filter.windowTypes.includes(w.type)) }, { get: (own, name) => own[name] ?? events[name] }) },
+      { get: (own, name) => own[name] ?? (name === "runtime" ? { ...{ getManifest: () => ({ version: "0" }) }, onInstalled: event, onStartup: event, onMessage: event } : events) },
+    );
+    const context = createContext({ chrome, WebSocket: Socket, navigator: { userAgent: "" }, console, setTimeout: () => 0, setInterval: () => 0, clearInterval() {}, clearTimeout() {}, URL });
+    runInContext(readFileSync(new URL("../chrome-extension/background.js", import.meta.url), "utf8"), context);
+    await Socket.last.onmessage({ data: JSON.stringify({ id: 9, cmd: "focused" }) });
+    for (let i = 0; i < 20 && !answers.some((a) => a.id === 9); i++) {
+      await new Promise((done) => setImmediate(done));
+    }
+    const answer = answers.find((a) => a.id === 9);
+    assert.equal(answer?.ok, true, JSON.stringify(answers));
+    return answer.result;
+  };
+  const win = (more) => ({ type: "normal", focused: true, incognito: false, tabs: [tab({ id: 2, active: false }), tab()], ...more });
+  assert.equal((await focused([win()])).id, 3);
+  assert.equal((await focused([win({ tabs: [tab({ splitViewId: -1 })] })])).id, 3);
+  assert.equal(await focused([win({ incognito: true })]), null);
+  assert.equal(await focused([win({ focused: false })]), null);
+  assert.equal(await focused([win({ type: "popup" })]), null);
+  assert.equal(await focused([win({ tabs: [tab({ splitViewId: 7 })] })]), null);
 });

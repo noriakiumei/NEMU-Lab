@@ -8,6 +8,7 @@ use super::except::Tab;
 #[cfg(any(windows, test))]
 fn tab(answer: &serde_json::Value) -> Option<Tab> {
     Some(Tab {
+        id: answer["id"].as_i64()?,
         url: answer["url"].as_str()?.to_string(),
         title: answer["title"].as_str()?.to_string(),
         incognito: answer["incognito"].as_bool()?,
@@ -30,11 +31,13 @@ pub fn read() -> Front {
     // 拡張は Chrome だけ。ほかのブラウザは、確かめられないので見せない（`except.rs`）。
     // シークレットウィンドウを前にしているときは、拡張はふつうのウィンドウを「使っている」と答えない
     let chrome = exe.eq_ignore_ascii_case("chrome.exe");
-    let tab = (chrome && crate::extension::connected())
-        .then(|| crate::extension::call("focused", serde_json::json!({})).ok().as_ref().and_then(tab))
-        .flatten();
+    let focused = || {
+        (chrome && crate::extension::connected()).then(|| crate::extension::call("focused", serde_json::json!({})).ok().as_ref().and_then(tab)).flatten()
+    };
+    let tab = focused();
     let password = win::password(before.hwnd, chrome);
-    if win::front().as_ref() != Some(&before) {
+    // 題名が同じまま、ページだけが替わることもある。タブと場所も、読む前と後で比べる
+    if focused() != tab || win::front().as_ref() != Some(&before) {
         return Front::default();
     }
     Front { exe, title: before.title, own: false, tab, password }
@@ -45,7 +48,7 @@ mod win {
     use uiautomation::types::{TreeScope, UIProperty};
     use uiautomation::variants::Variant;
     use uiautomation::UIAutomation;
-    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId};
+    use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId};
 
     #[derive(PartialEq)]
     pub struct Window {
@@ -69,19 +72,26 @@ mod win {
         }
     }
 
+    fn made_with_chrome(hwnd: isize) -> bool {
+        let mut name = [0u16; 64];
+        // SAFETY: ウィンドウの種類の名前を読むだけ
+        let length = unsafe { GetClassNameW(windows::Win32::Foundation::HWND(hwnd as _), &mut name) }.max(0) as usize;
+        String::from_utf16_lossy(&name[..length]).starts_with("Chrome_WidgetWin")
+    }
+
     /// パスワードの欄が見えているか。確かめられなければ None。
-    /// `page`：Web のページの中も見る。ページの中身がまだ読めないときは、確かめられなかったことにする
+    /// Web のページと、Chrome の仕組みで動くアプリ（Electron など）は、中身がまだ読めないとき、確かめられなかったことにする
     pub fn password(hwnd: isize, page: bool) -> Option<bool> {
         let automation = UIAutomation::new().ok()?;
         let window = automation.element_from_handle(windows::Win32::Foundation::HWND(hwnd as _).into()).ok()?;
         let is = |property, value: Variant| automation.create_property_condition(property, value, None).ok();
-        if page {
+        if page || made_with_chrome(hwnd) {
             let document = is(UIProperty::ControlType, Variant::from(uiautomation::types::ControlType::Document as i32))?;
             let document = window.find_first(TreeScope::Descendants, &document).ok()?;
             document.find_first(TreeScope::Children, &automation.create_true_condition().ok()?).ok()?;
         }
         let field = automation.create_and_condition(is(UIProperty::IsPassword, Variant::from(true))?, is(UIProperty::IsOffscreen, Variant::from(false))?).ok()?;
-        // 「見つからない」も Err で返るので、数で見る。読めなかったときだけ Err になる
+        // 「ない」と「読めなかった」を分けたいので、1 つ探すのではなく、全部探して数を見る
         window.find_all(TreeScope::Subtree, &field).ok().map(|found| !found.is_empty())
     }
 }
@@ -93,9 +103,9 @@ mod tests {
 
     #[test]
     fn an_answer_with_missing_parts_confirms_nothing() {
-        let full = json!({ "url": "https://example.com/", "title": "例", "incognito": false });
-        assert_eq!(tab(&full), Some(Tab { url: "https://example.com/".into(), title: "例".into(), incognito: false }));
-        for key in ["url", "title", "incognito"] {
+        let full = json!({ "id": 3, "url": "https://example.com/", "title": "例", "incognito": false });
+        assert_eq!(tab(&full), Some(Tab { id: 3, url: "https://example.com/".into(), title: "例".into(), incognito: false }));
+        for key in ["id", "url", "title", "incognito"] {
             let mut part = full.clone();
             part.as_object_mut().unwrap().remove(key);
             assert_eq!(tab(&part), None, "{key}");

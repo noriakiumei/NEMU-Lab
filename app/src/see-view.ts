@@ -40,6 +40,7 @@ const HIDES: Record<string, string> = {
   browser: "ふつうのタブだと確かめられないブラウザ",
   page: "Web のページではない",
   payment: "支払いや銀行の画面とみた",
+  login: "ログインの画面とみた",
   password: "パスワードの欄が見えている",
   passwordUnknown: "パスワードの欄があるか、確かめられなかった",
   unknownApp: "種類を知らないアプリ",
