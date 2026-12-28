@@ -58,6 +58,12 @@ const SIDES = {
   agy: ['high', 'medium', 'low'].map((effort) => ({ brain: 'agy', model: AGY, effort })),
   claude: [['opus', 'high'], ['opus', 'low'], ['sonnet', 'low'], ['haiku', 'low']].map(([model, effort]) => ({ brain: 'claude', model, effort })),
 };
+/** BENCH_SIDES="claude:sonnet:low,agy:gemini-helium:low" で、比べる組み合わせと順番を選ぶ（頭脳が替わるところで区切って動かす） */
+const groups = (process.env.BENCH_SIDES ?? '').split(',').filter(Boolean).map((one) => one.split(':')).reduce((all, [brain, model, effort]) => {
+  if (all.at(-1)?.[0].brain !== brain) all.push([]);
+  all.at(-1).push({ brain, model, effort });
+  return all;
+}, []);
 const name = (side) => `${side.brain} ${side.model} ${side.effort}`;
 
 function find(brain) {
@@ -224,8 +230,9 @@ if (parts.includes('info')) {
   save();
   console.log(result.info.claude, '\n', result.info.agy, '\n', result.info.models, '\n', result.info.help);
 }
-if (parts.includes('agy')) await compare('speed', SIDES.agy, SAYS);
-if (parts.includes('claude')) await compare('speed', SIDES.claude, SAYS);
+for (const sides of groups) await compare('speed', sides, SAYS);
+if (!groups.length && parts.includes('agy')) await compare('speed', SIDES.agy, SAYS);
+if (!groups.length && parts.includes('claude')) await compare('speed', SIDES.claude, SAYS);
 if (parts.includes('tone')) {
   const light = SIDES.claude.slice(1);
   await compare('tone', light, TONES.flatMap(([id, words, tone]) => [[`${id}-なし`, spoken(words)], [`${id}-あり`, spoken(words, tone), tone]]));
