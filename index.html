@@ -340,6 +340,7 @@ function treeView() {
       const h = Math.max(row + 1, 1) * rh; for (const [id, px, ro, w, hh, f] of ids) out[id] = box(px, y + rh * (ro + 0.5), w, hh, one ? 9 : hh / 2, f && { ...f, cls: "in" });
       out[a.id] = box(ax + aw / 2, y + h / 2, aw, 25, 9, { ...fit(a.name, aw - 10, 24, 13, 9), cls: a.raw.files ? "in" : "out" }); y += h + (one ? 7 : 2);
     }
+    y = Math.max(y, y0 + 32); // 中身を載せないリポジトリも、名前の箱は出す
     const rh = Math.min(y - y0 - 4, 74); out[r.id] = box(rw / 2, (y0 + y) / 2, rw, rh, 16, { ...fit(r.name, rw - 10, rh, 16, 10), cls: "in" }); y += 14;
   }
   H = y;
@@ -548,7 +549,7 @@ function panel() {
   else if (n.type === "ext") body = [el("h2", {}, n.name), n.raw.note && el("p", {}, n.raw.note), ...items("つながり", edgeItems((e) => [idOf(e.from), idOf(e.to)].includes(n.id)), 12)];
   else if (n.type === "area") body = [...systemPanel(n), ...items("ほかの領域とのつながり", edgeItems((e) => st.scope !== "all" && [e.from, e.to].includes(n.raw.key)), 12)];
   else { const l = n.raw; body = [el("h2", {}, l.path || "直下のファイル"), el("p", {}, `${n.repo.key}・${n.up.name}`), stats(["ファイル", l.files], ["30 日の変更", l.changes], ["最後の変更", l.at ? md(l.at) : "不明"]), ...items("中身", Object.entries(l.kinds).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${KIND[k][0]} ${v}`)), ...items("ファイル", l.names, 8), el("p", {}, link(`${n.repo.url}/tree/main/${l.path}`, "GitHub で開く"))]; }
-  const area = n?.type === "leaf" && !n.file ? n.up : n?.type === "area" && !n.part ? n : null, dive = area?.raw.files ? el("button", { class: "go", type: "button", onclick: () => go(area.id) }, `${area.name} のしくみを見る`) : n?.type === "repo" && st.scope === "all" ? el("button", { class: "go", type: "button", onclick: () => go(n.id) }, `${n.repo.key} の中を見る`) : null;
+  const area = n?.type === "leaf" && !n.file ? n.up : n?.type === "area" && !n.part ? n : null, dive = area?.raw.files ? el("button", { class: "go", type: "button", onclick: () => go(area.id) }, `${area.name} のしくみを見る`) : n?.type === "repo" && !n.raw.closed && st.scope === "all" ? el("button", { class: "go", type: "button", onclick: () => go(n.id) }, `${n.repo.key} の中を見る`) : null;
   box.classList.toggle("open", !!n); box.replaceChildren(el("button", { id: "close", type: "button", onclick: () => { st.sel = null; panel(); mark(); } }, "閉じる"), ...body.filter(Boolean)); if (dive) box.children[1].after(dive); box.scrollTop = 0;
   // せまい画面では説明が下に重なるので、選んだものを上の見える所へ動かす
   if (n && getComputedStyle(box).position === "fixed") { const b = dom.get(n.id)?.getBoundingClientRect(); if (b?.width) scrollBy({ top: b.top + b.height / 2 - innerHeight * 0.24, behavior: matchMedia("(prefers-reduced-motion:reduce)").matches ? "auto" : "smooth" }); }
@@ -558,7 +559,7 @@ const slug = () => (inBrain() ? `${BRAIN}${brain.part ? `-${brain.part}` : ""}` 
 let routed = false;
 const mind = () => { document.title = `ネムの脳図鑑${brain.name ? `：${brain.name}` : ""}`; if (location.hash.slice(1) !== slug()) history[routed ? "replaceState" : "pushState"](null, "", `#${slug()}`); };
 function refresh(move = true) {
-  press("views", VIEWS, "view"); press("scopes", { all: "全体", ...Object.fromEntries(data.repos.map((r) => [r.key, r.key])), ...(data.brain ? { [BRAIN]: "ネムの脳" } : {}) }, "scope", repoKey(), (k) => { if (k === BRAIN) brain.open(); go(k); }); press("colors", COLORS, "color"); press("sizes", { ...SIZES, ...(inArea() ? { files: "行の数" } : {}) }, "size");
+  press("views", VIEWS, "view"); press("scopes", { all: "全体", ...Object.fromEntries(data.repos.filter((r) => !r.closed).map((r) => [r.key, r.key])), ...(data.brain ? { [BRAIN]: "ネムの脳" } : {}) }, "scope", repoKey(), (k) => { if (k === BRAIN) brain.open(); go(k); }); press("colors", COLORS, "color"); press("sizes", { ...SIZES, ...(inArea() ? { files: "行の数" } : {}) }, "size");
   // せまい画面で横に流れる列は、選んだものが見える所まで動かす
   const list = $("scopes"), on = list.querySelector("[aria-pressed=true]"); if (on) list.scrollLeft += on.getBoundingClientRect().left + on.offsetWidth / 2 - list.getBoundingClientRect().left - list.clientWidth / 2;
   for (const id of ["views", "colors", "sizes"]) $(id).parentElement.hidden = inBrain();
