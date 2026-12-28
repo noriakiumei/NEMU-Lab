@@ -9,7 +9,9 @@ export type View = {
   pausedUntil: number | null;
   apps: string[];
   unknown: string[];
-  sent: { at: number; kind: Kind; why: Why }[];
+  sent: { at: number; kind: Kind; why: Why; took?: [number, number] }[];
+  /** いまの頭脳では中身を見せられないわけ。見せられるなら null */
+  brain: string | null;
 };
 
 type Text = { label: string; note: string; leaks?: string };
@@ -58,9 +60,14 @@ function clock(seconds: number): string {
   return new Date(seconds * 1000).toLocaleTimeString("ja-JP", { hour: "numeric", minute: "2-digit" });
 }
 
-export function sentText({ at, kind, why }: View["sent"][number]): string {
+export function sentText({ at, kind, why, took }: View["sent"][number]): string {
   const day = new Date(at * 1000).toLocaleDateString("ja-JP", { month: "numeric", day: "numeric" });
-  return `${day} ${clock(at)}　${LABELS.get(kind) ?? kind}（${WHYS[why] ?? why}）`;
+  return `${day} ${clock(at)}　${LABELS.get(kind) ?? kind}（${WHYS[why] ?? why}）${took ? `　返事まで ${took[0].toFixed(1)} 秒・${Math.max(1, Math.round(took[1] / 1024))} KB` : ""}`;
+}
+
+/** 中身を見せる種類が 1 つでもオンで、止めていなければ、チャットに「見せる」を出す */
+export function canShow(view: Pick<View, "on" | "pausedUntil">): boolean {
+  return view.pausedUntil === null && (view.on.includes("screen") || view.on.includes("titles"));
 }
 
 /** チャットの上の印。何もオンでなければ出さない。押すと、止める・やめるが 1 回で替わる */

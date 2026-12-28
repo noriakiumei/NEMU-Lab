@@ -12,7 +12,7 @@ const vite = await createServer({
   appType: "custom",
 });
 after(() => vite.close());
-const { CONTENTS, SIGNS, lookText, mark, sentText, stateText } = await vite.ssrLoadModule("/src/see-view.ts");
+const { CONTENTS, SIGNS, canShow, lookText, mark, sentText, stateText } = await vite.ssrLoadModule("/src/see-view.ts");
 const rust = (file) => readFileSync(new URL(`../src-tauri/src/see/${file}`, import.meta.url), "utf8");
 /** Rust の enum の項目を、画面に渡る名前（camelCase）で */
 const variants = (text, name) =>
@@ -42,6 +42,13 @@ test("the mark shows only while something is on, and one press stops it", () => 
   assert.match(stateText({ on: ["screen"], pausedUntil: 100 }), /何も見せません/);
 });
 
+test("the button to show appears only while a window may be shown", () => {
+  assert.equal(canShow({ on: ["pc", "voice"], pausedUntil: null }), false);
+  assert.equal(canShow({ on: ["titles"], pausedUntil: null }), true);
+  assert.equal(canShow({ on: ["screen"], pausedUntil: 100 }), false);
+  assert.match(sentText({ at: 0, kind: "screen", why: "asked", took: [4.23, 150_000] }), /4\.2 秒・146 KB/);
+});
+
 test("what cannot be prevented is written next to the switch", () => {
   const text = Object.fromEntries(CONTENTS);
   assert.ok(text.screen.leaks && text.titles.leaks);
@@ -50,7 +57,7 @@ test("what cannot be prevented is written next to the switch", () => {
 test("the extension answers only for one normal page in use", async () => {
   const tab = (more) => ({ id: 3, windowId: 1, title: "作ったページ", url: "https://example.com/", active: true, ...more });
   /** 拡張に「いま使っているタブは」と聞いたときの答え */
-  const focused = async (windows) => {
+  const focused = async (windows, ask = { cmd: "focused" }) => {
     const answers = [];
     const event = { addListener() {} };
     class Socket {
@@ -67,12 +74,12 @@ test("the extension answers only for one normal page in use", async () => {
     }
     const events = new Proxy({}, { get: (_, name) => (String(name).startsWith("on") ? event : async () => []) });
     const chrome = new Proxy(
-      { windows: new Proxy({ getAll: async (filter) => windows.filter((w) => !filter?.windowTypes || filter.windowTypes.includes(w.type)) }, { get: (own, name) => own[name] ?? events[name] }) },
+      { tabs: new Proxy({ get: async (id) => windows.flatMap((w) => w.tabs).find((t) => t.id === id) }, { get: (own, name) => own[name] ?? events[name] }), windows: new Proxy({ get: async (id) => windows.find((w) => w.id === id), getAll: async (filter) => windows.filter((w) => !filter?.windowTypes || filter.windowTypes.includes(w.type)) }, { get: (own, name) => own[name] ?? events[name] }) },
       { get: (own, name) => own[name] ?? (name === "runtime" ? { ...{ getManifest: () => ({ version: "0" }) }, onInstalled: event, onStartup: event, onMessage: event } : events) },
     );
     const context = createContext({ chrome, WebSocket: Socket, navigator: { userAgent: "" }, console, setTimeout: () => 0, setInterval: () => 0, clearInterval() {}, clearTimeout() {}, URL });
     runInContext(readFileSync(new URL("../chrome-extension/background.js", import.meta.url), "utf8"), context);
-    await Socket.last.onmessage({ data: JSON.stringify({ id: 9, cmd: "focused" }) });
+    await Socket.last.onmessage({ data: JSON.stringify({ id: 9, ...ask }) });
     for (let i = 0; i < 20 && !answers.some((a) => a.id === 9); i++) {
       await new Promise((done) => setImmediate(done));
     }
@@ -87,4 +94,13 @@ test("the extension answers only for one normal page in use", async () => {
   assert.equal(await focused([win({ focused: false })]), null);
   assert.equal(await focused([win({ type: "popup" })]), null);
   assert.equal(await focused([win({ tabs: [tab({ splitViewId: 7 })] })]), null);
+
+  // チャットを開いているあいだ：前に答えたタブが、いまも出ているか
+  const still = (more, tabId = 3) => focused([win({ id: 1, state: "normal", focused: false, ...more })], { cmd: "shown_tab", tabId });
+  assert.equal((await still({})).id, 3);
+  assert.equal(await still({}, 2), null, "選ばれていないタブ");
+  assert.equal(await still({ state: "minimized" }), null);
+  assert.equal(await still({ incognito: true }), null);
+  assert.equal(await still({ type: "popup" }), null);
+  assert.equal(await still({ tabs: [tab({ splitViewId: 7 })] }), null);
 });

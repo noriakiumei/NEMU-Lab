@@ -118,6 +118,13 @@ async function run(m) {
       const split = tab && tab.splitViewId !== undefined && tab.splitViewId !== -1;
       return tab && !split ? info(tab) : null;
     }
+    case "shown_tab": {
+      // 前に「focused」で答えたタブが、いまも、最小化していないふつうのウィンドウに出ているか（ほかのアプリの後ろにあってもよい）。違えば null
+      const tab = await chrome.tabs.get(m.tabId);
+      const win = await chrome.windows.get(tab.windowId);
+      const split = tab.splitViewId !== undefined && tab.splitViewId !== -1;
+      return tab.active && !win.incognito && win.type === "normal" && win.state !== "minimized" && !split ? info(tab) : null;
+    }
     case "download_start":
       return await downloadStart(m.url, m.tabId);
     case "download_state":

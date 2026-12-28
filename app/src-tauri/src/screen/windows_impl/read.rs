@@ -390,7 +390,7 @@ fn title_bar(hwnd: HWND) -> Option<DeskRect> {
 }
 
 /// 画像を scale 倍に縮める（1 以上なら、そのまま）
-fn shrink(image: image::RgbImage, scale: f64) -> image::RgbImage {
+pub(super) fn shrink(image: image::RgbImage, scale: f64) -> image::RgbImage {
     if scale >= 1.0 {
         return image;
     }

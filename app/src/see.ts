@@ -5,7 +5,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { DOUBLE_MS, onDelete } from "./ask-twice";
 import { foldList } from "./fold";
-import { CONTENTS, SIGNS, lookText, mark, sentText, stateText, type Kind, type Seen, type View } from "./see-view";
+import { CONTENTS, SIGNS, canShow, lookText, mark, sentText, stateText, type Kind, type Seen, type View } from "./see-view";
 
 /** 見分けを試すとき、ウィンドウを替えるのを待つ秒数 */
 const TRY_SECONDS = 5;
@@ -17,6 +17,7 @@ const sample: View = {
   pausedUntil: null,
   apps: [],
   unknown: ["some-game.exe", "drawing-tool.exe"],
+  brain: null,
   sent: allReady ? [{ at: Date.now() / 1000 - 300, kind: "pc", why: "talked" }] : [],
 };
 /** ブラウザで開いたときの見本 */
@@ -71,6 +72,9 @@ export async function setupSee() {
       markButton.textContent = shown.text;
       markButton.title = shown.title;
     }
+    $<HTMLButtonElement>("now").hidden = !canShow(view);
+    $("brain").hidden = view.brain === null;
+    $("brain").textContent = view.brain === null ? "" : `いまの頭脳：${view.brain}`;
     $("sent").replaceChildren(...view.sent.map((sent) => Object.assign(document.createElement("li"), { className: "row-note", textContent: sentText(sent) })));
     $("sent-none").hidden = view.sent.length > 0;
     $<HTMLButtonElement>("clear").disabled = view.sent.length === 0;

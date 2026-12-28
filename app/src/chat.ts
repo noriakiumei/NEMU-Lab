@@ -26,7 +26,7 @@ import { icon, type IconName } from "./icons";
 import { improved, watchImprovements } from "./improvements";
 import { afterLogin, setupLogin } from "./login";
 import { renderMarkdown } from "./markdown";
-import { dropTold, loadTold, shownText } from "./seen-told";
+import { KEPT, dropTold, loadTold, shownText } from "./seen-told";
 import { setupTasks } from "./tasks";
 import { CHAT_TYPING_KEY } from "./will";
 
@@ -131,6 +131,8 @@ const list = document.querySelector<HTMLOListElement>("#messages")!;
 const form = document.querySelector<HTMLFormElement>("#composer")!;
 const input = document.querySelector<HTMLTextAreaElement>("#input")!;
 const sendButton = document.querySelector<HTMLButtonElement>("#send")!;
+/** 見せるのは、ネムとの個チャだけ（決定 095） */
+const seeNow = document.querySelector<HTMLButtonElement>("#see-now")!;
 const attachButton = document.querySelector<HTMLButtonElement>("#attach")!;
 const attachFile = document.querySelector<HTMLInputElement>("#attach-file")!;
 const attachment = document.querySelector<HTMLElement>("#attachment")!;
@@ -173,7 +175,7 @@ const drafts = new Drafts(DRAFTS_KEY, localStorage);
 const recall = new Recall();
 /** 会話の中を探す（chat-search） */
 const search = setupChatSearch(list);
-type Sent = { to: Room; text: string; photo: string | null; files: FileCard[]; filed: boolean };
+type Sent = { to: Room; text: string; photo: string | null; files: FileCard[]; filed: boolean; look?: boolean };
 /** まだ返事が届いていない、最後に送ったもの。filed は、記録に出し終えたか */
 let lastSent: Sent | null = null;
 /** 声で話しかけた、最後のことば */
@@ -324,6 +326,7 @@ function openRoom(next: Room) {
   recall.reset();
   drawn = null;
   room = next;
+  seeNow.classList.toggle("is-elsewhere", room !== "nemu");
   unread.delete(next);
   localStorage.setItem(ROOM_KEY, next);
   save();
@@ -394,6 +397,7 @@ function bubble(turn: Turn, prev?: Turn, live = false): HTMLLIElement {
     item.append(name);
   }
   // ネムとネルカの返事は Markdown と数式で見せる（markdown.ts）。考え中・失敗・使う人の発言は、そのままの文字
+  const words = shownText(turn);
   // 見たものの話は、画面に出ていたことばが混ざるので、リンクなどにせず、そのままの文字で出す
   const rich = character && !turn.failed && !turn.seen && turn.text !== "";
   // 写真の発言は、LINE のように写真だけ（押すと大きく開く）
@@ -405,7 +409,23 @@ function bubble(turn: Turn, prev?: Turn, live = false): HTMLLIElement {
     renderMarkdown(text, turn.text, live);
     if (!live && improved("copy")) addCopyButtons(text, turn.text);
   } else {
-    text.textContent = shownText(turn);
+    text.textContent = words;
+  }
+  // 見たものの話は、いつもの頭脳に渡っていない。保存や作業を頼むときは、渡す文を入力欄に出し、使う人が読んで送ったものだけを渡す
+  if (turn.seen && turn.text === KEPT && words !== turn.text) {
+    const ask = document.createElement("button");
+    ask.type = "button";
+    ask.className = "button is-tonal is-small retry";
+    ask.textContent = "この内容で頼む";
+    ask.addEventListener("click", () => {
+      input.value = `${input.value.trim() || "次の内容で、お願い。（してほしいことに書きかえてね）"}\n「${words}」`;
+      // 見た中身が入ったので、書きかけをファイルに残さない
+      drafts.hold(room);
+      drafts.set(room, input.value);
+      fitInput();
+      input.focus();
+    });
+    text.append(ask);
   }
   if (turn.stopped) {
     const note = document.createElement("small");
@@ -434,7 +454,7 @@ function bubble(turn: Turn, prev?: Turn, live = false): HTMLLIElement {
     again.textContent = "もう一度頼む";
     again.disabled = waiting;
     again.addEventListener("click", () => {
-      if (!waiting) void send(sent.to, sent.text, sent.photo, sent.files, sent.filed);
+      if (!waiting) void send(sent.to, sent.text, sent.photo, sent.files, sent.filed, sent.look);
     });
     text.append(again);
   }
@@ -818,6 +838,7 @@ function chooseBrain(id: string) {
 
 function showBrains() {
   const chosen = chosenBrain();
+  if (desktop) void invoke("chat_brain", { brain: chosen?.id ?? null });
   void showModels();
   brainList.replaceChildren();
   for (const brain of brains) {
@@ -1017,10 +1038,10 @@ function showWaiting(on: boolean) {
   sendButton.title = on && !here ? `${busyRoom === "group" ? "グループ" : NAMES[busyRoom as Speaker]}の返事を考えています` : "";
 }
 
-/** again は、もう一度頼むとき（使う人の発言は、もう記録に出ている） */
-async function send(to: Room, text: string, photo: string | null = null, files: FileCard[] = [], again = false) {
+/** again は、もう一度頼むとき（使う人の発言は、もう記録に出ている）。look は、いま使っているウィンドウを見せて聞くとき */
+async function send(to: Room, text: string, photo: string | null = null, files: FileCard[] = [], again = false, look = false) {
   retryable = null;
-  lastSent = { to, text, photo, files, filed: again };
+  lastSent = { to, text, photo, files, filed: again, look };
   // 写真は先に写真のフォルダに置いて、名前で記録する（ブラウザのダミーでは data: の URL のまま）
   let name: string | null = photo;
   if (photo && desktop && !again) {
@@ -1038,7 +1059,7 @@ async function send(to: Room, text: string, photo: string | null = null, files: 
     if (files.length > 0) push(to, { from: "user", text: "", files });
     if (text) push(to, { from: "user", text });
   }
-  const sent: Sent = { to, text, photo: name, files, filed: true };
+  const sent: Sent = { to, text, photo: name, files, filed: true, look };
   lastSent = sent;
   // 送ったら、読み返していても、いちばん下を見せる
   drawn = null;
@@ -1052,7 +1073,8 @@ async function send(to: Room, text: string, photo: string | null = null, files: 
     if (desktop) {
       // 返事は chat-done のあとに chat_status で受け取る（画面を閉じても届くように）
       const brain = chosenBrain();
-      await invoke("chat_send", { room: to, brain: brain?.id ?? null, ...chosenSetup(brain), text, photo: name, files: files.map((file) => file.name) });
+      if (look) await invoke("chat_look", { brain: brain?.id ?? null, ...chosenSetup(brain), text });
+      else await invoke("chat_send", { room: to, brain: brain?.id ?? null, ...chosenSetup(brain), text, photo: name, files: files.map((file) => file.name) });
     } else {
       // ブラウザのダミー：グループでは、ネムとネルカが 1 回ずつ答える
       const speakers: Speaker[] = to === "group" ? (/ネルカ/.test(text) ? ["nelka", "nemu"] : ["nemu", "nelka"]) : [to];
@@ -1122,9 +1144,20 @@ function restoreQueued() {
 }
 
 /** 入力欄の文を、返事が終わるまで取っておく */
-function queueInput() {
+async function queueInput() {
   const text = input.value.trim();
   if (!text || composing || pending !== null || pendingFiles.length > 0) return;
+  if (desktop && room === "nemu" && text.length <= 20 && (await invoke<boolean>("chat_refuse", { text }).catch(() => false))) {
+    push("nemu", { from: "user", text });
+    if (input.value.trim() === text) input.value = "";
+    drafts.set("nemu", "");
+    fitInput();
+    save();
+    render();
+    return;
+  }
+  // 聞いているあいだに書き足していたら、ためずに、もう一度送ってもらう
+  if (input.value.trim() !== text) return;
   queued.push({ to: room, text });
   keepQueued();
   input.value = "";
@@ -1194,7 +1227,7 @@ function resendAfterLogin() {
   const text = last ? turns(last.sent.to).find((turn) => turn.id === last.id)?.text : undefined;
   const next = afterLogin(waiting || submitting, text);
   if (next === "wait") window.setTimeout(resendAfterLogin, 300);
-  else if (next === "send" && last) void send(last.sent.to, last.sent.text, last.sent.photo, last.sent.files, last.sent.filed);
+  else if (next === "send" && last) void send(last.sent.to, last.sent.text, last.sent.photo, last.sent.files, last.sent.filed, last.sent.look);
 }
 
 /** 部屋 to の返事が失敗した。id はその発言。最後に送ったものへの返事なら、もう一度頼めるようにする */
@@ -1388,7 +1421,7 @@ form.addEventListener("submit", async (event) => {
   if (submitting) return;
   // Enter で送ったとき（ボタンでは送っていない）は、返事を止めずに、終わるまで取っておく（queue）
   if (waiting && improved("queue") && event instanceof SubmitEvent && event.submitter !== sendButton) {
-    queueInput();
+    void queueInput();
     return;
   }
   if (waiting) {
@@ -1434,6 +1467,15 @@ form.addEventListener("submit", async (event) => {
   if (document.activeElement === sendButton) input.focus();
   void send(to, text, photo, cards);
   void restore?.();
+});
+/** 書いてあることばと一緒に、いま使っているウィンドウをネムに見せる（決定 095） */
+seeNow.addEventListener("click", () => {
+  if (waiting || composing || submitting || room !== "nemu") return;
+  const text = input.value.trim() || "これ見て";
+  input.value = "";
+  drafts.set("nemu", "");
+  fitInput();
+  void send("nemu", text, null, [], false, true);
 });
 attachButton.addEventListener("click", () => attachFile.click());
 attachFile.addEventListener("change", () => {

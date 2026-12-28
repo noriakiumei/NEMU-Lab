@@ -22,6 +22,7 @@ use crate::tab::Tab;
 use crate::screen::{Item, Point, Window};
 use system::{client, find_window, TopWindow};
 
+pub(crate) use capture::window_picture;
 pub(crate) use cursor::hide_current_cursor;
 pub use act::click_anywhere;
 pub use parts::{find_frames, find_grounds};

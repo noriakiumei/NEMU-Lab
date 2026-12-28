@@ -15,6 +15,9 @@ export async function loadTold(turns: Iterable<{ seen?: string }>, read: (id: st
   }
 }
 
+/** 記録に残る文。Rust の `see/told.rs` の KEPT と同じ */
+export const KEPT = "（見たものの話）";
+
 /** 画面に出す文 */
 export function shownText(turn: { seen?: string; text: string }): string {
   return (turn.seen && told.get(turn.seen)) || turn.text;

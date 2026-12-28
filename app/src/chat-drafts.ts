@@ -3,6 +3,8 @@
 /** 書きかけの文を、部屋ごとに残す */
 export class Drafts {
   private texts: Record<string, string>;
+  /** 書きかけを、開いているあいだだけ覚える部屋（見たものの話が入っている。決定 095） */
+  private readonly held = new Set<string>();
 
   constructor(
     private readonly key: string,
@@ -25,12 +27,22 @@ export class Drafts {
 
   set(room: string, text: string) {
     if (text) this.texts[room] = text;
-    else delete this.texts[room];
-    this.store.setItem(this.key, JSON.stringify(this.texts));
+    else {
+      delete this.texts[room];
+      this.held.delete(room);
+    }
+    this.store.setItem(this.key, JSON.stringify(Object.fromEntries(Object.entries(this.texts).filter(([name]) => !this.held.has(name)))));
+  }
+
+  /** この部屋の書きかけを、空になるまで、ファイルに残さない */
+  hold(room: string) {
+    this.held.add(room);
+    this.set(room, this.get(room) || " ");
   }
 
   clear() {
     this.texts = {};
+    this.held.clear();
     this.store.removeItem(this.key);
   }
 }

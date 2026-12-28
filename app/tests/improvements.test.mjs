@@ -79,6 +79,22 @@ test("書きかけは部屋ごとに残り、消せる", () => {
   assert.equal(new Drafts("d", store).get("nemu"), "");
 });
 
+test("a draft with what was seen stays only while the app is open", () => {
+  const kept = new Map();
+  const store = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v), removeItem: (k) => kept.delete(k) };
+  const drafts = new Drafts("d", store);
+  drafts.set("nelka", "ふつうの書きかけ");
+  drafts.hold("nemu");
+  drafts.set("nemu", "めじるし-9731 を保存して");
+  assert.equal(drafts.get("nemu"), "めじるし-9731 を保存して");
+  drafts.set("nelka", "書き足した");
+  assert.doesNotMatch(kept.get("d"), /めじるし/);
+  assert.match(kept.get("d"), /書き足した/);
+  drafts.set("nemu", "");
+  drafts.set("nemu", "次の書きかけ");
+  assert.match(kept.get("d"), /次の書きかけ/);
+});
+
 test("↑ で前に送った文、↓ で戻る。書きかけがあるときは動かない", () => {
   const recall = new Recall();
   const sent = ["一", "二"];
