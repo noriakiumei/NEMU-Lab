@@ -630,4 +630,31 @@ mod tests {
         assert!(!same_words("", "あいう"));
         assert!(!same_words("うん", ""));
     }
+
+    /// 鼻歌の最中に話しかけた声が、落ちずに残り、重なっていると気づける（決定 094）。
+    /// 長い鼻歌は、のばした音が多く、話し声より消し残る（声より 2〜5 dB 小さいところまで）。文字にできるかは実機で見る
+    #[test]
+    fn a_voice_over_her_hum_stays() {
+        // 48 kHz を 16 kHz に
+        let read = |name: &str| -> Vec<f32> {
+            let bytes = std::fs::read(format!("{}/voice/{name}.wav", env!("CARGO_MANIFEST_DIR"))).unwrap();
+            bytes[44..].as_chunks::<6>().0.iter().map(|b| (0..3).map(|i| f32::from(i16::from_le_bytes([b[i * 2], b[i * 2 + 1]]))).sum::<f32>() / 3.0 / 32768.0).collect()
+        };
+        // 使う人の代わりの声
+        let voice = read("voice3")[S..3 * S].to_vec();
+        for (name, at) in [("hum-4", 2), ("hum-6", 3), ("hum-6", 6), ("hum-6", 10)] {
+            let (played, from, to) = (read(name), at * S, (at + 2) * S);
+            let alone = run(&played, &echo(&played));
+            assert!(power(alone.voice(from, to)) < power(&voice), "{name} {at}");
+            let mut both = echo(&played);
+            both[from..to].iter_mut().zip(&voice).for_each(|(m, v)| *m += v);
+            let tape = run(&played, &both);
+            assert!(!tape.only_played(from, to) && power(tape.voice(from, to)) > power(&voice) * 0.5, "{name} {at}");
+            assert!(tape.left_over(from + S / 2, to - S / 2) || tape.left_over(from + S, to), "{name} {at}");
+        }
+        // 話しかけたことば・「やめて」は、鼻歌のことばと違うと分かる
+        for hum in ["ふんふんふーん", "うーん", "ん"] {
+            assert!(other_words("ねえ、明日の天気教えて", hum) && other_words("やめて", hum) && asks_to_stop("やめて", hum), "{hum}");
+        }
+    }
 }

@@ -161,7 +161,7 @@ mod tests {
     use windows::Win32::Graphics::Gdi::UpdateWindow;
     use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, ShowWindow, SW_SHOWNOACTIVATE, WINDOW_EX_STYLE, WINDOW_STYLE, WS_EX_TOPMOST, WS_POPUP};
 
-    /// 白い四角・黒い四角だけのウィンドウ
+    /// 白い四角だけ・枠の色（Windows の設定で変わる。はじめは灰色）の四角だけのウィンドウ
     fn plain(style: u32, over: WINDOW_EX_STYLE) -> HWND {
         // SAFETY: Windows に元からある部品（STATIC）で、このスレッドのウィンドウを作るだけ
         unsafe {
@@ -176,9 +176,9 @@ mod tests {
     #[test]
     fn a_window_on_top_is_not_in_the_picture() {
         const WHITE: u32 = 6;
-        const BLACK: u32 = 4;
+        const FRAME: u32 = 4;
         let below = plain(WHITE, WINDOW_EX_STYLE(0));
-        let above = plain(BLACK, WS_EX_TOPMOST);
+        let above = plain(FRAME, WS_EX_TOPMOST);
         // SAFETY: 描き終わるのを待つだけ
         let _ = unsafe { DwmFlush() };
         let bright = |jpeg: Vec<u8>| {
@@ -198,7 +198,7 @@ mod tests {
             let _ = DestroyWindow(below);
         }
         assert!(whole.unwrap() > 240, "下のウィンドウだけが写る");
-        assert!(covering.unwrap() < 15, "上のウィンドウは、たしかに黒い");
+        assert!(covering.unwrap() < 200, "上のウィンドウは、たしかに白くない");
         assert_eq!(part.unwrap(), (100, 50));
         assert!(outside.is_err());
     }

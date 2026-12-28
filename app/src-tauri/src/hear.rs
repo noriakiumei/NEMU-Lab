@@ -581,6 +581,10 @@ enum Overlap {
     Judged { before: Option<who::Clip>, after: Option<who::Clip>, stopped: bool },
 }
 
+/// 鳴っている鼻歌を、ことばにしたもの
+#[cfg_attr(not(windows), allow(dead_code))]
+const HUMMED: &str = "ふんふんふーん";
+
 static ANSWER: Mutex<Option<over::Answer>> = Mutex::new(None);
 /// 割り込んでよいとした、最後の答え
 static ACCEPTED: Mutex<Option<over::Answer>> = Mutex::new(None);
@@ -2019,6 +2023,8 @@ mod engine {
         let part = |samples: &[f32]| transcribe_with(model, &recognizer, &Audio { samples: samples.to_vec(), rate: audio.rate, played: None, ended: audio.ended });
         let heard = part(&audio.samples)?;
         let played = audio.played.as_ref().map_or(Ok(String::new()), |played| part(played))?;
+        // 鼻歌は、文字にならないことがある。NEMU. のことばが分からないと、短い「やめて」で止まれない（asks_to_stop）
+        let played = if played.is_empty() && crate::voice::humming(super::ECHO_TAIL) { super::HUMMED.to_string() } else { played };
         let answer = match () {
             _ if echo::asks_to_stop(&heard, &played) => Some(Answer::Stop),
             _ if echo::other_words(&heard, &played) => Some(Answer::Differs),

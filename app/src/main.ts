@@ -35,7 +35,7 @@ import { builtInDances } from "./dance/built-in";
 import { practiceDances } from "./dance/practice";
 import { resolveDances, watchDances } from "./dance/watch";
 import { DanceChoice } from "./dance-choice";
-import { Hum, HUM_KEY, readHumOn } from "./hum";
+import { Hum, HUM_KEY, humNight, readHumOn } from "./hum";
 import type { BodyCommand, Emotion, SampleMotion } from "./messages";
 import { asFeeling } from "./characters/feelings";
 import { setupMotionDemo } from "./motion-demo";
@@ -55,9 +55,9 @@ import { placeVoiceLabel, setupVoiceLabel, voiceLabelBottom } from "./voice-labe
 import { placeHeardWords, watchHeardWords } from "./heard-words";
 import { GoingHome } from "./going-home";
 import { readStrollLevel, STROLL_KEY, StrollDirector } from "./stroll";
-import { HEED_MUSIC_KEY, HEED_SOUND_KEY, HEED_TOUCH_KEY, HeedEars, Heeder, heeds, mockHeed, type HeedAnswer, type HeedSeen } from "./heed";
+import { HEED_MUSIC_KEY, HEED_SOUND_KEY, HEED_TOUCH_KEY, HEED_WORK_KEY, HeedEars, Heeder, HeedWork, heeds, mockHeed, type HeedAnswer, type HeedSeen, type HeedSound } from "./heed";
 import { Touch } from "./touch";
-import { CHAT_TYPING_KEY, mockWillMind, readWillLevel, WILL_KEY, WILL_TRY_KEY, WillRunner, type Will } from "./will";
+import { CHAT_TYPING_KEY, mockWillMind, readWillLevel, WILL_KEY, WILL_TRY_KEY, WillRunner, type Senses, type Will } from "./will";
 import { READ_AFTER, UserWork } from "./user-work";
 
 declare global {
@@ -114,6 +114,7 @@ window.addEventListener("storage", (event) => {
 const work = new UserWork();
 if (backend.name === "tauri") void listen<boolean>("typing", (event) => {
   work.setTyping(event.payload, performance.now());
+  working.type(event.payload, seconds());
   workPlace.typed(performance.now()); // 打ち始めと打ち終わり
 });
 // 使う人が作業している場所。自分から歩くときは避け、打っているところに立っていたらよける（keep-clear.ts）
@@ -184,7 +185,12 @@ let humOn = readHumOn(localStorage.getItem(HUM_KEY));
 window.addEventListener("storage", (event) => {
   if (event.key === HUM_KEY || event.key === null) humOn = readHumOn(localStorage.getItem(HUM_KEY));
 });
+let pcQuiet = true;
+if (backend.name === "tauri") void listen<boolean>("pc-quiet", (event) => (pcQuiet = event.payload));
 const hum = new Hum({
+  get quiet() {
+    return pcQuiet;
+  },
   get on() {
     return humOn;
   },
@@ -200,6 +206,8 @@ const hum = new Hum({
 /** 会話の中で決めた踊り・曲の乗り方・鼻歌（決定 093・094） */
 let voicing = false;
 if (backend.name === "tauri") void listen<boolean>("voice-voicing", (event) => (voicing = event.payload));
+// 口ずさんでいるあいだに、使う人が曲や動画を流し始めた（Rust の music/mod.rs）
+if (backend.name === "tauri") void listen("hum-yield", () => hum.stop());
 const danceChoice = new DanceChoice({
   get music() {
     return nemu.hearsMusic;
@@ -252,7 +260,10 @@ const danceChoice = new DanceChoice({
   get humming() {
     return hum.active;
   },
-  hum: () => !quitting && !inRoom && !nemu.holding && script === null && hum.start(),
+  get humEnough() {
+    return hum.enough;
+  },
+  hum: (own) => !quitting && !inRoom && !nemu.holding && script === null && !(own && humNight()) && hum.start(own),
   endHum: () => hum.stop(),
 });
 /** 体の様子を、変わったときだけ Rust に知らせる（頭脳が「いま何してる？」に本当のことを答えるため） */
@@ -310,7 +321,7 @@ const will = new WillRunner(
       return nemu.sampling;
     },
     endDance: () => nemu.leaveSample(),
-    hum: () => void hum.start(),
+    hum: () => void hum.start(true),
     get humming() {
       return hum.active;
     },
@@ -334,6 +345,7 @@ window.addEventListener("storage", (event) => {
 let heedMusic = heeds(localStorage.getItem(HEED_MUSIC_KEY));
 let heedSound = heeds(localStorage.getItem(HEED_SOUND_KEY));
 let heedTouch = heeds(localStorage.getItem(HEED_TOUCH_KEY));
+let heedWork = heeds(localStorage.getItem(HEED_WORK_KEY));
 /** 打ち終えてから、これだけは、新しい反応を始めない（ミリ秒） */
 const HEED_AFTER_TYPING = 5000;
 /** 通話しているかを見る間隔（秒） */
@@ -351,7 +363,7 @@ const chooseReact = (free: (seen: HeedSeen) => boolean) =>
     ? (seen: HeedSeen) =>
         invoke<HeedAnswer | null>("heed_choose", {
           seen,
-          senses: { scene: nemu.scene, sitting: nemu.seated, canSit: nemu.canSitHere, standUp: nemu.mayStandUp, walk: strollLevel !== "off" && !nemu.seated, dance: false, pace: willLevel === "off" ? "low" : willLevel },
+          senses: { scene: nemu.scene, sitting: nemu.seated, canSit: nemu.canSitHere, standUp: nemu.mayStandUp, walk: strollLevel !== "off" && !nemu.seated, dance: false, hum: false, pace: willLevel === "off" ? "low" : willLevel } satisfies Senses,
           body: { typing: heedTyping(), busy: stroll.phase !== "off" || nemu.idleMotion !== null || will.active, asleep: nemu.idleMotion?.act === "doze", free: free(seen) },
         })
     : mockHeed;
@@ -367,7 +379,11 @@ const heed = new Heeder(
     get typing() {
       return heedTyping();
     },
-    decides: (what) => isNemu() && (what === "music" ? heedMusic : heedSound),
+    decides: (what) => {
+      if (what === "music") return isNemu() && heedMusic;
+      if (what === "talk" || what === "other" || what === "call") return isNemu() && heedSound;
+      return heedPresent() && heedWork;
+    },
     ride: (how) => nemu.rideMusic(how),
     look: (head, seconds) => {
       // 散歩で眺めている途中なら、そちらに任せる
@@ -395,6 +411,9 @@ const heed = new Heeder(
   },
 );
 const ears = new HeedEars(heed);
+if (backend.name === "tauri") void listen<HeedSound[]>("notices", (event) => ears.sounds(event.payload));
+const working = new HeedWork(heed, () => ears.sounding);
+const seconds = () => performance.now() / 1000;
 const touch = new Touch(
   // なでられているあいだは動けないので、離れるかは、手が離れたあとに動けそうかで見る
   chooseReact((seen) => (seen.what === "pat" ? !notice.shown && !nemu.seated && nemu.onFloor && !nemu.inMusic : heedFree())),
@@ -434,6 +453,7 @@ function tickHeed(dt: number) {
   if (heedNap > 0 && (heedNap -= dt) <= 0 && nemu.idleMotion?.act === "doze") nemu.wake();
   if (heedLook > 0 && (heedLook -= dt) <= 0 && stroll.phase === "off") nemu.lookAt(null);
   watchCall(dt);
+  working.tick(seconds(), new Date().getHours());
   heed.tick(dt);
   touch.tick(dt);
 }
@@ -447,13 +467,15 @@ function watchCall(dt: number) {
   }).catch(console.error);
 }
 window.addEventListener("storage", (event) => {
-  if (event.key !== HEED_MUSIC_KEY && event.key !== HEED_SOUND_KEY && event.key !== HEED_TOUCH_KEY && event.key !== null) return;
-  const [music, sound, touched] = [HEED_MUSIC_KEY, HEED_SOUND_KEY, HEED_TOUCH_KEY].map((key) => heeds(localStorage.getItem(key)));
+  if (event.key !== HEED_MUSIC_KEY && event.key !== HEED_SOUND_KEY && event.key !== HEED_TOUCH_KEY && event.key !== HEED_WORK_KEY && event.key !== null) return;
+  const [music, sound, touched, worked] = [HEED_MUSIC_KEY, HEED_SOUND_KEY, HEED_TOUCH_KEY, HEED_WORK_KEY].map((key) => heeds(localStorage.getItem(key)));
   // 「ネムが決める」に戻したら、いま続いているものから、また気づく
-  if (music !== heedMusic) ears.again("music");
-  if (sound !== heedSound) ears.again("call");
-  if (touched !== heedTouch) touch.settings();
-  [heedMusic, heedSound, heedTouch] = [music!, sound!, touched!];
+  // 決め方を先に変える（again が、いま鳴っているものに気づき直すので）
+  const was = [heedMusic, heedSound, heedTouch];
+  [heedMusic, heedSound, heedTouch, heedWork] = [music!, sound!, touched!, worked!];
+  if (heedMusic !== was[0]) ears.again("music");
+  if (heedSound !== was[1]) ears.again("call");
+  if (heedTouch !== was[2]) touch.settings();
   heed.settings();
 });
 function useDynamicIdle() {
@@ -1037,7 +1059,7 @@ function handle(command: BodyCommand) {
       nemu.feelAlong(asFeeling(command.mood));
       break;
     case "choose": {
-      const answer = danceChoice.choose(command.what);
+      const answer = danceChoice.choose(command.what, command.own);
       if (command.id != null) void invoke("body_chose", { id: command.id, answer }).catch(console.error);
       break;
     }
@@ -1100,7 +1122,7 @@ function handle(command: BodyCommand) {
     case "notice":
       // 気づいてほしいので、出すときに小さく跳ねる
       if (command.count > 0 && !notice.shown) {
-        nemu.hop();
+        void heed.news("task", () => nemu.hop());
         fx.play("exclaim");
       }
       notice.setCount(command.count);
@@ -2004,7 +2026,11 @@ void backend.onDesk((map) => {
   deskShape = shape;
   setDesk(map.windows);
   workPlace.setWindows(map.windows);
-  if (opened) nemu.noticeWindow(opened);
+  if (opened) {
+    const see = () => nemu.noticeWindow(opened);
+    if (!heed.stage.decides("window")) see();
+    else if (nemu.canNotice) working.opened(seconds(), see);
+  }
   edgeLedges = map.ledges;
   const key = JSON.stringify(map.windows);
   if (key !== deskKey) {
@@ -2232,6 +2258,7 @@ await backend.onCursor((x, y, inside, button) => {
   // 家にいるあいだは、カーソルを体に渡さない（隠れた体が、カーソルを見たりよけたりしないように）
   if (!fakeCursor) nemu.setCursor(inside && !inRoom ? { x, y } : null);
   if (!quitting && backend.name === "tauri") cue.desktopPointer(x, y, inside, button);
+  if (!fakeCursor) working.use(seconds());
   // 別の画面でマウスを使っているときも、PC を使っている（待機の場面。actor/scene.ts）
   if (!fakeCursor) nemu.userActive();
   if (!inRoom) workPlace.pointer(x, y, inside, button, clickThrough.hit || nemu.holding, performance.now());

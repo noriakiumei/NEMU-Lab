@@ -326,19 +326,20 @@ class SoundingTests(unittest.TestCase):
                 for told in ('"sounding"', '"voicing"', '"stage"'):
                     self.assertNotIn(told, out.getvalue())
 
-    def play(self, output, during=lambda reader: None, answer=None):
+    def play(self, output, during=lambda reader: None, answer=None, text="あ"):
         assets = TemporaryDirectory()
         self.addCleanup(assets.cleanup)
         root = Path(assets.name)
         (root / "presets.json").write_text("[]", encoding="utf-8")
         reader = voice.Reader(root, root / "reference.pt")
         reader.lip_for = lambda *_: None
-        told = self.told = []
+        reader.presets["ふんふふーん、ふんふふーん♪"] = (b"", ["voice2"])
+        told, hums = self.told, self.hums = [], []
         with mock.patch.object(voice, "WindowsOutput", output), \
-                mock.patch.object(voice, "sounding", told.append), \
+                mock.patch.object(voice, "sounding", lambda on, hum=False: (told.append(on), on and hums.append(hum))), \
                 redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             with reader.changed:
-                job = mock.Mock(turn=reader.turn, nod=False, answer=answer, expiry=None, key=("あ", "neutral"), queued=time.monotonic())
+                job = mock.Mock(turn=reader.turn, nod=False, answer=answer, expiry=None, key=(text, "neutral"), queued=time.monotonic())
                 reader.clips.append((job, (Path(voice.__file__).parent / "happy-2.wav").read_bytes(), "preset"))
             Thread(target=reader.play_loop, daemon=True).start()
             during(reader)
@@ -467,7 +468,13 @@ class SoundingTests(unittest.TestCase):
         with redirect_stdout(out):
             voice.sounding(True)
             voice.sounding(False)
-        self.assertEqual([json.loads(line) for line in out.getvalue().splitlines()], [{"sounding": True}, {"sounding": False}])
+            voice.sounding(True, hum=True)
+        self.assertEqual([json.loads(line) for line in out.getvalue().splitlines()], [{"sounding": True}, {"sounding": False}, {"sounding": True, "hum": True}])
+
+    def test_only_a_hum_is_told_as_a_hum(self):
+        for text, hum in (("ふんふふーん、ふんふふーん♪", True), ("ふーん。", False), ("おはよう", False)):
+            self.play(mock.Mock(), text=text)
+            self.assertEqual(self.hums, [hum], text)
 
 
 class LipTests(unittest.TestCase):
