@@ -797,6 +797,9 @@ function handle(command: BodyCommand) {
       // 曲を聞いている途中で話しかけられたら、ヘッドホンを外しながら聞き返す。返事が来たら、その吹き出しに替わる
       if (nemu.askBack()) speak([ASK_BACK_LINE], undefined, () => {});
       break;
+    case "feel":
+      nemu.feelAlong(asFeeling(command.mood));
+      break;
     case "spokenOver":
       nemu.stopListening();
       break;
@@ -812,7 +815,7 @@ function handle(command: BodyCommand) {
       if (isNemu()) will.cared(0.4, true);
       if (nemu.panelAmount > 0.02) panel.step(command.text);
       speak([command.text], undefined, done, false); // 声は、チャットの側が返事の全文を読む
-      nemu.sayReply(command.said, asFeeling(command.mood), bubbleMs(command.text) / 1000);
+      nemu.sayReply(command.said, asFeeling(command.mood), bubbleMs(command.text) / 1000, command.felt);
       break;
     case "sayLines":
       speak(command.lines, command.emotion, done);

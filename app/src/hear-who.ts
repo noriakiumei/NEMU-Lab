@@ -11,10 +11,12 @@ type Spread = [number, number, number];
 type Group = { labels: WhoLabel[]; part: WhoPart; count: number; voice: Spread | null; reacted: number; right: number; missed: number; wrong: number; slips: number; letters: number };
 type Why = "off" | "called" | "going-on" | "asking" | "other-voice" | "unsure-voice" | "not-for-nemu" | "no-words";
 /** 答えるかを決める境（hear/gate.rs の Limits） */
-export type WhoLimits = { voice_on: boolean; words_on: boolean; voice: number; words: number; keep_words: boolean };
+export type WhoLimits = { voice_on: boolean; words_on: boolean; voice: number; words: number; keep_words: boolean; feel_on: boolean };
 type Check = "right" | "missed" | "wrong";
 /** 声の調子の印 */
 export type WhoMood = "usual" | "lively" | "tired" | "irritated" | "laugh-only" | "laugh-talk" | "singing" | "laughing";
+/** 表情と話し方に使った、はっきり分かった調子（hear/feel.rs） */
+type WhoFeel = "laughing" | "singing" | "lively" | "quiet";
 /** 話・笑い・歌の見立て（hear/kind.rs）と、見分けるモデル */
 type WhoKind = "talk" | "laugh" | "song";
 /** 調子の印と見立てを比べたまとめ（hear/who.rs の KindGroup） */
@@ -24,7 +26,7 @@ type KindModel = { ready: boolean; size: number; fetching: boolean; error: strin
 type Tone = (number | null)[];
 type Heard = { tone: Tone; apart: Tone };
 type MoodGroup = { moods: WhoMood[]; count: number; counts: number[]; tone: (Spread | null)[]; apart: (Spread | null)[] };
-type Row = { at: string; part: WhoPart; label: WhoLabel; also?: WhoLabel[]; said?: string; meant?: string; check: Check | null; slips: [number, number] | null; voice: number | null; seconds: number; pc: boolean; reading: boolean; did: Did; why?: Why; points?: number; call: boolean; mood?: WhoMood; mood_also?: WhoMood[]; heard: Heard | null; kinds?: { talk: number; laugh: number; song: number }; kind: WhoKind | null };
+type Row = { at: string; part: WhoPart; label: WhoLabel; also?: WhoLabel[]; said?: string; meant?: string; check: Check | null; slips: [number, number] | null; voice: number | null; seconds: number; pc: boolean; reading: boolean; did: Did; why?: Why; points?: number; call: boolean; mood?: WhoMood; mood_also?: WhoMood[]; heard: Heard | null; kinds?: { talk: number; laugh: number; song: number }; kind: WhoKind | null; felt?: WhoFeel };
 export type WhoState = {
   ready: boolean; size: number; got: number; phase: "idle" | "fetching" | "recording" | "making"; seconds: number | null;
   registered: string | null; error: string | null; limits: WhoLimits; call: boolean; label: WhoLabel; label_left: number | null; total: number; kept: boolean; words_kept: boolean; groups: Group[]; usual: Tone; moods: MoodGroup[]; lacking: number; kind_groups: KindGroup[]; kind_model: KindModel; recent: Row[]; ms: number | null;
@@ -42,6 +44,7 @@ const WHOSE: Record<KindGroup["whose"], string> = { mine: "あなたの声", oth
 const KINDS: [WhoKind, string][] = [["talk", "話"], ["laugh", "笑い"], ["song", "歌"]];
 /** 声の調子の数：名前・単位・小数の桁・差の単位（1 つめと 2 つめの単位が違うのは、高さだけ） */
 const TONES = [["大きさ", "dB", 1, "dB"], ["高さ", "Hz", 0, "半音"], ["抑揚", "半音", 1, "半音"], ["速さ", "字/秒", 1, "字/秒"]] as const;
+const FEELS: Record<WhoFeel, string> = { laughing: "笑っている", singing: "歌っている", lively: "ふだんより弾んでいる", quiet: "ふだんより静か" };
 const CHECKS: Record<Check, string> = { right: "合っていた", missed: "答えそこねた", wrong: "よけいに答えた" };
 const DIDS: Record<Did, string> = { sent: "送った", dropped: "ことばがなかった", ignored: "流した", stopped: "読み上げを止めた", "went-on": "読み上げを続けた" };
 
@@ -118,7 +121,7 @@ export const didText = (row: Pick<Row, "did" | "why">) => (row.why && WHYS[row.w
 
 /** 記録 1 つの、数とまわりのようす */
 export function rowNote(r: Row): string {
-  const around = [r.reading ? "読み上げ中" : "", r.pc ? "PC の音あり" : "", r.call ? "通話中" : ""];
+  const around = [r.reading ? "読み上げ中" : "", r.pc ? "PC の音あり" : "", r.call ? "通話中" : "", r.felt ? `「${FEELS[r.felt]}」とみた` : ""];
   return [PARTS[r.part], `声の点数 ${score(r.voice)}`, `ことばの点数 ${score(r.points ?? null)}`, `${r.seconds.toFixed(1)} 秒`, ...around].filter(Boolean).join("・");
 }
 
@@ -356,6 +359,7 @@ export async function setupHearWho() {
   const voiceOn = find<HTMLInputElement>("-voice-on");
   const wordsOn = find<HTMLInputElement>("-words-on");
   const keepWords = find<HTMLInputElement>("-keep-words");
+  const feelOn = find<HTMLInputElement>("-feel-on");
   const voice = find<HTMLInputElement>("-voice");
   const words = find<HTMLInputElement>("-words");
   const showLimits = () => {
@@ -418,6 +422,7 @@ export async function setupHearWho() {
     voiceOn.checked = state.limits.voice_on;
     wordsOn.checked = state.limits.words_on;
     keepWords.checked = state.limits.keep_words;
+    feelOn.checked = state.limits.feel_on;
     // 動かしている途中のつまみを、戻さない
     if (document.activeElement !== voice) voice.value = String(state.limits.voice);
     if (document.activeElement !== words) words.value = String(state.limits.words);
@@ -482,8 +487,8 @@ export async function setupHearWho() {
     void look();
   });
   label.addEventListener("change", () => void ask("hear_who_label", { label: label.value }));
-  const setLimits = () => void ask("hear_who_limits", { limits: { voice_on: voiceOn.checked, words_on: wordsOn.checked, voice: Number(voice.value), words: Number(words.value), keep_words: keepWords.checked } });
-  for (const input of [voiceOn, wordsOn, keepWords, voice, words]) input.addEventListener("change", setLimits);
+  const setLimits = () => void ask("hear_who_limits", { limits: { voice_on: voiceOn.checked, words_on: wordsOn.checked, voice: Number(voice.value), words: Number(words.value), keep_words: keepWords.checked, feel_on: feelOn.checked } });
+  for (const input of [voiceOn, wordsOn, keepWords, feelOn, voice, words]) input.addEventListener("change", setLimits);
   for (const input of [voice, words]) input.addEventListener("input", showLimits);
   find("-reset").addEventListener("click", () => {
     voice.value = "0.36";

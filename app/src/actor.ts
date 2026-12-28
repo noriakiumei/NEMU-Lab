@@ -146,6 +146,8 @@ const SKIP_ALONE = 20;
 const EMOTION_LINGER = 4;
 /** チャットの返事のあと、その気分が顔に残る長さ（秒） */
 const MOOD_LINGER = 40;
+/** 声の調子に合わせた顔を、返事を待つあいだ残す長さ（秒） */
+const FEEL_LINGER = 12;
 /** 返事で大げさな顔（大はしゃぎ・ハートの目など）をしたら、次にするまで空ける長さ（秒）。続くと落ち着かない */
 const BURST_GAP = 120;
 /** 曲の途中で話しかけられて、返事を待って聞いている長さの上限（秒）。返事が来なくても、ここで曲に戻る */
@@ -1127,18 +1129,30 @@ export class Actor extends FollowActor {
   /** 話のあとに残る気分と、残りの長さ（秒） */
   private mood: Feeling | null = null;
   private moodLeft = 0;
+  /** 使う人の声の調子に合わせた気持ちと、残りの長さ（秒）。返事を待つあいだだけで、話のあとには残さない */
+  private felt: Feeling | null = null;
+  private feltLeft = 0;
 
-  /** チャットの返事を話しはじめる。文ごとの気持ちに合わせて顔を変え、話し終わったら、その気分をしばらく残す。mood は人格の気分、seconds は吹き出しを出しておく長さ */
-  sayReply(text: string, mood: Feeling | null, seconds: number) {
+  /** チャットの返事を話しはじめる。文ごとの気持ちに合わせて顔を変え、話し終わったら、その気分をしばらく残す。mood は人格の気分、seconds は吹き出しを出しておく長さ。felt は、mood が使う人の声の調子から来たもの（話し終わったあとに残さない） */
+  sayReply(text: string, mood: Feeling | null, seconds: number, felt = false) {
     this.sceneClock.care();
     this.lines = readFeelings(text, mood ?? "neutral", seconds);
     if (this.burstWait > 0) for (const line of this.lines) delete line.burst;
     else if (this.lines.some((line) => line.burst)) this.burstWait = BURST_GAP;
-    const last = this.lines.filter((line) => line.feeling !== "neutral").pop()?.feeling;
-    this.mood = mood ?? last ?? null;
+    // 話のあとには、声の調子を除いた、ことばの気持ちだけを残す
+    const own = felt ? readFeelings(text, "neutral", seconds) : this.lines;
+    const last = own.filter((line) => line.feeling !== "neutral").pop()?.feeling;
+    this.mood = (felt ? null : mood) ?? last ?? null;
+    this.felt = null;
     this.moodLeft = MOOD_LINGER;
     if (this.listening > 0) this.listenReplied = true;
     this.showLine();
+  }
+
+  /** 使う人の声の調子に合わせた顔で、返事を待つ。前の返事を話している途中なら、話し終わってから。null でやめる */
+  feelAlong(mood: Feeling | null) {
+    this.felt = mood;
+    this.feltLeft = FEEL_LINGER;
   }
 
   private showLine() {
@@ -1155,7 +1169,10 @@ export class Actor extends FollowActor {
         this.lines.shift();
         this.showLine();
       }
-    } else if (this.mood && (this.moodLeft -= dt) <= 0) this.mood = null;
+      return;
+    }
+    if (this.mood && (this.moodLeft -= dt) <= 0) this.mood = null;
+    if (this.felt && (this.feltLeft -= dt) <= 0) this.felt = null;
   }
 
   /** 吹き出しもないのに表情だけ残っていたら、ふだんの顔へ戻す（要望49。できたあとに、ずっと笑ったままになっていた） */
@@ -2020,7 +2037,7 @@ export class Actor extends FollowActor {
       emotion: this.emotion,
       feeling: this.lines[0]?.feeling ?? null,
       burst: this.lines[0]?.burst ?? null,
-      mood: this.lines.length > 0 ? null : this.mood,
+      mood: this.lines.length > 0 ? null : (this.felt ?? this.mood),
       lateNight: isLateNight(new Date().getHours()),
       idle,
       pat,

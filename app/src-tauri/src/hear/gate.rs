@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// 設定の画面で変えられるもの（`keep_words` だけは、記録（who.rs）が使う）
+/// 設定の画面で変えられるもの（`keep_words` と `feel_on` は、who.rs が使う）
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Limits {
@@ -25,11 +25,13 @@ pub struct Limits {
     pub words: f32,
     /// 聞き取ったセリフを、記録に残す
     pub keep_words: bool,
+    /// 本人の声の調子に、表情と話し方を合わせる（決定 091）
+    pub feel_on: bool,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { voice_on: true, words_on: true, voice: 0.36, words: 0.5, keep_words: true }
+        Self { voice_on: true, words_on: true, voice: 0.36, words: 0.5, keep_words: true, feel_on: true }
     }
 }
 

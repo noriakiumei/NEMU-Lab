@@ -1,5 +1,5 @@
 //! 聞こえた声が、話・笑い声・歌のどれらしいかを見分ける（NEMU-Lab #304。決定 090）。音の種類を見分ける小さなモデル（CED-tiny）を、この PC の中で動かす。
-//! 聞き分けの記録（who.rs）に点数を残すだけで、答えるかにも頭脳にも使わない。音声は残さない
+//! 点数は、聞き分けの記録（who.rs）と、NEMU. の表情と話し方（feel.rs）に使う。答えるかには使わない。音声は残さない
 
 use super::{
     engine,
@@ -53,7 +53,7 @@ pub struct Kinds {
     laugh: f32,
     song: f32,
     /// 聞き取ったセリフが、笑い声の形だったか。セリフを残さない設定でも、これだけは残す
-    words: bool,
+    pub words: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -82,6 +82,11 @@ impl Kinds {
         let starts = (0..last).step_by(RATE / 2).chain([last]);
         let laugh = starts.map(|from| best(&tag(&sound[from..(from + RATE).min(sound.len())]), LAUGHS)).fold(0.0, f32::max);
         Some(Self { talk: best(&whole, SPEECH), laugh, song: best(&whole, SONGS), words })
+    }
+
+    /// 笑いと歌の点数
+    pub fn lively(&self) -> (f32, f32) {
+        (self.laugh, self.song)
     }
 
     pub fn kind(&self) -> Kind {
@@ -173,8 +178,8 @@ pub fn fetch(dir: &Path) {
     *lock(&FETCH) = (false, got.err().map(why));
 }
 
-/// 話・笑い・歌の点数。モデルを用意していない・短すぎるなら None。`words` は、聞き取ったセリフが笑い声の形か
-pub fn hear(app: &AppHandle, dir: &Path, sound: &[f32], words: bool) -> Option<Kinds> {
+/// 話・笑い・歌の点数。モデルを用意していない・短すぎるなら None。セリフの形（`Kinds::words`）は、文字にしてから入れる
+pub fn hear(app: &AppHandle, dir: &Path, sound: &[f32]) -> Option<Kinds> {
     if !ready(dir) {
         return None;
     }
@@ -190,7 +195,7 @@ pub fn hear(app: &AppHandle, dir: &Path, sound: &[f32], words: bool) -> Option<K
         );
     }
     let Loaded::Ready(tagger) = &*tagger else { return None };
-    Kinds::of(sound, words, |part| tagger.of(part))
+    Kinds::of(sound, false, |part| tagger.of(part))
 }
 
 /// 中身を確かめる。合わないファイルは、残さない
