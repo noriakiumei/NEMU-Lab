@@ -105,11 +105,13 @@ const LATELY: f64 = 600.0;
 pub struct Shelf {
     now: Vec<Notice>,
     past: VecDeque<Notice>,
+    /// 題名を消した回数
+    forgets: u32,
 }
 
 impl Shelf {
     pub const fn new() -> Self {
-        Self { now: Vec::new(), past: VecDeque::new() }
+        Self { now: Vec::new(), past: VecDeque::new(), forgets: 0 }
     }
 
     /// 気づいた。同じ出どころの同じ札が続いていれば 1 件にまとめる。`gap` は、あいだがあいても続きとみる長さ（秒）。
@@ -125,7 +127,7 @@ impl Shelf {
         }
         if let Some(at) = at {
             let old = self.now.remove(at);
-            // 重ねて聞いた分（聞き分ける窓）は、新しいほうに数える
+            // 重ねて聞いた分（4 秒ずつ聞くので、前の分と重なる）は、新しいほうに数える
             let ended = old.ended.min(notice.began).max(old.began);
             self.put(Notice { ended, ..old });
         }
@@ -135,6 +137,7 @@ impl Shelf {
 
     /// `from` の音が、`before` より前に終わっていれば、少し前のものにする
     pub fn quiet(&mut self, from: Source, before: f64) -> bool {
+        self.past.retain(|notice| before - notice.ended <= LATELY);
         let Some(at) = self.now.iter().position(|now| now.from == from && now.ended < before) else { return false };
         let old = self.now.remove(at);
         self.put(old);
@@ -144,9 +147,16 @@ impl Shelf {
     /// 題名を消す（曲を忘れるよう言われたとき）
     pub fn forget_titles(&mut self) {
         self.now.iter_mut().chain(&mut self.past).for_each(|notice| notice.cues.title = None);
+        self.forgets += 1;
+    }
+
+    /// 題名を消した回数。前に受け取った題名が、忘れるよう言われる前のものかを見る
+    pub fn forgets(&self) -> u32 {
+        self.forgets
     }
 
     fn put(&mut self, old: Notice) {
+        self.past.retain(|notice| old.ended - notice.ended <= LATELY);
         self.past.push_front(Notice { going: false, ..old });
         self.past.truncate(KEEP);
     }
@@ -197,6 +207,20 @@ mod tests {
         // 長く黙ったあとの同じ札は、別の 1 件
         shelf.see(heard(Source::Mic, What::Me, Sure::Clear, 0.0, 2.0), 5.0);
         assert!(shelf.see(heard(Source::Mic, What::Me, Sure::Clear, 60.0, 62.0), 5.0));
+    }
+
+    #[test]
+    fn titles_are_forgotten_and_old_ones_are_dropped() {
+        let song = |from, began, ended| Notice { cues: Cues { title: Some("曲".into()), ..Cues::default() }, ..heard(from, What::Music, Sure::Clear, began, ended) };
+        let mut shelf = Shelf::default();
+        shelf.see(song(Source::Pc, 0.0, 10.0), 5.0);
+        shelf.quiet(Source::Pc, 20.0);
+        shelf.see(song(Source::Pc, 20.0, 30.0), 5.0);
+        shelf.forget_titles();
+        assert!(shelf.now().iter().chain(&shelf.past).all(|n| n.cues.title.is_none()));
+        assert_eq!((shelf.now().len(), shelf.past.len()), (1, 1), "音のことは残る");
+        shelf.quiet(Source::Pc, 10.0 + LATELY + 1.0);
+        assert_eq!(shelf.past.len(), 1, "10 分より前のものは、メモリーからも消す");
     }
 
     #[test]

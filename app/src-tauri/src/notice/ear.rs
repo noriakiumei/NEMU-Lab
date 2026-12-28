@@ -20,6 +20,9 @@ const REST: f64 = 0.3;
 /// 音がこれだけなければ、モデルをメモリーから下ろす
 const IDLE: Duration = Duration::from_secs(60);
 
+/// モデルと、それを取った回数。読み込めなかったら中が None で、取り直すか下ろすまで試さない
+type Loaded = Option<(u32, Option<Tagger>)>;
+
 /// 見分ける 4 秒ぶん
 struct Heard {
     sound: Vec<f32>,
@@ -73,7 +76,11 @@ impl Ear {
         if let Some((sound, loud)) = ring.take(self.steady.load(Ordering::SeqCst)) {
             let from = Instant::now().checked_sub(Duration::from_secs_f64(super::pc::SPAN)).unwrap_or_else(Instant::now);
             let own = crate::voice::sounded_since(from, TAIL);
-            let _ = self.to.try_send(Heard { sound, rate: self.rate, loud, at, scene: Scene { own, ..scene() } });
+            // 題名を受け取る前に数える（あいだに忘れるよう言われたら、使わない）
+            let forgets = super::forgets();
+            if self.to.try_send(Heard { sound, rate: self.rate, loud, at, scene: Scene { own, forgets, ..scene() } }).is_err() {
+                ring.soon();
+            }
         }
     }
 
@@ -85,18 +92,17 @@ impl Ear {
 
 fn work(app: &AppHandle, from: &Receiver<Heard>, steady: &AtomicBool) {
     let mut judge = Judge::default();
-    // 読み込めなかったら Some(None)。下ろすまで試さない
-    let mut tagger: Option<Option<Tagger>> = None;
+    let mut tagger = None;
     let mut last = Instant::now();
     loop {
         match from.recv_timeout(Duration::from_secs(1)) {
             Ok(heard) => {
                 last = Instant::now();
-                let scene = Scene { call: call::now(), ..heard.scene };
+                let scene = Scene { call: judge.calling(heard.at, call::now()), ..heard.scene };
                 // ネムの声・通話の相手の声は、モデルにも聞かせない
                 let score = if scene.own || scene.call { None } else { score(app, &mut tagger, heard.rate, &heard.sound) };
-                let changed = super::change(app, |shelf| judge.hear(shelf, heard.at, heard.loud, scene, score));
-                steady.store(!changed, Ordering::SeqCst);
+                super::change(app, |shelf| judge.hear(shelf, heard.at, heard.loud, scene, score));
+                steady.store(judge.steady(), Ordering::SeqCst);
             }
             Err(RecvTimeoutError::Timeout) => {
                 super::change(app, |shelf| judge.quiet(shelf, super::seconds()));
@@ -110,10 +116,11 @@ fn work(app: &AppHandle, from: &Receiver<Heard>, steady: &AtomicBool) {
 }
 
 /// モデルを用意していなければ None
-fn score(app: &AppHandle, tagger: &mut Option<Option<Tagger>>, rate: f64, sound: &[f32]) -> Option<Score> {
-    if tagger.is_none() {
-        *tagger = kind::another(app).map(|opened| opened.map_err(|e| eprintln!("まわりの音を見分けられない: {e}")).ok());
+fn score(app: &AppHandle, tagger: &mut Loaded, rate: f64, sound: &[f32]) -> Option<Score> {
+    let fetched = kind::fetched();
+    if tagger.as_ref().is_none_or(|(when, _)| *when != fetched) {
+        *tagger = kind::another(app).map(|opened| (fetched, opened));
     }
-    let (talk, music, crowd) = kind::around(tagger.as_ref()?.as_ref()?, rate as i32, sound)?;
+    let (talk, music, crowd) = kind::around(tagger.as_ref()?.1.as_ref()?, rate as i32, sound)?;
     Some(Score { talk, music, crowd })
 }

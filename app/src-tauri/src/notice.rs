@@ -45,9 +45,14 @@ pub fn now() -> Vec<Notice> {
 }
 
 /// 曲を忘れるよう言われた。題名を消す
-#[cfg_attr(not(windows), allow(dead_code))]
 pub fn forget_titles() {
     shelf().forget_titles();
+}
+
+/// 題名を消した回数（`pc::Scene::forgets`）
+#[cfg(windows)]
+fn forgets() -> u32 {
+    shelf().forgets()
 }
 
 /// 画面に返す 1 件

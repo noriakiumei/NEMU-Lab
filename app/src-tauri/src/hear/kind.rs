@@ -10,7 +10,10 @@ use serde::{Deserialize, Serialize};
 use std::{
     ops::RangeInclusive,
     path::Path,
-    sync::{atomic::AtomicBool, Mutex},
+    sync::{
+        atomic::{AtomicBool, AtomicU32, Ordering},
+        Mutex,
+    },
 };
 use tauri::AppHandle;
 
@@ -151,6 +154,8 @@ enum Loaded {
 static TAGGER: Mutex<Loaded> = Mutex::new(Loaded::NotYet);
 /// 取っているか・取れなかった（読み込めなかった）わけ
 static FETCH: Mutex<(bool, Option<String>)> = Mutex::new((false, None));
+/// モデルを取った回数（取り直したら、`another` で読み込み直す）
+static FETCHED: AtomicU32 = AtomicU32::new(0);
 static NEVER: AtomicBool = AtomicBool::new(false);
 
 /// 設定の画面に返す状態
@@ -186,6 +191,7 @@ pub fn may_fetch() -> bool {
 pub fn fetch(dir: &Path) {
     let got = [LABELS, MODEL].iter().try_for_each(|File(name, _, hash)| download::fetch(&format!("{FROM}/{name}"), &dir.join(name), hash, &NEVER));
     *lock(&TAGGER) = Loaded::NotYet;
+    FETCHED.fetch_add(1, Ordering::SeqCst);
     *lock(&FETCH) = (false, got.err().map(why));
 }
 
@@ -227,11 +233,23 @@ fn open(app: &AppHandle, dir: &Path) -> Result<engine::Tagger, String> {
     engine::Tagger::open(app, &dir.join(MODEL.0), &dir.join(LABELS.0))
 }
 
-/// まわりの音を見分けるため（notice/ear.rs）の、もう 1 つの道具。`hear` のものと分けて、返事の前の見分けを待たせない。モデルを用意していなければ None
+/// まわりの音を見分けるため（notice/ear.rs）の、もう 1 つの道具。`hear` のものと分けて、返事の前の見分けを待たせない。モデルを用意していなければ None、読み込めなければ Some(None)
 #[cfg(windows)]
-pub fn another(app: &AppHandle) -> Option<Result<engine::Tagger, String>> {
+pub fn another(app: &AppHandle) -> Option<Option<engine::Tagger>> {
     let dir = super::who::folder(app).ok()?;
-    ready(&dir).then(|| open(app, &dir))
+    ready(&dir).then(|| {
+        open(app, &dir)
+            .map_err(|e| {
+                eprintln!("まわりの音を見分けられない: {e}");
+                lock(&FETCH).1 = Some(e);
+            })
+            .ok()
+    })
+}
+
+#[cfg(windows)]
+pub fn fetched() -> u32 {
+    FETCHED.load(Ordering::SeqCst)
 }
 
 /// 話し声・曲・人ごみの点数。`sound` は、1 秒に `rate` 個

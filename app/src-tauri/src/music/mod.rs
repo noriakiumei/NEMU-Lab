@@ -761,6 +761,7 @@ pub fn clear() {
         shelf.sent = Default::default();
     });
     forget_about(None);
+    crate::notice::forget_titles();
     if let Err(e) = std::fs::remove_file(heard_path()) {
         if e.kind() != std::io::ErrorKind::NotFound {
             eprintln!("聞いた曲の記録を消せなかった: {e}");
@@ -949,6 +950,7 @@ pub fn watch(window: tauri::WebviewWindow) {
                 if dropped {
                     listener.forget_current();
                     notes.forget();
+                    crate::notice::forget_titles();
                 }
                 // 調べたテンポは、曲の途中で届く
                 listener.set_hint(hint);
