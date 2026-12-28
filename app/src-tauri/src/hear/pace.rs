@@ -445,6 +445,20 @@ struct Shown {
     reply: Option<String>,
 }
 
+/// 頭脳・モデル・エフォートごとの分
+#[derive(Debug, PartialEq, Serialize)]
+struct Group {
+    /// 前の版の記録には、ないことがある
+    with: String,
+    count: usize,
+    /// 頼んでから、頭脳が最初の文字を返すまで
+    brain: Option<Spread>,
+    /// 話し終えてから、返事が鳴るまで
+    total: Option<Spread>,
+    /// 会話と食い違った返事の数
+    off: usize,
+}
+
 #[derive(Serialize)]
 pub struct State {
     count: usize,
@@ -457,8 +471,33 @@ pub struct State {
     early: BTreeMap<Early, usize>,
     drops: u32,
     causes: BTreeMap<Cause, usize>,
+    /// 最後に使ったのが新しいものから
+    brains: Vec<Group>,
     /// 新しいものから
     recent: Vec<Shown>,
+}
+
+/// 合計。前の返事などを待ってから送ったものは、入れない
+fn whole(row: &Row) -> Option<f32> {
+    row.total().filter(|_| row.held < HELD)
+}
+
+fn by_brain(rows: &[Row]) -> Vec<Group> {
+    let mut groups: Vec<(&str, Vec<&Row>)> = Vec::new();
+    for row in rows.iter().rev() {
+        match groups.iter_mut().find(|(with, _)| *with == row.with) {
+            Some((_, rows)) => rows.push(row),
+            None => groups.push((&row.with, vec![row])),
+        }
+    }
+    let group = |(with, rows): (&str, Vec<&Row>)| Group {
+        with: with.into(),
+        count: rows.len(),
+        brain: spread(rows.iter().map(|row| row.brain)),
+        total: spread(rows.iter().map(|row| whole(row))),
+        off: rows.iter().filter(|row| row.off.is_some()).count(),
+    };
+    groups.into_iter().map(group).collect()
 }
 
 fn summary(rows: &[Row], limit: usize, words: &VecDeque<(String, String, String)>) -> State {
@@ -481,13 +520,14 @@ fn summary(rows: &[Row], limit: usize, words: &VecDeque<(String, String, String)
             stage(|row| Some(row.text)),
             stage(|row| row.think),
             stage(|row| row.voice),
-            stage(|row| row.total().filter(|_| row.held < HELD)),
+            stage(whole),
         ],
         work: [stage(|row| row.stt), stage(|row| row.brain), stage(|row| row.making)],
         held: rows.iter().filter(|row| row.held >= HELD).count(),
         early: count(|row| Some(row.early)),
         drops: rows.iter().map(|row| row.drops).sum(),
         causes,
+        brains: by_brain(rows),
         recent: rows.iter().rev().take(limit).map(shown).collect(),
     }
 }
@@ -639,6 +679,18 @@ mod tests {
         assert_eq!(state.causes, BTreeMap::from([(Cause::Notes, 2)]));
         assert_eq!(state.early, BTreeMap::from([(Early::Used, 1), (Early::None, 2)]));
         assert_eq!(state.recent.iter().map(|r| (r.row.at.as_str(), r.reply.as_deref())).collect::<Vec<_>>(), [("5", Some("返した")), ("4", None)]);
+    }
+
+    #[test]
+    fn each_brain_has_its_own_numbers() {
+        let with = |total: f32, with: &str| Row { with: with.into(), brain: Some(total - 2.0), ..row(total) };
+        let rows = [with(9.0, "Antigravity・high"), Row { off: Some(Cause::Brain), ..with(3.0, "Claude Code・low") }, Row { held: 5.0, ..with(8.0, "Antigravity・high") }, with(4.0, "Claude Code・low")];
+        let groups = by_brain(&rows);
+        assert_eq!(groups.iter().map(|g| (g.with.as_str(), g.count, g.off)).collect::<Vec<_>>(), [("Claude Code・low", 2, 1), ("Antigravity・high", 2, 0)]);
+        assert_eq!(groups[0].total, Some(Spread { count: 2, middle: 3.0, slow: 4.0 }));
+        assert_eq!(groups[1].total, Some(Spread { count: 1, middle: 9.0, slow: 9.0 }), "待ってから送ったものは入れない");
+        assert_eq!(groups[1].brain, Some(Spread { count: 2, middle: 6.0, slow: 7.0 }));
+        assert_eq!(by_brain(&[]), []);
     }
 
     /// ファイルには、ことばを書かない。印は、あとから付けて外せる
