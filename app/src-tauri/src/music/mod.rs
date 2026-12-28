@@ -46,6 +46,7 @@ use about::{About, Feel};
 use beat::{Beat, BeatTracker};
 use heard::{Heard, Listen};
 use onset::Attack;
+pub use onset::fft;
 
 /// 音の大きさを測る間隔
 #[cfg(windows)]
