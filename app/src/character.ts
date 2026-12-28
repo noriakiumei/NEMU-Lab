@@ -274,7 +274,7 @@ export interface IdleMotion {
  * 撫でつづけると melty（とろける）→ sleepy（眠くなる）。
  * 手が離れたあと：長く撫でられていたら more（もっと、と手を見上げる）、短ければ shy（照れる）
  */
-export type PatMood = "startled" | "smile" | "tickled" | "melty" | "sleepy" | "more" | "shy";
+export type PatMood = "startled" | "smile" | "tickled" | "melty" | "sleepy" | "enough" | "more" | "shy";
 
 /**
  * 曲に合わせて揺れている様子（`groove`）。いつ・どのくらいかはアプリ（actor/groove.ts）が決め、度合いで渡す。

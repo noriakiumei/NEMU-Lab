@@ -67,6 +67,8 @@ export class PatClock {
   private meltT = 0;
   private jolt = false;
   private tickled = false;
+  /** もういい、と思っている（touch.ts）。とろけず、余韻も出さない。次に撫ではじめるまで */
+  private fed = false;
   /** いまの片道で動かした長さと向き、ハートを出してから動かした長さ */
   private strokeDir = 0;
   private strokeLen = 0;
@@ -84,6 +86,12 @@ export class PatClock {
   /** いまの様子（余韻もふくむ）。撫でられていなければ null */
   get motion(): Pat | null {
     return this.pat;
+  }
+
+  /** 撫でられるのは、もういい（false なら、元に戻す） */
+  enough(on = true) {
+    this.fed = on;
+    if (on) this.afterT = -1;
   }
 
   /** ほかの動きが始まった。すぐやめる（余韻も出さない） */
@@ -152,7 +160,7 @@ export class PatClock {
     if (this.on) {
       p.t += dt;
       // わしゃわしゃされているあいだは、とろけない（少し戻る）
-      this.meltT = Math.max(0, this.meltT + dt * (1 - 2.5 * p.ruffle));
+      this.meltT = Math.max(0, this.meltT + dt * (this.fed ? -2 : 1 - 2.5 * p.ruffle));
       this.tickled = p.ruffle > (this.tickled ? 0.25 : 0.55);
       this.countStrokes(c, mx, moved / d);
     }
@@ -161,13 +169,15 @@ export class PatClock {
       mood =
         this.jolt && p.t < JOLT
           ? "startled"
-          : this.tickled
-            ? "tickled"
-            : p.melt > 0.85
-              ? "sleepy"
-              : p.melt > 0.3
-                ? "melty"
-                : "smile";
+          : this.fed
+            ? "enough"
+            : this.tickled
+              ? "tickled"
+              : p.melt > 0.85
+                ? "sleepy"
+                : p.melt > 0.3
+                  ? "melty"
+                  : "smile";
     } else if (this.afterT >= 0) {
       this.afterT += dt;
       p.after = smooth(Math.min(this.afterT / 0.35, (AFTER - this.afterT) / 0.5));
@@ -189,6 +199,7 @@ export class PatClock {
     // 少し前まで撫でられていたら、続きとみなす
     const again = this.pat !== null || this.time - this.endedAt < AGAIN;
     this.on = true;
+    this.fed = false;
     this.energy = 0;
     this.away = this.still = 0;
     this.afterT = -1;
@@ -209,7 +220,7 @@ export class PatClock {
     this.endedAt = this.time;
     if (!p) return;
     let after: "more" | "shy" | null = null;
-    if (p.t >= AFTER_MIN) {
+    if (p.t >= AFTER_MIN && !this.fed) {
       after = p.t >= LONG || p.melt > 0.3 ? "more" : "shy";
       this.afterT = 0;
       p.mood = after;

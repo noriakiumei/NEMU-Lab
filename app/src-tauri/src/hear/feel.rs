@@ -56,12 +56,16 @@ const FAR: f32 = 1.5;
 /// これより短い声は、高さと速さが当てにならない（秒）
 const SHORTEST: f32 = 1.5;
 
+/// はっきり笑った・歌ったか
+pub fn laughs_or_sings(kinds: &Kinds) -> Option<Feel> {
+    let (laugh, song) = kinds.lively();
+    (laugh.max(song) >= if laugh >= song { LAUGH } else { SONG }).then_some(if laugh >= song { Feel::Laughing } else { Feel::Singing })
+}
+
 /// 声 1 つの調子。はっきりしなければ None
 pub fn of(kinds: Option<Kinds>, apart: Apart, seconds: f32) -> Option<Feel> {
-    if let Some((laugh, song)) = kinds.map(|kinds| kinds.lively()) {
-        if laugh.max(song) >= if laugh >= song { LAUGH } else { SONG } {
-            return Some(if laugh >= song { Feel::Laughing } else { Feel::Singing });
-        }
+    if let Some(feel) = kinds.as_ref().and_then(laughs_or_sings) {
+        return Some(feel);
     }
     let far = |value: Option<f32>, up: f32| value.is_some_and(|value| value * up >= FAR);
     // 1 つの数だけでは決めない。大きさはマイクとの近さで、速さは漢字の多さで変わる
