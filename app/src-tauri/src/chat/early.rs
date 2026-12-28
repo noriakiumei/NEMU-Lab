@@ -161,7 +161,19 @@ pub fn start(app: &AppHandle, text: &str, still: impl Fn() -> bool) {
         agent.ask_early(early, &sent, step)
     });
     if result.is_err() {
+        if let Some(agent) = slot.as_ref() {
+            super::give_back(agent);
+        }
         *slot = None;
+    }
+}
+
+/// 使わないほうの頭脳（`table`）に残った先の用意を片づける。用意のあとに設定を変えると、別の頭脳が答える
+pub(super) fn leave(table: &Mutex<[Option<Agent>; 2]>) {
+    for slot in table.lock().unwrap_or_else(|e| e.into_inner()).iter_mut() {
+        if slot.as_mut().is_some_and(|agent| agent.drop_early().is_err()) {
+            *slot = None;
+        }
     }
 }
 

@@ -59,6 +59,11 @@ impl Mind {
     pub(super) fn apart(&self) -> bool {
         self.chat.as_ref().is_some_and(|(brain, _)| *brain != self.brain)
     }
+
+    /// 声の会話と文字のチャットで、頭脳が分かれうるか（チャットが Claude Code なら、同じ会話を続ける）
+    pub(super) fn told_apart(&self) -> bool {
+        self.apart() || self.brain != Brain::Claude
+    }
 }
 
 /// 別に動かす頭脳が答えられなかった（ログインしていない・使える量を超えた）
@@ -72,8 +77,10 @@ pub fn wake() {
 
 /// もう一方の頭脳で話したことを伝える文。`voice` は、声の会話で話したか
 pub(super) fn exchange_note(voice: bool, user: &str, reply: &str) -> String {
+    let or = |text: &str, none: &str| if text.trim().is_empty() { none.to_string() } else { text.trim().to_string() };
+    let (user, reply) = (or(user, "（写真かファイルを渡した）"), or(reply, "（何も言わなかった）"));
     let place = if voice { "声の会話" } else { "文字のチャット" };
-    format!("（NEMU. のアプリから：さっき、{place}でこう話した。いまの話の続きとして覚えておく）\n使う人：{}\nあなた：{}\n\n", user.trim(), reply.trim())
+    format!("（NEMU. のアプリから：さっき、{place}でこう話した。いまの話の続きとして覚えておく）\n使う人：{user}\nあなた：{reply}\n\n")
 }
 
 #[cfg(test)]
@@ -93,9 +100,17 @@ mod tests {
         for brain in [Brain::Antigravity, Brain::Codex] {
             let quick = mind(brain).quick(false, Some("claude".into()));
             assert!(quick.apart() && quick.brain == Brain::Claude && quick.exe.as_os_str() == "claude");
+            assert!(quick.told_apart() && mind(brain).told_apart() && !mind(Brain::Claude).told_apart());
             assert_eq!(quick.chat, Some((brain, brain.default_setup())));
             assert!(mind(brain).quick(false, None).chat.is_none(), "Claude Code がなければ替えない");
         }
+    }
+
+    #[test]
+    fn an_exchange_without_words_is_still_told() {
+        let told = exchange_note(true, "ふーん", " ");
+        assert!(told.contains("使う人：ふーん") && told.contains("あなた：（何も言わなかった）"), "{told}");
+        assert!(exchange_note(false, "", "いい写真").contains("使う人：（写真かファイルを渡した）"));
     }
 
     #[test]

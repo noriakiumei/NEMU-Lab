@@ -123,6 +123,7 @@ impl Agent {
             thread_id: String::new(),
             setup: Setup::default(),
             chat: None,
+            told: String::new(),
             fresh: true,
             owner: crate::memory::active(),
             conversation: 0,

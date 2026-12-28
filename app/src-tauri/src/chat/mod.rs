@@ -509,6 +509,14 @@ async fn send(
                 .map(|r| r.map(|r| vec![(first, r)]).unwrap_or_default())
                 .map_err(|e| (first, e)),
         };
+        if mind.apart() && result.is_err() {
+            quick::failed();
+        }
+        // もう一方の頭脳にも、話したことを伝える（`spoken` には、写真・ファイルの印が入っていない）。声のまま渡したものは、文字と食い違うことがあるので伝えない
+        if let Some(lines) = result.as_ref().ok().filter(|_| room != Room::Group && mind.told_apart() && heard.sound.is_none()) {
+            let reply = lines.last().map(|(_, reply)| outline(&reply.text)).unwrap_or_default();
+            tell_other(first, mind.apart(), &quick::exchange_note(mind.apart(), &heard.spoken, &reply));
+        }
         // 声を渡す前に失敗したときも、話したことは覚える（食い違ったときは、`answer` が覚えないと決めている）
         heard.keep(&worker, room);
         // いまの話で合わなくなった雑談を捨て、「！」を引っこめる
@@ -727,6 +735,9 @@ fn answer(
     }
     let (brain, setup) = (mind.brain, &mind.setup);
     let table = if light { &ROUTINE_AGENTS } else { chat_table(mind) };
+    if !light {
+        early::leave(if mind.apart() { &AGENTS } else { &VOICE_AGENTS });
+    }
     let mut agents = table.lock().map_err(|e| e.to_string())?;
     let slot = &mut agents[owner as usize];
     if let Err(e) = prepare(slot, owner, mind, light, crate::confirm::full_access(app)) {
@@ -800,12 +811,7 @@ fn answer(
             crate::consent::connected(app, brain.label());
             crate::login::answered(brain, light);
         }
-        Err(e) => {
-            crate::consent::connection_failed(app, brain.label(), e);
-            if mind.apart() {
-                quick::failed();
-            }
-        }
+        Err(e) => crate::consent::connection_failed(app, brain.label(), e),
     }
     let reply = result?;
     // 言うことがない（PASS か、リアクションだけ）。リアクションがあれば、それだけ画面に出す
@@ -821,9 +827,6 @@ fn answer(
         return Ok(None);
     }
     if !QUIET.load(Ordering::SeqCst) {
-        if let (Some(user), false, false) = (request, light, room == Room::Group || silent) {
-            tell_other(owner, mind.apart(), &quick::exchange_note(mind.apart(), user, &outline(&reply.text)));
-        }
         if !reply.stopped {
             crate::talk::said(room, owner, &outline(&reply.text), crate::talk::Source::Chat);
         }
@@ -991,10 +994,8 @@ pub fn ask_quietly(app: &AppHandle, brain: Option<Brain>, text: &str, request: O
     QUIET.store(true, Ordering::SeqCst);
     let owner = memory::active();
     // モデルとエフォートは、起動しっぱなしの頭脳のものをそのまま使う（ルーティンのために替えない）
-    let current = AGENTS
-        .lock()
-        .ok()
-        .and_then(|a| a[owner as usize].as_ref().map(|a| (a.brain, a.chosen().1.clone())));
+    let chosen = |table: &Mutex<[Option<Agent>; 2]>| table.lock().ok().and_then(|a| a[owner as usize].as_ref().map(|a| (a.chosen().0, a.chosen().1.clone())));
+    let current = chosen(&AGENTS).or_else(|| chosen(&VOICE_AGENTS));
     let brain = brain.or(current.as_ref().map(|(b, _)| *b));
     let result = pick(brain).and_then(|(brain, exe)| {
         let mind = Mind::new(brain, exe, current.filter(|(b, _)| *b == brain).map(|(_, s)| s).unwrap_or_default());
@@ -1121,6 +1122,7 @@ pub fn follow_up(app: &AppHandle, origin: Origin, brain: Brain, setup: Setup, (i
         if let Some(agent) = agents[index].as_mut() {
             agent.back_to_chat();
         }
+        let apart = agents[index].as_ref().is_some_and(Agent::apart);
         let answer = speak(&app, &mut agents[index], origin.room, &text, &said, None, None);
         *SPEAKING.lock().unwrap_or_else(|e| e.into_inner()) = None;
         drop(agents);
@@ -1142,8 +1144,12 @@ pub fn follow_up(app: &AppHandle, origin: Origin, brain: Brain, setup: Setup, (i
             GROUP.lock().unwrap_or_else(|e| e.into_inner()).push((Some(owner), outline(&line)));
         }
         // ルーティンの頭脳が答えたことは、チャットの頭脳は知らないので、次に話しかけるときに渡す
-        if light && !failed {
-            note(owner, &said_note(&line));
+        if !failed {
+            if light {
+                note(owner, &said_note(&line));
+            } else {
+                tell_other(owner, apart, &said_note(&line));
+            }
         }
         crate::talk::said(origin.room, owner, &outline(&line), crate::talk::Source::Notice);
         if let Ok(mut inbox) = INBOX.lock() {
@@ -1284,6 +1290,13 @@ fn said_note(text: &str) -> String {
         "（NEMU. のアプリから：チャットの外で、あなたから使う人にこう話しかけた。これは使う人のことばではない）\n{}\n\n",
         text.trim()
     )
+}
+
+/// 頭脳を捨てる前に、渡したが返事をもらえなかった知らせを戻す。次の会話で渡し直す
+fn give_back(agent: &Agent) {
+    if !agent.told.is_empty() {
+        NOTES.lock().unwrap_or_else(|e| e.into_inner())[usize::from(agent.apart())][agent.owner as usize].insert(0, agent.told.clone());
+    }
 }
 
 /// `owner` の頭脳に渡す知らせを、全部取り出す。`apart` なら、声の会話だけの頭脳
@@ -1445,9 +1458,8 @@ fn settle_forgotten(app: &AppHandle) {
         }
     }
     if let Ok(mut notes) = NOTES.lock() {
-        for list in notes.iter_mut().flatten() {
-            list.retain(|text| !has(text));
-        }
+        // 話した中身の写しは、言い回しが違っても残さないように、全部捨てる
+        notes.iter_mut().flatten().for_each(Vec::clear);
     }
     shutdown();
     if words.is_empty() {
@@ -1509,6 +1521,7 @@ fn compose(app: &AppHandle, agent: &mut Agent, room: Room, prompt: &str, request
     let note = if switched { room::switch_note(owner, room) } else { String::new() };
     // ルーティン（別の軽い頭脳）で使う人に話しかけたことを、チャットの頭脳にも伝える
     let told = if agent.light { String::new() } else { take_notes(owner, agent.apart()) };
+    agent.told.push_str(&told);
     let cues = agent.cues_for(room, request, agent.fresh, [when; 2]);
     let told_cues = [!cues[0].is_empty(), !cues[1].is_empty()];
     let inner = std::mem::take(&mut agent.cues) + &cues.concat();
@@ -1563,6 +1576,11 @@ fn speak(app: &AppHandle, slot: &mut Option<Agent>, room: Room, prompt: &str, sa
     }
     if request.is_some() && !differs {
         crate::persona::replied(room, result.as_ref().ok().filter(|r| !r.stopped && !room::is_pass(&r.text)).map(|r| r.text.as_str()));
+    }
+    if result.is_ok() {
+        agent.told.clear();
+    } else {
+        give_back(agent);
     }
     match &result {
         // 使う人とのやりとりは、会話が終わったときに日記に残す（ルーティンや日記の頼み・PASS・リアクションだけの返事は残さない）
@@ -1641,6 +1659,8 @@ struct Agent {
     setup: Setup,
     /// 声の会話のあいだ替えているときの、チャットの頭脳（`quick.rs`）
     chat: Option<(Brain, Setup)>,
+    /// 渡して、まだ返事をもらっていない知らせ（`NOTES`）
+    told: String,
     /// まだ一度も話しかけていない（最初のひとことの前に、最近の日記を入れる）
     fresh: bool,
     /// 話している相手（キャラ）。この会話の記憶の持ち主
