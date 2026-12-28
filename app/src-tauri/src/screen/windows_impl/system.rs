@@ -295,7 +295,7 @@ pub(in crate::screen) fn loudness(pid: u32, samples: usize) -> Option<f32> {
 }
 
 /// プロセスの実行ファイルの名前（chrome.exe など）。読めなければ空
-pub(in crate::screen) fn process_name(pid: u32) -> String {
+pub(crate) fn process_name(pid: u32) -> String {
     process_path(pid).rsplit(['\\', '/']).next().unwrap_or("").to_string()
 }
 

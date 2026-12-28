@@ -122,6 +122,8 @@ impl Agent {
             next_id: 1,
             thread_id: String::new(),
             setup: Setup::default(),
+            chat: None,
+            told: String::new(),
             fresh: true,
             owner: crate::memory::active(),
             conversation: 0,
@@ -172,6 +174,29 @@ impl Agent {
         // Codex のモデルとエフォートは turn/start ごとに渡す
         self.setup = setup.clone();
         Ok(())
+    }
+
+    /// チャットで選んだ頭脳と設定。任せた作業に使う（声の会話のあいだは、いま使っているものと違う）
+    pub(super) fn chosen(&self) -> (Brain, &Setup) {
+        self.chat.as_ref().map_or((self.brain, &self.setup), |(brain, setup)| (*brain, setup))
+    }
+
+    /// 声の会話だけの頭脳か
+    pub(super) fn apart(&self) -> bool {
+        self.chosen().0 != self.brain
+    }
+
+    /// 声の会話で替えていたモデルとエフォートを、チャットで選んだものに戻す（任せた作業の報告・日記）。戻せなければ、いまのまま答える
+    pub(super) fn back_to_chat(&mut self) {
+        if self.apart() {
+            return;
+        }
+        if let Some((_, setup)) = self.chat.clone() {
+            match self.change(&setup) {
+                Ok(()) => self.chat = None,
+                Err(e) => eprintln!("声の会話のモデルから戻せなかった: {e}"),
+            }
+        }
     }
 
     pub(super) fn alive(&mut self) -> bool {

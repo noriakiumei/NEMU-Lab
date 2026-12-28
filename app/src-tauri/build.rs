@@ -72,6 +72,7 @@ fn main() {
             "ai_confirm",
             "ai_settings",
             "set_full_access",
+            "set_quick_voice",
             "set_blocked_apps",
             "set_background",
             "ai_takeover",
@@ -182,6 +183,12 @@ fn main() {
             "care_storage_stop",
             "care_builds",
             "care_builds_remove",
+            "see_view",
+            "see_switch",
+            "see_pause",
+            "see_app",
+            "see_clear",
+            "see_look",
         ]),
     ))
     .expect("tauri-build に失敗した");

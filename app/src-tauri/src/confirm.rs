@@ -56,8 +56,12 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 static FULL_ACCESS: AtomicBool = AtomicBool::new(true);
 /// 裏操作モード（#187）
 static BACKGROUND: AtomicBool = AtomicBool::new(true);
+/// 声の会話には、速い頭脳で答える（決定 094）
+static QUICK_VOICE: AtomicBool = AtomicBool::new(true);
 /// 触らせないアプリ（実行ファイルの名前。#187）
 static BLOCKED_APPS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// 触らせないアプリを書いたファイルがあるのに、読めなかった（使う人が書き直すまで）
+static BLOCKED_UNREAD: AtomicBool = AtomicBool::new(false);
 static LOADED: OnceLock<()> = OnceLock::new();
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -69,6 +73,9 @@ pub struct AiSettings {
     /// 裏操作モード（#187）。はじめはオン
     #[serde(default = "on")]
     background: bool,
+    /// 声の会話には、速い頭脳で答える（決定 094）。はじめはオン
+    #[serde(default = "on")]
+    quick_voice: bool,
     /// AI に読ませない・操作させないアプリ（chrome.exe のような実行ファイルの名前。#187）
     #[serde(default)]
     blocked_apps: Vec<String>,
@@ -76,7 +83,7 @@ pub struct AiSettings {
 
 impl Default for AiSettings {
     fn default() -> Self {
-        Self { full_access: true, background: true, blocked_apps: Vec::new() }
+        Self { full_access: true, background: true, quick_voice: true, blocked_apps: Vec::new() }
     }
 }
 
@@ -165,16 +172,21 @@ fn file(app: &AppHandle) -> Option<PathBuf> {
 
 fn load(app: &AppHandle) {
     LOADED.get_or_init(|| {
-        let settings: AiSettings = file(app)
-            .and_then(|f| std::fs::read_to_string(f).ok())
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default();
+        let (settings, unread) = parse(file(app).map(std::fs::read));
+        BLOCKED_UNREAD.store(unread, Ordering::Relaxed);
         FULL_ACCESS.store(settings.full_access, Ordering::Relaxed);
         BACKGROUND.store(settings.background, Ordering::Relaxed);
+        QUICK_VOICE.store(settings.quick_voice, Ordering::Relaxed);
         if let Ok(mut blocked) = BLOCKED_APPS.lock() {
             *blocked = settings.blocked_apps;
         }
     });
+}
+
+/// 声の会話には、速い頭脳で答えるか（決定 094）
+pub fn quick_voice(app: &AppHandle) -> bool {
+    load(app);
+    QUICK_VOICE.load(Ordering::Relaxed)
 }
 
 /// 裏操作モードか（設定のオンオフ。NEMU. が見えないときも裏で操作するのは `ai/`）
@@ -198,8 +210,26 @@ pub fn blocked_apps(app: &AppHandle) -> Vec<String> {
     BLOCKED_APPS.lock().map(|b| b.clone()).unwrap_or_default()
 }
 
+/// 触らせないアプリ。設定のファイルがあるのに読めなかったときは、分からないので None（使う人が書き直すまで）
+pub fn known_blocked_apps(app: &AppHandle) -> Option<Vec<String>> {
+    let apps = blocked_apps(app);
+    (!BLOCKED_UNREAD.load(Ordering::Relaxed)).then_some(apps)
+}
+
+/// 読んだ設定と、「ファイルがあるのに読めなかった」か。まだファイルがないときは、はじめの設定でよい
+fn parse(text: Option<std::io::Result<Vec<u8>>>) -> (AiSettings, bool) {
+    let first_time = matches!(&text, Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound);
+    let read = text.and_then(Result::ok).and_then(|t| serde_json::from_slice(&t).ok());
+    let unread = read.is_none() && !first_time;
+    (read.unwrap_or_default(), unread)
+}
+
 /// いまの設定をファイルに残す
 fn save(app: &AppHandle) -> Result<(), String> {
+    // 空の一覧で上書きすると、入れてあった「触らせないアプリ」が消えて、次から触る・見せるようになってしまう
+    if BLOCKED_UNREAD.load(Ordering::Relaxed) {
+        return Err("前の設定を読めなかったので、いまだけ変えて、ファイルには残していません。「触らせないアプリ」を書き直すと、残せるようになります".into());
+    }
     let path = file(app).ok_or("設定を残すフォルダが見つからない")?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -212,6 +242,7 @@ fn current() -> AiSettings {
     AiSettings {
         full_access: FULL_ACCESS.load(Ordering::Relaxed),
         background: BACKGROUND.load(Ordering::Relaxed),
+        quick_voice: QUICK_VOICE.load(Ordering::Relaxed),
         blocked_apps: BLOCKED_APPS.lock().map(|b| b.clone()).unwrap_or_default(),
     }
 }
@@ -260,6 +291,15 @@ pub fn set_full_access(app: AppHandle, on: bool) -> Result<(), String> {
     save(&app)
 }
 
+/// 声の会話の速い頭脳のオンオフ。オンにし直すと、うまくいかずに休ませていても、すぐ使う
+#[tauri::command]
+pub fn set_quick_voice(app: AppHandle, on: bool) -> Result<(), String> {
+    load(&app);
+    QUICK_VOICE.store(on, Ordering::Relaxed);
+    crate::chat::wake_quick_voice();
+    save(&app)
+}
+
 /// 裏操作モードのオンオフ
 #[tauri::command]
 pub fn set_background(app: AppHandle, on: bool) -> Result<(), String> {
@@ -274,13 +314,26 @@ pub fn set_blocked_apps(app: AppHandle, apps: Vec<String>) -> Result<(), String>
     if let Ok(mut blocked) = BLOCKED_APPS.lock() {
         *blocked = apps;
     }
-    save(&app)
+    let unread = BLOCKED_UNREAD.swap(false, Ordering::Relaxed);
+    save(&app).inspect_err(|_| BLOCKED_UNREAD.store(unread, Ordering::Relaxed))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ai_confirm, ai_confirm_status, looks_irreversible, looks_read_only, PENDING};
+    use super::{ai_confirm, ai_confirm_status, looks_irreversible, looks_read_only, parse, PENDING};
     use std::sync::mpsc::channel;
+
+    #[test]
+    fn a_settings_file_that_cannot_be_read_is_not_taken_as_empty() {
+        use std::io::{Error, ErrorKind};
+        let (settings, unread) = parse(Some(Ok(br#"{"blockedApps":["secret-notes.exe"]}"#.to_vec())));
+        assert!(!unread);
+        assert_eq!(settings.blocked_apps, ["secret-notes.exe"]);
+        assert!(!parse(Some(Err(Error::from(ErrorKind::NotFound)))).1);
+        assert!(parse(Some(Err(Error::from(ErrorKind::PermissionDenied)))).1);
+        assert!(parse(Some(Ok(b"{ broken".to_vec()))).1);
+        assert!(parse(None).1);
+    }
 
     /// チャットと AI に任せる作業が同時に聞いても、答えは番号の合う確認にだけ届く
     #[test]

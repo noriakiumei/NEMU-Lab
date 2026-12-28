@@ -19,9 +19,9 @@ export function readWillLevel(value: string | null): WillLevel {
 }
 
 /** 体での見せ方（src-tauri/src/will/kinds.rs の Act と同じ） */
-export type WillAct = { do: "idle"; with: IdleAct } | { do: "walk" | "sit" | "stand" | "dance" | "call" | "notYet" };
+export type WillAct = { do: "idle"; with: IdleAct } | { do: "walk" | "sit" | "stand" | "dance" | "hum" | "call" | "notYet" };
 export type Will = { id: number; words: string; say: boolean; act: WillAct };
-export type Senses = { scene: Scene; sitting: boolean; canSit: boolean; standUp: boolean; walk: boolean; dance: boolean; pace: Exclude<WillLevel, "off"> };
+export type Senses = { scene: Scene; sitting: boolean; canSit: boolean; standUp: boolean; walk: boolean; dance: boolean; hum: boolean; pace: Exclude<WillLevel, "off"> };
 
 /** どう終わったか。never は、始められなかった（眺めるものがないなど） */
 export type WillEnd = "done" | "stopped" | "never";
@@ -59,6 +59,10 @@ export interface WillStage {
   dance(): void;
   readonly dancing: boolean;
   endDance(): void;
+  /** 短い鼻歌を口ずさむ（hum.ts） */
+  hum(): void;
+  readonly humming: boolean;
+  endHum(): void;
 }
 
 /** 考える間隔（秒） */
@@ -104,6 +108,7 @@ export class WillRunner {
     if (!doing) return;
     this.doing = null;
     if (doing.started && doing.will.act.do === "dance") this.stage.endDance();
+    if (doing.started && doing.will.act.do === "hum") this.stage.endHum();
     if (doing.started && doing.will.act.do === "walk") this.stage.endWalk();
     this.mind.finished(doing.will.id, "stopped");
   }
@@ -124,7 +129,7 @@ export class WillRunner {
   tick(dt: number) {
     this.sinceCare += dt;
     if (this.doing) {
-      if (this.stage.blocked || (this.doing.will.act.do === "dance" && this.stage.music)) this.stop();
+      if (this.stage.blocked || ((this.doing.will.act.do === "dance" || this.doing.will.act.do === "hum") && this.stage.music)) this.stop();
       else this.step(this.doing, dt);
       return;
     }
@@ -177,7 +182,7 @@ export class WillRunner {
       if (doing.t > 2) this.finish(doing, "done");
       return;
     }
-    const on = act.do === "idle" ? this.stage.idling === act.with : act.do === "walk" ? this.stage.walking : this.stage.dancing;
+    const on = act.do === "idle" ? this.stage.idling === act.with : act.do === "walk" ? this.stage.walking : act.do === "hum" ? this.stage.humming : this.stage.dancing;
     if (on) doing.shown += dt;
     if (doing.shown === 0) {
       if (doing.t > START_WAIT) this.finish(doing, "never");
@@ -202,6 +207,8 @@ export class WillRunner {
         return this.stage.seat(act.do === "sit");
       case "dance":
         return this.stage.dance();
+      case "hum":
+        return this.stage.hum();
     }
   }
 
@@ -219,6 +226,7 @@ export function mockWillMind(): WillMind {
     stretch: { words: "よし、のびる", act: { do: "idle", with: "stretch" } },
     walk: { words: "あれ気になる。見てくる", act: { do: "walk" } },
     sit: { words: "座ろうかな", act: { do: "sit" } },
+    hum: { words: "なんか、口ずさみたい", act: { do: "hum" } },
     dance: { words: "なんか踊りたい", act: { do: "dance" } },
     nap: { words: "寝る。5 分だけ", act: { do: "idle", with: "doze" } },
     eat: { words: "おなかすいた。Uber 頼みたい", act: { do: "notYet" } },

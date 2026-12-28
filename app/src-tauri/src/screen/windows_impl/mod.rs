@@ -27,7 +27,8 @@ pub use act::click_anywhere;
 pub use parts::{find_frames, find_grounds};
 pub use system::fullscreen_app_running;
 pub(crate) use system::open_page;
-pub(in crate::screen) use system::{loudness, process_name};
+pub(in crate::screen) use system::loudness;
+pub(crate) use system::process_name;
 #[cfg(test)]
 pub(in crate::screen) use system::{send_media_key, smtc_command};
 

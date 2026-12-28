@@ -31,6 +31,7 @@ import { setupDialSettings } from "./dial-settings";
 import { setupScreenSettings } from "./screen-settings";
 import { setupConsent } from "./consent";
 import { setupPcCare } from "./pc-care";
+import { setupSee } from "./see";
 import { onDelete } from "./ask-twice";
 import { foldList, setupCardFolds } from "./fold";
 import { setupImprovementsView } from "./improvements-view";
@@ -432,6 +433,7 @@ idleFrequencyReset.addEventListener("click", () => {
 void setupVoiceSettings();
 void setupNotifySettings();
 void setupPcCare();
+void setupSee();
 void setupDialSettings();
 void setupDanceSettings();
 void setupDanceFind();
@@ -487,6 +489,25 @@ fullAccess.addEventListener("change", async () => {
     status.textContent = on ? "全部任せる（確認しない）にしました" : "取り消せない操作の前に確認するようにしました";
   } catch (error) {
     fullAccess.checked = !on;
+    status.textContent = String(error);
+  }
+});
+
+// ---- 声の会話は、速い頭脳で答える（決定 094） ----
+const quickVoice = document.querySelector<HTMLInputElement>("#quick-voice")!;
+quickVoice.disabled = !desktop;
+if (desktop) {
+  void invoke<{ quickVoice: boolean }>("ai_settings")
+    .then((s) => (quickVoice.checked = s.quickVoice))
+    .catch(console.error);
+}
+quickVoice.addEventListener("change", async () => {
+  const on = quickVoice.checked;
+  try {
+    await invoke("set_quick_voice", { on });
+    status.textContent = on ? "声の会話は、速い頭脳で答えます" : "声の会話も、チャットと同じ頭脳で答えます";
+  } catch (error) {
+    quickVoice.checked = !on;
     status.textContent = String(error);
   }
 });
