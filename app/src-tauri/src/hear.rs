@@ -444,6 +444,11 @@ fn start_listening(app: &AppHandle) {
                         None => return who::note(&app, clip, who::Part::Talk, who::Did::Dropped, None, Some(who::Judgement::NO_WORDS), None),
                     },
                 };
+                let voice = whose(score, clip.as_ref(), &audio);
+                // ことばにならない声は、本人の声のとき（笑い声など）だけ。ほかは、物音かもしれない
+                if !text.trim().is_empty() || voice == gate::Voice::Mine {
+                    notice_voice(&app, voice, score, clip.as_ref(), &audio);
+                }
                 if text.trim().is_empty() {
                     // ゲームの音の消し残りなど。考えている・読み上げている返事に触らない
                     forget_early();
@@ -451,8 +456,6 @@ fn start_listening(app: &AppHandle) {
                     waiting(&app);
                     return who::note(&app, clip, who::Part::Talk, who::Did::Dropped, score, Some(who::Judgement::NO_WORDS), Some(""));
                 }
-                let voice = whose(score, clip.as_ref(), &audio);
-                notice_voice(&app, voice, score, clip.as_ref(), &audio);
                 let judged = {
                     let around = match cut_in {
                         // 止めたあとは、NEMU. に話しているところ
@@ -659,22 +662,27 @@ fn whose(score: Option<who::Score>, clip: Option<&who::Clip>, audio: &engine::Au
 
 /// 言い終えた声に、本人か・ほかの声かの札を付ける（決定 096）。返事をするかには使わない
 fn notice_voice(app: &AppHandle, voice: gate::Voice, score: Option<who::Score>, clip: Option<&who::Clip>, audio: &engine::Audio) {
-    use crate::notice::{change, mic, seconds_at};
-    let ended = seconds_at(audio.ended());
-    let (laughed, sang) = who::laughs_or_sings(clip);
-    let said = mic::Said {
-        voice,
-        score: score.and_then(|score| score.value),
-        limit: who::limits().voice,
-        began: ended - f64::from(clip.map_or(audio.seconds(), |clip| clip.seconds)),
-        ended,
-        mixed: clip.is_none_or(|clip| clip.pc || clip.reading),
-        laughed,
-        sang,
-    };
+    let ended = crate::notice::seconds_at(audio.ended());
+    let said = said(voice, score.and_then(|score| score.value), clip, ended - f64::from(audio.seconds()), ended);
     // 画面への知らせで、返事を待たせない
     let app = app.clone();
-    std::thread::spawn(move || change(&app, |shelf| mic::hear(shelf, &said)));
+    std::thread::spawn(move || crate::notice::change(&app, |shelf| crate::notice::mic::hear(shelf, &said)));
+}
+
+/// 札を付けるのに使うこと。`began`・`ended` は、アプリを開いてからの秒
+fn said(voice: gate::Voice, score: Option<f32>, clip: Option<&who::Clip>, began: f64, ended: f64) -> crate::notice::mic::Said {
+    let (laughed, sang) = who::laughs_or_sings(clip);
+    crate::notice::mic::Said {
+        voice,
+        score,
+        began,
+        ended,
+        seconds: clip.map_or(0.0, |clip| clip.seconds),
+        doubtful: clip.is_none_or(|clip| clip.pc || clip.unread || clip.reading),
+        partly: clip.is_some_and(who::Clip::partly),
+        laughed,
+        sang,
+    }
 }
 
 /// 言い終えた声を文字にするのと並べて、点数を出し、調子を測る（`Clip::measured` に入れる）。文字にできなければ None
@@ -1622,6 +1630,7 @@ mod engine {
             (!parts.is_empty()).then(|| {
                 let mut clip = Clip::new(parts.iter().flat_map(|&(from, to)| tape.voice(from, to).to_vec()).collect(), tape.played(from, to).is_some(), reading);
                 clip.clean = who::sends() && tape.clean(from, to);
+                clip.unread = tape.missed(from);
                 clip
             })
         };
@@ -1726,6 +1735,7 @@ mod engine {
                 // 話し終わりを待っているあいだに気づいた
                 if let Some((_, Some(clip))) = &mut last {
                     clip.clean = false;
+                    clip.unread = true;
                 }
             }
             // PC の音の消し残りは、使う人の声に数えない。話しているあいだは、区切れてから見る
@@ -2142,6 +2152,27 @@ mod engine {
     }
     pub fn transcribe(_: &AppHandle, _: &Audio) -> Result<String, String> {
         Err("声で話しかけるのは Windows だけ".into())
+    }
+}
+
+#[cfg(test)]
+mod said_tests {
+    use super::*;
+
+    #[test]
+    fn a_voice_that_may_hold_other_sounds_is_doubtful() {
+        let clip = |seconds: usize| who::Clip::new(vec![0.1; seconds * 16_000], false, false);
+        let of = |clip: Option<&who::Clip>| {
+            let said = said(gate::Voice::Mine, Some(0.6), clip, 1.0, 4.0);
+            (said.doubtful, said.partly)
+        };
+        assert_eq!((of(Some(&clip(3))), of(Some(&clip(13)))), ((false, false), (false, true)));
+        for change in [|clip: &mut who::Clip| clip.pc = true, |clip: &mut who::Clip| clip.unread = true, |clip: &mut who::Clip| clip.reading = true] {
+            let mut clip = clip(3);
+            change(&mut clip);
+            assert!(of(Some(&clip)).0);
+        }
+        assert!(of(None).0, "点数を出す音がない");
     }
 }
 

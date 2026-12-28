@@ -139,6 +139,8 @@ pub struct Clip {
     pub pc: bool,
     /// PC の音が、小さくても混ざっていないと確かめた（`echo::Tape::clean`）。声のまま渡すときだけ確かめる
     pub clean: bool,
+    /// PC の音を読めていないあいだの声か（混ざっていても分からない）
+    pub unread: bool,
     /// NEMU. の読み上げに重なって聞こえた声か
     pub reading: bool,
     /// 声の調子を測ったもの（`measure`）。測っていなければ None
@@ -156,6 +158,11 @@ pub struct Measured {
 
 #[cfg_attr(not(windows), allow(dead_code))]
 impl Clip {
+    /// 点数を出した終わりの `SCORED` 秒が、声の半分に届かないか
+    pub fn partly(&self) -> bool {
+        self.seconds > 2.0 * SCORED as f32
+    }
+
     /// `sound` は、間を除いてつないだ声
     pub fn new(mut sound: Vec<f32>, pc: bool, reading: bool) -> Self {
         let seconds = sound.len() as f32 / RATE as f32;
@@ -163,7 +170,7 @@ impl Clip {
         let before = sound.len().saturating_sub(scored);
         let earlier = (0..before).step_by(scored).map(|back| before.saturating_sub(back + scored)).map(|from| sound[from..from + scored].to_vec()).collect();
         sound.drain(..before);
-        Self { earlier, voice: sound, seconds, pc, clean: false, reading, measured: None }
+        Self { earlier, voice: sound, seconds, pc, clean: false, unread: false, reading, measured: None }
     }
 }
 
@@ -1582,7 +1589,7 @@ mod tests {
     #[test]
     fn only_a_sure_voice_of_the_registered_person_is_felt() {
         let kinds = Some(serde_json::from_value(serde_json::json!({ "talk": 0.2, "laugh": 0.8, "song": 0.0, "words": false })).unwrap());
-        let clip = Clip { earlier: Box::default(), voice: vec![0.1; 1600], seconds: 2.0, pc: false, clean: false, reading: false, measured: Some(Measured { kinds, pitch: None, ways: [None; 4] }) };
+        let clip = Clip { earlier: Box::default(), voice: vec![0.1; 1600], seconds: 2.0, pc: false, clean: false, unread: false, reading: false, measured: Some(Measured { kinds, pitch: None, ways: [None; 4] }) };
         let limits = Limits::default();
         assert_eq!(felt(&limits, &clip, Some(limits.voice), "あはは"), Some(Feel::Laughing));
         assert_eq!(felt(&limits, &clip, Some(limits.voice - 0.01), "あはは"), None, "本人とはっきりしない声");
@@ -1595,7 +1602,7 @@ mod tests {
 
     #[test]
     fn only_the_registered_persons_clear_voice_is_sent_and_only_when_chosen() {
-        let clip = Clip { earlier: Box::default(), voice: vec![0.1; 1600], seconds: 2.0, pc: false, clean: true, reading: false, measured: None };
+        let clip = Clip { earlier: Box::default(), voice: vec![0.1; 1600], seconds: 2.0, pc: false, clean: true, unread: false, reading: false, measured: None };
         assert!(!sendable(&Limits::default(), Some(&clip), Some(0.9)), "はじめはオフ");
         let on = Limits { send_voice: true, ..Limits::default() };
         assert!(sendable(&on, Some(&clip), Some(on.voice)));

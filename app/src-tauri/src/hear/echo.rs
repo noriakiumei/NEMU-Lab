@@ -217,6 +217,11 @@ impl Tape {
         self.unread_to = self.end() + RATE as usize;
     }
 
+    /// `from` からの声のとき、PC の音を読めていなかったか。混ざっていても分からない
+    pub fn missed(&self, from: usize) -> bool {
+        from < self.unread_to
+    }
+
     fn range(&self, from: usize, to: usize) -> std::ops::Range<usize> {
         let to = to.saturating_sub(self.past).min(self.voice.len());
         from.saturating_sub(self.past).min(to)..to
@@ -244,7 +249,7 @@ impl Tape {
 
     /// PC の音が混ざっていないと確かめられたか。声のまま外へ渡す前に見る（決定 092）
     pub fn clean(&self, from: usize, to: usize) -> bool {
-        from >= self.unread_to && !self.leaked(from, to)
+        !self.missed(from) && !self.leaked(from, to)
     }
 
     /// そのあいだに PC から音が出ていて、小さくてもマイクに入っているか。
@@ -579,6 +584,7 @@ mod tests {
         (0..4 * S / FRAME).for_each(|_| tape.push(&quiet));
         assert!(!tape.clean(0, S) && !tape.clean(S / 2, 3 * S) && !tape.clean(S + S / 2, 3 * S), "読めるようになった直後まで");
         assert!(tape.clean(2 * S, 4 * S));
+        assert!(tape.missed(S / 2) && !tape.missed(2 * S));
     }
 
     #[test]

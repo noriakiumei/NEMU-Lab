@@ -97,8 +97,6 @@ pub struct Notice {
 /// 少し前のものを、これだけ覚えておく（件と秒）
 const KEEP: usize = 30;
 const LATELY: f64 = 600.0;
-/// 続いている音を、次に見るまでの間（秒）
-const SLACK: f64 = 4.0;
 
 /// いまのものと、少し前のもの
 #[derive(Default)]
@@ -115,14 +113,23 @@ impl Shelf {
     }
 
     /// 気づいた。同じ出どころの同じ札が続いていれば 1 件にまとめる。`gap` は、あいだがあいても続きとみる長さ（秒）。
-    /// 札・確かさが変わった（新しい 1 件になった）ら true
+    /// マイクの声は、確かさが違えば別の 1 件にする（ひとこと前がはっきり本人でも、次が本人とは限らない）。
+    /// 札・確かさ・重なりが変わった（新しい 1 件になった）ら true
     pub fn see(&mut self, notice: Notice, gap: f64) -> bool {
+        // 重なりの両方を見直すので、|| で省かない
+        self.put_in(notice, gap) | self.cross()
+    }
+
+    fn put_in(&mut self, notice: Notice, gap: f64) -> bool {
         let at = self.now.iter().position(|now| now.from == notice.from);
-        if let Some(now) = at.map(|at| &mut self.now[at]).filter(|now| now.what == notice.what && notice.began - now.ended <= gap) {
+        if let Some(now) = at.map(|at| &mut self.now[at]).filter(|now| now.what == notice.what && (now.sure == notice.sure || now.from == Source::Pc) && notice.began - now.ended <= gap) {
             let surer = notice.sure > now.sure;
             now.sure = now.sure.max(notice.sure);
             now.ended = now.ended.max(notice.ended);
+            // マイクの声の「一緒に鳴っている音」は、`cross` が書いたものを残す
+            let with = now.cues.with.filter(|_| now.from == Source::Mic);
             now.cues.add(notice.cues);
+            now.cues.with = now.cues.with.or(with);
             return surer;
         }
         if let Some(at) = at {
@@ -144,12 +151,19 @@ impl Shelf {
         true
     }
 
-    /// `began` から `ended` までに重なった、`from` のいまの音。`me` なら、その音に、本人の声と重なったと書く。
-    /// 続いている音は、間をあけて見るので、終わりがまだ `began` に届いていなくても重なったとみる
-    pub fn together(&mut self, from: Source, began: f64, ended: f64, me: bool) -> Option<What> {
-        let now = self.now.iter_mut().find(|now| now.from == from && now.began < ended && now.ended + SLACK > began)?;
-        now.cues.over_me |= me;
-        Some(now.what)
+    /// マイクの声と PC の音の重なりを、両方に書く。PC の音は遅れて分かるので、どちらが増えたときにも見直す。変わったら true
+    fn cross(&mut self) -> bool {
+        let (pc, mut mic): (Vec<_>, Vec<_>) = self.now.iter_mut().chain(&mut self.past).partition(|notice| notice.from == Source::Pc);
+        let mut changed = false;
+        for sound in pc {
+            for voice in mic.iter_mut().filter(|voice| voice.began < sound.ended && sound.began < voice.ended) {
+                let me = voice.what == What::Me;
+                changed |= voice.cues.with.is_none() || me && !sound.cues.over_me;
+                voice.cues.with = voice.cues.with.or(Some(sound.what));
+                sound.cues.over_me |= me;
+            }
+        }
+        changed
     }
 
     /// 題名を消す（曲を忘れるよう言われたとき）
