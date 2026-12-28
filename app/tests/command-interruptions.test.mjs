@@ -23,6 +23,8 @@ for (const [command, expected] of [
   [{ type: "motionLabel", on: true }, []],
   [{ type: "spokenTo" }, []],
   [{ type: "feel", mood: "joy" }, []],
+  [{ type: "choose", what: "dance" }, []],
+  [{ type: "settle", dancing: true }, []],
   [{ type: "idle" }, ["stopScript", "stopWill", stroll]],
   [{ type: "react", kind: "success" }, ["stopScript", "stopWill", stroll]],
   [{ type: "task", doing: null }, ["stopScript", "stopWill", stroll]],

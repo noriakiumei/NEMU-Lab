@@ -51,7 +51,7 @@ pub(crate) mod who;
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) mod gate;
 /// ほかのアプリがマイクを使っているか（通話しているか）
-mod call;
+pub mod call;
 
 /// 押しているあいだ話を聞くキーの既定（#624）。Copilot キーは Win+Shift+F23 として届くので、キーボードのフックで受ける（`copilot`）
 pub const COPILOT: &str = "Copilot";

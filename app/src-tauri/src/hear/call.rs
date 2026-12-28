@@ -20,6 +20,14 @@ pub fn on() -> bool {
     ON.load(Ordering::SeqCst)
 }
 
+/// 通話しているかを、その場で調べて待つ（待ち受けを使っていないと、`on` の答えは古いことがある）
+pub fn now() -> bool {
+    let used = used();
+    ON.store(used, Ordering::SeqCst);
+    *LOOKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    used
+}
+
 #[cfg(not(windows))]
 fn used() -> bool {
     false

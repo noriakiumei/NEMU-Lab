@@ -285,7 +285,15 @@ const wrap = (d: number, period: number) => d - period * Math.round(d / period);
 /** 見本で、それだけを見せられる乗り方の名前 */
 export type GrooveKind = "twist" | "swing" | "march" | "clap" | "jump" | "rock" | "lull" | "snap" | "akimbo" | "heart";
 
+/**
+ * ネムが会話の中で決めた、いまの曲での乗り方（dance-choice.ts。決定 093）。曲の設定（054）より強い。
+ * dance：覚えている踊りを、いますぐ、曲の終わりまで踊る。groove：踊らずに曲に乗る。still：乗りもしない
+ */
+export type SongChoice = "dance" | "groove" | "still";
+
 export class GrooveClock {
+  /** ネムが、いまの曲をどうするか決めていれば、それ。決めていなければ null（曲の設定のとおり） */
+  choice: SongChoice | null = null;
   /** 見本（「動きを見る」・検証画面）：鳴り始めを短くして、この乗り方だけをする。mixes は、組み合わせた乗り方を順に全部 */
   only: GrooveKind | Dance | GroovePart | GrooveMix | "mixes" | null = null;
   /** サビだけ・一部だけで踊る見本のとき、その踊り（曲に決めてある踊りの代わり） */
@@ -381,12 +389,12 @@ export class GrooveClock {
 
   /** 曲が流れていて、乗るつもりでいる（ほかの動きが終わるのを待っているときも） */
   get wants(): boolean {
-    return this.phase === "notice" || this.phase === "intro" || this.phase === "groove";
+    return this.choice !== "still" && (this.phase === "notice" || this.phase === "intro" || this.phase === "groove");
   }
 
   /** 控えめにうなずいているだけで、待機の動きに場所をゆずれる（曲が静かなとき） */
   get yields(): boolean {
-    return this.phase === "quiet";
+    return this.choice !== "still" && this.phase === "quiet";
   }
 
   /** 覚えた踊りを入れかえる。いま踊っているものがなくなったら、別の乗り方へ移る */
@@ -419,13 +427,17 @@ export class GrooveClock {
   /** この曲で踊ると決めてある踊り */
   private get assigned(): Dance | null {
     if (this.trial) return this.trial;
-    const id = this.music?.dance;
+    return this.choice === "groove" || this.choice === "still" ? null : this.find(this.music?.dance);
+  }
+
+  /** 覚えている踊りを、id で探す */
+  find(id: string | null | undefined): Dance | null {
     return (id && this.dances.find((d) => d.id === id)) || null;
   }
 
-  /** この曲を、始まりから終わりまで踊ると決めてある踊り */
+  /** この曲を、始まりから終わりまで踊ると決めてある踊り（ネムが踊ると決めたら、サビだけ・一部だけの曲でも） */
   private get full(): Dance | null {
-    return this.music?.part ? null : this.assigned;
+    return this.music?.part && this.choice !== "dance" ? null : this.assigned;
   }
 
   /** サビの始まりが分かっている曲で、踊りの何拍めを踊るところか（始まる前は負）。分からない曲では null */
@@ -434,7 +446,10 @@ export class GrooveClock {
     if (!assigned || this.only || music?.part !== "hype" || typeof music.chorus !== "number" || this.heardTempo <= 0) return null;
     // 音で聞き分けた時刻は、踊りを覚えた動画と同じ録音のものなので、踊りの元のテンポで拍に直す（曲のテンポの測り違いに引きずられない）
     const perMinute = music.chorusHeard ? assigned.bpm : this.heardTempo * this.chorusRate;
-    return ((music.chorus + this.time - this.heardAt) * perMinute) / 60;
+    const at = ((music.chorus + this.time - this.heardAt) * perMinute) / 60;
+    // ネムが踊ると決めた曲では、サビのほかでも踊る。サビでだけ、サビの頭に合わせる
+    if (this.choice === "dance" && (at < (-CHORUS_LEAD * this.heardTempo * this.chorusRate) / 60 || at >= assigned.beats - CHORUS_OUT)) return null;
+    return at;
   }
 
   /** サビの始まりが分かっている曲で、いま踊るところか。踊り始めるのは、テンポと拍が落ち着いていて、残りが短すぎないときだけ */
@@ -626,7 +641,7 @@ export class GrooveClock {
         break;
       case "quiet":
         this.left -= dt;
-        if (this.level > 0) this.left = 0;
+        if (this.level > 0 || (this.choice === "dance" && this.full)) this.left = 0;
         if (this.left <= 0) this.next(false);
         break;
       case "off":
@@ -637,7 +652,7 @@ export class GrooveClock {
 
     // 鳴り始めの乗り方は、テンポが分かってから決める（分かるまでは、横にゆったり揺れる）
     if (this.phase === "intro") this.style = locked && !this.slow ? INTRO : INTRO_SLOW;
-    const on = this.phase !== "off" && this.phase !== "notice" && !this.waitBeat && allowed;
+    const on = this.phase !== "off" && this.phase !== "notice" && !this.waitBeat && allowed && this.choice !== "still";
     const chosen = on ? this.style : STILL;
     const s = !free && (chosen.dance || chosen.part || chosen.clap + chosen.jump + chosen.lull + chosen.snap + chosen.akimbo + chosen.heart > 0) ? LISTENING : chosen;
     // 拍に合わせられないときは、うなずきとひざを控えめに
@@ -912,6 +927,7 @@ export class GrooveClock {
   /** 次に踊る踊り。踊るのは、この曲に決めてあるときだけ（覚えていない曲では踊らない）。サビだけなら盛り上がっているあいだ、一部だけならところどころ。踊らないなら null */
   private pickDance(): Dance | null {
     if (this.only) return null;
+    if (this.choice === "dance") return this.full;
     if (this.chorusAt !== null) return this.inChorus ? this.assigned : null;
     if (this.music?.part === "hype") return this.energy > (this.style.dance && !this.byClock ? CHORUS_KEEP : CHORUS) ? this.assigned : null;
     if (this.music?.part === "some") {

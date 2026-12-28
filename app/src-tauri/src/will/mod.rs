@@ -8,6 +8,7 @@
 //! 楽しかったことは少しずつ好きになり、毎晩の整理で「このごろの自分」になる（`grow.rs`。決定 077）。
 //! 状態は `will.json`（アプリのデータのフォルダ）。ネムがしたこと・思い出したことだけで、使う人のことばは入れない。
 
+pub mod body;
 mod core;
 mod episodes;
 mod grow;
@@ -26,7 +27,7 @@ use chrono::{Duration, Local, NaiveDateTime};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
-use self::core::{Around, End, Mind, Outcome, Pace, Scene, Will};
+use self::core::{Around, End, Mind, Outcome, Pace, Scene, Urge, Will};
 use self::mood::{Feeling, Tone};
 use crate::chat::Room;
 use crate::memory::Owner;
@@ -297,6 +298,22 @@ pub fn will_cared(much: f64, talk: bool) {
     if much.is_finite() {
         with(|rt| rt.mind.cared(much.clamp(0.0, 1.0), talk, now()));
     }
+}
+
+/// 会話の中で決めて、踊り始めた（`body.rs`）。意思で踊ったときと同じだけ、軽くなって飽きる
+fn danced() {
+    let now = now();
+    with(|rt| {
+        rt.mind.danced(now);
+        rt.keep(true, now);
+    });
+}
+
+/// いま、どれくらい踊りたいかと、その理由。頼まれたときに、応じるか断るかの手がかりにする
+fn dance_urge() -> (Urge, &'static str) {
+    let (now, life) = (now(), life());
+    let talk = talk(now);
+    with(|rt| rt.mind.at(now).dance_urge(&life, talk, now)).unwrap_or((Urge::Mid, "ふつう"))
 }
 
 /// 設定の「記録のフォルダを開く」：まとめを書き直してから、エクスプローラーで開く
