@@ -29,6 +29,9 @@ const WATCH_EVERY: Duration = Duration::from_secs(3);
 /// 曲が替わらなくても、やめた・断ったことを忘れるまで（`dance-choice.ts` の `HUSH_STOP` と同じ）
 const HUSH: Duration = Duration::from_secs(120 * 60);
 
+/// 口ずさんでからこれだけのあいだの「もう一回」は、歌の頼みとみる
+const AGAIN_FOR: Duration = Duration::from_secs(5 * 60);
+
 /// ネムが決めること（`dance-choice.ts` の `DanceWhat`）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -203,9 +206,11 @@ struct State {
     turn: Option<Turn>,
     /// 踊っているあいだの見張りが動いているか
     watching: bool,
+    /// 最後に口ずさんでいた時刻
+    hummed: Option<Instant>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { body: None, waiting: None, told: None, chosen: false, hushed: None, turn: None, watching: false });
+static STATE: Mutex<State> = Mutex::new(State { body: None, waiting: None, told: None, chosen: false, hushed: None, turn: None, watching: false, hummed: None });
 static NEXT: AtomicU32 = AtomicU32::new(1);
 
 fn with<T>(work: impl FnOnce(&mut State) -> T) -> T {
@@ -223,6 +228,9 @@ pub fn body_now(app: AppHandle, body: Body) {
         let dancing = !body.paused && matches!(body.doing, Doing::Dance | Doing::DanceAlone);
         // 体が、踊るのをあきらめた（曲が替わった・返事が来なかったなど）
         s.chosen &= body.dancing_by_choice();
+        if [Some(body.doing), s.body.as_ref().map(|b| b.doing)].contains(&Some(Doing::Hum)) {
+            s.hummed = Some(Instant::now());
+        }
         s.body = Some(body);
         // 意思で口ずさみ始めたときも、通話と気持ちを見張る
         let watch = s.body.as_ref().is_some_and(|b| b.doing == Doing::Hum) && !std::mem::replace(&mut s.watching, true);
@@ -298,7 +306,10 @@ impl State {
 
 /// 頭脳が決めたことを、体に伝える。できること・できない理由を、頭脳に返す。体の答えを待つので、画面のスレッドから呼ばない
 pub fn choose(app: &AppHandle, what: What) -> String {
-    let (turn, hushed) = with(|s| (s.turn.clone(), s.hushed()));
+    let (mut turn, hushed, hummed) = with(|s| (s.turn.clone(), s.hushed(), s.hummed.is_some_and(|at| at.elapsed() < AGAIN_FOR)));
+    if let Some(turn) = turn.as_mut().filter(|t| what == What::Hum && hummed && asks_again(&t.said)) {
+        turn.said += "。歌って";
+    }
     let (heavy, call) = turn.as_ref().map_or((false, false), |t| uneasy(t.room));
     if let Some(why) = stopped_by(what, turn.as_ref().map(|t| t.said.as_str()), out(), heavy, call, hushed, not_alone(night(), crate::music::quiet())) {
         return why.into();
@@ -380,6 +391,11 @@ pub fn turn_over(app: &AppHandle, done: bool) {
     }
 }
 
+/// 口ずさんだあとの「もう一回」「アンコール」も、歌の頼み
+fn asks_again(text: &str) -> bool {
+    ["もう一回", "もういっかい", "もう1回", "もう１回", "もう一度", "アンコール", "もっと聞きたい", "もっと聞かせて"].iter().any(|w| text.contains(w)) && !text.contains("やめ")
+}
+
 /// 自分からは口ずさまない夜（22 時〜8 時）か。画面側の `hum.ts` の `humNight` と同じ
 fn night() -> bool {
     !(8..22).contains(&chrono::Timelike::hour(&chrono::Local::now()))
@@ -396,7 +412,7 @@ fn not_alone(night: bool, quiet: bool) -> Option<&'static str> {
 
 /// 口ずさむ・歌うのを、頼んでいるか
 fn asks_to_sing(text: &str) -> bool {
-    const ASK: &[&str] = &["歌って", "うたって", "歌える", "歌聞かせて", "歌、聞かせて", "口ずさんで", "鼻歌聞かせて", "鼻歌を聞かせて", "鼻歌お願い", "鼻歌して", "ハミングして"];
+    const ASK: &[&str] = &["歌って", "うたって", "歌える", "歌聞かせて", "歌、聞かせて", "口ずさんで", "鼻歌聞かせて", "鼻歌を聞かせて", "鼻歌お願い", "鼻歌して", "ハミングして", "鼻歌やって", "鼻歌をやって", "歌聞きたい", "歌が聞きたい", "歌を聞きたい", "歌、聞きたい", "もう一曲"];
     // 「歌ってた」「歌ってる曲」「歌っている」「歌ってほしくない」は、頼みではない
     const NOT: &[&str] = &["た", "る", "い", "ほしくな", "欲しくな"];
     ASK.iter().any(|w| text.match_indices(w).any(|(at, _)| {
@@ -580,9 +596,10 @@ mod tests {
         for text in ["さっき歌ってたね", "歌ってる曲なに？", "鼻歌やめて", "歌っているの？", "さっきの鼻歌、よかったよ", "鼻歌が聞こえた", "歌ってほしくない"] {
             assert!(!asks_to_sing(text), "{text}");
         }
-        for text in ["歌っていいよ", "歌っていただけますか", "鼻歌うたって", "ねえ、歌って！"] {
+        for text in ["歌っていいよ", "歌っていただけますか", "鼻歌うたって", "ねえ、歌って！", "鼻歌やって", "ネムの歌聞きたい", "もう一曲お願い"] {
             assert!(asks_to_sing(text), "{text}");
         }
+        assert!(asks_again("今の、もう一回！") && asks_again("アンコール") && !asks_again("もう一回言うけど、やめて") && !asks_again("よかった"));
         for text in ["鼻歌やめて", "歌うのやめて", "歌わないで", "歌やめて", "口ずさまないで"] {
             assert!(asks_to_stop(text, false), "{text}");
         }

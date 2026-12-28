@@ -35,7 +35,7 @@ import { builtInDances } from "./dance/built-in";
 import { practiceDances } from "./dance/practice";
 import { resolveDances, watchDances } from "./dance/watch";
 import { DanceChoice } from "./dance-choice";
-import { Hum, HUM_KEY, readHumOn } from "./hum";
+import { Hum, HUM_KEY, humNight, readHumOn } from "./hum";
 import type { BodyCommand, Emotion, SampleMotion } from "./messages";
 import { asFeeling } from "./characters/feelings";
 import { setupMotionDemo } from "./motion-demo";
@@ -182,7 +182,12 @@ let humOn = readHumOn(localStorage.getItem(HUM_KEY));
 window.addEventListener("storage", (event) => {
   if (event.key === HUM_KEY || event.key === null) humOn = readHumOn(localStorage.getItem(HUM_KEY));
 });
+let pcQuiet = true;
+if (backend.name === "tauri") void listen<boolean>("pc-quiet", (event) => (pcQuiet = event.payload));
 const hum = new Hum({
+  get quiet() {
+    return pcQuiet;
+  },
   get on() {
     return humOn;
   },
@@ -255,7 +260,7 @@ const danceChoice = new DanceChoice({
   get humEnough() {
     return hum.enough;
   },
-  hum: (own) => !quitting && !inRoom && !nemu.holding && script === null && hum.start(own),
+  hum: (own) => !quitting && !inRoom && !nemu.holding && script === null && !(own && humNight()) && hum.start(own),
   endHum: () => hum.stop(),
 });
 /** 体の様子を、変わったときだけ Rust に知らせる（頭脳が「いま何してる？」に本当のことを答えるため） */

@@ -50,6 +50,8 @@ export interface HumStage {
   /** 設定で、口ずさんでよいことになっているか */
   readonly on: boolean;
   readonly music: boolean;
+  /** この PC から、ネムの声のほかに何も鳴っていないか（Rust の music/mod.rs の quiet） */
+  readonly quiet: boolean;
   /** 声が鳴っているか */
   readonly sounding: boolean;
   /** 吹き出しを出す・消す */
@@ -86,7 +88,7 @@ export class Hum {
 
   /** 自分から口ずさんでよいか。夜（22 時〜8 時）・口ずさんだばかり・今日はもう 3 回したときは、しない */
   get mayStart(): boolean {
-    if (this.why !== null || this.active || this.voice.night() || this.enough) return false;
+    if (this.why !== null || this.active || this.voice.night() || !this.stage.quiet || this.enough) return false;
     const since = this.past.now().getTime() - readPast(this.past.read()).at;
     // 時計を戻したら、前の時刻は使わない
     return since < 0 || since >= HUM_GAP * 1000;
@@ -94,7 +96,7 @@ export class Hum {
 
   /** 口ずさむ。own なら、頼まれずに自分から（短いものだけにし、1 日の数に入れる） */
   start(own = false): boolean {
-    if (this.why !== null || this.active) return false;
+    if (this.why !== null || this.active || (own && !this.stage.quiet)) return false;
     const others = HUMS.filter((hum) => hum.text !== this.last && (!own || hum.seconds <= HUM_ALONE));
     const hum = others[Math.floor(Math.random() * others.length)]!;
     this.last = hum.text;

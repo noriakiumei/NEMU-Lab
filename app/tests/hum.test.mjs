@@ -15,7 +15,7 @@ const { Hum, HUMS, HUM_ALONE, HUM_GAP, HUM_VOICES, humNight } = await vite.ssrLo
 
 function make(saved = { text: null, at: new Date(2026, 11, 28, 9).getTime() }) {
   const log = [];
-  const stage = { on: true, music: false, sounding: false, show: (text) => log.push(`show:${text}`), hide: () => log.push("hide") };
+  const stage = { on: true, music: false, quiet: true, sounding: false, show: (text) => log.push(`show:${text}`), hide: () => log.push("hide") };
   const voice = { isReady: true, isNight: false, ready: () => voice.isReady, night: () => voice.isNight, say: (text) => log.push(`say:${text}`), stop: () => log.push("stop") };
   const hum = new Hum(stage, voice, { read: () => saved.text, write: (text) => (saved.text = text), now: () => new Date(saved.at) });
   const run = (seconds) => { for (let t = 0; t < seconds; t += 0.1) hum.tick(0.1); };
@@ -126,6 +126,12 @@ test("自分から選ぶときは、長い鼻歌を選ばない。頼まれた�
   };
   assert.equal(picks(true).size, HUMS.filter((hum) => hum.seconds <= HUM_ALONE).length);
   assert.equal(picks(false).size, HUMS.length);
+});
+
+test("ほかの音が鳴っているあいだは、自分からは口ずさまない。頼まれたらできる", () => {
+  const { hum, stage } = make();
+  stage.quiet = false;
+  assert.deepEqual([hum.mayStart, hum.start(true), hum.start()], [false, false, true]);
 });
 
 test("夜は 22 時から朝 8 時まで", () => {

@@ -82,14 +82,33 @@ const HEARD_CONFIDENCE: f64 = 0.3;
 /// ネムの声が鳴り終えてから、出ている音にまだ残っているとみる長さ
 #[cfg(windows)]
 const OWN_TAIL: std::time::Duration = std::time::Duration::from_millis(800);
-/// ネムの声のほかの音がこれより長くしなければ、静かとみなす（話し声の息つぎで、静かとみなさない長さ）
-const QUIET: std::time::Duration = std::time::Duration::from_secs(10);
-/// ネムの声のほかの音が、最後にした時刻
-static NOISE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+/// ネムの声のほかの音がこれだけ（秒）しなければ、静かとみなす（話し声の息つぎで、静かとみなさない長さ）
+const QUIET: f64 = 10.0;
+/// 再生が始まってからこれだけ（秒）は、曲かどうかをまだ聞き分けていないかもしれない（`sense.rs`）
+const UNDECIDED: f64 = 8.0;
+static IS_QUIET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// この PC から、ネムの声のほかに何も鳴っていないか。何の音かは見分けない（鼻歌を、動画の話し声・ゲームの音にも重ねないため。決定 094）
 pub fn quiet() -> bool {
-    NOISE.lock().unwrap_or_else(|e| e.into_inner()).is_none_or(|at| at.elapsed() >= QUIET)
+    IS_QUIET.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// ネムの声のほかに、何も鳴っていない長さを数える
+#[derive(Default)]
+struct Calm {
+    seconds: f64,
+    at: f64,
+}
+
+impl Calm {
+    /// 時刻 `t`（秒）に音が出ていたか（`loud`）。ネムの声が鳴っているあいだ（`own`）は、ほかの音が分からないので数えない
+    fn hear(&mut self, t: f64, loud: bool, own: bool) -> bool {
+        let passed = t - std::mem::replace(&mut self.at, t);
+        if !own {
+            self.seconds = if loud { 0.0 } else { self.seconds + passed };
+        }
+        self.seconds >= QUIET
+    }
 }
 
 /// フロントエンドに送るもの（`app/src/backend.ts` の `Music` と同じ形）
@@ -205,6 +224,9 @@ pub struct Listener {
     finished: Vec<Listen>,
     /// ネムが口ずさんでいる（`aside`）。中は、そのとき再生中だったもの（`Media::track`）
     humming: Option<Option<String>>,
+    /// 再生中のもの（`Media::track`）と、それになった時刻
+    on: Option<String>,
+    on_at: f64,
 }
 
 impl Listener {
@@ -267,16 +289,17 @@ impl Listener {
     }
 
     /// ネムが口ずさんでいるあいだ、`step` の代わりに呼ぶ。自分の鼻歌を、曲の始まり・拍・聞いた長さに数えない。
-    /// そのあいだに、使う人がほかのものを再生し始めたら true（口ずさむのをやめて、そちらを聞く）
-    pub fn aside(&mut self) -> bool {
+    /// そのあいだか、すぐ前（まだ曲か聞き分けていないとき）に、使う人がほかのものを再生し始めたら true（口ずさむのをやめて、そちらを聞く）
+    pub fn aside(&mut self, t: f64) -> bool {
         let media = self.media.playing.then(|| self.media.track.clone());
         let Some(before) = &mut self.humming else {
             // 鳴っていると分かる前に、少し聞いているかもしれない
             self.tracker.reset();
             self.quiet_since = None;
             self.steady_since = None;
+            let began = media.is_some() && (media != self.on || t - self.on_at < UNDECIDED);
             self.humming = Some(media);
-            return false;
+            return began;
         };
         let began = media.is_some() && media != *before;
         *before = media;
@@ -286,6 +309,11 @@ impl Listener {
     /// 時刻 `t`（秒）に測った音の大きさを入れる。フロントエンドに送るときは、送るものを返す
     pub fn step(&mut self, t: f64, peak: f64) -> Option<MusicPayload> {
         self.humming = None;
+        let on = self.media.playing.then_some(&self.media.track);
+        if on != self.on.as_ref() {
+            self.on = on.cloned();
+            self.on_at = t;
+        }
         self.tracker.push(t, peak);
         if peak > AUDIBLE {
             self.heard = Some(t);
@@ -876,6 +904,8 @@ pub fn watch(window: tauri::WebviewWindow) {
         let mut noted: Option<(String, String)> = None;
         // テンポを調べたか確かめた、曲の鳴り始めの番号と曲名。同じ曲が続いているあいだは、調べ直さない
         let mut asked: Option<(u32, String, String)> = None;
+        let mut calm = Calm::default();
+        let mut told_quiet = None;
         let start = Instant::now();
         loop {
             std::thread::sleep(SAMPLE);
@@ -903,8 +933,13 @@ pub fn watch(window: tauri::WebviewWindow) {
             let peak = meter.peak();
             // 自分の鼻歌も、出ている音に混ざっている。曲と取り違えないように、そのあいだの音は使わない
             let humming = crate::voice::humming(OWN_TAIL);
-            if peak > AUDIBLE && !crate::voice::sounded_since(Instant::now(), OWN_TAIL) {
-                *NOISE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+            let quiet = calm.hear(t, peak > AUDIBLE, crate::voice::sounded_since(Instant::now(), OWN_TAIL));
+            if told_quiet != Some(quiet) {
+                told_quiet = Some(quiet);
+                IS_QUIET.store(quiet, std::sync::atomic::Ordering::Relaxed);
+                if window.emit_to(window.label(), "pc-quiet", quiet).is_err() {
+                    break;
+                }
             }
             // 忘れるよう言われた曲は、まだ記録に入っていなくても・止めているあいだでも、集めたものを捨てる
             if t >= forgot_at {
@@ -975,7 +1010,7 @@ pub fn watch(window: tauri::WebviewWindow) {
                 gate.lost();
                 section.lost();
                 notes.lost();
-                if listener.aside() && window.emit_to(window.label(), "hum-yield", ()).is_err() {
+                if listener.aside(t) && window.emit_to(window.label(), "hum-yield", ()).is_err() {
                     break;
                 }
                 continue;
@@ -1310,7 +1345,7 @@ mod tests {
             let t = i as f64 / 100.0;
             // 音が出てから、鼻歌だと知らせが届くまで、少し遅れる
             if own && t >= 0.1 {
-                assert!(!listener.aside());
+                listener.aside(t);
                 gate.lost();
                 continue;
             }
@@ -1349,18 +1384,40 @@ mod tests {
     fn a_song_that_starts_during_her_hum_is_heard_after_it() {
         let mut l = Listener::default();
         l.set_media(playing_media("動画"));
-        run(&mut l, 0.0, 2.0, music);
-        assert!(!l.aside() && !l.aside(), "前から流れているもの");
+        run(&mut l, 0.0, 10.0, music);
+        assert!(!l.aside(10.0) && !l.aside(10.1), "前から流れているもの");
         l.set_media(playing_media("曲"));
-        assert!(l.aside(), "使う人が流し始めた");
-        assert!(!l.aside(), "知らせるのは 1 回");
+        assert!(l.aside(10.2), "使う人が流し始めた");
+        assert!(!l.aside(10.3), "知らせるのは 1 回");
         l.set_media(Media::default());
-        assert!(!l.aside(), "止めただけ");
+        assert!(!l.aside(10.4), "止めただけ");
         l.set_media(playing_media("曲"));
-        assert!(l.aside());
-        let sent = run(&mut l, 8.0, 20.0, music);
+        assert!(l.aside(10.5));
+        let sent = run(&mut l, 12.0, 24.0, music);
         assert!(sent.last().unwrap().playing && (sent.last().unwrap().bpm - 120.0).abs() < 2.0);
         // 次の鼻歌では、また始めから見る
-        assert!(!l.aside());
+        assert!(!l.aside(24.0));
+        // 口ずさむ直前に流し始めたもの。まだ曲か分からないので、譲る
+        l.set_media(playing_media("次の曲"));
+        run(&mut l, 24.1, 27.0, music);
+        assert!(l.aside(27.0) && !l.aside(27.1));
+    }
+
+    #[test]
+    fn quiet_means_nothing_but_nemus_voice_for_a_while() {
+        // from〜to 秒のあいだ、1 秒ごとに入れて、最後の答えを返す
+        fn go(calm: &mut Calm, from: u32, to: u32, loud: bool, own: bool) -> bool {
+            (from..to).map(|t| calm.hear(f64::from(t), loud, own)).last().unwrap()
+        }
+        let mut calm = Calm::default();
+        assert!(go(&mut calm, 0, 20, false, false));
+        assert!(go(&mut calm, 20, 60, true, true), "自分の声だけ");
+        assert!(!go(&mut calm, 60, 62, true, false), "動画");
+        assert!(!go(&mut calm, 62, 71, false, false), "息つぎ");
+        assert!(go(&mut calm, 71, 73, false, false));
+        // 動画の上で長く話しても、そのあいだを静かだったことにしない
+        assert!(!go(&mut calm, 73, 75, true, false));
+        assert!(!go(&mut calm, 75, 120, true, true));
+        assert!(!go(&mut calm, 120, 122, false, false));
     }
 }
