@@ -118,6 +118,14 @@ impl Settings {
         Ok(())
     }
 
+    /// 「ちょっと見ないで」。ほかの人の声の了解は、止めたら終わり
+    fn pause(&mut self, on: bool, now: i64) {
+        self.paused_until = on.then_some(now + PAUSE);
+        if on {
+            self.on.retain(|kind| *kind != Kind::Others);
+        }
+    }
+
     /// `day` に、ネムがあと何回、自分から見てよいか
     fn wanted_left(&self, day: &str) -> u32 {
         eyes::DAILY.saturating_sub(self.wanted.as_ref().filter(|(d, _)| d == day).map_or(0, |(_, n)| *n))
@@ -238,7 +246,13 @@ pub fn show_and_ask(app: &AppHandle, ticket: u64, brain: Brain, exe: &std::path:
     look::usable(brain).map_err(|_| format!("いまの頭脳（{}）では、見せてもらえないんだ。Claude Code にすると見られるよ。", brain.label()))?;
     let mut taken = eyes::take_in_time(app, ticket, ask)?;
     if asked.is_some() {
-        taken.shown.words.extend(eyes::earlier());
+        if let Some((others, story)) = eyes::earlier(ask) {
+            taken.shown.words.push(story);
+            // 前の返事に相手のことばが入っているなら、それも渡したことにして、オフなら渡さない
+            if others && !taken.kinds.contains(&Kind::Others) {
+                taken.kinds.push(Kind::Others);
+            }
+        }
     }
     let at = now();
     let why = if asked.is_some() { Why::Asked } else { Why::Wanted };
@@ -279,7 +293,7 @@ pub fn show_and_ask(app: &AppHandle, ticket: u64, brain: Brain, exe: &std::path:
     if !taken.kinds.iter().all(|kind| may(app, *kind)) {
         return Err("見ないでおくね。".into());
     }
-    eyes::told(asked.unwrap_or(""), &answer);
+    eyes::told(asked.unwrap_or(""), &answer, taken.kinds.contains(&Kind::Others));
     Ok(answer)
 }
 
@@ -292,7 +306,10 @@ pub fn clear() {
 
 /// 通話が終わった：「ほかの人の声」をオフに戻して、聞いた音を捨てる
 fn end_others(app: &AppHandle) {
-    let _ = turn(app, Kind::Others, false);
+    // ほかのものを見ている途中かもしれないので、見る係は止めない。相手のことばを渡していたら、答えを出す前の見直しで捨てる
+    let _ = change(app, true, |s| s.switch(Kind::Others, false, READY));
+    talk::clear();
+    eyes::forget_others();
 }
 
 /// 「見ないで」と言われた：何かがオンなら、「ちょっと見ないで」にして true
@@ -334,10 +351,7 @@ fn pause(app: &AppHandle, on: bool) -> Result<(), String> {
         look::stop();
     }
     let saved = change(app, on, |s| {
-        s.paused_until = on.then(|| now() + PAUSE);
-        if on {
-            s.on.retain(|kind| *kind != Kind::Others);
-        }
+        s.pause(on, now());
         Ok(())
     });
     if on {
@@ -435,10 +449,12 @@ pub fn see_others(app: AppHandle, agreed: bool) -> Result<View, String> {
     if !agreed {
         return Err("相手に了解を取ってから使う".into());
     }
-    if paused(&app) {
-        return Err("「ちょっと見ないで」のあいだは、オンにできない".into());
-    }
-    turn(&app, Kind::Others, true)?;
+    change(&app, false, |s| {
+        if s.paused(now()) {
+            return Err("「ちょっと見ないで」のあいだは、オンにできない".into());
+        }
+        s.switch(Kind::Others, true, READY)
+    })?;
     Ok(view(&app))
 }
 
@@ -567,6 +583,10 @@ mod tests {
         let again = parse(Some(serde_json::to_string(&s).unwrap()));
         s.on.retain(|kind| *kind != Kind::Others);
         assert_eq!(again, s, "ほかの人の声だけは、開き直すとオフに戻る");
+        let mut s = Settings { on: vec![Kind::Others, Kind::Pc], ..Default::default() };
+        s.pause(true, 0);
+        s.pause(false, 1);
+        assert_eq!((s.on, s.paused_until), (vec![Kind::Pc], None), "了解は、止めたら終わり");
     }
 
     /// 集めているあいだに、オフや「ちょっと見ないで」にされたものは、渡さず、記録もしない

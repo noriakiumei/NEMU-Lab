@@ -70,6 +70,8 @@ struct PlaceItems(Vec<(crate::place::Who, MenuItem<Wry>)>);
 /// メニューの「裏操作モード」。設定画面で変えたら、チェックを合わせる
 struct BackgroundItem(CheckMenuItem<Wry>);
 
+/// 「ちょっと見ないで」の文
+const SEE_PAUSE: &str = "ちょっと見ないで（1 時間）";
 /// メニューの「ちょっと見ないで」。設定やチャットの印で変えたら、チェックを合わせる
 struct SeePauseItem(CheckMenuItem<Wry>);
 
@@ -332,7 +334,7 @@ pub fn setup(app: &App) -> tauri::Result<()> {
         Built::Item(MenuItem::with_id(app, "motion-label", "動きの名前を出す・消す", true, None::<&str>)?),
     ));
     // ネムに見せるもの（`see/`）を、1 時間、全部止める
-    let see_pause = CheckMenuItem::with_id(app, "see-pause", "ちょっと見ないで（1 時間）", true, crate::see::paused(app.handle()), None::<&str>)?;
+    let see_pause = CheckMenuItem::with_id(app, "see-pause", SEE_PAUSE, true, crate::see::paused(app.handle()), None::<&str>)?;
     app.manage(SeePauseItem(see_pause.clone()));
     made.push(("see-pause", Built::Check(see_pause)));
     made.push((
@@ -461,6 +463,16 @@ pub fn show_background(app: &AppHandle, on: bool) {
 pub fn show_see_pause(app: &AppHandle, on: bool) {
     if let Some(item) = app.try_state::<SeePauseItem>() {
         let _ = item.0.set_checked(on);
+    }
+}
+
+/// 通話の相手の声を聞いているあいだ、タスクトレイのアイコンの説明と「ちょっと見ないで」に印を出す
+pub fn show_listening(app: &AppHandle, on: bool) {
+    if let Some(item) = app.try_state::<SeePauseItem>() {
+        let _ = item.0.set_text(if on { "通話の相手の声を聞いている（押すと止める）" } else { SEE_PAUSE });
+    }
+    if let Some(tray) = app.tray_by_id(crate::app_icon::TRAY_ID) {
+        let _ = tray.set_tooltip(Some(if on { "NEMU.：通話の相手の声を聞いている" } else { "NEMU." }));
     }
 }
 

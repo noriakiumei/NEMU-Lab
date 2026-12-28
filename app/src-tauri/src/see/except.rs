@@ -243,9 +243,17 @@ pub fn talks(exe: &str) -> bool {
     is(TALK_APPS, &stem(exe))
 }
 
-/// 人と話すページか（シークレットウィンドウのものは除く）
-pub fn talk_page(tab: &Tab) -> bool {
-    !tab.incognito && page(&tab.url) == Some(Seen::Talking)
+/// 通話できるページ：ホスト（下のドメインも）と、道の始まり。見せない見分け（`TALK_PAGES`）は広めなので、聞いてよいほうは別に、短く決める
+const CALL_PAGES: &[(&str, &str)] = &[
+    ("meet.google.com", "/"), ("teams.microsoft.com", "/"), ("teams.live.com", "/"), ("teams.cloud.microsoft", "/"), ("discord.com", "/channels/"), ("app.zoom.us", "/wc/"),
+    ("whereby.com", "/"), ("webex.com", "/"), ("app.slack.com", "/"), ("messenger.com", "/"), ("web.whatsapp.com", "/"), ("app.gather.town", "/"), ("ovice.com", "/"),
+];
+
+/// 通話できるページか（シークレットウィンドウのものは除く）
+pub fn call_page(tab: &Tab) -> bool {
+    let Ok(url) = tauri::Url::parse(&tab.url) else { return false };
+    let host = url.host_str().unwrap_or("").to_lowercase();
+    !tab.incognito && url.scheme() == "https" && CALL_PAGES.iter().any(|(site, start)| (host == *site || host.ends_with(&format!(".{site}"))) && url.path().starts_with(start))
 }
 
 /// 音を出していたら、だれかと話しているかもしれないアプリか。Chrome のほかのブラウザと、中で何が動いているか分からないものも（聞くだけの通話かもしれない）

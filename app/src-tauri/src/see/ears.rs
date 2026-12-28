@@ -168,9 +168,10 @@ impl Ear {
         tape.length()
     }
 
-    /// いま、確かめながら聞いているか
+    /// いま、確かめながら聞けているか（音が届いていなければ false）
     pub fn listening(&self) -> bool {
-        self.tape().streak >= 1
+        let tape = self.tape();
+        tape.streak >= 2 && !tape.kept.is_empty()
     }
 
     /// 音を開けなかったか
@@ -408,6 +409,34 @@ pub fn names(pids: Vec<Option<u32>>) -> Vec<String> {
 #[cfg(not(windows))]
 pub fn names(pids: Vec<Option<u32>>) -> Vec<String> {
     vec![String::new(); pids.len()]
+}
+
+/// 音を扱っているプロセスの、もとのアプリの番号と名前。声と通知音を別の子が出すアプリもあるので、同じ名前が続くいちばん上まで上る
+#[cfg(windows)]
+pub fn owners(pids: Vec<u32>) -> Vec<(u32, String)> {
+    use crate::screen::process_name;
+    if pids.is_empty() {
+        return Vec::new();
+    }
+    let parents: std::collections::HashMap<u32, u32> = crate::care::process::entries().unwrap_or_default().into_iter().collect();
+    let top = |mut pid: u32| {
+        let mut name = process_name(pid);
+        for _ in 0..8 {
+            let Some(parent) = parents.get(&pid).copied() else { break };
+            let above = process_name(parent);
+            if above.is_empty() || !(above.eq_ignore_ascii_case(&name) || name.eq_ignore_ascii_case("msedgewebview2.exe")) {
+                break;
+            }
+            (pid, name) = (parent, above);
+        }
+        (pid, name)
+    };
+    pids.into_iter().map(top).collect()
+}
+
+#[cfg(not(windows))]
+pub fn owners(_: Vec<u32>) -> Vec<(u32, String)> {
+    Vec::new()
 }
 
 /// 音の中の話し声を、`until` までに文字にする。止められたら（`ticket` から変わる・`kind` がオフになる）、わけも言わずにやめる

@@ -541,9 +541,7 @@ async fn look(app: AppHandle, brain: Option<Brain>, setup: Setup, asked: Option<
 
 /// 決まった文を、声も記録も残さずに、吹き出しだけに出す（中身は入らない）
 pub fn say_lightly(app: &AppHandle, text: &str) {
-    if memory::active() == Owner::Nemu {
-        send_to_body(app, BodyCommand::ChatReply { text: text.to_string(), said: text.to_string(), mood: None, felt: false, seen: true });
-    }
+    send_to_body(app, BodyCommand::ChatReply { text: text.to_string(), said: text.to_string(), mood: None, felt: false, seen: true });
 }
 
 /// 決まった文を、ネムのことばとしてチャットと吹き出しに出す（中身は入らない）

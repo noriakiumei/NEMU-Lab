@@ -51,9 +51,9 @@ struct Eyes {
     now: Option<Sitting>,
     /// ひとつ前に使っていた、別のウィンドウ
     before: Option<Seat>,
-    /// 最後に見せたとき・その話（使う人のことば、返事）
+    /// 最後に見せたとき・その話（使う人のことば、返事、相手のことばを渡したか）
     looked: Option<Instant>,
-    last: Option<(Instant, String, String)>,
+    last: Option<(Instant, String, String, bool)>,
 }
 
 static EYES: Mutex<Eyes> = Mutex::new(Eyes { now: None, before: None, looked: None, last: None });
@@ -98,6 +98,18 @@ pub enum Wish {
     Show,
 }
 
+impl Wish {
+    /// この頼みで、集めてよい種類か（オンかは、別に見る）
+    fn takes(self, kind: Kind) -> bool {
+        match kind {
+            Kind::Titles | Kind::Screen => !matches!(self, Wish::Listen | Wish::Talk),
+            Kind::Video => self != Wish::Talk,
+            Kind::Others => matches!(self, Wish::Talk | Wish::Show),
+            _ => false,
+        }
+    }
+}
+
 /// 題名か画面を、見せてよいか
 fn sight(app: &AppHandle) -> bool {
     may(app, Kind::Screen) || may(app, Kind::Titles)
@@ -126,7 +138,7 @@ pub fn forget(words: &[String]) {
     super::talk::clear();
     let mut eyes = eyes();
     let hit = |text: &str| words.iter().any(|w| !w.is_empty() && text.contains(w.as_str()));
-    if eyes.last.as_ref().is_some_and(|(_, asked, reply)| hit(asked) || hit(reply)) {
+    if eyes.last.as_ref().is_some_and(|(_, asked, reply, _)| hit(asked) || hit(reply)) {
         eyes.last = None;
     }
     if eyes.before.as_ref().is_some_and(|seat| hit(&seat.window.title)) {
@@ -210,9 +222,9 @@ pub struct Taken {
 /// ほかの人のことばは、通話のことをたずねられたときと、「見せる」を押されたときだけ
 pub fn take(app: &AppHandle, ticket: u64, ask: Wish) -> Result<Taken, &'static str> {
     let mut taken = Taken { shown: Shown::default(), kinds: Vec::new() };
-    let others = matches!(ask, Wish::Talk | Wish::Show) && may(app, Kind::Others);
+    let others = ask.takes(Kind::Others) && may(app, Kind::Others);
     let mut why = None;
-    if !matches!(ask, Wish::Listen | Wish::Talk) && sight(app) {
+    if ask.takes(Kind::Screen) && sight(app) {
         match take_sight(app) {
             Ok(sight) => taken = sight,
             // 通話のウィンドウは見せないが、オンにした相手のことばは渡せる
@@ -220,7 +232,7 @@ pub fn take(app: &AppHandle, ticket: u64, ask: Wish) -> Result<Taken, &'static s
             Err(reason) => return Err(reason),
         }
     }
-    let video = ask != Wish::Talk && why.is_none() && may(app, Kind::Video);
+    let video = ask.takes(Kind::Video) && why.is_none() && may(app, Kind::Video);
     let sounds: [(bool, Kind, &str, super::ears::Take); 2] = [
         (others, Kind::Others, "直近 2 分の、通話の相手のことば（機械が文字にしたので、聞き間違いがある。だれのことばかは分からない）", super::talk::take),
         (video, Kind::Video, "直近 2 分の動画の話し声（機械が文字にしたので、聞き間違いがある）", super::ears::take),
@@ -311,9 +323,10 @@ pub fn size(shown: &Shown) -> usize {
 }
 
 /// さっき見た話の続きなら、その話。見る係は前のことを覚えていないので、一緒に渡す
-pub fn earlier() -> Option<(&'static str, String)> {
-    let (_, asked, reply) = eyes().last.clone().filter(|(at, ..)| at.elapsed() < FOLLOW)?;
-    Some(("さっき見たときの話", format!("使う人：{}\nあなた：{reply}", if asked.is_empty() { "（何も言っていない）" } else { &asked })))
+/// 相手のことばを渡した話は、通話のことをたずねられたときと、「見せる」のときだけ。1 つめは、その話か
+pub fn earlier(ask: Wish) -> Option<(bool, (&'static str, String))> {
+    let (_, asked, reply, others) = eyes().last.clone().filter(|(at, .., others)| at.elapsed() < FOLLOW && (!others || ask.takes(Kind::Others)))?;
+    Some((others, ("さっき見たときの話", format!("使う人：{}\nあなた：{reply}", if asked.is_empty() { "（何も言っていない）" } else { &asked }))))
 }
 
 /// 見せる前に：見せたとき（ネムが自分から見る間隔に使う）
@@ -321,8 +334,16 @@ pub fn looking() {
     eyes().looked = Some(Instant::now());
 }
 
-pub fn told(asked: &str, reply: &str) {
-    eyes().last = Some((Instant::now(), asked.to_string(), reply.to_string()));
+pub fn told(asked: &str, reply: &str, others: bool) {
+    eyes().last = Some((Instant::now(), asked.to_string(), reply.to_string(), others));
+}
+
+/// 通話が終わった：相手のことばを渡した話を捨てる
+pub fn forget_others() {
+    let mut eyes = eyes();
+    if eyes.last.as_ref().is_some_and(|(.., others)| *others) {
+        eyes.last = None;
+    }
 }
 
 /// 見てほしいと頼んだことばか。文の全部が「（この画面を）見て」「画面どう思う」の形のときだけ。
@@ -466,6 +487,15 @@ mod tests {
     }
 
     #[test]
+    fn each_request_takes_only_what_it_is_about() {
+        for ask in [Wish::Look, Wish::Watch, Wish::Listen] {
+            assert!(!ask.takes(Kind::Others) && ask.takes(Kind::Video), "{ask:?}");
+        }
+        assert!(Wish::Talk.takes(Kind::Others) && !Wish::Talk.takes(Kind::Screen) && !Wish::Talk.takes(Kind::Video));
+        assert!([Kind::Screen, Kind::Titles, Kind::Video, Kind::Others].into_iter().all(|kind| Wish::Show.takes(kind)));
+    }
+
+    #[test]
     fn the_same_title_only_renews_the_tab() {
         let mut eyes = Eyes::default();
         let start = Instant::now();
@@ -500,11 +530,14 @@ mod tests {
     #[test]
     fn what_was_said_is_forgotten_on_request() {
         let _one = super::super::ears::ALONE.lock();
-        told("これなに", "猫の絵だね");
-        assert!(earlier().unwrap().1.contains("猫の絵"));
+        told("これなに", "猫の絵だね", false);
+        assert!(earlier(Wish::Look).unwrap().1 .1.contains("猫の絵"));
         forget(&["犬".into()]);
-        assert!(earlier().is_some());
+        assert!(earlier(Wish::Look).is_some());
+        told("通話の相手なんて言ってた？", "猫の話をしてた", true);
+        assert!(earlier(Wish::Look).is_none() && earlier(Wish::Listen).is_none(), "画面のことをたずねても、通話の話は渡さない");
+        assert!(earlier(Wish::Talk).unwrap().0);
         forget(&["猫".into()]);
-        assert!(earlier().is_none());
+        assert!(earlier(Wish::Look).is_none());
     }
 }
