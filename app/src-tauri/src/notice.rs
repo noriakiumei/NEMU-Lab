@@ -4,6 +4,7 @@
 
 #[cfg(windows)]
 pub mod ear;
+pub mod mic;
 mod pc;
 mod shelf;
 
@@ -26,6 +27,11 @@ fn shelf() -> MutexGuard<'static, Shelf> {
 /// アプリを開いてからの秒
 pub fn seconds() -> f64 {
     START.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Instant::now).elapsed().as_secs_f64()
+}
+
+/// `at` は、アプリを開いてからの何秒か
+pub fn seconds_at(at: Instant) -> f64 {
+    seconds() - at.elapsed().as_secs_f64()
 }
 
 /// 棚を変え、変わっていれば、全部のウィンドウに知らせる（中身は `notices` と同じ）

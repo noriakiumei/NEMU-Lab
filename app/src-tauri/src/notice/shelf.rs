@@ -6,7 +6,6 @@ use std::collections::VecDeque;
 /// 何か
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
-#[allow(dead_code)] // 本人の声・ほかの声は、マイクの札（#313 の段階 2）で使う
 pub enum What {
     Music,
     Talk,
@@ -31,7 +30,6 @@ pub enum Sure {
 /// 出どころ
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
-#[allow(dead_code)] // マイクは、段階 2 で使う
 pub enum Source {
     Pc,
     Mic,
@@ -99,6 +97,8 @@ pub struct Notice {
 /// 少し前のものを、これだけ覚えておく（件と秒）
 const KEEP: usize = 30;
 const LATELY: f64 = 600.0;
+/// 続いている音を、次に見るまでの間（秒）
+const SLACK: f64 = 4.0;
 
 /// いまのものと、少し前のもの
 #[derive(Default)]
@@ -142,6 +142,14 @@ impl Shelf {
         let old = self.now.remove(at);
         self.put(old);
         true
+    }
+
+    /// `began` から `ended` までに重なった、`from` のいまの音。`me` なら、その音に、本人の声と重なったと書く。
+    /// 続いている音は、間をあけて見るので、終わりがまだ `began` に届いていなくても重なったとみる
+    pub fn together(&mut self, from: Source, began: f64, ended: f64, me: bool) -> Option<What> {
+        let now = self.now.iter_mut().find(|now| now.from == from && now.began < ended && now.ended + SLACK > began)?;
+        now.cues.over_me |= me;
+        Some(now.what)
     }
 
     /// 題名を消す（曲を忘れるよう言われたとき）

@@ -452,6 +452,7 @@ fn start_listening(app: &AppHandle) {
                     return who::note(&app, clip, who::Part::Talk, who::Did::Dropped, score, Some(who::Judgement::NO_WORDS), Some(""));
                 }
                 let voice = whose(score, clip.as_ref(), &audio);
+                notice_voice(&app, voice, score, clip.as_ref(), &audio);
                 let judged = {
                     let around = match cut_in {
                         // 止めたあとは、NEMU. に話しているところ
@@ -654,6 +655,26 @@ fn around_since(seconds: f32) -> gate::Around {
 /// 待ち受けで聞いた声は、だれのものか
 fn whose(score: Option<who::Score>, clip: Option<&who::Clip>, audio: &engine::Audio) -> gate::Voice {
     gate::voice(&who::limits(), score.map(|score| score.value), clip.map_or(audio.seconds(), |clip| clip.seconds))
+}
+
+/// 言い終えた声に、本人か・ほかの声かの札を付ける（決定 096）。返事をするかには使わない
+fn notice_voice(app: &AppHandle, voice: gate::Voice, score: Option<who::Score>, clip: Option<&who::Clip>, audio: &engine::Audio) {
+    use crate::notice::{change, mic, seconds_at};
+    let ended = seconds_at(audio.ended());
+    let (laughed, sang) = who::laughs_or_sings(clip);
+    let said = mic::Said {
+        voice,
+        score: score.and_then(|score| score.value),
+        limit: who::limits().voice,
+        began: ended - f64::from(clip.map_or(audio.seconds(), |clip| clip.seconds)),
+        ended,
+        mixed: clip.is_none_or(|clip| clip.pc || clip.reading),
+        laughed,
+        sang,
+    };
+    // 画面への知らせで、返事を待たせない
+    let app = app.clone();
+    std::thread::spawn(move || change(&app, |shelf| mic::hear(shelf, &said)));
 }
 
 /// 言い終えた声を文字にするのと並べて、点数を出し、調子を測る（`Clip::measured` に入れる）。文字にできなければ None

@@ -741,6 +741,12 @@ pub fn feel(clip: Option<&Clip>, score: Option<Score>, said: &str) -> Option<Fee
     felt(&limits(), clip?, score?.value, said)
 }
 
+/// はっきり笑ったか・歌ったか。だれの声かは見ない
+pub fn laughs_or_sings(clip: Option<&Clip>) -> (bool, bool) {
+    let feel = clip.and_then(|clip| clip.measured?.kinds).as_ref().and_then(feel::laughs_or_sings);
+    (feel == Some(Feel::Laughing), feel == Some(Feel::Singing))
+}
+
 fn felt(limits: &Limits, clip: &Clip, score: Option<f32>, said: &str) -> Option<Feel> {
     let Measured { kinds, pitch, ways } = clip.measured?;
     if !worth_feeling(limits, clip) || score? < limits.voice {
