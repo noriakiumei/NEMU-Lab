@@ -109,10 +109,10 @@ test("the extension answers only for one normal page in use", async () => {
   const sounds = await focused(
     [
       win({ focused: false, tabs: [tab({ audible: true }), tab({ id: 4, active: false, audible: true, mutedInfo: { muted: true } }), tab({ id: 5, active: false })] }),
-      win({ type: "popup", incognito: true, tabs: [tab({ title: "小さい窓" })] }),
+      win({ type: "popup", incognito: true, tabs: [tab({ title: "小さいページ" })] }),
     ],
     { cmd: "sounds" },
   );
-  assert.deepEqual(sounds.windows, [{ title: "作ったページ", type: "normal", incognito: false }, { title: "小さい窓", type: "popup", incognito: true }]);
+  assert.deepEqual(sounds.windows, [{ title: "作ったページ", type: "normal", incognito: false }, { title: "小さいページ", type: "popup", incognito: true }]);
   assert.deepEqual(sounds.tabs.map((t) => t.id), [3], "消音のタブ・鳴っていないタブは入らない");
 });

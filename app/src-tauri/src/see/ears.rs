@@ -276,7 +276,7 @@ fn sounds(answer: &Value) -> Result<Sounds, Why> {
 fn all_known(open: &[String], known: &[(String, bool)]) -> bool {
     let mut left: Vec<String> = known.iter().map(|(title, normal)| if *normal { format!("{} - Google Chrome", title.trim()) } else { title.trim().to_string() }).collect();
     open.iter().all(|title| {
-        // 小さく出した動画の窓。もとのウィンドウは、別に数える
+        // 小さく出した動画。もとのウィンドウは、別に数える
         ["ピクチャー イン ピクチャー", "Picture in picture", "Picture-in-picture"].contains(&title.trim())
             || left.iter().position(|known| known == title.trim()).map(|i| left.swap_remove(i)).is_some()
     })
@@ -448,9 +448,9 @@ mod tests {
 
     #[test]
     fn an_unknown_window_may_be_private() {
-        let known = [("作った動画 - YouTube".to_string(), true), ("新しいタブ".to_string(), true), ("小さい窓".to_string(), false)];
+        let known = [("作った動画 - YouTube".to_string(), true), ("新しいタブ".to_string(), true), ("小さいページ".to_string(), false)];
         let open = |titles: &[&str]| titles.iter().map(|t| t.to_string()).collect::<Vec<_>>();
-        assert!(all_known(&open(&["作った動画 - YouTube - Google Chrome", "小さい窓", "ピクチャー イン ピクチャー"]), &known));
+        assert!(all_known(&open(&["作った動画 - YouTube - Google Chrome", "小さいページ", "ピクチャー イン ピクチャー"]), &known));
         assert!(!all_known(&open(&["作った動画 - YouTube - Google Chrome", "ひみつ - Google Chrome"]), &known));
         assert!(!all_known(&open(&["新しいタブ - Google Chrome", "新しいタブ - Google Chrome"]), &known), "同じ題名のシークレットウィンドウ");
         assert!(!all_known(&open(&["新しいタブ - Google Chrome (シークレット)"]), &known));
