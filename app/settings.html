@@ -355,7 +355,7 @@
             </section>
             <section id="hear-who" class="card" data-ui="hear-who" aria-labelledby="hear-who-title" hidden>
               <h3 id="hear-who-title" class="card-title">声の聞き分け</h3>
-              <p class="card-note">待ち受けで聞こえた声のうち、あなたが NEMU. に話しかけたものにだけ答えます。友達との通話・ひとりごと・ゲームや動画の声は、この PC の中で見分けて流し、AI には送りません。キーを押して話すときは、見分けずに送ります。どう見分けたかは、この PC の中に残します。残すのは、日時・点数・声の長さ・そのときの NEMU. の動きとそのわけ、下でオンにしていれば聞き取ったセリフです。声の録音は残しません。声の特徴・点数・セリフの記録は、外へ送りません。</p>
+              <p class="card-note">待ち受けで聞こえた声のうち、あなたが NEMU. に話しかけたものにだけ答えます。友達との通話・ひとりごと・ゲームや動画の声は、この PC の中で見分けて流し、AI には送りません。キーを押して話すときは、見分けずに送ります。どう見分けたかは、この PC の中に残します。残すのは、日時・点数・声の長さと調子の数・そのときの NEMU. の動きとそのわけ、下でオンにしていれば聞き取ったセリフです。声の録音は残しません。声の特徴・点数・セリフの記録は、外へ送りません。</p>
               <label class="row">
                 <span class="row-text">
                   <span class="row-title">登録した声だけに答える</span>
@@ -412,6 +412,12 @@
                     <tbody></tbody>
                   </table>
                   <p id="hear-who-speed" class="card-note"></p>
+                  <p class="card-note">あなたの声と分かった記録では、声の調子（大きさ・高さ・抑揚・速さ）も測ります。ふだんとの差は、その記録より前の、最近の 50 件の真ん中の値と比べたものです。マイクから離れるだけでも、大きさは小さくなります。いまは記録するだけで、NEMU. の返事には使いません。下の「新しい記録」で調子の印を付けると、印ごとの、ふだんとの差（真ん中と範囲）／測ったままの真ん中の値が、ここに並びます。</p>
+                  <p id="hear-who-usual" class="card-note" role="status"></p>
+                  <table id="hear-who-moods" class="consent-table" hidden>
+                    <thead><tr><th>調子の印</th><th>数</th><th>大きさ</th><th>高さ</th><th>抑揚</th><th>速さ</th></tr></thead>
+                    <tbody></tbody>
+                  </table>
                   <details open>
                     <summary id="hear-who-recent-title">新しい記録</summary>
                     <p id="hear-who-checks" class="card-note" role="status"></p>

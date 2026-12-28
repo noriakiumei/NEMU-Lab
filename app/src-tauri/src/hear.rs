@@ -40,6 +40,8 @@ pub(crate) mod model;
 /// 文字起こしのあとの直し（キャラの名前・句読点）
 #[cfg_attr(not(windows), allow(dead_code))]
 mod words;
+/// 声の高さと抑揚を測る（決定 089）
+mod tone;
 /// 聞こえた声が、登録した声とどれだけ似ているかを記録する（決定 082）
 pub(crate) mod who;
 /// 聞いたことばに答えるかを決める（決定 083）

@@ -1,4 +1,4 @@
-// 設定の「声」のタブの「声の聞き分け」（NEMU-Lab #285、決定 082〜084）。登録・点数・記録は、バックエンド（hear/who.rs）
+// 設定の「声」のタブの「声の聞き分け」（NEMU-Lab #285、決定 082〜084・089）。登録・点数・記録は、バックエンド（hear/who.rs）
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { formatSize } from "./pc-care-view";
@@ -13,10 +13,16 @@ type Why = "off" | "called" | "going-on" | "asking" | "other-voice" | "unsure-vo
 /** 答えるかを決める境（hear/gate.rs の Limits） */
 export type WhoLimits = { voice_on: boolean; words_on: boolean; voice: number; words: number; keep_words: boolean };
 type Check = "right" | "missed" | "wrong";
-type Row = { at: string; part: WhoPart; label: WhoLabel; also?: WhoLabel[]; said?: string; meant?: string; check: Check | null; slips: [number, number] | null; voice: number | null; seconds: number; pc: boolean; reading: boolean; did: Did; why?: Why; points?: number; call: boolean };
+/** 声の調子の印 */
+export type WhoMood = "usual" | "lively" | "tired" | "irritated" | "laughing" | "none";
+/** 大きさ（dB）・高さ（Hz）・抑揚（半音）・速さ（1 秒の字数）。差は、高さだけ半音 */
+type Tone = (number | null)[];
+type Heard = { tone: Tone; apart: Tone };
+type MoodGroup = { mood: WhoMood; count: number; tone: (Spread | null)[]; apart: (Spread | null)[] };
+type Row = { at: string; part: WhoPart; label: WhoLabel; also?: WhoLabel[]; said?: string; meant?: string; check: Check | null; slips: [number, number] | null; voice: number | null; seconds: number; pc: boolean; reading: boolean; did: Did; why?: Why; points?: number; call: boolean; mood?: WhoMood; heard: Heard | null };
 export type WhoState = {
   ready: boolean; size: number; got: number; phase: "idle" | "fetching" | "recording" | "making"; seconds: number | null;
-  registered: string | null; error: string | null; limits: WhoLimits; call: boolean; label: WhoLabel; label_left: number | null; total: number; kept: boolean; words_kept: boolean; groups: Group[]; recent: Row[]; ms: number | null;
+  registered: string | null; error: string | null; limits: WhoLimits; call: boolean; label: WhoLabel; label_left: number | null; total: number; kept: boolean; words_kept: boolean; groups: Group[]; moods: MoodGroup[]; lacking: number; recent: Row[]; ms: number | null;
 };
 
 const LABEL_IDS = ["none", "me", "aside", "friend", "game", "phone", "tv", "other"] as const;
@@ -26,6 +32,9 @@ export const LABELS: Record<WhoLabel, string> = {
 const PARTS: Record<WhoPart, string> = { talk: "話の区切り", before: "声を休める前", after: "声を休めたあと" };
 /** 1 行ごとのボタンに出す、短い名前 */
 const SHORT: [WhoLabel, string][] = [["me", "NEMU. に話した"], ["aside", "ほかに話した"], ["friend", "友達"], ["game", "ゲーム・動画"], ["phone", "別の機器"], ["tv", "テレビ"], ["other", "ほかの人"]];
+const MOODS: [WhoMood, string][] = [["usual", "ふだんどおり"], ["lively", "元気"], ["tired", "疲れている"], ["irritated", "いらいら"], ["laughing", "笑っている"]];
+/** 声の調子の数：名前・単位・小数の桁・差の単位（1 つめと 2 つめの単位が違うのは、高さだけ） */
+const TONES = [["大きさ", "dB", 1, "dB"], ["高さ", "Hz", 0, "半音"], ["抑揚", "半音", 1, "半音"], ["速さ", "字/秒", 1, "字/秒"]] as const;
 const CHECKS: Record<Check, string> = { right: "合っていた", missed: "答えそこねた", wrong: "よけいに答えた" };
 const DIDS: Record<Did, string> = { sent: "送った", dropped: "ことばがなかった", ignored: "流した", stopped: "読み上げを止めた", "went-on": "読み上げを続けた" };
 
@@ -106,6 +115,40 @@ export function rowNote(r: Row): string {
   return [PARTS[r.part], `声の点数 ${score(r.voice)}`, `ことばの点数 ${score(r.points ?? null)}`, `${r.seconds.toFixed(1)} 秒`, ...around].filter(Boolean).join("・");
 }
 
+const signed = (value: number) => {
+  const text = Math.abs(value).toFixed(1);
+  return text === "0.0" ? "±0.0" : `${value > 0 ? "＋" : "−"}${text}`;
+};
+const plain = (value: number, digits: number) => value.toFixed(digits).replace("-", "−");
+
+/** 記録 1 つの、声の調子と、ふだんとの差 */
+export function toneNote(heard: Heard | null): string {
+  if (!heard) return "";
+  const parts = TONES.map(([name, unit, digits, apartUnit], i) => {
+    const [value, apart] = [heard.tone[i], heard.apart[i]];
+    if (value === null) return `${name} —`;
+    return `${name} ${plain(value, digits)} ${unit}${apart === null ? "" : `（ふだんとの差 ${signed(apart)} ${apartUnit}）`}`;
+  });
+  return `声の調子：${parts.join("・")}`;
+}
+
+/** 調子の印ごとの表の中身。差があれば差を、なければ「—」を出し、測ったままの真ん中の値を添える */
+export function moodRows(groups: MoodGroup[]): string[][] {
+  return groups.map((g) => [
+    MOODS.find(([mood]) => mood === g.mood)?.[1] ?? "",
+    `${g.count} 件`,
+    ...TONES.map(([, unit, digits, apartUnit], i) => {
+      const [value, apart] = [g.tone[i], g.apart[i]];
+      if (!value) return "—";
+      const range = apart ? `${signed(apart[1])} ${apartUnit}（${signed(apart[0])}〜${signed(apart[2])}）` : "差はまだ出せない";
+      return `${range}／${plain(value[1], digits)} ${unit}`;
+    }),
+  ]);
+}
+
+/** ふだんの値を出せるか */
+export const usualNote = (lacking: number) => (lacking > 0 ? `ふだんとの差は、あなたの声と分かった記録があと ${lacking} 件たまると、次の記録から出ます。` : "");
+
 /** 聞き取りの正確さ */
 export function slipNote(row: Pick<Row, "slips">): string {
   if (!row.slips) return "";
@@ -124,7 +167,7 @@ const keyOf = (row: Pick<Row, "at" | "part">) => `${row.at} ${row.part}`;
 const labelsOf = (row: Row): WhoLabel[] => (row.label === "none" ? [] : [row.label, ...(row.also ?? [])]);
 
 /** 新しい記録の 1 つ。作り直さずに中身だけを直す（入れている途中の文と、押しているボタンを消さない） */
-type Change = { labels?: WhoLabel[]; meant?: string };
+type Change = { labels?: WhoLabel[]; mood?: WhoMood; meant?: string };
 function recordItem(first: Row, send: (row: Row, change: Change) => Promise<string>) {
   let row = first;
   /** 保存できなかったわけ。次に保存できるまで、入れた文を消さない */
@@ -133,7 +176,7 @@ function recordItem(first: Row, send: (row: Row, change: Change) => Promise<stri
   const save = (now: Row, change: Change) => {
     trouble = "";
     const [label = "none", ...also] = change.labels ?? labelsOf(now);
-    update({ ...now, label, also, meant: change.meant ?? now.meant });
+    update({ ...now, label, also, mood: change.mood ?? now.mood, meant: change.meant ?? now.meant });
     void send(now, change).then((why) => {
       trouble = why;
       if (why) slips.textContent = why;
@@ -162,6 +205,15 @@ function recordItem(first: Row, send: (row: Row, change: Change) => Promise<stri
   marks.setAttribute("role", "group");
   marks.setAttribute("aria-label", `${when} はだれの声か`);
   marks.append(...buttons.map(({ button }) => button), mixedLabel);
+  const moods = make("div", "who-marks");
+  moods.setAttribute("role", "group");
+  moods.setAttribute("aria-label", `${when} の声の調子`);
+  const moodButtons = MOODS.map(([mood, name]) => {
+    const button = Object.assign(make("button", "button is-text", name), { type: "button" as const });
+    button.addEventListener("click", () => save(row, { mood: row.mood === mood ? "none" : mood }));
+    return { mood, button };
+  });
+  moods.append(make("span", "row-note", "声の調子"), ...moodButtons.map(({ button }) => button));
   const meant = Object.assign(make("input", "input"), { type: "text", maxLength: 1000, placeholder: "正しい文" });
   meant.setAttribute("aria-label", `${when} の正しい文`);
   const same = Object.assign(make("button", "button is-tonal", "聞き取りは合っている"), { type: "button" as const });
@@ -181,7 +233,8 @@ function recordItem(first: Row, send: (row: Row, change: Change) => Promise<stri
     save(row, { meant: meant.value });
   });
   const numbers = make("p", "row-note");
-  item.append(said, head, marks, words, numbers);
+  const tone = make("p", "row-note");
+  item.append(said, head, marks, moods, words, numbers, tone);
   const update = (next: Row) => {
     row = next;
     said.textContent = row.said ? `「${row.said}」` : row.said === "" ? "ことばを聞き取れなかった" : "セリフの記録なし";
@@ -191,11 +244,17 @@ function recordItem(first: Row, send: (row: Row, change: Change) => Promise<stri
     check.textContent = row.check ? CHECKS[row.check] : "";
     check.className = `chip is-${row.check ?? "none"}`;
     const labels = labelsOf(row);
-    for (const { label, button } of buttons) {
-      button.setAttribute("aria-pressed", String(labels.includes(label)));
-      button.classList.toggle("is-tonal", labels.includes(label));
-      button.classList.toggle("is-text", !labels.includes(label));
-    }
+    const press = (button: HTMLButtonElement, on: boolean) => {
+      button.setAttribute("aria-pressed", String(on));
+      button.classList.toggle("is-tonal", on);
+      button.classList.toggle("is-text", !on);
+    };
+    for (const { label, button } of buttons) press(button, labels.includes(label));
+    for (const { mood, button } of moodButtons) press(button, row.mood === mood);
+    // 別の人の声には、調子の印を付けない
+    moods.hidden = !row.heard;
+    tone.hidden = !row.heard;
+    tone.textContent = toneNote(row.heard);
     if (labels.length > 1) mixed.checked = true;
     // 入れている途中の文は、書きかえない
     if (document.activeElement !== meant && !trouble) meant.value = row.meant ?? "";
@@ -254,7 +313,7 @@ export async function setupHearWho() {
     saving += 1;
     const done = saved.then(async () => {
       let why = "";
-      await invoke("hear_who_relabel", { at: row.at, part: row.part, labels: change.labels ?? null, meant: change.meant ?? null }).catch((error) => (why = String(error)));
+      await invoke("hear_who_relabel", { at: row.at, part: row.part, labels: change.labels ?? null, mood: change.mood ?? null, meant: change.meant ?? null }).catch((error) => (why = String(error)));
       saving -= 1;
       return why;
     });
@@ -310,6 +369,9 @@ export async function setupHearWho() {
     if (!held()) {
       fill(find<HTMLTableElement>("-groups"), groupRows(state.groups));
       find("-checks").textContent = checkNote(state.groups);
+      fill(find<HTMLTableElement>("-moods"), moodRows(state.moods));
+      find("-moods").hidden = state.moods.length === 0;
+      find("-usual").textContent = usualNote(state.lacking);
     }
     // 保存の途中で読んだものは、押したばかりの印を消すので使わない。保存が終わると、読み直す
     if (!saving) showRecent(state.recent);

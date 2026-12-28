@@ -5,7 +5,7 @@ import { createServer } from "vite";
 
 const vite = await createServer({ root: fileURLToPath(new URL("../", import.meta.url)), configFile: false, server: { middlewareMode: true, ws: false }, appType: "custom" });
 after(() => vite.close());
-const { checkNote, didText, groupRows, labelNote, limitsNote, pressed, rowNote, slipNote, whoNote } = await vite.ssrLoadModule("/src/hear-who.ts");
+const { checkNote, didText, groupRows, labelNote, limitsNote, moodRows, pressed, rowNote, slipNote, toneNote, usualNote, whoNote } = await vite.ssrLoadModule("/src/hear-who.ts");
 
 const MB = 1024 ** 2;
 const state = (over = {}) => ({ ready: true, size: 25 * MB, got: 0, phase: "idle", seconds: null, registered: null, error: null, label: "none", label_left: null, total: 0, kept: false, groups: [], recent: [], ms: null, ...over });
@@ -68,4 +68,21 @@ test("the note says how voices are told apart now", () => {
   assert.match(limitsNote({ limits, registered: null, call: true }), /声を登録するまでは.*通話中とみています/);
   assert.equal(limitsNote({ limits, registered: "2026-12-27T18:00:00+09:00", call: false }), "いまは、通話していないとみています。");
   assert.equal(limitsNote({ limits: { ...limits, voice_on: false, words_on: false }, registered: null, call: true }), "");
+});
+
+test("the tone of one voice is shown with how far it is from the usual", () => {
+  assert.equal(toneNote(null), "");
+  assert.equal(
+    toneNote({ tone: [-32.14, 118.4, 4.26, 6], apart: [3.04, -1.2, 0.02, null] }),
+    "声の調子：大きさ −32.1 dB（ふだんとの差 ＋3.0 dB）・高さ 118 Hz（ふだんとの差 −1.2 半音）・抑揚 4.3 半音（ふだんとの差 ±0.0 半音）・速さ 6.0 字/秒",
+  );
+  assert.equal(toneNote({ tone: [-30, null, null, null], apart: [null, null, null, null] }), "声の調子：大きさ −30.0 dB・高さ —・抑揚 —・速さ —");
+  assert.match(usualNote(3), /あと 3 件/);
+  assert.equal(usualNote(0), "");
+});
+
+test("moods are compared by their distance from the usual", () => {
+  assert.deepEqual(moodRows([
+    { mood: "tired", count: 4, tone: [[-40, -36, -30], [90, 101.6, 110], null, [3, 4, 5]], apart: [[-8, -5, 1], [-3, -1, 0], null, null] },
+  ]), [["疲れている", "4 件", "−5.0 dB（−8.0〜＋1.0）／−36.0 dB", "−1.0 半音（−3.0〜±0.0）／102 Hz", "—", "差はまだ出せない／4.0 字/秒"]]);
 });
