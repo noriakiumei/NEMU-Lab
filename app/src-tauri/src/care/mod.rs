@@ -11,6 +11,8 @@ mod builds;
 mod process;
 mod storage;
 
+pub use storage::drives;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;

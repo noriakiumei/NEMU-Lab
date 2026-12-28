@@ -9,7 +9,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use tauri::{Emitter, WebviewWindow};
+use tauri::{Emitter, Manager, WebviewWindow};
 
 /// ウィンドウを別のモニターへ移したなど、場所が変わったので、すぐ聞き直してほしい
 static REFRESH: AtomicBool = AtomicBool::new(false);
@@ -98,6 +98,7 @@ pub fn watch(window: WebviewWindow) {
             let key = (lx.round() as i64, ly.round() as i64, button);
             if let Some(on) = input.and_then(|at| typing.sample(at, key, crate::typing::own_window_in_front(), std::time::Instant::now())) {
                 is_typing = on;
+                crate::see::signs::typing(window.app_handle(), on);
                 let _ = window.emit_to(window.label(), "typing", on);
             }
             // 打っているあいだだけ見る。打ち終えたあとは、フロントエンドが最後の場所を覚えている（app/src/keep-clear.ts）

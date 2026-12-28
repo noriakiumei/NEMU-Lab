@@ -24,16 +24,17 @@ fn reason(volume: f32, muted: bool) -> Option<Quiet> {
 /// いまの出力先で、声が聞こえない理由。聞こえるはずのとき・読めないときは None
 #[tauri::command(async)]
 pub fn voice_quiet() -> Option<Quiet> {
-    read()
+    level().and_then(|(volume, muted)| reason(volume, muted))
 }
 
+/// いまの出力先の音量（0〜1）と、ミュートか
 #[cfg(not(windows))]
-fn read() -> Option<Quiet> {
+pub fn level() -> Option<(f32, bool)> {
     None
 }
 
 #[cfg(windows)]
-fn read() -> Option<Quiet> {
+pub fn level() -> Option<(f32, bool)> {
     use windows::Win32::{
         Media::Audio::{eConsole, eRender, Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator, MMDeviceEnumerator},
         System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED},
@@ -50,7 +51,7 @@ fn read() -> Option<Quiet> {
         if ready {
             CoUninitialize();
         }
-        found.and_then(|(volume, muted)| reason(volume, muted))
+        found
     }
 }
 

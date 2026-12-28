@@ -761,13 +761,10 @@ fn felt(limits: &Limits, clip: &Clip, score: Option<f32>, said: &str) -> Option<
     feel::of(kinds, apart(&tone, &ways), clip.seconds)
 }
 
-/// 頭脳に文字で伝えてよい調子（決定 096）。本人の声かと調子は、終わりの `SCORED` 秒だけで見ているので、それより長い声では伝えない
+/// 頭脳に文字で伝えられる調子（決定 096）。伝えてよいかは、渡すときに `see::may` で決める。本人の声かと調子は、終わりの `SCORED` 秒だけで見ているので、それより長い声では伝えない
 pub fn told(clip: Option<&Clip>, feel: Option<Feel>) -> Option<Feel> {
-    tellable(&limits(), clip?, feel)
-}
-
-fn tellable(limits: &Limits, clip: &Clip, feel: Option<Feel>) -> Option<Feel> {
-    feel.filter(|feel| limits.tell_feel && clip.earlier.is_empty() && feel.told().is_some())
+    let clip = clip?;
+    feel.filter(|feel| clip.earlier.is_empty() && feel.told().is_some())
 }
 
 /// 話す速さ（1 秒の字数）
@@ -1607,17 +1604,15 @@ mod tests {
         }
     }
 
-    /// 決定 096：オンにしたときだけ、声の全体を見て分かった笑い・歌だけを、頭脳に伝える
+    /// 決定 096：声の全体を見て分かった笑い・歌だけを、頭脳に伝える
     #[test]
-    fn laughs_and_songs_are_told_only_when_chosen() {
+    fn only_clear_laughs_and_songs_are_told() {
         let clip = Clip::new(vec![0.1; RATE * 2], false, false);
-        assert_eq!(tellable(&Limits::default(), &clip, Some(Feel::Laughing)), None, "はじめはオフ");
-        let on = Limits { tell_feel: true, ..Limits::default() };
         for (feel, told) in [(Feel::Laughing, true), (Feel::Singing, true), (Feel::Lively, false), (Feel::Quiet, false)] {
-            assert_eq!(tellable(&on, &clip, Some(feel)).is_some(), told, "{feel:?}");
+            assert_eq!(super::told(Some(&clip), Some(feel)).is_some(), told, "{feel:?}");
         }
-        assert_eq!(tellable(&on, &clip, None), None);
-        assert_eq!(tellable(&on, &Clip::new(vec![0.1; RATE * (SCORED + 1)], false, false), Some(Feel::Singing)), None, "はじめのほうを見ていない長い声");
+        assert_eq!(super::told(Some(&clip), None), None);
+        assert_eq!(super::told(Some(&Clip::new(vec![0.1; RATE * (SCORED + 1)], false, false)), Some(Feel::Singing)), None, "はじめのほうを見ていない長い声");
     }
 
     #[test]

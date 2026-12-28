@@ -450,6 +450,8 @@ pub enum BodyEvent {
     Dropped { x: f64, y: f64 },
     /// AI に任せた作業のそばの「止める」が押された（#434）。タスクトレイの「AI を止める」と同じに止める
     StopTask,
+    /// 使う人が NEMU. をなでた・つかんだ・クリックした。`ms` は長さ、`side` はつかんで離した場所（決定 095）
+    Handled { how: crate::see::signs::Touch, ms: u32, side: Option<crate::see::signs::Side> },
     /// `Leave` のけむりが晴れた（家に戻るので、体のウィンドウを隠してよい）
     Left,
 }

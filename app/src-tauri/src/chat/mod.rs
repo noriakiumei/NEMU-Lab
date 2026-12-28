@@ -743,6 +743,12 @@ fn voice_prompt(text: &str, tone: &str) -> String {
     format!("{text}\n\n{tone}{VOICE_HINT}")
 }
 
+/// 声の調子を添えた文と、添えない文から選ぶ。添えるのは、渡したことを記録に残せたときだけ（決定 095）
+fn with_tone(app: &AppHandle, tone: &str, [told, plain]: &[String; 2]) -> String {
+    use crate::see::{sent, Kind, Why};
+    if !tone.is_empty() && !sent(app, &[Kind::Voice], Why::Talked).is_empty() { told.clone() } else { plain.clone() }
+}
+
 /// `owner` に部屋 `room` で 1 回話しかけて、返事を記録に足す（ルーティンのひとことのときは足さない）。
 /// `may_pass` なら、言うことがない（PASS）ときは足さずに None。`light` ならルーティン用の軽い頭脳に話しかける
 fn answer(
@@ -773,15 +779,19 @@ fn answer(
     let mut voice = None;
     let mut tone = "";
     // 声を渡せなかったときに、文字だけで頼み直す文
-    let mut without_voice = String::new();
+    let mut without_voice = [String::new(), String::new()];
     let (mut prompt, said, request) = match ask {
         Ask::Direct { text, kept, request, heard } => {
             voice = heard;
             let prompt = if request.is_some() && VOICE_TURN.swap(false, Ordering::SeqCst) {
                 tone = *VOICE_TOLD.lock().unwrap_or_else(|e| e.into_inner());
+                // 「見せるもの」でオンにしたときだけ、ネムにだけ伝える（決定 095・096）
+                if !crate::see::signs::fits(room, light, true) || !crate::see::may(app, crate::see::Kind::Voice) {
+                    tone = "";
+                }
                 // 声のまま渡すときは、頭脳が自分で聞く
-                without_voice = voice_prompt(text, tone);
-                if heard.is_none() { without_voice.clone() } else { voice_prompt(text, "") }
+                without_voice = [voice_prompt(text, tone), voice_prompt(text, "")];
+                if heard.is_none() { with_tone(app, tone, &without_voice) } else { without_voice[1].clone() }
             } else {
                 text.to_string()
             };
@@ -814,7 +824,7 @@ fn answer(
     if let Some(heard) = voice.filter(|_| !slot.as_ref().is_some_and(|agent| agent.acp)) {
         heard.keep(app, room);
         voice = None;
-        prompt = without_voice.clone();
+        prompt = with_tone(app, tone, &without_voice);
     }
     let turn = voice.map(|_| sound::Turn::begin());
     let mut result = speak(app, slot, room, &prompt, &said, request, voice, asked);
@@ -822,7 +832,7 @@ fn answer(
     if result.is_err() && voice.is_some() && !STOP.load(Ordering::SeqCst) && sound::may_retry() && SPEECH.lock().is_ok_and(|speech| speech.0.is_empty()) {
         sound::refuse(true);
         sound::text_only();
-        prompt = without_voice;
+        prompt = with_tone(app, tone, &without_voice);
         result = prepare(slot, owner, mind, light, crate::confirm::full_access(app)).and_then(|_| speak(app, slot, room, &prompt, &said, request, None, asked));
         // 文字でもだめなら、声のせいではない
         if result.is_err() {
@@ -1451,6 +1461,7 @@ pub fn chat_forget(app: AppHandle) -> Result<(), String> {
     }
     crate::talk::clear();
     crate::see::told::clear();
+    crate::see::signs::clear();
     crate::will::clear();
     crate::music::clear();
     pace::forget_words(&app);
@@ -1595,6 +1606,8 @@ fn compose(app: &AppHandle, agent: &mut Agent, room: Room, prompt: &str, request
     let inner = if agent.light { inner } else { inner + &crate::music::for_chat(owner, agent.conversation) };
     // 性格のつまみ（設定）：ネムだけ。ふだんのまま・前に渡したのと同じなら空
     let inner = if owner == Owner::Nemu { inner + &crate::dials::for_chat(app, agent.conversation) } else { inner };
+    // 使う人がオンにした、まわりの様子（決定 095）。ネムとの個チャだけ（グループで、ネルカのいる所に出さない）
+    let inner = if crate::see::signs::fits(room, agent.light, request.is_some()) { inner + &crate::see::signs::for_chat(app, agent.conversation) } else { inner };
     // ネムが自分からしたこと（意思）と、話に出てきた昔のこと。前に渡したのと同じなら空
     let inner = if owner == Owner::Nemu && !agent.light { inner + &crate::will::for_chat(room, agent.conversation, request, !matches!(when, When::Ahead(_))) + &crate::will::body::for_chat(agent.conversation, request) } else { inner };
     let unheard = if std::mem::take(&mut agent.unheard) { UNHEARD } else { "" };

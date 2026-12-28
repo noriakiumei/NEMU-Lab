@@ -150,6 +150,22 @@ fn is(list: &[&str], name: &str) -> bool {
     list.contains(&name)
 }
 
+/// アプリの種類（話す係に渡すのは、名前ではなくこれだけ）
+pub fn group(exe: &str) -> &'static str {
+    const CODE: &[&str] = &["code", "cursor", "devenv", "idea64", "pycharm64", "webstorm64", "rider64", "clion64", "studio64", "sublime_text", "zed"];
+    const WRITE: &[&str] = &["winword", "excel", "powerpnt", "notepad", "acrobat", "acrord32", "sumatrapdf", "onenote", "obsidian", "notion"];
+    const DRAW: &[&str] = &["mspaint", "photoshop", "illustrator", "clipstudiopaint", "krita", "gimp", "blender", "unity", "unrealeditor", "godot", "aseprite", "inkscape", "affinity", "premiere pro", "afterfx", "resolve", "aviutl", "audacity", "reaper"];
+    let name = stem(exe);
+    match () {
+        _ if is(TALK_APPS, &name) => "人と話すアプリ",
+        _ if is(BROWSERS, &name) => "ブラウザ",
+        _ if is(CODE, &name) => "プログラムを書くアプリ",
+        _ if is(WRITE, &name) => "文書のアプリ",
+        _ if is(DRAW, &name) => "絵や動画を作るアプリ",
+        _ => "ほかのアプリ",
+    }
+}
+
 fn has_any(text: &str, words: &[&str]) -> bool {
     let text = text.to_lowercase();
     words.iter().any(|w| text.contains(w))
@@ -305,6 +321,15 @@ mod tests {
         assert_eq!(see(&app("")), Seen::Hidden(Hide::Unread));
         assert_eq!(see(&Front::default()), Seen::Hidden(Hide::Unread));
         assert_eq!(see(&Front { own: true, ..app("nemu.exe") }), Seen::Hidden(Hide::Own));
+    }
+
+    #[test]
+    fn groups_never_name_the_app() {
+        assert_eq!(group(r"C:\Apps\Code.exe"), "プログラムを書くアプリ");
+        assert_eq!(group("Discord.exe"), "人と話すアプリ");
+        for exe in ["keepassxc.exe", "secret-game.exe", ""] {
+            assert_eq!(group(exe), "ほかのアプリ");
+        }
     }
 
     #[test]

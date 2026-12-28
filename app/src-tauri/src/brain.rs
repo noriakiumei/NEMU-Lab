@@ -44,6 +44,11 @@ pub fn body_event(app: AppHandle, event: BodyEvent) {
         tray::show_shadow(&app, on);
         return;
     }
+    // メモリで数えるだけ。頭脳に渡すかは、使う人のスイッチで決まる（`see::signs`）
+    if let BodyEvent::Handled { how, ms, side } = event {
+        crate::see::signs::touched(&app, how, ms, side);
+        return;
+    }
     // NEMU. のそばの「止める」（#434）：1 回で止める。タスクトレイの「AI を止める」と同じ
     if matches!(event, BodyEvent::StopTask) {
         ai::stop();
@@ -104,6 +109,7 @@ pub fn body_event(app: AppHandle, event: BodyEvent) {
         | BodyEvent::PickCancelled
         | BodyEvent::Dropped { .. }
         | BodyEvent::StopTask
+        | BodyEvent::Handled { .. }
         | BodyEvent::Left => {}
     }
 }
