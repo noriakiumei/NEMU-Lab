@@ -96,7 +96,9 @@ fn work(app: &AppHandle, from: &Receiver<Heard>, steady: &AtomicBool) {
     let mut last = Instant::now();
     loop {
         // マイクの声は、待ち受けが入れる（hear.rs）。終わりは、ここで見る
-        super::change(app, |shelf| super::mic::quiet(shelf, super::seconds()));
+        if !crate::hear::talking() {
+            super::change(app, |shelf| super::mic::quiet(shelf, super::seconds()));
+        }
         match from.recv_timeout(Duration::from_secs(1)) {
             Ok(heard) => {
                 last = Instant::now();

@@ -660,13 +660,25 @@ fn whose(score: Option<who::Score>, clip: Option<&who::Clip>, audio: &engine::Au
     gate::voice(&who::limits(), score.map(|score| score.value), clip.map_or(audio.seconds(), |clip| clip.seconds))
 }
 
+/// 使う人が話している途中か
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn talking() -> bool {
+    TALKING.load(Ordering::SeqCst)
+}
+
 /// 言い終えた声に、本人か・ほかの声かの札を付ける（決定 097）。返事をするかには使わない
 fn notice_voice(app: &AppHandle, voice: gate::Voice, score: Option<who::Score>, clip: Option<&who::Clip>, audio: &engine::Audio) {
-    let ended = crate::notice::seconds_at(audio.ended());
-    let said = said(voice, score.and_then(|score| score.value), clip, ended - f64::from(audio.seconds()), ended);
-    // 画面への知らせで、返事を待たせない
-    let app = app.clone();
-    std::thread::spawn(move || crate::notice::change(&app, |shelf| crate::notice::mic::hear(shelf, &said)));
+    use crate::notice::{change, mic, seconds_at};
+    let ended = seconds_at(audio.ended());
+    let mut said = said(voice, score.and_then(|score| score.value), clip, ended - f64::from(audio.seconds()), ended);
+    // 長い声の前のほうの点数と、画面への知らせで、返事を待たせない
+    let (app, clip) = (app.clone(), clip.filter(|_| mic::is_clear(&said)).cloned());
+    std::thread::spawn(move || {
+        if let Some(clip) = clip {
+            said.before = who::scores_before(&app, &clip);
+        }
+        change(&app, |shelf| mic::hear(shelf, &said));
+    });
 }
 
 /// 札を付けるのに使うこと。`began`・`ended` は、アプリを開いてからの秒
@@ -675,11 +687,11 @@ fn said(voice: gate::Voice, score: Option<f32>, clip: Option<&who::Clip>, began:
     crate::notice::mic::Said {
         voice,
         score,
+        before: Vec::new(),
         began,
         ended,
         seconds: clip.map_or(0.0, |clip| clip.seconds),
-        doubtful: clip.is_none_or(|clip| clip.pc || clip.unread || clip.reading),
-        partly: clip.is_some_and(who::Clip::partly),
+        doubtful: clip.is_none_or(|clip| !clip.clean || clip.reading),
         laughed,
         sang,
     }
@@ -1632,7 +1644,6 @@ mod engine {
             (!parts.is_empty()).then(|| {
                 let mut clip = Clip::new(parts.iter().flat_map(|&(from, to)| tape.voice(from, to).to_vec()).collect(), tape.played(from, to).is_some(), reading);
                 clip.clean = who::sends() && tape.clean(from, to);
-                clip.unread = tape.missed(from);
                 clip
             })
         };
@@ -1737,7 +1748,6 @@ mod engine {
                 // 話し終わりを待っているあいだに気づいた
                 if let Some((_, Some(clip))) = &mut last {
                     clip.clean = false;
-                    clip.unread = true;
                 }
             }
             // PC の音の消し残りは、使う人の声に数えない。話しているあいだは、区切れてから見る
@@ -1847,6 +1857,10 @@ mod engine {
                     Event::Paused => {
                         last = words(&tape, &talk, cuts.cut_in);
                         on_pause(last.clone());
+                        // 札を付けるとき（決定 097）に使う。返事の用意を始めてから調べる
+                        if let (Some((_, Some(clip))), Some(((from, to), _))) = (&mut last, talk.said()) {
+                            clip.clean = !clip.reading && tape.clean(from, to);
+                        }
                     }
                     Event::Over => {
                         on_voice(false);
@@ -2163,18 +2177,14 @@ mod said_tests {
 
     #[test]
     fn a_voice_that_may_hold_other_sounds_is_doubtful() {
-        let clip = |seconds: usize| who::Clip::new(vec![0.1; seconds * 16_000], false, false);
-        let of = |clip: Option<&who::Clip>| {
-            let said = said(gate::Voice::Mine, Some(0.6), clip, 1.0, 4.0);
-            (said.doubtful, said.partly)
+        let of = |clean, reading| {
+            let mut clip = who::Clip::new(vec![0.1; 48_000], false, reading);
+            clip.clean = clean;
+            said(gate::Voice::Mine, Some(0.6), Some(&clip), 1.0, 4.0).doubtful
         };
-        assert_eq!((of(Some(&clip(3))), of(Some(&clip(13)))), ((false, false), (false, true)));
-        for change in [|clip: &mut who::Clip| clip.pc = true, |clip: &mut who::Clip| clip.unread = true, |clip: &mut who::Clip| clip.reading = true] {
-            let mut clip = clip(3);
-            change(&mut clip);
-            assert!(of(Some(&clip)).0);
-        }
-        assert!(of(None).0, "点数を出す音がない");
+        assert!(!of(true, false));
+        assert!(of(false, false) && of(true, true), "PC の音が混ざっていないと確かめていない・読み上げに重なった");
+        assert!(said(gate::Voice::Mine, Some(0.6), None, 1.0, 4.0).doubtful, "点数を出す音がない");
     }
 }
 

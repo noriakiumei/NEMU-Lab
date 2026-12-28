@@ -103,24 +103,37 @@ const LATELY: f64 = 600.0;
 pub struct Shelf {
     now: Vec<Notice>,
     past: VecDeque<Notice>,
+    /// 重なりを見るための、ひとことごとの始まり・終わり・本人の声か（1 件には、黙っていた間も入る）
+    voices: VecDeque<(f64, f64, bool)>,
     /// 題名を消した回数
     forgets: u32,
 }
 
 impl Shelf {
     pub const fn new() -> Self {
-        Self { now: Vec::new(), past: VecDeque::new(), forgets: 0 }
+        Self { now: Vec::new(), past: VecDeque::new(), voices: VecDeque::new(), forgets: 0 }
     }
 
     /// 気づいた。同じ出どころの同じ札が続いていれば 1 件にまとめる。`gap` は、あいだがあいても続きとみる長さ（秒）。
     /// マイクの声は、確かさが違えば別の 1 件にする（ひとこと前がはっきり本人でも、次が本人とは限らない）。
     /// 札・確かさ・重なりが変わった（新しい 1 件になった）ら true
     pub fn see(&mut self, notice: Notice, gap: f64) -> bool {
+        if notice.from == Source::Mic {
+            self.voices.push_front((notice.began, notice.ended, notice.what == What::Me));
+            self.voices.truncate(4 * KEEP);
+        }
         // 重なりの両方を見直すので、|| で省かない
         self.put_in(notice, gap) | self.cross()
     }
 
     fn put_in(&mut self, notice: Notice, gap: f64) -> bool {
+        // 声は言い終えてから届くので、長く話すあいだに、前の声が「少し前」に移っていることがある
+        if notice.from == Source::Mic && !self.now.iter().any(|now| now.from == Source::Mic) {
+            let last = self.past.iter().position(|old| old.from == Source::Mic);
+            if let Some(old) = last.filter(|&at| notice.began - self.past[at].ended <= gap).and_then(|at| self.past.remove(at)) {
+                self.now.push(Notice { going: true, ..old });
+            }
+        }
         let at = self.now.iter().position(|now| now.from == notice.from);
         if let Some(now) = at.map(|at| &mut self.now[at]).filter(|now| now.what == notice.what && (now.sure == notice.sure || now.from == Source::Pc) && notice.began - now.ended <= gap) {
             let surer = notice.sure > now.sure;
@@ -156,11 +169,15 @@ impl Shelf {
         let (pc, mut mic): (Vec<_>, Vec<_>) = self.now.iter_mut().chain(&mut self.past).partition(|notice| notice.from == Source::Pc);
         let mut changed = false;
         for sound in pc {
-            for voice in mic.iter_mut().filter(|voice| voice.began < sound.ended && sound.began < voice.ended) {
-                let me = voice.what == What::Me;
-                changed |= voice.cues.with.is_none() || me && !sound.cues.over_me;
-                voice.cues.with = voice.cues.with.or(Some(sound.what));
+            for &(began, ended, me) in self.voices.iter().filter(|voice| voice.0 < sound.ended && sound.began < voice.1) {
+                changed |= me && !sound.cues.over_me;
                 sound.cues.over_me |= me;
+                // はじめ分からなかった音が、あとで分かることがある
+                let voice = mic.iter_mut().find(|voice| voice.began <= began && ended <= voice.ended);
+                if let Some(voice) = voice.filter(|voice| matches!(voice.cues.with, None | Some(What::Unknown)) && voice.cues.with != Some(sound.what)) {
+                    voice.cues.with = Some(sound.what);
+                    changed = true;
+                }
             }
         }
         changed

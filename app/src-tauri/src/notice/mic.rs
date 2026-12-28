@@ -19,14 +19,14 @@ pub struct Said {
     pub voice: Voice,
     /// 登録した声に似ている点数
     pub score: Option<f32>,
+    /// 声が長いとき、`score` を出したところ（終わりの 6 秒）より前の点数
+    pub before: Vec<Option<f32>>,
     pub began: f64,
     pub ended: f64,
     /// 間を除いた、声の長さ（秒）
     pub seconds: f32,
-    /// PC の音が混ざった・混ざったか分からない・ネムの読み上げに重なった
+    /// PC の音が小さくても混ざったか、混ざっていないと確かめられない・ネムの読み上げに重なった
     pub doubtful: bool,
-    /// 声が長く、点数を出したところ（終わりの 6 秒）が半分に届かない
-    pub partly: bool,
     /// 笑った・歌った
     pub laughed: bool,
     pub sang: bool,
@@ -34,16 +34,21 @@ pub struct Said {
 
 fn judge(said: &Said) -> (What, Sure) {
     // 混ざった声は点数がどちらへも動き、長い声は前のほうが別の人かもしれない
-    let clear = |long: f32| said.score.filter(|_| !said.doubtful && !said.partly && said.seconds >= long);
+    let clear = |long: f32, enough: fn(f32) -> bool| !said.doubtful && said.seconds >= long && said.before.iter().chain([&said.score]).all(|score| score.is_some_and(enough));
     match said.voice {
-        Voice::Mine if clear(LONG_ME).is_some_and(|score| score >= SURE_ME) => (What::Me, Sure::Clear),
+        Voice::Mine if clear(LONG_ME, |score| score >= SURE_ME) => (What::Me, Sure::Clear),
         Voice::Mine => (What::Me, Sure::Maybe),
         // PC から出た声の消し残りかもしれない
         Voice::Other if said.doubtful => (What::Unknown, Sure::Unknown),
-        Voice::Other if clear(LONG_OTHER).is_some_and(|score| score < SURE_OTHER) => (What::Someone, Sure::Clear),
+        Voice::Other if clear(LONG_OTHER, |score| score < SURE_OTHER) => (What::Someone, Sure::Clear),
         Voice::Other => (What::Someone, Sure::Maybe),
         Voice::Any | Voice::Unsure => (What::Unknown, Sure::Unknown),
     }
+}
+
+/// `before` を見なければ、「はっきり」になるか
+pub fn is_clear(said: &Said) -> bool {
+    judge(said).1 == Sure::Clear
 }
 
 /// 声を棚に入れる。変わったら true
@@ -65,7 +70,7 @@ mod tests {
     use super::*;
 
     fn said(voice: Voice, score: f32, seconds: f64) -> Said {
-        Said { voice, score: Some(score), began: 10.0, ended: 10.0 + seconds, seconds: seconds as f32, doubtful: false, partly: false, laughed: false, sang: false }
+        Said { voice, score: Some(score), began: 10.0, ended: 10.0 + seconds, seconds: seconds as f32, before: Vec::new(), doubtful: false, laughed: false, sang: false }
     }
 
     #[test]
@@ -91,7 +96,8 @@ mod tests {
     #[test]
     fn a_mixed_voice_is_never_clear() {
         let mixed = |voice, score| judge(&Said { doubtful: true, ..said(voice, score, 5.0) });
-        assert_eq!(judge(&Said { partly: true, ..said(Voice::Mine, 0.7, 9.0) }), (What::Me, Sure::Maybe), "前のほうは確かめていない");
+        let long = |before| judge(&Said { before, ..said(Voice::Mine, 0.7, 14.0) }).1;
+        assert_eq!((long(vec![Some(0.5), Some(0.6)]), long(vec![Some(0.5), Some(0.1)]), long(vec![None])), (Sure::Clear, Sure::Maybe, Sure::Maybe), "前のほうが別の人の声");
         assert_eq!((mixed(Voice::Mine, 0.7), mixed(Voice::Other, 0.0)), ((What::Me, Sure::Maybe), (What::Unknown, Sure::Unknown)));
     }
 
@@ -133,5 +139,31 @@ mod tests {
         assert_eq!((shelf.now()[0].sure, shelf.now()[0].began, shelf.past(15.0).count()), (Sure::Maybe, 13.0, 1));
         hear(&mut shelf, &Said { began: 16.0, ended: 18.0, ..next(true) });
         assert_eq!((shelf.now()[0].ended, shelf.past(18.0).count()), (18.0, 1), "同じ確かさなら 1 件");
+    }
+
+    #[test]
+    fn a_long_answer_after_a_short_break_stays_one_notice() {
+        let mut shelf = Shelf::default();
+        hear(&mut shelf, &said(Voice::Mine, 0.6, 2.0));
+        // 14 秒から 24 秒まで話すあいだに、前の声が「少し前」に移っている
+        assert!(quiet(&mut shelf, 20.0));
+        hear(&mut shelf, &Said { began: 14.0, ended: 24.0, ..said(Voice::Mine, 0.6, 9.0) });
+        assert_eq!((shelf.now()[0].began, shelf.now()[0].ended, shelf.past(24.0).count()), (10.0, 24.0, 0));
+        assert!(shelf.now()[0].going);
+    }
+
+    #[test]
+    fn a_sound_between_two_words_is_not_overlapped() {
+        let mut shelf = Shelf::default();
+        let sound = |what, began, ended| Notice { what, sure: Sure::Clear, from: Source::Pc, began, ended, going: true, cues: Cues::default() };
+        hear(&mut shelf, &said(Voice::Mine, 0.6, 2.0));
+        hear(&mut shelf, &Said { began: 17.0, ended: 19.0, ..said(Voice::Mine, 0.6, 2.0) });
+        assert_eq!(shelf.now().len(), 1);
+        shelf.see(sound(What::Other, 12.5, 16.5), 7.0);
+        assert!(shelf.now().iter().all(|n| !n.cues.over_me && n.cues.with.is_none()));
+        // はじめ分からなかった音が、曲と分かった
+        shelf.see(sound(What::Unknown, 16.5, 17.5), 0.0);
+        shelf.see(sound(What::Music, 17.5, 22.0), 0.0);
+        assert_eq!(shelf.now().iter().find(|n| n.from == Source::Mic).unwrap().cues.with, Some(What::Music));
     }
 }
