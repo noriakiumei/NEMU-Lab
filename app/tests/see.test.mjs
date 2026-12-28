@@ -36,9 +36,9 @@ test("the mark shows only while something is on, and one press stops it", () => 
   assert.equal(mark({ on: [], pausedUntil: null }), null);
   assert.equal(mark({ on: [], pausedUntil: 100 }), null);
   const on = mark({ on: ["screen", "pc"], pausedUntil: null });
-  assert.equal(on.pause, true);
+  assert.match(on.title, /1 時間止める/);
   assert.match(on.title, /画面・PC の様子/);
-  assert.equal(mark({ on: ["screen"], pausedUntil: 100 }).pause, false);
+  assert.match(mark({ on: ["screen"], pausedUntil: 100 }).title, /また見せる/);
   assert.match(stateText({ on: ["screen"], pausedUntil: 100 }), /何も見せません/);
 });
 

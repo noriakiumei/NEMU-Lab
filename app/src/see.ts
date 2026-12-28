@@ -3,7 +3,7 @@
 // ブラウザで開いたとき（npm run dev）は、見本を出すだけ。URL に ?see=ready を付けると、全部オンにできる見本になる。
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { onDelete } from "./ask-twice";
+import { DOUBLE_MS, onDelete } from "./ask-twice";
 import { foldList } from "./fold";
 import { CONTENTS, SIGNS, lookText, mark, sentText, stateText, type Kind, type Seen, type View } from "./see-view";
 
@@ -23,7 +23,7 @@ const sample: View = {
 const MOCK: Record<string, (args: Record<string, unknown>) => unknown> = {
   see_view: () => sample,
   see_switch: ({ kind, on }) => Object.assign(sample, { on: [...sample.on.filter((k) => k !== kind), ...(on ? [kind as Kind] : [])] }),
-  see_pause: () => Object.assign(sample, { pausedUntil: sample.pausedUntil === null ? Date.now() / 1000 + 3600 : null }),
+  see_pause: ({ on }) => Object.assign(sample, { pausedUntil: on ? Date.now() / 1000 + 3600 : null }),
   see_app: ({ name, show }) =>
     Object.assign(sample, {
       apps: [...sample.apps.filter((a) => a !== name), ...(show ? [name as string] : [])],
@@ -51,7 +51,12 @@ export async function setupSee() {
   const markButton = $<HTMLButtonElement>("mark");
   const pauseButton = $<HTMLButtonElement>("pause");
   const switches = new Map<Kind, { box: HTMLInputElement; waiting: HTMLElement }>();
+  let paused = false;
+  /** 止めた印に替わったとき */
+  let pausedAt = -Infinity;
   const show = (view: View) => {
+    if (!paused && view.pausedUntil !== null) pausedAt = performance.now();
+    paused = view.pausedUntil !== null;
     for (const [kind, { box, waiting }] of switches) {
       const ready = view.ready.includes(kind);
       box.checked = view.on.includes(kind);
@@ -117,8 +122,13 @@ export async function setupSee() {
     }
   }
   foldList($("sent"), "see-sent");
-  markButton.addEventListener("click", () => void act("see_pause"));
-  pauseButton.addEventListener("click", () => void act("see_pause"));
+  /** 止めるつもりの 2 回押しで、また見せないように、止めた直後は「また見せる」を受け付けない */
+  const togglePause = () => {
+    if (paused && performance.now() - pausedAt < DOUBLE_MS) return;
+    void act("see_pause", { on: !paused });
+  };
+  markButton.addEventListener("click", togglePause);
+  pauseButton.addEventListener("click", togglePause);
   onDelete($<HTMLButtonElement>("clear"), () => void act("see_clear"));
 
   const tryButton = $<HTMLButtonElement>("try");

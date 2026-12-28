@@ -182,10 +182,13 @@ pub fn paused(app: &AppHandle) -> bool {
     settings(app).paused(now())
 }
 
-/// 「ちょっと見ないで」を始める・やめる（設定・チャットの印・タスクトレイから）。
-/// 押した側の印は古いことがあるので、いま本当に止めているかで決める（止めたつもりで止まらないことがないように）
+/// タスクトレイから：チェックは古いことがあるので、いま本当に止めているかで決める
 pub fn toggle_pause(app: &AppHandle) -> Result<(), String> {
-    let on = !paused(app);
+    pause(app, !paused(app))
+}
+
+/// 「ちょっと見ないで」を始める・やめる。止めているあいだに始めると、そこから 1 時間に延びる
+fn pause(app: &AppHandle, on: bool) -> Result<(), String> {
     let saved = change(app, on, |s| {
         s.paused_until = on.then(|| now() + PAUSE);
         Ok(())
@@ -261,8 +264,8 @@ pub fn see_switch(app: AppHandle, kind: Kind, on: bool) -> Result<View, String> 
 }
 
 #[tauri::command]
-pub fn see_pause(app: AppHandle) -> Result<View, String> {
-    toggle_pause(&app)?;
+pub fn see_pause(app: AppHandle, on: bool) -> Result<View, String> {
+    pause(&app, on)?;
     Ok(view(&app))
 }
 

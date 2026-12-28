@@ -122,20 +122,20 @@ const PAY_PAGES: &[&str] = &[
     "paypal.com", "stripe.com", "pay.google.com", "payments.google.com", "wallet.google.com", "passwords.google.com", "myaccount.google.com", "accounts.google.com", "pay.amazon.co.jp", "pay.amazon.com",
     "paypay.ne.jp", "paypay-card.co.jp", "paypay-bank.co.jp", "rakuten-card.co.jp", "rakuten-bank.co.jp", "pay.rakuten.co.jp", "smbc.co.jp", "smbc-card.com", "mufg.jp", "mizuhobank.co.jp",
     "jp-bank.japanpost.jp", "resonabank.co.jp", "sbi-sec.co.jp", "netbk.co.jp", "rakuten-sec.co.jp", "jcb.co.jp", "saisoncard.co.jp", "eposcard.co.jp", "aeon.co.jp", "aeonbank.co.jp",
-    "visa.com", "visa.co.jp", "mastercard.com", "americanexpress.com", "wise.com", "coincheck.com", "bitflyer.com", "moneyforward.com", "zaim.net", "moneytree.jp", "freee.co.jp", "monex.co.jp", "matsui.co.jp", "nomura.co.jp", "daiwa.jp", "smbcnikko.co.jp", "aucfan.com", "kabu.com", "binance.com", "coinbase.com", "revolut.com", "kyash.co", "vault.bitwarden.com", "my.1password.com", "lastpass.com",
+    "visa.com", "visa.co.jp", "mastercard.com", "americanexpress.com", "wise.com", "coincheck.com", "bitflyer.com", "vpass.ne.jp", "moneyforward.com", "zaim.net", "moneytree.jp", "freee.co.jp", "monex.co.jp", "matsui.co.jp", "nomura.co.jp", "daiwa.jp", "smbcnikko.co.jp", "aucfan.com", "kabu.com", "binance.com", "coinbase.com", "revolut.com", "kyash.co", "vault.bitwarden.com", "my.1password.com", "lastpass.com",
 ];
 /// URL の中の、支払いを表すことば。これで始まることばに合う（`checkouts`・`paymentMethods` など）
 const PAY_STEMS: &[&str] = &["checkout", "payment", "billing", "purchas", "invoice", "bank", "creditcard", "wallet", "kessai", "paypal"];
 /// URL の中の、支払いを表すことば。ちょうど同じことばだけに合う
 const PAY_WORDS: &[&str] = &["pay", "credit", "card", "cards", "buy", "cart", "spc", "order", "orders", "settlement"];
 /// URL の中の、人と話すことを表すことば
-const TALK_WORDS: &[&str] = &["message", "messages", "messaging", "messenger", "inbox", "dm", "dms", "chat", "chats", "mail", "mails", "email", "webmail", "roundcube", "conversation", "conversations", "channels", "meet", "meeting", "meetings"];
+const TALK_WORDS: &[&str] = &["message", "messages", "messaging", "messenger", "inbox", "dm", "dms", "pm", "pms", "chat", "chats", "mail", "mails", "email", "webmail", "roundcube", "conversation", "conversations", "channels", "meet", "meeting", "meetings"];
 /// URL の中の、ログインを表すことば。これで始まることばに合う
-const LOGIN_STEMS: &[&str] = &["login", "logon", "signin", "signup", "register", "password", "passwd", "passcode", "reset", "2fa", "mfa", "otp", "totp", "verif", "oauth", "sso", "credential", "token", "secret", "apikey"];
+const LOGIN_STEMS: &[&str] = &["login", "logon", "signin", "signup", "register", "password", "passwd", "passcode", "reset", "2fa", "mfa", "otp", "totp", "verif", "oauth", "sso", "credential", "token", "secret", "apikey", "authent", "authoriz"];
 /// 題名の中の、支払いを表すことば
 const PAY_TITLES: &[&str] = &["お支払", "支払い", "支払方法", "決済", "クレジットカード", "カード情報", "カード番号", "口座", "銀行", "バンキング", "ご注文内容", "注文の確定", "レジに進む", "checkout", "payment", "billing", "credit card", "bank account", "チェックアウト", "購入手続き", "残高", "明細", "振込", "振り込み", "入出金", "証券", "家計"];
-/// 題名の中の、ログインを表すことば
-const LOGIN_TITLES: &[&str] = &["ログイン", "サインイン", "ログオン", "新規登録", "認証", "確認コード", "パスワード", "暗証番号", "ワンタイム", "login", "log in", "sign in", "signin", "sign up", "password", "passcode", "verification", "two-factor", "api key"];
+/// 題名の中の、ログインと、鍵やパスワードを書いたファイルを表すことば
+const LOGIN_TITLES: &[&str] = &["ログイン", "サインイン", "ログオン", "新規登録", "認証", "確認コード", "パスワード", "暗証番号", "ワンタイム", "login", "log in", "sign in", "signin", "sign up", "password", "passcode", "verification", "two-factor", "api key", "enter your code", ".env", "credential", "secret", "token", "id_rsa", "id_ed25519", ".pem", ".pfx", ".p12", ".ppk"];
 /// 題名の中の、メール・メッセージを表すことば
 const TALK_TITLES: &[&str] = &["受信トレイ", "受信箱", "inbox", "webmail", "ウェブメール", "ダイレクトメッセージ", "direct message"];
 
@@ -216,7 +216,7 @@ fn same_page(window: &str, tab: &Tab) -> bool {
     !tab.incognito && !title.is_empty() && window.trim().strip_prefix(title) == Some(" - Google Chrome")
 }
 
-/// `%E3%81%82` の形を、もとの文字に戻す。戻せないものは、そのまま
+/// `%E3%81%82` の形を、もとの文字に戻す。戻せないものは、そのまま。大文字と小文字は、呼ぶ側でそろえる
 fn decoded(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -226,7 +226,7 @@ fn decoded(text: &str) -> String {
         out.push(code.unwrap_or(bytes[i]));
         i += if code.is_some() { 3 } else { 1 };
     }
-    String::from_utf8_lossy(&out).to_lowercase()
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// ページの場所から、見せないと分かるもの。分からなければ None（ほかの見分けに進む）
@@ -235,12 +235,23 @@ fn page(url: &str) -> Option<Seen> {
     let host = url.host_str().map(|h| h.trim_end_matches('.').to_lowercase()).filter(|_| matches!(url.scheme(), "http" | "https"));
     let Some(host) = host else { return Some(Seen::Hidden(Hide::Page)) };
     let within = |site: &str| host == site || host.strip_suffix(site).is_some_and(|sub| sub.ends_with('.'));
-    let path = decoded(url.path());
+    let path = decoded(url.path()).to_lowercase();
     // 「/messages」は「/messages/123」に合い、「/messagesabc」には合わない
     let under = |start: &str| path.strip_prefix(start).is_some_and(|rest| start.is_empty() || rest.is_empty() || rest.starts_with('/'));
     // 2 回符号にしてあるもの（%252F など）も読めるように、2 回戻す
-    let place = decoded(&decoded(&format!("{} {} {}", url.path(), url.query().unwrap_or(""), url.fragment().unwrap_or(""))));
-    let words: Vec<&str> = place.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let written = decoded(&decoded(&format!("{} {} {}", url.path(), url.query().unwrap_or(""), url.fragment().unwrap_or(""))));
+    let place = written.to_lowercase();
+    // 「directMessages」「cardInfo」のようにつながったものは、大文字の前で切ったことばも見る。
+    // 2 文字以下は、動画の番号などにたまたま出るので、切ったほうでは見ない
+    let mut cut = String::new();
+    for (i, c) in written.char_indices() {
+        if c.is_ascii_uppercase() && written[..i].ends_with(|before: char| before.is_ascii_lowercase()) {
+            cut.push(' ');
+        }
+        cut.push(c.to_ascii_lowercase());
+    }
+    let mut words: Vec<&str> = place.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    words.extend(cut.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| w.len() > 2));
     // webmail1.example.com・web-mail.example.com のように、数字や「-」が付くこともある
     let parts: Vec<&str> = host.split(['.', '-']).map(|part| part.trim_end_matches(|c: char| c.is_ascii_digit())).collect();
     if TALK_PAGES.iter().any(|(site, start)| within(site) && under(start))
@@ -258,7 +269,7 @@ fn page(url: &str) -> Option<Seen> {
     }
     // 「sign-in」「log_in」のように分かれるものは、つないで見る
     let joined = words.windows(2).any(|pair| matches!(pair, ["sign" | "log", "in" | "on" | "up"] | ["api", "key" | "keys"]));
-    if joined || words.iter().chain(&parts).any(|word| starts(LOGIN_STEMS, word) || matches!(*word, "auth" | "accounts" | "id")) {
+    if joined || words.iter().chain(&parts).any(|word| starts(LOGIN_STEMS, word) || matches!(*word, "auth" | "accounts")) || parts.contains(&"id") {
         return Some(Seen::Hidden(Hide::Login));
     }
     worded(&place)
@@ -286,7 +297,7 @@ mod tests {
     fn shows_only_what_is_known_to_be_fine() {
         assert_eq!(see(&app("Code.exe")), Seen::Show);
         // ふつうのページまで、全部見せなくなっていないか
-        for url in ["https://example.com/articles/1", "https://www.youtube.com/watch?v=abc", "https://github.com/example/repo/issues/1", "https://ja.wikipedia.org/wiki/猫", "https://www.nicovideo.jp/watch/sm9", "https://docs.rs/serde/latest/serde/"] {
+        for url in ["https://example.com/articles/1", "https://www.youtube.com/watch?v=abc", "https://github.com/example/repo/issues/1", "https://ja.wikipedia.org/wiki/猫", "https://www.nicovideo.jp/watch/sm9", "https://docs.rs/serde/latest/serde/", "https://example.com/news?id=3&userId=4"] {
             assert_eq!(see(&web(url)), Seen::Show, "{url}");
         }
         assert_eq!(see(&app("some-game.exe")), Seen::Hidden(Hide::UnknownApp));
@@ -310,6 +321,7 @@ mod tests {
             "https://www.airbnb.jp/messages", "https://misskey.example/chat", "https://business.facebook.com/latest/inbox/all", "https://mattermost.example.com/team/channels/town-square", "https://xxx.zulipchat.com/",
             "https://web-mail.example.ac.jp/", "https://webmail1.example.com/", "https://example.com/roundcube/?_task=mail&_action=show", "https://remotedesktop.google.com/access/session/1", "https://pro.x.com/i/decks/1",
             "https://example.com/#!/dm/3", "https://example.com/a%2Fmessages%2F1", "https://example.com/a%252Fmessages",
+            "https://example.com/directMessages/1", "https://example.com/privateMessages", "https://forum.example.com/ucp.php?i=pm&mode=view",
         ] {
             assert_eq!(see(&web(url)), Seen::Talking, "{url}");
         }
@@ -351,16 +363,19 @@ mod tests {
         for url in [
             "https://www.paypal.com/jp/home", "https://checkout.stripe.com/c/1", "https://shop.example.com/checkout/2", "https://example.com/account/billing", "https://example.com/a?step=payment",
             "https://www.amazon.co.jp/gp/buy/spc/handlers/display.html", "https://direct.example-bank.co.jp/login", "https://example.com/#/payment",
-            "https://shop.example.com/checkouts/cn/abc/information", "https://example.com/account/paymentMethods", "https://moneyforward.com/", "https://www.sevenbank.co.jp/", "https://sonybank.jp/", "https://shop.example.jp/お支払い/",
+            "https://shop.example.com/checkouts/cn/abc/information", "https://example.com/account/paymentMethods", "https://moneyforward.com/", "https://www.sevenbank.co.jp/", "https://sonybank.jp/", "https://shop.example.jp/お支払い/", "https://example.com/mypage/cardInfo", "https://www.vpass.ne.jp/",
         ] {
             assert_eq!(see(&web(url)), Seen::Hidden(Hide::Payment), "{url}");
         }
         assert_eq!(see(&Front { title: "カード番号の入力".into(), ..app("Code.exe") }), Seen::Hidden(Hide::Payment));
         for url in [
             "https://example.com/login", "https://example.com/users/sign_in", "https://example.com/log-in", "https://example.com/2fa", "https://accounts.example.com/", "https://login.example.com/x", "https://example.com/?next=password_reset",
-            "https://example.com/settings/api-keys", "https://example.com/パスワード/",
+            "https://example.com/settings/api-keys", "https://example.com/パスワード/", "https://example.com/authenticate", "https://example.com/oauth/authorize", "https://example.com/authentication", "https://id.example.com/",
         ] {
             assert_eq!(see(&web(url)), Seen::Hidden(Hide::Login), "{url}");
+        }
+        for title in [".env.local - app - Visual Studio Code", "credentials.json - app - Visual Studio Code", "id_rsa - app - Visual Studio Code"] {
+            assert_eq!(see(&Front { title: title.into(), ..app("Code.exe") }), Seen::Hidden(Hide::Login), "{title}");
         }
         assert_eq!(see(&Front { title: "認証コードの入力".into(), ..app("Code.exe") }), Seen::Hidden(Hide::Login));
         assert_eq!(see(&Front { password: Some(true), ..web("https://example.com/") }), Seen::Hidden(Hide::Password));

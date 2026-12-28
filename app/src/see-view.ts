@@ -16,7 +16,7 @@ type Text = { label: string; note: string; leaks?: string };
 
 /** 中身を渡すもの。道具を持たず、会話を残さない、1 回だけの呼び出しに渡す */
 export const CONTENTS: [Kind, Text][] = [
-  ["screen", { label: "画面", note: "いま使っているウィンドウの画像 1 枚。ファイルには残しません。", leaks: "ページの中の DM の小窓、重なって出た通知、配信のコメントは、写ることがあります。" }],
+  ["screen", { label: "画面", note: "いま使っているウィンドウの画像 1 枚。ファイルには残しません。", leaks: "ページの中の DM の小窓、重なって出た通知、配信のコメント、ファイルに書いたパスワードは、写ることがあります。" }],
   ["titles", { label: "アプリやタブの題名", note: "いま使っているものと、そのすぐ前のもの。", leaks: "題名やファイルの名前に入っている人の名前は、そのまま渡ります。" }],
   ["video", { label: "動画の話し声", note: "文字にしたことば。動画を再生していて、通話中でないと分かるときだけ。" }],
   ["others", { label: "ほかの人の声・通話", note: "文字にした相手のことば。相手に了解を取ってから使うものです。まとめてオンにはなりません。" }],
@@ -40,7 +40,7 @@ const HIDES: Record<string, string> = {
   browser: "ふつうのタブだと確かめられないブラウザ",
   page: "Web のページではない",
   payment: "支払いや銀行の画面とみた",
-  login: "ログインの画面とみた",
+  login: "ログインの画面か、鍵やパスワードを書いたファイルとみた",
   password: "パスワードの欄が見えている",
   passwordUnknown: "パスワードの欄があるか、確かめられなかった",
   unknownApp: "種類を知らないアプリ",
@@ -64,13 +64,13 @@ export function sentText({ at, kind, why }: View["sent"][number]): string {
 }
 
 /** チャットの上の印。何もオンでなければ出さない。押すと、止める・やめるが 1 回で替わる */
-export function mark(view: Pick<View, "on" | "pausedUntil">): { text: string; title: string; pause: boolean } | null {
+export function mark(view: Pick<View, "on" | "pausedUntil">): { text: string; title: string } | null {
   if (view.on.length === 0) return null;
   if (view.pausedUntil !== null) {
-    return { text: `${clock(view.pausedUntil)} まで見ない`, title: "押すと、また見せる", pause: false };
+    return { text: `${clock(view.pausedUntil)} まで見ない`, title: "押すと、また見せる" };
   }
   const names = view.on.map((kind) => LABELS.get(kind)).join("・");
-  return { text: "見ている", title: `ネムに見せているもの：${names}。押すと、1 時間止める`, pause: true };
+  return { text: "見ている", title: `ネムに見せているもの：${names}。押すと、1 時間止める` };
 }
 
 export function stateText(view: Pick<View, "on" | "pausedUntil">): string {

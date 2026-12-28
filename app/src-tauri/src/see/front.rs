@@ -48,7 +48,9 @@ mod win {
     use uiautomation::types::{TreeScope, UIProperty};
     use uiautomation::variants::Variant;
     use uiautomation::UIAutomation;
-    use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId};
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::{HWND, LPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows, GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId};
 
     #[derive(PartialEq)]
     pub struct Window {
@@ -72,20 +74,41 @@ mod win {
         }
     }
 
-    fn made_with_chrome(hwnd: isize) -> bool {
+    /// ブラウザの仕組みで描いたウィンドウか
+    fn draws_pages(hwnd: HWND) -> bool {
         let mut name = [0u16; 64];
         // SAFETY: ウィンドウの種類の名前を読むだけ
-        let length = unsafe { GetClassNameW(windows::Win32::Foundation::HWND(hwnd as _), &mut name) }.max(0) as usize;
-        String::from_utf16_lossy(&name[..length]).starts_with("Chrome_WidgetWin")
+        let length = unsafe { GetClassNameW(hwnd, &mut name) }.max(0) as usize;
+        let name = String::from_utf16_lossy(&name[..length]);
+        ["Chrome_", "MozillaWindowClass", "Internet Explorer_Server"].iter().any(|start| name.starts_with(start))
+    }
+
+    /// ウィンドウか、その中（WebView2 などを埋めたアプリ）に、ブラウザの仕組みで描いた所があるか
+    fn has_pages(hwnd: HWND) -> bool {
+        unsafe extern "system" fn child(hwnd: HWND, found: LPARAM) -> BOOL {
+            let pages = draws_pages(hwnd);
+            if pages {
+                // SAFETY: 下で渡した `found` を指す。`EnumChildWindows` が返るまで生きている
+                unsafe { *(found.0 as *mut bool) = true };
+            }
+            BOOL::from(!pages)
+        }
+        let mut found = draws_pages(hwnd);
+        if !found {
+            // SAFETY: 中のウィンドウを順に見るだけ。`found` は、この呼び出しのあいだ生きている
+            let _ = unsafe { EnumChildWindows(Some(hwnd), Some(child), LPARAM(&mut found as *mut bool as isize)) };
+        }
+        found
     }
 
     /// パスワードの欄が見えているか。確かめられなければ None。
-    /// Web のページと、Chrome の仕組みで動くアプリ（Electron など）は、中身がまだ読めないとき、確かめられなかったことにする
+    /// Web のページと、Chrome の仕組みで動くアプリ（Electron・WebView2 など）は、中身がまだ読めないとき、確かめられなかったことにする
     pub fn password(hwnd: isize, page: bool) -> Option<bool> {
+        let hwnd = HWND(hwnd as _);
         let automation = UIAutomation::new().ok()?;
-        let window = automation.element_from_handle(windows::Win32::Foundation::HWND(hwnd as _).into()).ok()?;
+        let window = automation.element_from_handle(hwnd.into()).ok()?;
         let is = |property, value: Variant| automation.create_property_condition(property, value, None).ok();
-        if page || made_with_chrome(hwnd) {
+        if page || has_pages(hwnd) {
             let document = is(UIProperty::ControlType, Variant::from(uiautomation::types::ControlType::Document as i32))?;
             let document = window.find_first(TreeScope::Descendants, &document).ok()?;
             document.find_first(TreeScope::Children, &automation.create_true_condition().ok()?).ok()?;

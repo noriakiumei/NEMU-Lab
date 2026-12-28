@@ -167,11 +167,8 @@ fn file(app: &AppHandle) -> Option<PathBuf> {
 
 fn load(app: &AppHandle) {
     LOADED.get_or_init(|| {
-        let text = file(app).map(std::fs::read);
-        let read: Option<AiSettings> = text.as_ref().and_then(|t| t.as_ref().ok()).and_then(|t| serde_json::from_slice(t).ok());
-        let first_time = matches!(&text, Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound);
-        BLOCKED_UNREAD.store(read.is_none() && !first_time, Ordering::Relaxed);
-        let settings = read.unwrap_or_default();
+        let (settings, unread) = parse(file(app).map(std::fs::read));
+        BLOCKED_UNREAD.store(unread, Ordering::Relaxed);
         FULL_ACCESS.store(settings.full_access, Ordering::Relaxed);
         BACKGROUND.store(settings.background, Ordering::Relaxed);
         if let Ok(mut blocked) = BLOCKED_APPS.lock() {
@@ -207,8 +204,20 @@ pub fn known_blocked_apps(app: &AppHandle) -> Option<Vec<String>> {
     (!BLOCKED_UNREAD.load(Ordering::Relaxed)).then_some(apps)
 }
 
+/// 読んだ設定と、「ファイルがあるのに読めなかった」か。まだファイルがないときは、はじめの設定でよい
+fn parse(text: Option<std::io::Result<Vec<u8>>>) -> (AiSettings, bool) {
+    let first_time = matches!(&text, Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound);
+    let read = text.and_then(Result::ok).and_then(|t| serde_json::from_slice(&t).ok());
+    let unread = read.is_none() && !first_time;
+    (read.unwrap_or_default(), unread)
+}
+
 /// いまの設定をファイルに残す
 fn save(app: &AppHandle) -> Result<(), String> {
+    // 空の一覧で上書きすると、入れてあった「触らせないアプリ」が消えて、次から触る・見せるようになってしまう
+    if BLOCKED_UNREAD.load(Ordering::Relaxed) {
+        return Err("前の設定を読めなかったので、いまだけ変えて、ファイルには残していません。「触らせないアプリ」を書き直すと、残せるようになります".into());
+    }
     let path = file(app).ok_or("設定を残すフォルダが見つからない")?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -283,15 +292,26 @@ pub fn set_blocked_apps(app: AppHandle, apps: Vec<String>) -> Result<(), String>
     if let Ok(mut blocked) = BLOCKED_APPS.lock() {
         *blocked = apps;
     }
-    save(&app)?;
-    BLOCKED_UNREAD.store(false, Ordering::Relaxed);
-    Ok(())
+    let unread = BLOCKED_UNREAD.swap(false, Ordering::Relaxed);
+    save(&app).inspect_err(|_| BLOCKED_UNREAD.store(unread, Ordering::Relaxed))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ai_confirm, ai_confirm_status, looks_irreversible, looks_read_only, PENDING};
+    use super::{ai_confirm, ai_confirm_status, looks_irreversible, looks_read_only, parse, PENDING};
     use std::sync::mpsc::channel;
+
+    #[test]
+    fn a_settings_file_that_cannot_be_read_is_not_taken_as_empty() {
+        use std::io::{Error, ErrorKind};
+        let (settings, unread) = parse(Some(Ok(br#"{"blockedApps":["secret-notes.exe"]}"#.to_vec())));
+        assert!(!unread);
+        assert_eq!(settings.blocked_apps, ["secret-notes.exe"]);
+        assert!(!parse(Some(Err(Error::from(ErrorKind::NotFound)))).1);
+        assert!(parse(Some(Err(Error::from(ErrorKind::PermissionDenied)))).1);
+        assert!(parse(Some(Ok(b"{ broken".to_vec()))).1);
+        assert!(parse(None).1);
+    }
 
     /// チャットと AI に任せる作業が同時に聞いても、答えは番号の合う確認にだけ届く
     #[test]
