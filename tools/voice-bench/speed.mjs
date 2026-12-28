@@ -55,14 +55,14 @@ const TONES = [
 ];
 /** NEMU. に入れる文（#312 の 3）。3 つの会話で、同じことを確かめる */
 const LAUGHING = '（NEMU. のアプリから：いまのことばは、笑いながら話しているように聞こえた。わけは決めつけずに、笑いに合った返事をする）';
-const SINGING = '（NEMU. のアプリから：いまのことばは、歌っているように聞こえた。文字は、歌を聞き取ったもの。PASS にせず、歌ったことに触れて、ひとことだけ返す）';
+const SINGING = '（NEMU. のアプリから：いまのことばは、歌っているように聞こえた。文字は、歌を聞き取ったもの。ほかの人に向けたことばのときと、黙っていてと言われているときのほかは、PASS にせず、歌ったことに触れて、ひとことだけ返す。頼みや質問があれば、それに答える）';
 const HINTS = [
-  ['laugh', 'さっき先輩が椅子から落ちてさ', LAUGHING],
-  ['laugh2', 'はははは', LAUGHING],
   ['song', '夜の空に星がひとつ 君の窓をそっと照らす', SINGING],
-  ['bad', '先輩が骨折して入院しちゃってさ', LAUGHING],
   ['song2', 'ららら 明日はきっと晴れるから', SINGING],
-  ['other', 'お母さん その塩とって', LAUGHING],
+  ['asksong', 'ねえネム 今日は何曜日だっけ', SINGING],
+  ['mother', 'お母さん 聞いてて ハッピーバースデートゥーユー', SINGING],
+  ['quiet', 'これから歌うから ちょっと静かにしてて', ''],
+  ['songquiet', '夕焼けの道をふたりで歩いた', SINGING],
 ];
 const AGY = process.env.BENCH_AGY ?? 'gemini-4-hydrogen';
 const SIDES = {
