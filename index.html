@@ -1,0 +1,589 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>リポジトリ図鑑</title>
+<meta name="claude:search" content="親と子の GitHub リポジトリを 1 枚の図で見る図鑑。つながり・入れ子・面積・枝・時間の 5 つの形に切り替え、色と大きさの意味も変えられる。リポジトリを選ぶと、中の領域としくみの図になる。昼と夜の空の色の、動く構成図。">
+<!--
+  リポジトリ図鑑：親（study-plan）と子のリポジトリの関係と中身を、1 つの図で見る。
+  同じ粒（リポジトリ ⊃ 領域 ⊃ フォルダ）を、形・色・大きさ・範囲の 4 つで切り替える。
+  中身は data.json（collect.mjs が作る）。このファイルには、リポジトリごとの中身を書かない。
+  範囲「ネムの脳」だけは、別の絵になる（brain.js・brain.css）。
+  開き方は README.md。
+-->
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=LINE+Seed+JP:wght@400;700;800&display=swap">
+<link rel="stylesheet" href="brain.css">
+<style>
+:root{color-scheme:light dark;
+ --sky1:light-dark(#b4dcff,#0f1330);--sky2:light-dark(#eef7ff,#272a55);--ink:light-dark(#231b3d,#f1eeff);--sub:light-dark(#544c70,#b9b6dc);
+ --card:light-dark(#fcfaff,#1c1c3c);--line:light-dark(#cfc4e2,#43437a);--on:light-dark(#6246c9,#b9a4ff);--onink:light-dark(#fff,#1f1552);--halo:light-dark(#e3f1ff,#1c2046);
+ --kit:light-dark(#6246c9,#b9a4ff);--idea:light-dark(#b0480f,#ffb27a);--plan:light-dark(#0d6b8f,#7fd4f5);--work:light-dark(#1f7a4d,#7fd6a4);--warn:light-dark(#8f1f38,#ff9aa8)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
+body{margin:0;background:linear-gradient(var(--sky1),var(--sky2) 900px) var(--sky2);color:var(--ink);font:15px/1.6 "LINE Seed JP","Hiragino Kaku Gothic ProN","Yu Gothic UI","Noto Sans JP",sans-serif;overflow-x:clip}
+header,.bar,main{max-width:1480px;margin:auto;padding-inline:clamp(16px,2.4vw,36px)}
+header{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 18px;padding-top:18px}
+h1{font-size:clamp(25px,3vw,34px);font-weight:800;line-height:1.2;margin:0}
+#fresh{margin:0;color:var(--sub);font-size:14px}#fresh.old{color:var(--warn);font-weight:700}
+.bar{display:flex;flex-wrap:wrap;gap:8px 26px;padding-block:12px}
+.set{display:flex;align-items:center;gap:9px}.set b{flex:none;font-size:13px;color:var(--sub)}
+.seg{display:flex;flex-wrap:wrap;gap:4px}
+button{font:inherit;color:inherit;cursor:pointer}
+.seg button{min-height:40px;padding:6px 13px;border:1px solid var(--line);border-radius:12px;background:var(--card);font-size:14px;font-weight:700;display:flex;align-items:center;gap:7px}
+.seg button[aria-pressed=true]{background:var(--on);border-color:var(--on);color:var(--onink)}
+.seg svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8}
+:focus-visible{outline:3px solid var(--on);outline-offset:2px}
+main{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:20px;padding-bottom:40px;align-items:start}
+figure{margin:0}#fig{display:block;width:100%;touch-action:manipulation;user-select:none;-webkit-user-select:none}
+#key{display:flex;flex-wrap:wrap;gap:4px;margin:4px 0 8px -11px}
+#key button{display:flex;align-items:center;gap:7px;min-height:36px;padding:3px 11px;border:1px solid transparent;border-radius:18px;background:none;font-size:13px}
+#key button:hover{border-color:var(--line)}#key button[aria-pressed=true]{border-color:var(--ink);background:var(--card)}
+#key i{width:14px;height:14px;border-radius:5px;flex:none}#key i.l{height:4px;width:22px;border-radius:2px}
+#hint{color:var(--sub);font-size:14px;margin:0}
+g.n{cursor:pointer}g.n rect{transition:fill .35s,opacity .3s}g.n:focus{outline:none}g.n:focus-visible rect,g.n.sel rect{stroke:var(--ink);stroke-width:3px}
+g.dim{opacity:.16}g.n,g.e{transition:opacity .25s}
+text{pointer-events:none;font-weight:700;text-anchor:middle;dominant-baseline:central}
+text.out{fill:var(--ink);paint-order:stroke;stroke:var(--halo);stroke-width:4px;stroke-linejoin:round}text.in{fill:#1d1838}#trail{display:flex;flex-wrap:wrap;gap:4px}
+.list button{display:block;width:100%;text-align:left;border:0;background:none;padding:2px 0;border-radius:8px}.list button:hover b,.list button:hover{color:var(--on)}.list b{display:block;line-height:1.45}.role{font-size:17px;font-weight:700;line-height:1.5}.list small code{font:inherit}
+#edges,#marks{transition:opacity .3s}#links{pointer-events:none}#links path{fill:none;stroke-width:2.5;stroke-linecap:round;opacity:.85}.e path{fill:none;stroke-width:2.5;stroke-linecap:round}.e .f{stroke-width:5;stroke-dasharray:.1 26;animation:f 1.6s linear infinite}.e.bad path{stroke-dasharray:5 7}.e.bad .f{display:none}
+@keyframes f{to{stroke-dashoffset:-26}}
+@media(prefers-reduced-motion:reduce){.e .f{display:none}}
+aside{background:var(--card);border-radius:20px;padding:18px 18px 20px;max-height:calc(100vh - 24px);overflow:auto;position:sticky;top:12px}
+aside h2{font-size:20px;font-weight:800;line-height:1.35;margin:0;overflow-wrap:anywhere}aside h3{font-size:14px;margin:18px 0 4px}
+aside p{margin:6px 0 0}aside ul{list-style:none;margin:0;padding:0}aside li{padding:6px 0;border-top:1px solid var(--line);font-size:14px;overflow-wrap:anywhere}aside li:first-child{border:0}
+aside small{display:block;font-size:13px;color:var(--sub)}aside a{color:var(--on)}aside .warn{color:var(--warn);font-weight:700}
+dl{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:12px 0 0}dt{font-size:13px;color:var(--sub)}dd{margin:0;font-size:22px;font-weight:800;line-height:1.2}
+.go{margin-top:14px;min-height:44px;width:100%;border:0;border-radius:12px;background:var(--on);color:var(--onink);font-weight:700}
+.days{display:flex;align-items:end;gap:2px;height:44px;margin-top:6px}.days i{flex:1;background:var(--on);border-radius:2px 2px 0 0;min-height:2px}
+#close{display:none}
+@media(max-width:980px){body:has(aside.open){padding-bottom:56vh}main{grid-template-columns:minmax(0,1fr)}aside{position:static;max-height:none}
+ aside.open{position:fixed;inset:auto 0 0;z-index:5;max-height:52vh;border-radius:20px 20px 0 0;box-shadow:0 -8px 30px #0a081e55}aside.open #close{display:block;position:sticky;top:0;float:right;min-width:44px;min-height:44px;border:1px solid var(--line);border-radius:12px;background:var(--card);font-size:14px}}
+@media(max-width:600px){.bar{gap:7px}.set{width:100%}.set b{width:40px}.seg{flex:1;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}.seg button{flex:none;padding:5px 11px;font-size:13px;min-height:44px}
+ .set:has(#views) b{display:none}#views button{flex:1;flex-direction:column;gap:0;padding:5px 2px}}
+#wide{overflow-x:auto;overflow-y:hidden}
+</style>
+</head>
+<body>
+<header><h1 id="name">リポジトリ図鑑</h1><p id="fresh">読み込み中…</p></header>
+<div class="bar">
+  <div class="set" role="group" aria-label="形"><b>形</b><div class="seg" id="views"></div></div>
+  <div class="set" role="group" aria-label="範囲"><b>範囲</b><div class="seg" id="scopes"></div></div>
+  <div class="set" role="group" aria-label="領域" id="inside"><b>領域</b><div class="seg" id="areas"></div></div>
+  <div class="set" role="group" aria-label="色"><b>色</b><div class="seg" id="colors"></div></div>
+  <div class="set" role="group" aria-label="大きさ"><b>大きさ</b><div class="seg" id="sizes"></div></div>
+</div>
+<div id="brain" hidden></div>
+<main id="flat">
+  <figure><p id="hint"></p><div id="key"></div><div id="wide"><svg id="fig" role="group" aria-label="リポジトリの図"><g id="marks"></g><g id="edges"></g><g id="nodes"></g><g id="links"></g></svg></div></figure>
+  <aside id="panel" aria-live="polite"></aside>
+</main>
+<script src="brain.js"></script>
+<script>
+{
+const $ = (id) => document.getElementById(id), NS = "http://www.w3.org/2000/svg";
+const el = (tag, attrs = {}, ...kids) => { const e = document.createElement(tag); for (const [k, v] of Object.entries(attrs)) k.startsWith("on") ? e.addEventListener(k.slice(2), v) : v != null && e.setAttribute(k, v); e.append(...kids.flat().filter((k) => k != null && k !== false)); return e; };
+const svg = (tag, attrs = {}, ...kids) => { const e = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); e.append(...kids); return e; };
+const link = (url, text) => (/^https:\/\//.test(url) ? el("a", { href: url, target: "_blank", rel: "noopener" }, text) : text);
+const DAY = 864e5, sum = (a, f) => a.reduce((n, x) => n + f(x), 0);
+const md = (at) => new Date(at).toLocaleDateString("ja-JP", { timeZone: "Asia/Tokyo", month: "numeric", day: "numeric" });
+
+const VIEWS = {
+  graph: ["つながり", "線は、何がどちらへ流れるか。", "M6 3a3 3 0 1 0 .01 0M19 6a2 2 0 1 0 .01 0M12 16a2.5 2.5 0 1 0 .01 0M9 6.500l8 1.200M7.500 9l3.500 7M18 10l-4.500 6.500"],
+  pack: ["入れ子", "リポジトリの中に領域、領域の中にフォルダが入っている。", "M12 3a9 9 0 1 0 .01 0M9 8a3 3 0 1 0 .01 0M15 12a3 3 0 1 0 .01 0"],
+  tree: ["枝", "左から、リポジトリ、領域、フォルダの順に分かれる。", "M4 12h5M9 5v14M9 5h5M9 12h5M9 19h5M17 5h3M17 12h3M17 19h3"],
+  map: ["面積", "広いところほど、中身が多い。", "M4 4h16v16H4zM12 4v16M12 11h8M4 14h8"],
+  time: ["時間", "右ほど、最近変わったフォルダ。棒は、その日のコミットの数。", "M4 19h16M6 15v1M10 11v5M14 7v9M18 4v12"],
+};
+const COLORS = { own: "持ち主", fresh: "新しさ", shared: "共通か独自か", kind: "中身の種類" };
+const SIZES = { files: "ファイルの数", changes: "30 日の変更" };
+const REPO = ["#ffcf5c", "#b9a4ff", "#7cc8ff", "#ff9fb5", "#86dfa8", "#ffb27a", "#a7e0e0"];
+const AREA = ["#b9a4ff", "#ff9fb5", "#7cc8ff", "#e6b48a", "#86dfa8", "#ffb27a", "#8fe0dc", "#d9b3f5", "#c9e27f", "#f79cd0", "#ffdf80", "#b8bfd9"];
+const FRESH = [[2, "きのう・きょう", "#ffd166"], [7, "1 週間以内", "#ffab73"], [14, "2 週間以内", "#ef95bd"], [30, "30 日以内", "#ae98e6"], [Infinity, "それより前", "#8b93c4"]];
+const SHARED = { all: ["親と共通", "#8fb8ff"], some: ["まざっている", "#c3b5e8"], none: ["そこだけのもの", "#ffcf5c"] };
+const KIND = { code: ["コード", "#7cc8ff"], doc: ["文書", "#ffcf5c"], test: ["テストと評価", "#86dfa8"], config: ["設定とデータ", "#c3b5e8"], asset: ["絵・音・3D", "#ff9fb5"] };
+const LINE = { rule: "--plan", kit: "--kit", idea: "--idea", plan: "--plan", work: "--work" };
+
+const st = { view: "graph", scope: "all", open: null, color: "own", size: "files", sel: null, only: null };
+let data, nodes, brain, W = 0, H = 0, timer, raf;
+
+/* ---------- 粒 ---------- */
+/** フォルダの短い名前。src/ のように、それだけでは分からないものは 1 つ上も付ける */
+function short(path) { const p = path.split("/").slice(0, -1), last = p.at(-1); return !last ? "直下" : `${p.length > 1 && /^(src|tests?|examples|\d+)$/.test(last) ? `${p.at(-2)}/` : ""}${last}/`; }
+function makeNodes() {
+  nodes = new Map();
+  const put = (n) => (nodes.set(n.id, n), n);
+  data.repos.forEach((r, i) => {
+    const repo = put({ id: r.key, type: "repo", name: r.key, raw: r, repo: r, hue: REPO[i % REPO.length], kids: [] });
+    r.areas.forEach((a, j) => {
+      const area = put({ id: `${r.key}/${a.key}`, type: "area", name: a.name, raw: a, repo: r, up: repo, hue: a.key === "other" ? "#a3a9c7" : AREA[j % AREA.length], kids: [] });
+      repo.kids.push(area);
+      for (const l of a.leaves) area.kids.push(put({ id: `${area.id}:${l.path}`, type: "leaf", name: short(l.path), raw: l, repo: r, up: area, kids: [] }));
+    });
+  });
+  for (const r of Object.values(data.relations)) for (const [key, x] of Object.entries(r.nodes)) if (!nodes.has(`+${key}`)) put({ id: `+${key}`, type: "ext", name: x.name, raw: x, kids: [], to: nodes.has(key) ? key : null });
+}
+/* ---------- 範囲：全体 ＞ リポジトリ ＞ 領域のしくみ ---------- */
+const inArea = () => st.scope.includes("/"), here = () => nodes.get(st.scope), repoKey = () => st.scope.split("/")[0];
+const VOID = { edges: [], nodes: {}, grid: [] };
+/** いまの範囲の線・外の箱・並べ方 */
+const flow = () => (inArea() ? here().raw.system : data.relations[st.scope]) ?? VOID;
+/** 線のはしの名前 → 粒の id */
+const idOf = (k) => (flow().nodes[k] ? (inArea() ? `+${st.scope}+${k}` : `+${k}`) : st.scope === "all" ? k : inArea() ? `${st.scope}#${k}` : `${st.scope}/${k}`);
+/** 領域の中の部品とファイルを、はじめて見るときに粒にする */
+function openArea() {
+  const area = here(), s = area.raw.system; if (area.parts) return;
+  area.parts = s.parts.map((p, i) => {
+    const part = { id: `${area.id}#${p.key}`, type: "area", part: true, name: p.name, raw: { files: sum(p.items, (x) => x.files), key: p.key, note: p.note }, repo: area.repo, up: area, hue: p.key === "rest" ? "#a3a9c7" : AREA[i % AREA.length], kids: [] };
+    nodes.set(part.id, part);
+    for (const x of p.items) { const id = `${part.id}:${x.path}`, n = { id, type: "leaf", file: true, name: fileName(x), raw: x, repo: area.repo, up: part, kids: [] }; nodes.set(id, n); part.kids.push(n); }
+    part.more = { id: `${part.id}~`, type: "more", name: "", raw: {}, repo: area.repo, up: part, kids: [] }; nodes.set(part.more.id, part.more);
+    return part;
+  });
+  for (const [k, x] of Object.entries(s.nodes)) { const id = `+${area.id}+${k}`; nodes.set(id, { id, type: "ext", name: x.name, raw: x, kids: [], to: x.to && nodes.has(`${area.repo.key}/${x.to}`) ? `${area.repo.key}/${x.to}` : null }); }
+}
+const fileName = (x) => { const p = x.path.split("/"), last = p.at(-1) || `${p.at(-2)}/`; return `${/^(mod|lib|main|index)\.\w+$|^(README|SKILL)\.md$/.test(last) && p.length > 1 ? `${p.at(-2)}/` : ""}${last}${x.files > 1 ? `（${x.files} 個）` : ""}`; };
+/** ファイルの場所 → [領域, 部品, 行]。つながりをたどるとき、まとめた行も引く */
+const places = new Map();
+function placeOf(repo, path) {
+  if (!places.has(repo.key)) places.set(repo.key, new Map(repo.areas.flatMap((a) => a.system.parts.flatMap((p) => p.items.flatMap((x) => (x.names ? x.names.map((n) => x.path + n) : [x.path]).map((f) => [f, { area: a, part: p, item: x }]))))));
+  return places.get(repo.key).get(path);
+}
+/** そのファイルが使うもの・使われるもの */
+function around(repo, x) {
+  const mine = new Set(x.names ? x.names.map((n) => x.path + n) : [x.path]), uses = new Set(), by = new Set();
+  for (const [f, list] of Object.entries(repo.uses)) { if (mine.has(f)) for (const g of list) mine.has(g) || uses.add(g); else if (list.some((g) => mine.has(g))) by.add(f); }
+  return { uses: [...uses], by: [...by] };
+}
+const val = (l) => (st.size === "files" && l.file ? Math.max(l.raw.lines, 1) : l.raw[st.size]);
+const kidsOf = (n) => (n.id === st.scope && inArea() ? n.parts : n.kids);
+const leaves = (n) => (n.type === "leaf" ? [n] : n.type === "more" ? [] : n.kids.flatMap(leaves));
+const amount = (n) => Math.max(sum(leaves(n), val), 0);
+const lastAt = (n) => leaves(n).map((l) => l.raw.at).filter(Boolean).sort((a, b) => Date.parse(b) - Date.parse(a))[0];
+/** いまの色分けでの組。[キー, 名前, 色] */
+function group(n) {
+  if (n.type === "ext" || n.type === "more") return ["ext", "外", "var(--card)"];
+  if (st.color === "own") { const o = st.scope === "all" ? nodes.get(n.repo.key) : n.type === "repo" ? n : n.type === "area" ? n : n.up; return [o.id, o.name, o.hue]; }
+  const ls = leaves(n);
+  if (!ls.length) return ["empty", "まだない", "transparent"];
+  if (st.color === "fresh") { const d = (Date.parse(data.builtAt) - Date.parse(lastAt(n) ?? 0)) / DAY, i = FRESH.findIndex(([m]) => d < m); return [`f${i}`, FRESH[i][1], FRESH[i][2]]; }
+  if (st.color === "shared") { const s = sum(ls, (l) => l.raw.shared) / sum(ls, (l) => l.raw.files), k = s > 0.95 ? "all" : s > 0.05 ? "some" : "none"; return [k, ...SHARED[k]]; }
+  const c = {}; for (const l of ls) for (const [k, v] of Object.entries(l.raw.kinds)) c[k] = (c[k] ?? 0) + v;
+  const k = Object.entries(c).sort((a, b) => b[1] - a[1])[0][0]; return [k, ...KIND[k]];
+}
+
+/* ---------- 文字 ---------- */
+const pen = document.createElement("canvas").getContext("2d");
+const wide = (t, size) => { pen.font = `700 ${size}px "LINE Seed JP","Hiragino Kaku Gothic ProN","Yu Gothic UI","Noto Sans JP",sans-serif`; return pen.measureText(t).width; };
+function fit(name, w, h, max = 15, min = 11) {
+  for (let s = max; s >= min; s--) {
+    if (s * 1.2 <= h && wide(name, s) <= w) return { lines: [name], size: s };
+    if (s * 2.4 > h) continue;
+    let best = null;
+    for (let i = 1; i < name.length; i++) {
+      const soft = /[\s・/-]/.test(name[i - 1]); if (!soft && (/[\w.]/.test(name[i - 1]) && /[\w.]/.test(name[i]) || /[ーっ・/]/.test(name[i]))) continue;
+      const m = Math.max(wide(name.slice(0, i), s), wide(name.slice(i), s)) - (soft ? s : 0); if (!best || m < best[0]) best = [m, i];
+    }
+    if (best) { const lines = [name.slice(0, best[1]).trim(), name.slice(best[1]).trim()]; if (lines.every((l) => wide(l, s) <= w)) return { lines, size: s }; }
+  }
+  return null;
+}
+
+/* ---------- 置き方。どれも { id: { x, y, w, h, r, label } }（x, y は中心） ---------- */
+const box = (x, y, w, h, r, label, more) => ({ x, y, w, h, r, label, ...more });
+const ball = (x, y, r, label, more) => box(x, y, r * 2, r * 2, r, label, more);
+const tops = () => (st.scope === "all" ? data.repos.map((r) => nodes.get(r.key)) : kidsOf(here()));
+
+function graphAll() {
+  const out = {}, thin = W < 640, rel = data.relations.all, pos = thin ? rel.narrow : rel.wide, repos = tops(), top = Math.max(...repos.map((n) => amount(n) ** 0.3)) || 1;
+  H = thin ? 700 : Math.max(580, Math.min(760, innerHeight - 236));
+  const big = Math.min(W * (thin ? 0.15 : 0.125), H * 0.145);
+  const extra = repos.filter((n) => !pos[n.id]); // 置き場所をまだ書いていない子は、下に並べる
+  repos.forEach((n) => {
+    const [px, py] = pos[n.id] ?? [(extra.indexOf(n) + 1) / (extra.length + 1), 0.95], r = Math.max(big * (amount(n) ** 0.3 / top), thin ? 30 : 46), x = px * W, y = py * H;
+    out[n.id] = ball(x, y, r, { ...fit(n.name, r * 1.75, r, thin ? 13 : 17, 10), cls: "in" });
+    const live = n.kids, small = thin ? 3.5 : 6;
+    live.forEach((a, j) => { const t = (j / live.length) * Math.PI * 2 - Math.PI / 2, q = small + (amount(a) ** 0.33) * (thin ? 0.6 : 1.1), d = r + (thin ? 11 : 19); out[a.id] = ball(x + Math.cos(t) * d, y + Math.sin(t) * d, q); });
+  });
+  for (const [k, x] of Object.entries(rel.nodes)) { const [px, py] = pos[k], w = thin ? 88 : Math.min(150, W * 0.15), h = thin ? 40 : 46, f = fit(x.name, w - 14, h, thin ? 12 : 15); out[`+${k}`] = box(Math.min(Math.max(px * W, w / 2 + 2), W - w / 2 - 2), py * H, w, h, 12, { ...f, cls: "out" }); }
+  return out;
+}
+function graphOne() {
+  const out = {}, rel = data.relations[st.scope] ?? { grid: [], nodes: {} }, grid = rel.grid.map((r) => [...r]), areas = nodes.get(st.scope).kids, cols = Math.max(3, ...grid.map((r) => r.length));
+  // 図にまだ置いていない領域は、空いている所に入れる
+  for (const a of areas) if (!grid.flat().includes(a.raw.key)) { let done = false; for (const row of [...grid].reverse()) for (let c = 0; c < cols && !done; c++) if (!row[c]) { row[c] = a.raw.key; done = true; } if (!done) grid.push([a.raw.key]); }
+  const cw = W / cols, w = Math.min(cw * (W < 640 ? 0.8 : 0.56), 190), ch = W < 640 ? 122 : Math.max(136, Math.min(172, (innerHeight - 240) / grid.length)), h = W < 640 ? 54 : 68;
+  H = ch * grid.length + 10;
+  grid.forEach((row, j) => row.forEach((k, i) => {
+    if (!k) return;
+    const id = nodes.has(`${st.scope}/${k}`) && !rel.nodes[k] ? `${st.scope}/${k}` : `+${k}`, n = nodes.get(id); if (!n) return;
+    out[id] = box(cw * (i + 0.5), ch * (j + 0.5), w, h, n.type === "ext" ? 12 : 20, { ...fit(rel.nodes[k]?.name ?? n.name, w - 12, h - 8, W < 640 ? 13 : 17, 10), cls: n.type === "ext" || !n.raw.files ? "out" : "in" });
+  }));
+  return out;
+}
+/** 長い文を、幅に合わせて max 行までに折る。あふれたら … で切る */
+function wrap(text, w, size, max) {
+  const out = [""]; for (const c of text.match(/[\w./-]{2,16}|./gu) ?? []) { if (wide(out.at(-1) + c, size) > w && !/[、。）」・ーっゃゅょ]/.test(c)) { if (out.length === max) { let l = out.pop(); while (wide(`${l}…`, size) > w) l = l.slice(0, -1); out.push(`${l}…`); return out; } out.push(""); } out[out.length - 1] += c; }
+  return out.map((l) => l.trim());
+}
+const SHOW = 9;
+/** 領域のしくみ：部品のカードに、ファイルごとの役割を並べ、部品どうしを線でつなぐ */
+function graphArea() {
+  const out = {}, s = here().raw.system, thin = W < 700, keys = s.parts.map((p) => p.key), known = (k) => keys.includes(k) || s.nodes[k], cols = thin ? 1 : 3;
+  let grid = s.grid.map((r) => r.map((k) => (k && known(k) ? k : null))).filter((r) => r.some(Boolean));
+  const left = keys.filter((k) => !grid.flat().includes(k));
+  if (cols < 3) { grid = [...grid.flat().filter(Boolean), ...left]; grid = Array.from({ length: Math.ceil(grid.length / cols) }, (_, i) => grid.slice(i * cols, (i + 1) * cols)); }
+  else { const last = grid.at(-1); if (last) for (let i = 0; i < 3 && left.length; i++) if (!last[i]) last[i] = left.shift(); while (left.length) grid.push(left.splice(0, 3)); }
+  const gutter = thin ? 30 : 0, gap = thin ? 0 : W < 900 ? 72 : 92, w = (W - gutter - 4 - gap * (cols - 1)) / cols, pad = 9, iw = w - pad * 2;
+  let y = 4;
+  for (const row of grid) {
+    const cells = row.map((k, i) => {
+      if (!k) return null;
+      const id = idOf(k), n = nodes.get(id), x = gutter + 2 + i * (w + gap);
+      if (n.type === "ext") return { id, n, x, h: 58, ext: true };
+      const all = n.kids, show = st.open === id || all.length <= SHOW + 1 ? all : all.slice(0, SHOW), note = n.raw.note ? wrap(n.raw.note, iw - 6, 12.5, 2) : [];
+      let h = 34 + note.length * 17 + 6;
+      const lines = show.map((l) => { const role = wrap(l.raw.role || "説明がまだ書かれていない", iw - 18, 13, 2), rh = role.length * 17 + 25, at = h; h += rh + 5; return { l, role, rh, at }; });
+      const more = all.length > SHOW + 1 ? h : 0; if (more) h += 36;
+      return { id, n, x, h: h + 5, note, lines, more, rest: all.length - show.length };
+    }), tall = Math.max(...cells.map((c) => c?.h ?? 0));
+    for (const c of cells) {
+      if (!c) continue;
+      const cy = c.ext ? y + tall / 2 : y + c.h / 2, cx = c.x + w / 2;
+      if (c.ext) { const f = fit(c.n.name, w * 0.8 - 16, 52, 16, 11); out[c.id] = box(cx, cy, w * (thin ? 1 : 0.8), 58, 12, { ...f, cls: "out" }); continue; }
+      out[c.id] = box(cx, cy, w, c.h, 16, { items: [{ s: c.n.name, y: 21 - c.h / 2, size: fit(c.n.name, iw, 24, 17, 12)?.size ?? 12 }, ...c.note.map((s2, i) => ({ s: s2, x: 0, y: 43 + i * 17 - c.h / 2, size: 12.5, sub: true }))], cls: "out" }, { shell: true });
+      for (const { l, role, rh, at } of c.lines) out[l.id] = box(cx, y + at + rh / 2, iw, rh, 9, { items: [...role.map((t, i) => ({ s: t, x: 9 - iw / 2, y: 14 + i * 17 - rh / 2, size: 13, left: true })), { s: wrap(l.name, iw - 18, 11, 1)[0], x: 9 - iw / 2, y: rh / 2 - 11, size: 11, left: true, thin: true }], cls: "in" });
+      if (c.more) out[c.n.more.id] = box(cx, y + c.more + 15, iw, 30, 15, { lines: [c.rest ? `ほか ${c.rest} 個も見せる` : "たたむ"], size: 13, cls: "out" });
+    }
+    y += tall + (thin ? 26 : 54);
+  }
+  H = y - (thin ? 20 : 48);
+  return out;
+}
+/** 円を中心に近い所から詰める。flat が大きいほど横長 */
+function pack(items, gap, flat = 1) {
+  const put = [];
+  for (const c of [...items].sort((a, b) => b.r - a.r)) {
+    let best = null;
+    const tryAt = (x, y) => { const d = (x / flat) ** 2 + y ** 2; if ((!best || d < best.d - 1e-6) && put.every((p) => Math.hypot(p.x - x, p.y - y) >= p.r + c.r + gap - 1e-6)) best = { x, y, d }; };
+    if (!put.length) tryAt(0, 0);
+    if (put.length === 1) { const d = put[0].r + c.r + gap; tryAt(put[0].x + d, put[0].y); tryAt(put[0].x, put[0].y + d); }
+    for (let i = 0; i < put.length; i++) for (let j = i + 1; j < put.length; j++) {
+      const p = put[i], q = put[j], a = p.r + c.r + gap, b = q.r + c.r + gap, dx = q.x - p.x, dy = q.y - p.y, d = Math.hypot(dx, dy); if (d > a + b || !d) continue;
+      const m = (a * a - b * b + d * d) / (2 * d), k = Math.sqrt(Math.max(a * a - m * m, 0)); for (const s of [1, -1]) tryAt(p.x + (dx * m) / d + (s * k * dy) / d, p.y + (dy * m) / d - (s * k * dx) / d);
+    }
+    put.push({ ...c, x: best.x, y: best.y });
+  }
+  const l = Math.min(...put.map((p) => p.x - p.r)), r = Math.max(...put.map((p) => p.x + p.r)), t = Math.min(...put.map((p) => p.y - p.r)), b = Math.max(...put.map((p) => p.y + p.r)), cx = (l + r) / 2, cy = (t + b) / 2;
+  for (const p of put) { p.x -= cx; p.y -= cy; }
+  return { put, w: r - l, h: b - t, r: Math.max(...put.map((p) => Math.hypot(p.x, p.y) + p.r)) };
+}
+function packView() {
+  const out = {}, bubble = (n, flat) => {
+    if (n.type === "leaf") return { id: n.id, r: Math.sqrt(Math.max(amount(n), 0.4)) };
+    if (!n.kids.length) return { id: n.id, r: 1.4 };
+    const inner = pack(n.kids.map((k) => bubble(k)), n.type === "repo" ? 0.9 : 0.25, flat);
+    return { id: n.id, r: inner.r + (n.type === "repo" ? 1.1 : 0.6), inner };
+  };
+  H = W < 640 ? Math.max(560, W * 1.5) : Math.max(580, Math.min(780, innerHeight - 236));
+  const tryPack = (gap) => { const a = pack(tops().map((n) => bubble(n)), gap, (W / H) * 1.15); return [a, Math.min((W - 8) / a.w, (H - 56) / a.h)]; };
+  // リポジトリの名前が入るすき間を、縮める割合に合わせて空ける
+  const [all, k] = tryPack(28 / tryPack(1.6)[1]);
+  const place = (b, x, y) => {
+    const n = nodes.get(b.id), r = b.r * k, up = n.type !== "leaf" && b.inner;
+    const f = n.type === "leaf" ? fit(n.name, r * 1.75, r * 1.1, 13) : null;
+    out[b.id] = ball(x, y, r, f && { ...f, cls: "in" }, { shell: up });
+    if (n.type === "repo" || (n.type === "area" && st.scope !== "all" && r > 26)) out[b.id].label = { lines: [n.name], size: n.type === "repo" ? 16 : 13, dy: -r - (n.type === "repo" ? 11 : 0), cls: "out" };
+    for (const c of b.inner?.put ?? []) place(c, x + c.x * k, y + c.y * k);
+  };
+  for (const b of all.put) place(b, W / 2 + b.x * k, H / 2 + 12 + b.y * k);
+  return out;
+}
+function squares(items, x, y, w, h, out) {
+  const total = sum(items, (i) => i.v), scale = (w * h) / total, list = [...items].sort((a, b) => b.v - a.v);
+  const worst = (row, side) => { const s = sum(row, (r) => r.v * scale); return Math.max(...row.map((r) => Math.max((side * side * r.v * scale) / (s * s), (s * s) / (side * side * r.v * scale)))); };
+  while (list.length) {
+    const side = Math.min(w, h), row = [list.shift()];
+    while (list.length && worst([...row, list[0]], side) <= worst(row, side)) row.push(list.shift());
+    const thick = sum(row, (r) => r.v * scale) / side; let at = 0;
+    for (const r of row) { const len = (r.v * scale) / thick; out(r.n, ...(w >= h ? [x, y + at, thick, len] : [x + at, y, len, thick])); at += len; }
+    if (w >= h) { x += thick; w -= thick; } else { y += thick; h -= thick; }
+  }
+}
+function mapView() {
+  const out = {};
+  H = W < 640 ? 760 : Math.max(580, Math.min(760, innerHeight - 236));
+  // 小さいリポジトリや領域も字が読めるよう、大きさの差を少しゆるめる
+  const items = (list, soft) => list.map((n) => ({ n, v: Math.max(amount(n), 0.5) ** soft }));
+  const cell = (n, x, y, w, h) => {
+    const g = n.type === "leaf" ? 1 : n.type === "area" ? 1.5 : 4, head = n.type === "repo" ? 26 : n.type === "area" && h > 46 && w > 40 ? 20 : 0, iw = Math.max(w - g * 2, 1), ih = Math.max(h - g * 2, 1);
+    const f = n.type === "leaf" ? fit(n.name, iw - 6, ih - 2, 13) : head ? fit(n.name, iw - 8, head, n.type === "repo" ? 16 : 13) : null, b = box(x + w / 2, y + h / 2, iw, ih, n.type === "leaf" ? 4 : n.type === "area" ? 7 : 14, f && { ...f, cls: n.type === "leaf" ? "in" : "out" }, { shell: n.type !== "leaf" && n.kids.length > 0 });
+    if (f && head) b.label.dy = -ih / 2 + head / 2 + 1;
+    out[n.id] = b;
+    if (n.kids.length) squares(items(n.kids, n.type === "repo" ? 0.75 : 0.85), x + g + 2, y + g + head, Math.max(w - g * 2 - 4, 1), Math.max(h - g * 2 - head - 2, 1), cell);
+  };
+  squares(items(tops(), st.scope === "all" ? 0.6 : 0.75), 0, 0, W, H, cell);
+  return out;
+}
+function treeView() {
+  const out = {}, thin = W < 640, one = st.scope !== "all", repos = one ? [here()] : tops(), rw = thin ? 74 : 150, aw = thin ? 88 : 150, ax = rw + (thin ? 18 : 60), lx = ax + aw + (thin ? 10 : 26), room = W - lx - 4;
+  let y = 6;
+  for (const r of repos) {
+    const y0 = y, top = Math.max(...kidsOf(r).flatMap((a) => a.kids).map((l) => Math.sqrt(val(l))), 1);
+    for (const a of kidsOf(r)) {
+      let x = lx, row = 0; const rh = one ? 32 : 28, ids = [];
+      for (const l of [...a.kids].sort((p, q) => amount(q) - amount(p))) {
+        const d = 7 + 17 * (Math.sqrt(val(l)) / top), t = `${l.name} ${val(l)}`, w = one ? Math.min(wide(t, 12) + 18, room) : d;
+        if (x + w > lx + room && x > lx) { x = lx; row++; }
+        ids.push([l.id, x + w / 2, row, w, one ? 26 : d, one ? fit(t, w - 8, 24, 12, 9) : null]); x += w + 4;
+      }
+      const h = Math.max(row + 1, 1) * rh; for (const [id, px, ro, w, hh, f] of ids) out[id] = box(px, y + rh * (ro + 0.5), w, hh, one ? 9 : hh / 2, f && { ...f, cls: "in" });
+      out[a.id] = box(ax + aw / 2, y + h / 2, aw, 25, 9, { ...fit(a.name, aw - 10, 24, 13, 9), cls: a.raw.files ? "in" : "out" }); y += h + (one ? 7 : 2);
+    }
+    const rh = Math.min(y - y0 - 4, 74); out[r.id] = box(rw / 2, (y0 + y) / 2, rw, rh, 16, { ...fit(r.name, rw - 10, rh, 16, 10), cls: "in" }); y += 14;
+  }
+  H = y;
+  return out;
+}
+const lanes = [];
+function timeView() {
+  const out = {}, rows = tops(), thin = W < 640, all = data.repos[0].days, from = Math.max(Math.min(...data.repos.map((r) => r.days.findIndex(Boolean)).filter((i) => i >= 0)) - 1, 0), days = all.length - from;
+  const first = Date.parse(data.repos[0].firstDay) - 9 * 36e5 + from * DAY, late = (l) => Date.parse(l.raw.at ?? 0) >= first, lw = thin ? 74 : 150, old = rows.flatMap(leaves).every(late) ? 0 : thin ? 34 : 70, x0 = lw + old, dw = (W - x0 - 2) / days, top = Math.max(...rows.flatMap(leaves).map(val), 1);
+  lanes.length = 0;
+  let y = 30;
+  for (const n of rows) {
+    const put = [];
+    for (const l of leaves(n).sort((a, b) => amount(b) - amount(a))) {
+      const r = Math.min(3 + (thin ? 7 : 12) * Math.sqrt(val(l) / top), 16), i = Math.floor((Date.parse(l.raw.at ?? 0) - first) / DAY), col = late(l) ? dw : old, x = late(l) ? x0 + (Math.min(i, days - 1) + 0.5) * dw : lw + old / 2, side = Math.max(col / 2 - r - 1, 0);
+      let hit = null; for (let d = 0; !hit; d += 3) for (const dy of [d, -d]) for (const q of [0, -0.5, 0.5, -1, 1]) if (!hit && put.every((p) => Math.hypot(p.x - x - q * side, p.y - dy) >= p.r + r + 1)) hit = [x + q * side, dy];
+      put.push({ id: l.id, x: hit[0], y: hit[1], r });
+    }
+    const up = Math.max(22, ...put.map((p) => p.r - p.y + 5)), down = Math.max(22, ...put.map((p) => p.y + p.r + 5)), bars = st.scope === "all" ? 32 : 0, cy = y + up, bottom = cy + down + bars, bh = Math.min(up + down - 8, 56);
+    for (const p of put) out[p.id] = ball(p.x, cy + p.y, p.r);
+    out[n.id] = box(lw / 2 - 4, (y + bottom) / 2, lw - 12, bh, 12, { ...fit(n.name, lw - 20, bh, 15, 10), cls: leaves(n).length ? "in" : "out" });
+    lanes.push({ y, bottom, days: bars ? n.raw.days.slice(from) : null }); y = bottom + 8;
+  }
+  H = y; Object.assign(lanes, { first, x0, dw, n: days, old: old ? lw + old / 2 : null });
+  return out;
+}
+
+/* ---------- 線 ---------- */
+function rim(b, tx, ty, pad) {
+  const dx = tx - b.x, dy = ty - b.y, d = Math.hypot(dx, dy) || 1;
+  if (b.r * 2 >= Math.min(b.w, b.h) - 1 && Math.abs(b.w - b.h) < 2) return [b.x + (dx / d) * (b.r + pad), b.y + (dy / d) * (b.r + pad)];
+  const k = Math.min((b.w / 2 + pad) / Math.abs(dx || 1e-6), (b.h / 2 + pad) / Math.abs(dy || 1e-6)); return [b.x + dx * k, b.y + dy * k];
+}
+/** 部品のカードどうしの線。横どなりは横から、上下は下のふちから上のふちへ。せまい画面では左のふちを通す */
+function cardLine(A, B, nth, side) {
+  const top = (b) => b.y - b.h / 2, low = (b) => b.y + b.h / 2; let P, Q, p, q;
+  if (side) { const x = A.x - A.w / 2 - 3; P = [x, top(A) + 24 + nth * 12]; Q = [B.x - B.w / 2 - 8, top(B) + 14 + nth * 12]; const d = Math.min(6 + Math.abs(Q[1] - P[1]) * 0.03, 32); p = [x - d, P[1]]; q = [Q[0] - d, Q[1]]; }
+  else if (top(A) < low(B) && top(B) < low(A)) { const s = B.x > A.x ? 1 : -1, y = (Math.max(top(A), top(B)) + Math.min(low(A), low(B))) / 2 + nth * 40; P = [A.x + (s * A.w) / 2 + s * 4, y]; Q = [B.x - (s * B.w) / 2 - s * 10, y]; p = [P[0] + s * 24, y]; q = [Q[0] - s * 24, y]; }
+  else { const s = B.y > A.y ? 1 : -1, lean = (b, o) => b.x + Math.max(-b.w * 0.36, Math.min(b.w * 0.36, (o.x - b.x) * 0.3)) + nth * 70, y1 = s > 0 ? low(A) + 4 : top(A) - 4, y2 = s > 0 ? top(B) - 10 : low(B) + 10, m = (y2 - y1) / 2; P = [lean(A, B), y1]; Q = [lean(B, A), y2]; p = [P[0], y1 + m]; q = [Q[0], y2 - m]; }
+  const at = (t) => [0, 1].map((i) => P[i] * (1 - t) ** 3 + 3 * p[i] * t * (1 - t) ** 2 + 3 * q[i] * t * t * (1 - t) + Q[i] * t ** 3);
+  return { path: `M${P}C${p} ${q} ${Q}`, end: Q, turn: Math.atan2(Q[1] - q[1], Q[0] - q[0]), at };
+}
+function drawEdges(at) {
+  const g = $("edges"), marks = $("marks"); g.replaceChildren(); marks.replaceChildren();
+  if (st.view === "graph") {
+    const rel = flow(), many = new Map(), all = st.scope === "all", thin = W < 640, side = inArea() && W < 700, used = [];
+    const list = rel.edges.map((e) => ({ ...e, a: idOf(e.from), b: idOf(e.to) })).filter((e) => at[e.a] && at[e.b]);
+    for (const e of list) { const k = [e.a, e.b].sort().join("|"); many.set(k, [...(many.get(k) ?? []), e]); }
+    for (const [k, es] of many) es.forEach((e, i) => {
+      const A = at[e.a], B = at[e.b], flip = k.startsWith(`${e.a}|`) ? 1 : -1, d = Math.hypot(B.x - A.x, B.y - A.y), nx = -(B.y - A.y) / d, ny = (B.x - A.x) / d;
+      const bend = ((i - (es.length - 1) / 2) * (thin ? 26 : 44) + (es.length === 1 && all ? 14 : 0)) * flip, mx = (A.x + B.x) / 2 + nx * bend * 1.6, my = (A.y + B.y) / 2 + ny * bend * 1.6;
+      const ring = (n) => (all && !n.startsWith("+") ? (thin ? 19 : 32) : 5), [x1, y1] = rim(A, mx, my, ring(e.a)), [x2, y2] = rim(B, mx, my, ring(e.b) + 5), bow = { path: `M${x1} ${y1}Q${mx} ${my} ${x2} ${y2}`, end: [x2, y2], turn: Math.atan2(y2 - my, x2 - mx), at: (q) => [x1 * (1 - q) ** 2 + 2 * mx * q * (1 - q) + x2 * q * q, y1 * (1 - q) ** 2 + 2 * my * q * (1 - q) + y2 * q * q] };
+      const { path, end, turn, at: on } = inArea() ? cardLine(A, B, i - (es.length - 1) / 2, side) : bow, c = `var(${LINE[e.kind]})`;
+      const say = !side && !all || (!thin && (e.kind === "work" || e.a.startsWith("+") || e.b.startsWith("+")));
+      const item = svg("g", { class: `e${e.ok ? "" : " bad"}` }, svg("path", { d: path, stroke: c, opacity: 0.75 }), svg("path", { d: path, stroke: c, class: "f" }), svg("path", { d: `M7 0L-5 6L-5 -6Z`, transform: `translate(${end}) rotate(${(turn * 180) / Math.PI})`, style: `fill:${c};stroke:none` }));
+      Object.assign(item, { edge: e });
+      const s = thin ? 10.5 : 13, text = svg("text", { class: "out", "font-size": s, style: `fill:${c}` }); text.textContent = e.label;
+      const lw = wide(e.label, s) + 4, spot = [0.5, 0.4, 0.6, 0.3, 0.7].flatMap((q) => (all ? [0, -s, s] : [-s * 0.95, s * 0.95, 0]).map((o) => { const [x, y] = on(q); return [x, y + o]; })).map(([x, y]) => [Math.min(Math.max(x, lw / 2), W - lw / 2), y]);
+      const hits = ([x, y]) => [...used, ...Object.values(at).filter((b) => b.label)].filter((b) => Math.abs(b.x - x) < (b.w + lw) / 2 && Math.abs(b.y - y) < (b.h + s) / 2).length, [lx, ly] = spot.sort((p, q) => hits(p) - hits(q))[0];
+      if (say) used.push({ x: lx, y: ly, w: lw, h: s + 3 });
+      text.setAttribute("x", lx); text.setAttribute("y", ly); text.dataset.say = say ? 1 : ""; item.append(text); g.append(item);
+    });
+  }
+  if (st.view === "tree") for (const n of nodes.values()) if (n.type === "area" && at[n.id] && at[n.up?.id]) { const p = at[n.up.id], c = at[n.id], x1 = p.x + p.w / 2, x2 = c.x - c.w / 2, m = (x1 + x2) / 2; marks.append(svg("path", { d: `M${x1} ${p.y}C${m} ${p.y} ${m} ${c.y} ${x2} ${c.y}`, fill: "none", stroke: "var(--line)", "stroke-width": 2 })); }
+  if (st.view === "time") {
+    const label = (x, y, t) => { const e = svg("text", { x, y, class: "out", "font-size": 12, style: "fill:var(--sub)" }); e.textContent = t; marks.append(e); }, each = Math.ceil(44 / lanes.dw);
+    if (lanes.old) label(lanes.old, 14, W < 640 ? "前" : "それより前");
+    for (let i = lanes.n - 1; i >= 0; i -= each) { const x = lanes.x0 + (i + 0.5) * lanes.dw; marks.append(svg("path", { d: `M${x} 26V${H - 8}`, stroke: "var(--line)", "stroke-dasharray": "2 5" })); label(Math.min(x, W - 18), 14, md(lanes.first + i * DAY)); }
+    const top = Math.max(...lanes.flatMap((l) => l.days ?? [1]), 1);
+    lanes.forEach((l, i) => { if (i) marks.append(svg("path", { d: `M0 ${l.y - 4}H${W}`, stroke: "var(--line)" })); l.days?.forEach((v, j) => v && marks.append(svg("rect", { x: lanes.x0 + j * lanes.dw + 1, width: Math.max(lanes.dw - 2, 1), y: l.bottom - 28 * Math.sqrt(v / top) - 2, height: 28 * Math.sqrt(v / top) + 2, rx: 2, fill: "var(--sub)", opacity: 0.55 }, (() => { const t = svg("title"); t.textContent = `${md(lanes.first + j * DAY)}：${v} コミット`; return t; })()))); });
+  }
+}
+
+/* ---------- 描く ---------- */
+const now = new Map(), dom = new Map();
+/** 動き終わったあとの置き場所。now は動きの途中の値 */
+let goals = new Map();
+function ensure(n) {
+  if (dom.has(n.id)) return dom.get(n.id);
+  const said = n.type === "leaf" ? `${n.repo.key}/${n.raw.path}${n.raw.role ? `\n${n.raw.role}` : ""}` : n.name || "ほかのファイルを見せる";
+  const g = svg("g", { class: "n" }, svg("rect"), svg("text"), svg("title")); g.lastChild.textContent = said;
+  if (n.type !== "leaf" || n.file) { g.setAttribute("tabindex", 0); g.setAttribute("role", "button"); g.setAttribute("aria-label", said); }
+  g.addEventListener("click", () => choose(n)); g.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); choose(n); } });
+  dom.set(n.id, g); $("nodes").append(g); return g;
+}
+function layout() { return { graph: st.scope === "all" ? graphAll : inArea() ? graphArea : graphOne, pack: packView, tree: treeView, map: mapView, time: timeView }[st.view](); }
+function draw(move = true) {
+  const room = $("wide").clientWidth; if (!room) return;
+  // 1 つのリポジトリの「つながり」は、せまい画面では縮めずに横へ動かして見る
+  W = st.view === "graph" && st.scope !== "all" && !inArea() ? Math.max(room, 620) : room; $("fig").style.width = `${W}px`;
+  const at = layout(), fig = $("fig"); fig.setAttribute("viewBox", `0 0 ${W} ${H}`); fig.style.height = `${H}px`;
+  const still = !move || matchMedia("(prefers-reduced-motion:reduce)").matches, from = new Map(), to = new Map();
+  for (const n of nodes.values()) {
+    const g = ensure(n), hit = at[n.id], up = n.up && (at[n.up.id] ?? (n.up.up && at[n.up.up.id])), rest = up ?? now.get(n.id) ?? { x: W / 2, y: H / 2 };
+    const goal = hit ?? { x: rest.x, y: rest.y, w: 2, h: 2, r: 1 };
+    from.set(n.id, now.get(n.id) ?? { x: rest.x, y: rest.y, w: 2, h: 2, r: 1, o: 0 }); to.set(n.id, { x: goal.x, y: goal.y, w: goal.w, h: goal.h, r: goal.r, o: hit ? 1 : 0 });
+    g.classList.remove("dim"); g.style.pointerEvents = hit ? "" : "none"; g.style.visibility = ""; (n.type !== "leaf" || n.file) && g.setAttribute("tabindex", hit ? 0 : -1);
+    const [r, t] = g.children, c = group(n)[2], hollow = n.type === "ext" || n.type === "more" || (n.type === "area" && !n.raw.files);
+    r.style.fill = hollow ? "var(--card)" : hit?.shell ? "var(--card)" : c; r.style.fillOpacity = hit?.shell ? (n.type === "repo" ? 0.45 : 0.6) : 1;
+    r.style.stroke = hollow ? "var(--sub)" : hit?.shell ? c : ""; r.style.strokeWidth = hollow ? 1.5 : hit?.shell ? 2 : 0; r.style.strokeDasharray = hollow ? "4 4" : "";
+    const l = hit?.label?.lines || hit?.label?.items ? hit.label : null; t.replaceChildren(); t.setAttribute("class", l?.cls ?? "in");
+    if (l?.items) for (const i of l.items) { const e = svg("tspan", { x: i.x ?? 0, y: i.y, "font-size": i.size, ...(i.left ? { "text-anchor": "start" } : {}), ...(i.thin ? { "font-weight": 400 } : {}), ...(i.sub ? { style: "fill:var(--sub)", "font-weight": 400 } : {}) }); e.textContent = i.s; t.append(e); }
+    else if (l) { t.setAttribute("font-size", l.size); l.lines.forEach((s, i) => { const e = svg("tspan", { x: 0, y: (l.dy ?? 0) + (i - (l.lines.length - 1) / 2) * l.size * 1.2 }); e.textContent = s; t.append(e); }); }
+  }
+  clearTimeout(timer); cancelAnimationFrame(raf); goals = to;
+  const paint = (k) => { const e = k < 0.5 ? 4 * k ** 3 : 1 - (-2 * k + 2) ** 3 / 2; for (const [id, b] of to) { const a = from.get(id), v = {}; for (const p in b) v[p] = a[p] + (b[p] - a[p]) * e; now.set(id, v); const g = dom.get(id), r = g.firstChild; r.setAttribute("x", v.x - v.w / 2); r.setAttribute("y", v.y - v.h / 2); r.setAttribute("width", v.w); r.setAttribute("height", v.h); r.setAttribute("rx", v.r); g.children[1].setAttribute("transform", `translate(${v.x} ${v.y})`); g.style.opacity = v.o < 1 ? v.o : ""; if (k === 1 && !b.o) g.style.visibility = "hidden"; } };
+  const lines = () => { drawEdges(at); mark(); $("edges").style.opacity = $("marks").style.opacity = 1; };
+  if (still) { paint(1); lines(); } else { $("links").replaceChildren(); $("edges").style.opacity = $("marks").style.opacity = 0; const t0 = performance.now(), step = (t) => { const k = Math.min(Math.max((t - t0) / 750, 0), 1); paint(k); if (k < 1) raf = requestAnimationFrame(step); }; raf = requestAnimationFrame(step); timer = setTimeout(lines, 620); }
+}
+/** ファイルの置き場所。畳まれていれば「ほか N 個」の行 */
+const seat = (n) => [n, n.up?.more].map((x) => x && goals.get(x.id)).find((x) => x?.o);
+/** 選んだファイルから、使っているもの・使われているものへ線を引く。つながる行の id を返す */
+function links(s) {
+  const { uses, by } = around(s.repo, s.raw), out = new Set(), g = $("links"); g.replaceChildren();
+  for (const [list, c, from] of [[uses, "--work", true], [by, "--idea", false]]) for (const f of list) {
+    const hit = placeOf(s.repo, f), id = hit && `${s.repo.key}/${hit.area.key}#${hit.part.key}:${hit.item.path}`, n = nodes.get(id); if (!n || out.has(id) || n.id === s.id) continue;
+    out.add(id); const A = seat(s), B = seat(n); if (!A || !B) continue;
+    const near = Math.abs(A.x - B.x) < 9, d = near ? -1 : B.x > A.x ? 1 : -1, x1 = A.x + (d * A.w) / 2, x2 = near ? B.x - B.w / 2 : B.x - (d * B.w) / 2, m = near ? -26 : (x2 - x1) / 2, a = `${x1} ${A.y}C${x1 + m} ${A.y} ${near ? x2 + m : x2 - m} ${B.y} ${x2} ${B.y}`;
+    g.append(svg("path", { d: `M${a}`, stroke: `var(${c})` }), svg("circle", { cx: from ? x2 : x1, cy: from ? B.y : A.y, r: 5, style: `fill:var(${c})` }));
+  }
+  return out;
+}
+/** 選んだもの・凡例でしぼったものだけを濃くする */
+function mark() {
+  const s = st.sel && nodes.get(st.sel), near = new Set(), tied = s?.file && st.view === "graph" && inArea() ? links(s) : ($("links").replaceChildren(), null);
+  for (const g of $("edges").children) {
+    const e = g.edge, mine = s && (e.a === s.id || e.b === s.id || (st.scope === "all" && s.up && [e.a, e.b].includes(s.repo.key))), hide = (st.only?.startsWith("line:") && st.only !== `line:${e.kind}`) || (s && !mine && !s.file) || (!!s?.file && !!tied);
+    g.classList.toggle("dim", !!hide); if (mine) near.add(e.a).add(e.b); g.lastChild.style.display = g.lastChild.dataset.say || mine || st.only === `line:${e.kind}` ? "" : "none";
+  }
+  for (const n of nodes.values()) { const g = dom.get(n.id); if (!g) continue; g.classList.toggle("sel", st.sel === n.id); const off = st.only && !st.only.startsWith("line:") && n.type !== "ext" && (n.type === "leaf" || st.view === "graph") && group(n)[0] !== st.only; g.classList.toggle("dim", !!off || (!!s && st.view === "graph" && near.size > 0 && n.type !== "leaf" && !near.has(n.id) && n.id !== s.id && !(n.up && st.scope === "all" && near.has(n.up.id))) || (!!tied && n.file && n.id !== s.id && !tied.has(n.id)) || (!!s?.part && st.view === "graph" && n.file && n.up !== s)); }
+}
+
+/* ---------- 切り替え ---------- */
+/** 範囲を替える。領域のしくみは「リポジトリ/領域」 */
+function go(scope, sel = null) { st.scope = scope; if (inArea()) openArea(); st.sel = sel; st.only = null; const n = nodes.get(sel); st.open = n?.file ? n.up.id : null; refresh(); }
+function press(id, list, key, now = st[key], set = (k) => { st[key] = k; st.only = null; refresh(); }) {
+  $(id).replaceChildren(...Object.entries(list).map(([k, v]) => el("button", { type: "button", "data-k": k, "aria-pressed": String(now === k), onclick: () => set(k) }, key === "view" ? (() => { const i = svg("svg", { viewBox: "0 0 24 24", "aria-hidden": true, "stroke-linecap": "round", "stroke-linejoin": "round" }, svg("path", { d: v[2] })); return i; })() : null, key === "view" ? v[0] : v)));
+}
+function key() {
+  const seen = new Map(), on = (k) => ({ type: "button", "aria-pressed": String(st.only === k), onclick: () => { st.only = st.only === k ? null : k; key(); mark(); } });
+  const base = st.view === "graph" ? tops() : tops().flatMap(leaves);
+  for (const n of base) { const [k, name, c] = group(n); if (k !== "empty") seen.set(k, [name, c, (seen.get(k)?.[2] ?? 0) + (n.type === "leaf" ? n.raw.files : sum(leaves(n), (l) => l.raw.files))]); }
+  const order = { fresh: FRESH.map((_, i) => `f${i}`), shared: Object.keys(SHARED), kind: Object.keys(KIND) }[st.color] ?? [...seen.keys()];
+  const chips = order.filter((k) => seen.has(k)).map((k) => el("button", on(k), el("i", { style: `background:${seen.get(k)[1]}` }), `${seen.get(k)[0]} ${seen.get(k)[2]}`));
+  const used = new Set(flow().edges.map((e) => e.kind)), lines = st.view === "graph" && used.size > 1 ? Object.entries(data.kinds).filter(([k]) => used.has(k)).map(([k, v]) => el("button", { ...on(`line:${k}`), title: v.note }, el("i", { class: "l", style: `background:var(${LINE[k]})` }), v.name)) : [];
+  // つながりの図では、名前と色が図の中にあるので、持ち主の凡例は出さない
+  $("key").replaceChildren(...lines, ...(st.view === "graph" && st.color === "own" ? [] : chips));
+  $("hint").textContent = `${st.view === "graph" && inArea() ? `${here().raw.system.about || "フォルダごとに分けた図。"}ファイルを押すと、何を使い、何に使われているかが線で出る。` : VIEWS[st.view][1]}${st.view === "graph" && data.relations[st.scope] && st.scope !== "all" ? "領域を 2 回押すと、中のしくみに入る。" : ""}${st.view === "graph" && st.scope !== "all" && !inArea() && $("wide").clientWidth < 620 ? "横に動かせる。" : ""}${$("key").children.length ? "しるしを押すと、それだけが残る。" : ""}`;
+}
+
+/** ネムの脳は、しくみの図でなく脳の絵で見せる */
+const BRAIN = "brain", inBrain = () => st.scope === BRAIN;
+/** 脳の絵を持つリポジトリの「中を見る」のとなりに置く */
+const brainDoor = (key) => data.brain?.repo === key && el("button", { class: "go", type: "button", onclick: () => { brain.open(); go(BRAIN); } }, "ネムの脳の中を見る");
+
+/* ---------- 右の説明 ---------- */
+function choose(n) {
+  if (n.type === "ext" && n.to) return go(n.to);
+  if (n.type === "more") { st.open = st.open === n.up.id ? null : n.up.id; return draw(); }
+  if (n.type === "area" && !n.part && st.sel === n.id && n.raw.files) return go(n.id);
+  st.sel = st.sel === n.id ? null : n.id; panel(); mark();
+}
+const items = (title, list, max = 5) => (list.length ? [el("h3", {}, title), el("ul", {}, list.slice(0, max).map((x) => el("li", {}, x)), list.length > max && el("li", {}, el("small", {}, `ほか ${list.length - max} 件`)))] : []);
+const stats = (...rows) => el("dl", {}, rows.map(([k, v]) => el("div", {}, el("dt", {}, k), el("dd", {}, String(v)))));
+const edgeItems = (test) => [flow()].flatMap((r) => r.edges.filter(test).map((e) => { const name = (k) => r.nodes[k]?.name ?? nodes.get(idOf(k))?.name ?? k, [repo, path] = inArea() ? [repoKey(), e.proof?.[0]] : e.proof, src = data.repos.find((x) => x.key === repo); return !path ? [`${name(e.from)} → ${name(e.to)}：${e.label}`] : [`${name(e.from)} → ${name(e.to)}：${e.label}`, el("small", { class: e.ok ? null : "warn" }, e.ok ? "根拠：" : "根拠の文が見つからない：", link(`${src?.url}/blob/main/${path}`, `${repo}/${path}`))]; }));
+const work = (x) => [link(x.url, x.title), el("small", {}, `#${x.n}・${md(x.at)}`)];
+function repoPanel(r) {
+  if (r.closed) return [el("h2", {}, r.key), el("p", {}, r.about)];
+  return [el("h2", {}, r.key), el("p", {}, r.about), brainDoor(r.key), stats(["ファイル", r.files], ["PR", r.pulls.length], ["Issue", r.issues.length]),
+    r.behind ? el("p", { class: "warn" }, `親から配られた写しのうち ${r.behind} 個が、親の最新と違う`) : r.parent ? null : el("p", {}, "親から配られた写しは最新"),
+    el("h3", {}, `30 日のコミット：${sum(r.days, (d) => d)}`), el("div", { class: "days", "aria-hidden": "true" }, r.days.map((d) => el("i", { style: `height:${100 * Math.sqrt(d / Math.max(...r.days, 1))}%`, title: d }))),
+    ...items("進行中の PR", r.pulls.map(work)), ...items("開いている Issue", r.issues.map(work)), ...items("最近入った変更", r.merged.map(work), 3),
+    el("p", {}, link(r.url, "GitHub で開く"), `（${r.visibility === "public" ? "公開" : "非公開"}）`)];
+}
+/** 役割を先に、ファイル名をあとに書いた行。押すと、図の中のそのファイルへ動く */
+const fileRow = (repo, area, part, x) => { const id = `${repo.key}/${area.key}#${part.key}:${x.path}`; return el("button", { type: "button", onclick: () => { if (st.scope !== `${repo.key}/${area.key}`) return go(`${repo.key}/${area.key}`, id); if (st.view === "graph" && !goals.get(id)?.o) { st.open = `${st.scope}#${part.key}`; draw(false); } st.sel = id; panel(); mark(); } }, el("b", {}, x.role || "説明がまだ書かれていない"), el("small", {}, fileName(x), st.scope !== `${repo.key}/${area.key}` ? `・${area.name}` : "")); };
+const listed = (title, list, max = 60) => { const x = items(title, list, max); x[1]?.classList.add("list"); return x; };
+const tiedRows = (repo, files) => { const seen = new Set(); return files.map((f) => placeOf(repo, f)).filter((h) => h && !seen.has(h.item) && seen.add(h.item)).map((h) => fileRow(repo, h.area, h.part, h.item)); };
+function systemPanel(n) {
+  const s = n.raw.system, names = s.parts.map((p) => el("button", { type: "button", onclick: () => go(n.id, `${n.id}#${p.key}`) }, el("b", {}, p.name), el("small", {}, `${p.note ? `${p.note}・` : ""}${sum(p.items, (x) => x.files)} ファイル`)));
+  return [el("h2", {}, n.name), el("p", {}, s.about || `${n.repo.key} の領域。部品の説明はまだ書いていないので、フォルダごとに分けている。`), n.raw.files ? stats(["部品", s.parts.length], ["ファイル", n.raw.files], ["最後の変更", md(lastAt(n))]) : el("p", {}, "まだファイルがない。"), ...listed("中のしくみ", names)];
+}
+function partPanel(n) {
+  const p = n.up.raw.system.parts.find((x) => x.key === n.raw.key);
+  return [el("h2", {}, n.name), p.note && el("p", {}, p.note), ...items("つながり", edgeItems((e) => [e.from, e.to].includes(p.key)), 12), ...listed("ファイルの役割", p.items.map((x) => fileRow(n.repo, n.up.raw, p, x)), 99)];
+}
+function filePanel(n) {
+  const x = n.raw, { uses, by } = around(n.repo, x);
+  return [el("h2", {}, n.name), el("p", { class: "role" }, x.role || "説明がまだ書かれていない"), x.said && el("p", {}, `ファイルに書いてある説明：${x.said}`), el("p", {}, `${n.up.name}（${n.up.up.name}）の一部`),
+    stats(["行", x.lines || "—"], ["30 日の変更", x.changes], ["最後の変更", x.at ? md(x.at) : "不明"]), ...listed("使っているもの（緑の線）", tiedRows(n.repo, uses)), ...listed("これを使うもの（橙の線）", tiedRows(n.repo, by)),
+    ...(x.names ? items("まとめたファイル", x.names, 12) : []), el("p", {}, el("small", {}, x.path), link(`${n.repo.url}/${x.files > 1 ? "tree" : "blob"}/main/${x.path}`, "GitHub で中身を開く"))];
+}
+function panel() {
+  const n = st.sel && nodes.get(st.sel), box = $("panel"); let body;
+  if (!n && inArea()) body = [...systemPanel(here()), ...items("流れ", edgeItems(() => true), 30)];
+  else if (n?.file) body = filePanel(n);
+  else if (n?.part) body = partPanel(n);
+  else if (!n && st.scope !== "all") body = [...repoPanel(nodes.get(st.scope).raw), ...items("中のつながり", edgeItems(() => true), 20)];
+  else if (!n) {
+    const late = data.repos.filter((r) => r.behind), bad = [...Object.values(data.relations), ...data.repos.flatMap((r) => r.areas.map((a) => a.system))].flatMap((r) => r.edges).filter((e) => !e.ok).length;
+    body = [el("h2", {}, "いまの全体"), stats(["リポジトリ", data.repos.length], ["PR", sum(data.repos, (r) => r.pulls.length)], ["Issue", sum(data.repos, (r) => r.issues.length)]),
+      ...items("気をつけるところ", [...late.map((r) => [`${r.key} の写しが古い`, el("small", {}, `${r.behind} 個のファイルが、親の最新と違う`)]), bad ? [`根拠が見つからない線が ${bad} 本`, el("small", {}, "relations.json・systems.json を直す")] : null, ...data.gaps.map((g) => [g.what, el("small", {}, g.where)])].filter(Boolean), 9),
+      ...items("進行中の PR", data.repos.flatMap((r) => r.pulls.map((p) => ({ ...p, r: r.key }))).sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).map((p) => [link(p.url, p.title), el("small", {}, `${p.r}・${md(p.at)}`)]), 6),
+      ...items("最近入った変更", data.repos.flatMap((r) => r.merged.map((p) => ({ ...p, r: r.key }))).sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).map((p) => [link(p.url, p.title), el("small", {}, `${p.r}・${md(p.at)}`)]), 5)];
+  } else if (n.type === "repo") body = [...repoPanel(n.raw), ...items("つながり", edgeItems((e) => [e.from, e.to].includes(n.id)), 12)];
+  else if (n.type === "ext") body = [el("h2", {}, n.name), n.raw.note && el("p", {}, n.raw.note), ...items("つながり", edgeItems((e) => [idOf(e.from), idOf(e.to)].includes(n.id)), 12)];
+  else if (n.type === "area") body = [...systemPanel(n), ...items("ほかの領域とのつながり", edgeItems((e) => st.scope !== "all" && [e.from, e.to].includes(n.raw.key)), 12)];
+  else { const l = n.raw; body = [el("h2", {}, l.path || "直下のファイル"), el("p", {}, `${n.repo.key}・${n.up.name}`), stats(["ファイル", l.files], ["30 日の変更", l.changes], ["最後の変更", l.at ? md(l.at) : "不明"]), ...items("中身", Object.entries(l.kinds).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${KIND[k][0]} ${v}`)), ...items("ファイル", l.names, 8), el("p", {}, link(`${n.repo.url}/tree/main/${l.path}`, "GitHub で開く"))]; }
+  const area = n?.type === "leaf" && !n.file ? n.up : n?.type === "area" && !n.part ? n : null, dive = area?.raw.files ? el("button", { class: "go", type: "button", onclick: () => go(area.id) }, `${area.name} のしくみを見る`) : n?.type === "repo" && st.scope === "all" ? el("button", { class: "go", type: "button", onclick: () => go(n.id) }, `${n.repo.key} の中を見る`) : null;
+  box.classList.toggle("open", !!n); box.replaceChildren(el("button", { id: "close", type: "button", onclick: () => { st.sel = null; panel(); mark(); } }, "閉じる"), ...body.filter(Boolean)); if (dive) box.children[1].after(dive); box.scrollTop = 0;
+  // せまい画面では説明が下に重なるので、選んだものを上の見える所へ動かす
+  if (n && getComputedStyle(box).position === "fixed") { const b = dom.get(n.id)?.getBoundingClientRect(); if (b?.width) scrollBy({ top: b.top + b.height / 2 - innerHeight * 0.24, behavior: matchMedia("(prefers-reduced-motion:reduce)").matches ? "auto" : "smooth" }); }
+}
+const slug = () => (inBrain() ? `${BRAIN}${brain.part ? `-${brain.part}` : ""}` : `${st.view}-${st.scope.toLowerCase()}`);
+/** 直接のリンクや「戻る」で来たときは true。履歴を足すと、前のページへ戻れなくなるため */
+let routed = false;
+const mind = () => { document.title = `ネムの脳図鑑${brain.name ? `：${brain.name}` : ""}`; if (location.hash.slice(1) !== slug()) history[routed ? "replaceState" : "pushState"](null, "", `#${slug()}`); };
+function refresh(move = true) {
+  press("views", VIEWS, "view"); press("scopes", { all: "全体", ...Object.fromEntries(data.repos.map((r) => [r.key, r.key])), ...(data.brain ? { [BRAIN]: "ネムの脳" } : {}) }, "scope", repoKey(), (k) => { if (k === BRAIN) brain.open(); go(k); }); press("colors", COLORS, "color"); press("sizes", { ...SIZES, ...(inArea() ? { files: "行の数" } : {}) }, "size");
+  // せまい画面で横に流れる列は、選んだものが見える所まで動かす
+  const list = $("scopes"), on = list.querySelector("[aria-pressed=true]"); if (on) list.scrollLeft += on.getBoundingClientRect().left + on.offsetWidth / 2 - list.getBoundingClientRect().left - list.clientWidth / 2;
+  for (const id of ["views", "colors", "sizes"]) $(id).parentElement.hidden = inBrain();
+  $("brain").hidden = !inBrain(); $("flat").hidden = inBrain();
+  if (inBrain()) { $("inside").hidden = true; $("name").textContent = "ネムの脳図鑑"; if (!$("brain").firstChild) brain.open(); brain.resize(); return mind(); }
+  // リポジトリを選んだら、領域のしくみへ直接行けるようにする
+  $("inside").hidden = st.scope === "all"; if (st.scope !== "all") press("areas", { "": "すべて", ...Object.fromEntries(nodes.get(repoKey()).kids.filter((a) => a.raw.files).map((a) => [a.raw.key, a.name])) }, "", st.scope.split("/")[1] ?? "", (k) => go(k ? `${repoKey()}/${k}` : repoKey()));
+  // 範囲をしぼったら「grad-exam図鑑」のように、そのリポジトリの図鑑として呼び分ける
+  $("name").textContent = document.title = st.scope === "all" ? "リポジトリ図鑑" : `${repoKey()}図鑑${inArea() ? `：${here().name}` : ""}`;
+  key(); panel(); draw(move);
+  try { if (location.hash.slice(1) !== slug()) history[!routed && location.hash.startsWith(`#${BRAIN}`) ? "pushState" : "replaceState"](null, "", `#${slug()}`); localStorage.setItem("repo-zukan", JSON.stringify({ color: st.color, size: st.size })); } catch {}
+}
+function route() { const [v, ...s] = location.hash.slice(1).split("-"), scope = s.join("-"); if (v === BRAIN && brain) { st.scope = BRAIN; $("brain").hidden = false; return brain.open(scope); } if (VIEWS[v]) st.view = v; const hit = [...nodes.values()].find((n) => (n.type === "repo" || (n.type === "area" && !n.part && n.raw.files)) && n.id.toLowerCase() === scope); st.scope = hit?.id ?? "all"; if (inArea()) openArea(); }
+async function start() {
+  try { const r = await fetch("data.json", { cache: "no-cache" }); if (!r.ok) throw new Error(await r.text()); data = await r.json(); } catch (e) { $("fresh").textContent = `データを読めなかった：${e.message}`; return; }
+  try { const k = JSON.parse(localStorage.getItem("repo-zukan") ?? "{}"); if (COLORS[k.color]) st.color = k.color; if (SIZES[k.size]) st.size = k.size; } catch {}
+  makeNodes(); if (data.brain) brain = makeBrain($("brain"), data.brain, mind); route();
+  const built = new Date(data.builtAt), days = (Date.now() - built) / DAY; $("fresh").textContent = `${built.toLocaleString("ja-JP", { timeZone: "Asia/Tokyo", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" })} に GitHub から読んだ状態${days > 2 ? `（${Math.floor(days)} 日前。更新が止まっているかもしれない）` : ""}`; $("fresh").classList.toggle("old", days > 2);
+  await Promise.race([document.fonts?.load('700 14px "LINE Seed JP"', "図鑑").catch(() => {}), new Promise((r) => setTimeout(r, 1500))]);
+  routed = true; refresh(false); routed = false;
+  let w = $("wide").clientWidth; const size = new ResizeObserver(() => { const v = $("wide").clientWidth; if (v !== w) { w = v; draw(false); } }); size.observe($("wide")); if (brain) new ResizeObserver(() => brain.resize()).observe($("brain"));
+  addEventListener("hashchange", () => { if (location.hash.slice(1) !== slug()) { routed = true; route(); st.sel = st.only = null; refresh(); routed = false; } });
+}
+start();
+}
+</script>
+</body>
+</html>
