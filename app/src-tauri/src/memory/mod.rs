@@ -54,7 +54,7 @@ pub const GUIDE: &str = "## 記憶
 あなたは会話のたびに、まっさらな状態で目を覚ます。続きを覚えているのは、記憶のファイルだけ（nemu_memory の道具で読み書きする）。
 - 日記 `memory/YYYY-MM-DD.md`：その日あったことの生のメモ。memory_write の file=daily で足す（1 回に 1 つ、短い文で）。今日と昨日の日記は、会話の最初のひとことの前に渡される。
 - 長期記憶 `MEMORY.md`：使う人の好み・名前・決めたこと・ずっと覚えておくことの要約。生の記録は書かない。memory_write の file=long_term で足し、memory_edit で直す。古くなったものは消す。下にあるのが、会話のはじめに読んだ中身。
-- 兄妹（ネムならネルカ、ネルカならネム）とは、記憶が別。使う人と話したことは、あなたが伝えない限り向こうは知らない。伝えたいこと・伝えたほうがいいことがあれば、tell_sibling で 1 つずつ伝える。使う人に「内緒」「言わないで」と言われたことは伝えない。向こうから聞いた話は、日記に「（◯◯から聞いた）」の行で入っている。
+- 兄妹（ネムならネルカ、ネルカならネム）とは、記憶が別。使う人と話したことは、あなたが伝えない限り向こうは知らない。伝えたいこと・伝えたほうがいいことがあれば、tell_sibling で 1 つずつ伝える。使う人に「内緒」「言わないで」と言われたことは伝えない。日記にも MEMORY.md にも書かず、あとから言われたら、書いてあった行を memory_edit で消す。向こうから聞いた話は、日記に「（◯◯から聞いた）」の行で入っている。
 - 箱庭の出来事ログ `life/YYYY-MM-DD.md`：ネムとネルカの家（箱庭）で起きた事実の記録で、2 人で共有している。memory_search で日記と一緒に探せる。書くのはアプリなので、直さない。
 - 覚えておきたいことは、頭の中だけで覚えずにファイルに書く。「覚えておいて」と言われたら、日記か MEMORY.md に書く。
 - 使う人のことや前に話したことを聞かれたら、答える前に memory_search で探す。くわしく読むときは memory_get。
@@ -65,6 +65,7 @@ pub const GUIDE: &str = "## 記憶
 /// 会話が詰められる前に、黙って頼む（OpenClaw の pre-compaction memory flush。答えはチャットに出さない）
 pub const FLUSH_PROMPT: &str = "（これは使う人のことばではなく、NEMU. のアプリからの知らせ）会話がもうすぐ詰められる。\
 まだファイルに書いていない、残しておくべきこと（使う人のこと・決めたこと・頼まれたこと）があれば、memory_write の file=daily で今日の日記に足して。\
+使う人が「内緒」「言わないで」と言った話は書かない。\
 MEMORY.md と DREAMS.md はこのときは直さない。残すことがなければ NO_REPLY とだけ答える。";
 
 /// 記憶のファイルを同時に書かないための鍵（道具・設定画面・Dreaming・会話の終わり・箱庭）
@@ -337,6 +338,18 @@ fn write_session(store: &Store, owner: Owner, now: NaiveDateTime, turns: &[(Stri
 /// 会話の記録（`save_session` の turns）で、グループチャットのやりとりの頭に付ける印
 pub const GROUP_MARK: &str = "（グループ）";
 
+/// 日記に残したときのページの中身（`chat/diary.rs` の試験用）
+#[cfg(test)]
+pub fn session_page(owner: Owner, turns: &[(String, String)]) -> String {
+    let root = std::env::temp_dir().join(format!("nemu-session-page-{}-{:?}", std::process::id(), std::thread::current().id()));
+    let store = Store::new(&root);
+    let at = chrono::NaiveDate::from_ymd_opt(2026, 12, 28).unwrap().and_hms_opt(22, 0, 0).unwrap();
+    write_session(&store, owner, at, turns).unwrap();
+    let page = store.read_rel("memory/2026-12-28-2200.md").unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    page
+}
+
 /// もう一方のキャラから「聞いた」行
 fn is_hearsay(line: &str) -> bool {
     line.contains("から聞いた）")
@@ -517,13 +530,17 @@ impl Tools {
     )]
     async fn memory_write(&self, Parameters(args): Parameters<WriteArgs>) -> Result<String, ErrorData> {
         let owner = self.owner;
-        acting(move || memory_write(owner, matches!(args.file, Target::LongTerm), args.text.trim())).await
+        keeping(args.text.clone(), move || memory_write(owner, matches!(args.file, Target::LongTerm), args.text.trim())).await
     }
 
     #[tool(description = "NEMU. の記憶のファイル（MEMORY.md や日記）の文を直す。old_text をちょうど 1 か所ふくむこと。new_text が空なら消す。古くなった長期記憶を直すのに使う。")]
     async fn memory_edit(&self, Parameters(args): Parameters<EditArgs>) -> Result<String, ErrorData> {
         let owner = self.owner;
-        acting(move || memory_edit(owner, &args.path, &args.old_text, &args.new_text)).await
+        // 消すだけなら、内緒の話の途中でもよい
+        if args.new_text.trim().is_empty() {
+            return acting(move || memory_edit(owner, &args.path, &args.old_text, "")).await;
+        }
+        keeping(args.new_text.clone(), move || memory_edit(owner, &args.path, &args.old_text, &args.new_text)).await
     }
 
     #[tool(
@@ -539,7 +556,7 @@ impl Tools {
     )]
     async fn tell_sibling(&self, Parameters(args): Parameters<TellArgs>) -> Result<String, ErrorData> {
         let owner = self.owner;
-        acting(move || tell_sibling(owner, args.text.trim())).await
+        keeping(args.text.clone(), move || tell_sibling(owner, args.text.trim())).await
     }
 }
 
@@ -573,6 +590,19 @@ async fn acting(work: impl FnOnce() -> String + Send + 'static) -> Result<String
         match crate::chat::sound::may_change() {
             Ok(()) => work(),
             Err(why) => why.into(),
+        }
+    })
+    .await
+}
+
+/// 記憶に書く・兄妹に伝える道具。`text` が内緒の話なら、使わせない
+async fn keeping(text: String, work: impl FnOnce() -> String + Send + 'static) -> Result<String, ErrorData> {
+    acting(move || {
+        let origin = CHAT_SETUP.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|c| c.origin);
+        if crate::chat::diary::hidden(&text, origin) {
+            "使う人が内緒と言った話なので、書いていない".into()
+        } else {
+            work()
         }
     })
     .await

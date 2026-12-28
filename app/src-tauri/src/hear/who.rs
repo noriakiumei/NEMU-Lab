@@ -105,6 +105,12 @@ fn limits_file(dir: &Path) -> PathBuf {
     dir.join("gate.json")
 }
 
+/// 声のまま頭脳に渡すことを選んでいるか（決定 092）
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn sends() -> bool {
+    limits().send_voice
+}
+
 /// 答えるかを決める境。声を登録していなければ、声では見分けない
 pub fn limits() -> Limits {
     let limits = lock(&LIMITS).unwrap_or_default();
@@ -131,6 +137,8 @@ pub struct Clip {
     pub seconds: f32,
     /// PC の音がマイクに入っていたか
     pub pc: bool,
+    /// PC の音が、小さくても混ざっていないと確かめた（`echo::Tape::clean`）。声のまま渡すときだけ確かめる
+    pub clean: bool,
     /// NEMU. の読み上げに重なって聞こえた声か
     pub reading: bool,
     /// 声の調子を測ったもの（`measure`）。測っていなければ None
@@ -155,7 +163,7 @@ impl Clip {
         let before = sound.len().saturating_sub(scored);
         let earlier = (0..before).step_by(scored).map(|back| before.saturating_sub(back + scored)).map(|from| sound[from..from + scored].to_vec()).collect();
         sound.drain(..before);
-        Self { earlier, voice: sound, seconds, pc, reading, measured: None }
+        Self { earlier, voice: sound, seconds, pc, clean: false, reading, measured: None }
     }
 }
 
@@ -716,6 +724,7 @@ fn worth_feeling(limits: &Limits, clip: &Clip) -> bool {
 }
 
 /// 声のまま頭脳に渡してよいか（決定 092）：登録した本人の声とみたもので、PC の音にも読み上げにも重なっていない。
+/// PC の音を読めなかったときも、混ざっているか分からないので渡さない。
 /// 点数は終わりの `SCORED` 秒だけで出しているので、長い声は、その前も全部見る（先に話したほかの人の声を送らない）
 pub fn may_send(app: &AppHandle, clip: Option<&Clip>, score: Option<Score>) -> bool {
     let limits = limits();
@@ -724,7 +733,7 @@ pub fn may_send(app: &AppHandle, clip: Option<&Clip>, score: Option<Score>) -> b
 }
 
 fn sendable(limits: &Limits, clip: Option<&Clip>, score: Option<f32>) -> bool {
-    limits.send_voice && clip.is_some_and(|clip| !clip.pc && !clip.reading) && score.is_some_and(|score| score >= limits.voice)
+    limits.send_voice && clip.is_some_and(|clip| clip.clean && !clip.reading) && score.is_some_and(|score| score >= limits.voice)
 }
 
 /// 登録した本人の声と分かったときだけの、はっきりした調子（決定 091）。`said` は聞き取ったことば
@@ -1567,7 +1576,7 @@ mod tests {
     #[test]
     fn only_a_sure_voice_of_the_registered_person_is_felt() {
         let kinds = Some(serde_json::from_value(serde_json::json!({ "talk": 0.2, "laugh": 0.8, "song": 0.0, "words": false })).unwrap());
-        let clip = Clip { earlier: Box::default(), voice: vec![0.1; 1600], seconds: 2.0, pc: false, reading: false, measured: Some(Measured { kinds, pitch: None, ways: [None; 4] }) };
+        let clip = Clip { earlier: Box::default(), voice: vec![0.1; 1600], seconds: 2.0, pc: false, clean: false, reading: false, measured: Some(Measured { kinds, pitch: None, ways: [None; 4] }) };
         let limits = Limits::default();
         assert_eq!(felt(&limits, &clip, Some(limits.voice), "あはは"), Some(Feel::Laughing));
         assert_eq!(felt(&limits, &clip, Some(limits.voice - 0.01), "あはは"), None, "本人とはっきりしない声");
@@ -1580,12 +1589,12 @@ mod tests {
 
     #[test]
     fn only_the_registered_persons_clear_voice_is_sent_and_only_when_chosen() {
-        let clip = Clip { earlier: Box::default(), voice: vec![0.1; 1600], seconds: 2.0, pc: false, reading: false, measured: None };
+        let clip = Clip { earlier: Box::default(), voice: vec![0.1; 1600], seconds: 2.0, pc: false, clean: true, reading: false, measured: None };
         assert!(!sendable(&Limits::default(), Some(&clip), Some(0.9)), "はじめはオフ");
         let on = Limits { send_voice: true, ..Limits::default() };
         assert!(sendable(&on, Some(&clip), Some(on.voice)));
         assert!(!sendable(&on, Some(&clip), Some(on.voice - 0.01)) && !sendable(&on, Some(&clip), None) && !sendable(&on, None, Some(0.9)));
-        for mixed in [Clip { pc: true, ..clip.clone() }, Clip { reading: true, ..clip }] {
+        for mixed in [Clip { clean: false, ..clip.clone() }, Clip { reading: true, ..clip }] {
             assert!(!sendable(&on, Some(&mixed), Some(0.9)), "友達・動画・NEMU. の声が混ざっているかもしれない");
         }
     }
