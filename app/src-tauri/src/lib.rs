@@ -53,6 +53,7 @@ mod projects;
 mod routine;
 mod screen;
 mod screens;
+mod see;
 mod settings;
 mod shortcut;
 mod shortcut_icon;
@@ -253,7 +254,13 @@ pub fn run() {
             care::care_storage_progress,
             care::care_storage_stop,
             care::care_builds,
-            care::care_builds_remove
+            care::care_builds_remove,
+            see::see_view,
+            see::see_switch,
+            see::see_pause,
+            see::see_app,
+            see::see_clear,
+            see::see_look
         ])
         .setup(|app| {
             let window = app
@@ -300,6 +307,7 @@ pub fn run() {
             routine::start(app.handle().clone());
             // ビルドの片づけをオンにしていれば、古いビルドを消す
             care::start(app.handle().clone());
+            see::init(app.handle());
             // 使っていないあいだに、自分から踊りを覚える（はじめは「しない」）
             dances::practice::start(app.handle().clone());
             // クラウドにつないでいれば同期を始める。箱庭を進める PC かどうかを、箱庭より前に決める
