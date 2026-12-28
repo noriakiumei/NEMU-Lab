@@ -549,6 +549,14 @@ fn note(will: &Will, now: NaiveDateTime) -> String {
 mod tests {
     use super::*;
 
+    /// 画面側（`main.ts` の `chooseReact`）から届く形を読めるか。1 つでも足りないと、反応を選べず、ずっと「前のまま」になる
+    #[test]
+    fn reads_what_the_screen_sends_to_choose_a_reaction() {
+        serde_json::from_str::<heed::Seen>(r#"{"what":"music","sudden":false,"calm":null,"now":null}"#).unwrap();
+        serde_json::from_str::<Senses>(r#"{"scene":"alone","sitting":false,"canSit":true,"standUp":false,"walk":true,"dance":false,"hum":false,"pace":"mid"}"#).unwrap();
+        serde_json::from_str::<Body>(r#"{"typing":false,"busy":false,"asleep":false,"free":true}"#).unwrap();
+    }
+
     #[test]
     fn she_talks_about_her_tastes_only_when_asked() {
         assert!(about_lately("ネムって最近なにしてるの？") && about_lately("何が好き？"));

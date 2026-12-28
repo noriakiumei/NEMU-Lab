@@ -57,7 +57,7 @@ import { GoingHome } from "./going-home";
 import { readStrollLevel, STROLL_KEY, StrollDirector } from "./stroll";
 import { HEED_MUSIC_KEY, HEED_SOUND_KEY, HEED_TOUCH_KEY, HeedEars, Heeder, heeds, mockHeed, type HeedAnswer, type HeedSeen } from "./heed";
 import { Touch } from "./touch";
-import { CHAT_TYPING_KEY, mockWillMind, readWillLevel, WILL_KEY, WILL_TRY_KEY, WillRunner, type Will } from "./will";
+import { CHAT_TYPING_KEY, mockWillMind, readWillLevel, WILL_KEY, WILL_TRY_KEY, WillRunner, type Senses, type Will } from "./will";
 import { READ_AFTER, UserWork } from "./user-work";
 
 declare global {
@@ -351,7 +351,7 @@ const chooseReact = (free: (seen: HeedSeen) => boolean) =>
     ? (seen: HeedSeen) =>
         invoke<HeedAnswer | null>("heed_choose", {
           seen,
-          senses: { scene: nemu.scene, sitting: nemu.seated, canSit: nemu.canSitHere, standUp: nemu.mayStandUp, walk: strollLevel !== "off" && !nemu.seated, dance: false, pace: willLevel === "off" ? "low" : willLevel },
+          senses: { scene: nemu.scene, sitting: nemu.seated, canSit: nemu.canSitHere, standUp: nemu.mayStandUp, walk: strollLevel !== "off" && !nemu.seated, dance: false, hum: false, pace: willLevel === "off" ? "low" : willLevel } satisfies Senses,
           body: { typing: heedTyping(), busy: stroll.phase !== "off" || nemu.idleMotion !== null || will.active, asleep: nemu.idleMotion?.act === "doze", free: free(seen) },
         })
     : mockHeed;
