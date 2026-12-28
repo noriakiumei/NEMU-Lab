@@ -584,6 +584,7 @@ async fn send(
                     said: outline(&r.text).trim().chars().take(BUBBLE_CHARS).collect(),
                     mood: face_mood(room, *o, feel),
                     felt: felt_mood(room, *o, feel).is_some(),
+                    seen: false,
                 }),
             Err((o, e)) if *o == here => Some(BodyCommand::Say {
                 id: None,
@@ -1259,7 +1260,10 @@ pub fn post_seen(app: &AppHandle, text: &str) {
     }
     note(owner, crate::see::told::FOR_BRAIN);
     let short = clip(text, BUBBLE_CHARS);
-    send_to_body(app, BodyCommand::ChatReply { text: short.clone(), said: short, mood: None, felt: false });
+    // デスクトップにネルカがいるときは、ネムのことばを言わせない
+    if memory::active() == owner {
+        send_to_body(app, BodyCommand::ChatReply { text: short.clone(), said: short, mood: None, felt: false, seen: true });
+    }
     let _ = app.emit_to("settings", "chat-done", ());
 }
 
@@ -1457,6 +1461,7 @@ fn settle_forgotten(app: &AppHandle) {
 /// 起動しっぱなしの頭脳（チャット用・ルーティン用）を、ネムもネルカも止める（NEMU. を終了するとき・忘れたとき・記録を消したとき）
 pub fn shutdown() {
     early::cancel();
+    crate::see::look::stop();
     for table in [&AGENTS, &ROUTINE_AGENTS] {
         if let Ok(mut agents) = table.lock() {
             *agents = [None, None];

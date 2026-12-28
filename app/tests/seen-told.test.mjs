@@ -27,11 +27,15 @@ test("what NEMU. said about the screen is shown but never put in the turn", asyn
   dropTold(["めじるし"]);
   await loadTold([turn], read);
   assert.equal(shownText(turn), "（見たものの話）", "忘れたものは、もう出さない");
+  const late = { text: "（見たものの話）", seen: "2" };
+  await loadTold([late], async () => (dropTold(), "めじるし-9731"));
+  assert.equal(shownText(late), "（見たものの話）", "読んでいるあいだに消したら、出さない");
 });
 
 test("the chat history copies only the number", () => {
   // 記録に入る発言（push）に、返事そのものを足していないか
   const chat = readFileSync(new URL("../src/chat.ts", import.meta.url), "utf8");
   assert.match(chat, /seen: answer\.seen \?\? undefined/);
+  assert.ok(chat.indexOf("  save();\n  await readTold();") > 0, "届いた返事は、読むのを待たずに記録に残す");
   assert.equal(chat.match(/shownText\(/g).length, 1, "返事そのものを使うのは、画面に出すところだけ");
 });

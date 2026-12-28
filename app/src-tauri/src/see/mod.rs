@@ -191,6 +191,9 @@ pub fn toggle_pause(app: &AppHandle) -> Result<(), String> {
 
 /// 「ちょっと見ないで」を始める・やめる。止めているあいだに始めると、そこから 1 時間に延びる
 fn pause(app: &AppHandle, on: bool) -> Result<(), String> {
+    if on {
+        look::stop();
+    }
     let saved = change(app, on, |s| {
         s.paused_until = on.then(|| now() + PAUSE);
         Ok(())

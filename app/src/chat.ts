@@ -1257,8 +1257,9 @@ async function collect() {
   busyRoom = status.busy ? status.room : null;
   busySpeaker = status.busy ? status.speaker : null;
   showWaiting(status.busy);
-  await readTold();
+  // 受け取った返事を、待たずに記録に残してから読む
   save();
+  await readTold();
   render();
 }
 

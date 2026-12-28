@@ -886,7 +886,7 @@ function handle(command: BodyCommand) {
       danceChoice.replied();
       hushedUntil = 0; // このあとは、待機の場面（together）が止める
       if (isNemu()) will.cared(0.4, true);
-      if (nemu.panelAmount > 0.02) panel.step(command.text);
+      if (nemu.panelAmount > 0.02 && !command.seen) panel.step(command.text);
       speak([command.text], undefined, done, false); // 声は、チャットの側が返事の全文を読む
       nemu.sayReply(command.said, asFeeling(command.mood), bubbleMs(command.text) / 1000, command.felt);
       break;

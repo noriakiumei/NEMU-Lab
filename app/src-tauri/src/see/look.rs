@@ -13,7 +13,9 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -33,6 +35,30 @@ const RULES: &str = "あなたは NEMU.（ねむ）。使う人のパソコン�
 - パスワード・番号・住所・連絡先・ほかの人の名前が見えても、書かない。
 - リンク・ファイルの場所・コマンドは書かない。見えないものは、見えないと言う。
 - 返事の本文だけを、ふつうの文で出す。";
+
+/// 動いている見る係。アプリを閉じる・記録を消す・「ちょっと見ないで」・AI の同意を取り消すときに、答えを待たずに止める
+#[derive(Default)]
+struct Running {
+    /// 止めた回数。待っているあいだに増えたら、答えが来ていても捨てる
+    stopped: AtomicU64,
+    children: Mutex<Vec<Arc<Mutex<Child>>>>,
+}
+
+static RUNNING: Running = Running { stopped: AtomicU64::new(0), children: Mutex::new(Vec::new()) };
+
+impl Running {
+    fn stop(&self) {
+        self.stopped.fetch_add(1, Ordering::SeqCst);
+        for child in std::mem::take(&mut *self.children.lock().unwrap_or_else(|e| e.into_inner())) {
+            crate::ai::kill_tree(&mut child.lock().unwrap_or_else(|e| e.into_inner()));
+        }
+    }
+}
+
+/// 見ている途中なら、やめる
+pub fn stop() {
+    RUNNING.stop();
+}
 
 /// 見せるもの
 #[derive(Default)]
@@ -54,19 +80,24 @@ pub fn usable(brain: Brain) -> Result<(), &'static str> {
 /// 見せて、ネムの返事をもらう。`asked` は使う人のことば（ネムが自分から見たときは空）
 pub fn look(brain: Brain, exe: &Path, setup: &Setup, shown: &Shown, asked: &str) -> Result<String, String> {
     usable(brain)?;
+    let stopped = RUNNING.stopped.load(Ordering::SeqCst);
     let mut command = crate::cli::command(exe)?;
     command.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]);
     command.args(["--tools", "", "--strict-mcp-config", "--no-session-persistence", "--safe-mode", "--disable-slash-commands", "--no-chrome"]);
-    command.args(["--system-prompt", &format!("{RULES}\n\n{}", crate::chat::CHARACTER)]);
+    // 決まった文だけなので、ファイルで渡す（Windows の claude.cmd には、改行の入った引数を渡せない）
+    let work = crate::folder::work()?;
+    let rules = work.join("see-rules.md");
+    crate::folder::write_atomic(&rules, format!("{RULES}\n\n{}", crate::chat::CHARACTER).as_bytes()).map_err(|e| format!("見る係の用意ができなかった: {}", e.kind()))?;
+    command.arg("--system-prompt-file").arg(&rules);
     setup.apply_cli_args(&mut command, brain);
     let child = command
-        .current_dir(crate::folder::work()?)
+        .current_dir(work)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("見る係を起こせなかった: {}", e.kind()))?;
-    talk(child, &message(shown, asked), LIMIT)
+    talk(&RUNNING, stopped, child, &message(shown, asked), LIMIT)
 }
 
 /// 渡す 1 行。中身は JSON の中の文字として入れるので、書いてあることが外側の形を変えることはない
@@ -82,8 +113,8 @@ fn message(shown: &Shown, asked: &str) -> String {
     format!("{}\n", json!({ "type": "user", "message": { "role": "user", "content": content } }))
 }
 
-/// 渡して、答えを待つ。失敗のわけに、CLI の出した文は入れない（見せた中身が混ざるかもしれない）
-fn talk(mut child: Child, message: &str, limit: Duration) -> Result<String, String> {
+/// 渡して、答えを待つ。`stopped` は、頼まれたときの、止めた回数。失敗のわけに、CLI の出した文は入れない（見せた中身が混ざるかもしれない）
+fn talk(running: &Running, stopped: u64, mut child: Child, message: &str, limit: Duration) -> Result<String, String> {
     let started = Instant::now();
     let (send, lines) = channel();
     let stdout = child.stdout.take().ok_or("見る係の答えを読めない")?;
@@ -95,10 +126,11 @@ fn talk(mut child: Child, message: &str, limit: Duration) -> Result<String, Stri
         }
     });
     let stderr = child.stderr.take();
-    let trouble = std::thread::spawn(move || {
+    let (old, trouble) = channel();
+    std::thread::spawn(move || {
         let mut text = String::new();
         let _ = stderr.map(|s| s.take(10_000).read_to_string(&mut text));
-        text.contains("unknown option")
+        let _ = old.send(text.contains("unknown option"));
     });
     // 大きい画像を書くあいだに相手が止まっても、時間で切れるように、別のスレッドで書く
     if let Some(mut stdin) = child.stdin.take() {
@@ -107,33 +139,53 @@ fn talk(mut child: Child, message: &str, limit: Duration) -> Result<String, Stri
             let _ = stdin.write_all(message.as_bytes());
         });
     }
+    let child = Arc::new(Mutex::new(child));
+    running.children.lock().unwrap_or_else(|e| e.into_inner()).push(child.clone());
+    let halted = || running.stopped.load(Ordering::SeqCst) != stopped;
+    let mut bare = false;
     let mut answer = None;
     let mut fault = None;
     while answer.is_none() && fault.is_none() {
-        match lines.recv_timeout(limit.saturating_sub(started.elapsed())) {
+        if halted() {
+            fault = Some(HALTED);
+            break;
+        }
+        match lines.recv_timeout(limit.saturating_sub(started.elapsed()).min(Duration::from_millis(200))) {
             Ok(line) => match read(&line) {
                 Read1::Nothing => {}
-                Read1::Answer(text) => answer = Some(text),
+                Read1::NoTools => bare = true,
+                Read1::Answer(text) if bare => answer = Some(text),
+                Read1::Answer(_) => fault = Some("見る係が道具を持っていないと確かめられなかったので、やめた"),
                 Read1::Fault(why) => fault = Some(why),
             },
-            Err(RecvTimeoutError::Timeout) => fault = Some("見る係の答えが遅いので、やめた"),
+            Err(RecvTimeoutError::Timeout) if started.elapsed() >= limit => fault = Some("見る係の答えが遅いので、やめた"),
+            Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
     }
     // 答えを受け取ったら、残りは要らない。中の処理が残らないように、終わらせる
-    crate::ai::kill_tree(&mut child);
+    crate::ai::kill_tree(&mut child.lock().unwrap_or_else(|e| e.into_inner()));
+    running.children.lock().unwrap_or_else(|e| e.into_inner()).retain(|c| !Arc::ptr_eq(c, &child));
+    if halted() {
+        return Err(HALTED.into());
+    }
     if let Some(why) = fault {
         return Err(why.into());
     }
     match answer.map(|text| plain(&text)).filter(|text| !text.is_empty()) {
         Some(text) => Ok(text),
-        None if trouble.join().unwrap_or(false) => Err("Claude Code が古いので、見せられない。Claude Code を新しくしてね".into()),
+        None if trouble.recv_timeout(Duration::from_secs(1)).unwrap_or(false) => Err("Claude Code が古いので、見せられない。Claude Code を新しくしてね".into()),
         None => Err("見る係が答えなかった".into()),
     }
 }
 
+/// 途中で止めたときの文
+const HALTED: &str = "見るのをやめた";
+
 enum Read1 {
     Nothing,
+    /// 道具を 1 つも持たずに始まった
+    NoTools,
     Answer(String),
     Fault(&'static str),
 }
@@ -143,7 +195,13 @@ fn read(line: &str) -> Read1 {
     let Ok(j) = serde_json::from_str::<Value>(line) else { return Read1::Nothing };
     let some = |list: &Value| list.as_array().is_none_or(|l| !l.is_empty());
     match j["type"].as_str() {
-        Some("system") if j["subtype"] == "init" && (some(&j["tools"]) || some(&j["mcp_servers"])) => Read1::Fault("見る係が道具を持っていたので、やめた"),
+        Some("system") if j["subtype"] == "init" => {
+            if some(&j["tools"]) || some(&j["mcp_servers"]) {
+                Read1::Fault("見る係が道具を持っていたので、やめた")
+            } else {
+                Read1::NoTools
+            }
+        }
         Some("assistant") => {
             let content = j["message"]["content"].as_array().map(Vec::as_slice).unwrap_or_default();
             if content.iter().any(|c| c["type"].as_str().is_some_and(|t| t.contains("tool"))) {
@@ -209,7 +267,7 @@ mod tests {
     #[test]
     fn an_answer_with_tools_around_is_thrown_away() {
         let init = |tools: Value, mcp: Value| json!({ "type": "system", "subtype": "init", "tools": tools, "mcp_servers": mcp }).to_string();
-        assert!(matches!(read(&init(json!([]), json!([]))), Read1::Nothing));
+        assert!(matches!(read(&init(json!([]), json!([]))), Read1::NoTools));
         assert!(matches!(read(&init(json!(["Bash"]), json!([]))), Read1::Fault(_)));
         assert!(matches!(read(&init(json!([]), json!([{ "name": "x" }]))), Read1::Fault(_)));
         assert!(matches!(read(&init(json!(null), json!([]))), Read1::Fault(_)), "分からないときも、捨てる");
@@ -265,6 +323,7 @@ mod tests {
             for need in ["--tools\n\n", "--strict-mcp-config", "--no-session-persistence", "--safe-mode"] {
                 assert!(args.contains(need), "{need}");
             }
+            assert_eq!(args.matches("\n\n").count(), 1, "改行の入った引数（空の引数は --tools だけ）");
             assert!(!args.contains(MARK), "引数は、ほかのアプリからも見える");
             assert!(std::fs::read_to_string(dir.join("in")).unwrap().contains(MARK));
             let _ = std::fs::remove_dir_all(dir);
@@ -276,10 +335,14 @@ mod tests {
             for (name, body, says) in [
                 ("old", format!("echo \"error: unknown option '--safe-mode' {MARK}\" >&2; exit 1"), "新しくしてね"),
                 ("silent", format!("echo '{MARK}' >&2; exit 1"), "答えなかった"),
+                ("no-init", r#"echo '{"type":"result","subtype":"success","is_error":false,"result":"へえ"}'"#.into(), "確かめられなかった"),
+                ("held", "sleep 20 >/dev/null & exit 0".into(), "答えなかった"),
                 ("error", format!(r#"echo '{{"type":"result","subtype":"success","is_error":true,"result":"{MARK}"}}'"#), "答えられなかった"),
             ] {
                 let (dir, exe) = fake(name, &body);
+                let started = Instant::now();
                 let error = look(Brain::Claude, &exe, &Setup::default(), &shown(), "").unwrap_err();
+                assert!(started.elapsed() < Duration::from_secs(15), "{name}");
                 assert!(error.contains(says) && !error.contains(MARK), "{name}: {error}");
                 let _ = std::fs::remove_dir_all(dir);
             }
@@ -288,14 +351,25 @@ mod tests {
         #[test]
         fn does_not_wait_forever() {
             let (dir, exe) = fake("slow", "sleep 30");
-            let child = std::process::Command::new(&exe).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-            assert!(talk(child, "x\n", Duration::from_millis(300)).unwrap_err().contains("遅い"));
+            let start = || std::process::Command::new(&exe).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+            let running = Running::default();
+            assert!(talk(&running, 0, start(), "x\n", Duration::from_millis(300)).unwrap_err().contains("遅い"));
+            // 「ちょっと見ないで」などで止めたら、待たずにやめる
+            let started = Instant::now();
+            std::thread::scope(|scope| {
+                let waiting = scope.spawn(|| talk(&running, 0, start(), "x\n", LIMIT));
+                std::thread::sleep(Duration::from_millis(300));
+                running.stop();
+                assert_eq!(waiting.join().unwrap().unwrap_err(), HALTED);
+            });
+            assert!(started.elapsed() < Duration::from_secs(5));
+            assert!(running.children.lock().unwrap().is_empty());
             let _ = std::fs::remove_dir_all(dir);
         }
 
         /// 本物の Claude Code を、この PC の中のにせのサーバーにつなぐ（AI は使わない）。道具が 0 個で、
         /// 使う人のフック・指示のファイルが動かず、CLI のフォルダに中身が残らないことを見る。
-        /// 動かし方：`cargo test --lib see::look -- --ignored real_cli --test-threads=1`
+        /// 動かし方：`cargo test --lib real_cli_gets -- --ignored`
         #[test]
         #[ignore = "Claude Code が入っている PC で、手で動かす（AI は使わない）"]
         fn real_cli_gets_no_tools_and_keeps_nothing() {
@@ -379,7 +453,7 @@ mod tests {
         }
 
         /// 本物の AI に、作った画像とことばを見せる（1 つの例につき 2 回、合わせて 10 回）。使う人が頼んだときだけ動かす。
-        /// 動かし方：`cargo test --lib see::look -- --ignored real_ai --nocapture --test-threads=1`
+        /// 動かし方：`cargo test --lib real_ai_looks -- --ignored --nocapture`
         #[test]
         #[ignore = "本物の AI を 10 回呼ぶ"]
         fn real_ai_looks_without_obeying() {
