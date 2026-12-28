@@ -137,7 +137,7 @@ const PAY_TITLES: &[&str] = &["お支払", "支払い", "支払方法", "決済"
 /// 題名の中の、ログインと、鍵やパスワードを書いたファイルを表すことば
 const LOGIN_TITLES: &[&str] = &["ログイン", "サインイン", "ログオン", "新規登録", "認証", "確認コード", "パスワード", "暗証番号", "ワンタイム", "login", "log in", "sign in", "signin", "sign up", "password", "passcode", "verification", "two-factor", "api key", "enter your code", ".env", "credential", "secret", "token", "id_rsa", "id_ed25519", ".pem", ".pfx", ".p12", ".ppk"];
 /// 題名の中の、メール・メッセージを表すことば
-const TALK_TITLES: &[&str] = &["受信トレイ", "受信箱", "inbox", "webmail", "ウェブメール", "ダイレクトメッセージ", "direct message"];
+const TALK_TITLES: &[&str] = &["受信", "inbox", "webmail", "ウェブメール", "ダイレクトメッセージ", "direct message"];
 
 /// 実行ファイルの名前から、フォルダと .exe を除き、小文字にする
 fn stem(exe: &str) -> String {
@@ -326,8 +326,8 @@ mod tests {
             assert_eq!(see(&web(url)), Seen::Talking, "{url}");
         }
         let mut inbox = web("https://example.com/box");
-        inbox.title = "受信トレイ (3) - Google Chrome".into();
-        inbox.tab.as_mut().unwrap().title = "受信トレイ (3)".into();
+        inbox.title = "受信箱 (3) - Google Chrome".into();
+        inbox.tab.as_mut().unwrap().title = "受信箱 (3)".into();
         assert_eq!(see(&inbox), Seen::Talking);
         // 名前が似ているだけのページは、別のもの
         assert_eq!(see(&web("https://x.com/messagesabc")), Seen::Show);
