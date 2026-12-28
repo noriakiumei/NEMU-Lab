@@ -12,7 +12,7 @@ NEMU.（ネム）のチャットの返事を、[Irodori-TTS](https://github.com/
 ## しくみ
 
 - `app/src/voice.ts`（頼む側と、設定の「声」のタブ）→ `app/src-tauri/src/voice.rs`（ワーカーを 1 つ動かす）→ `app/src-tauri/voice/irodori_voice.py`（声を作って鳴らす）。
-- **録音したセリフ**：`app/src-tauri/voice/presets.json` にある文は、同じフォルダの音声をそのまま鳴らす。モデルを読み込まないので、すぐ鳴る。よく出るセリフは、ここに足す。
+- **録音したセリフ**：`app/src-tauri/voice/presets.json` にある文は、同じフォルダの音声をそのまま鳴らす。モデルを読み込まないので、すぐ鳴る。よく出るセリフは、ここに足す。`voices` のある行は鼻歌（決定 [094](decisions/094-nemu-hums.md)）で、書いてある声のときだけ鳴らし、ほかの声では作らずに黙る。
 - **ほかの文（speech.cpp）**：下の「speech.cpp で作る」。
 - **ほかの文（Irodori）**：Irodori-TTS v5 Small の MF 版（少ない計算で作れる版）が `hf-cache` にあればそれで、なければ v5 Small で作る。NVIDIA の GPU と CUDA 版の PyTorch があれば GPU、なければ CPU で動く（`NEMU_VOICE_DEVICE` で選べる）。メモリが 6 GB 以上の GPU がある PC では、アプリの起動のときにモデルの用意を始め、15 分使わなければ降ろす。それ以外の PC では、はじめて使うときに読み込み、3 分で降ろす（4 GB の GPU では、読み込んだままだと空きが 190 MiB ほどしか残らない）。GPU のメモリが 6 GB より少なければ、最後の音にするところは CPU で行う。
 - チャットは、使う人が送ったときにモデルの用意を始め、返事が文の区切りまで届いたところから順に作る。グループチャットでは、発言を順に読む。ネルカの返事は、ネルカの声（ElevenLabs）があるときだけ読む（#610）。
@@ -231,6 +231,7 @@ voice 14:06:50.902 played id=6.2 seconds=0.89 heard=0.84 end=whole
 - 待ち受けでは、NEMU. が話している途中に声が重なると、読み上げを一瞬休め、声が続いていれば止めて聞く。くわしくは [080](decisions/080-talk-over.md)
 - 待ち受けでは、使う人が NEMU. に話しかけた声にだけ答える。通話中は、名前を呼ぶか、会話の続きのとき。ほかの人・ゲーム・動画の声は、設定の「声の聞き分け」で声を登録すると見分ける。流したものは AI に渡さない。くわしくは [083](decisions/083-answer-only-when-spoken-to.md)、点数と記録は [082](decisions/082-who-speaks-log.md)、セリフの記録と評価は [084](decisions/084-keep-heard-words.md)、声の調子（大きさ・高さ・抑揚・速さ）とふだんとの差は [089](decisions/089-voice-tone-log.md)、話・笑い・歌の見立ては [090](decisions/090-tell-laughs-and-songs.md)。はっきり分かったときは、NEMU. の表情と話し方を合わせる（[091](decisions/091-answer-in-tune.md)。答えるかには使わない）
 - 話した声を、文字と一緒に、声のまま Antigravity に渡せる（設定の「声の聞き分け」。声が Google に送られるので、はじめはオフ）。声と文字の名前・日時・数・頼みごとが食い違ったら、進めも覚えもせずに聞き返す。くわしくは [092](decisions/092-voice-to-antigravity.md)
+- 笑っている・歌っているとはっきり分かったことを、短い文で頭脳に伝えられる（設定の「声の聞き分け」。はじめはオフ。声は送らない）。くわしくは [096](decisions/096-tell-the-brain-laughs.md)
 - 待ち受けの話し終わりは、ことばの終わり方で決める：言い終えた形なら 1.2 秒、どちらともいえなければ 2 秒、まだ続く形なら 3.5 秒黙ったところ。くわしくは [079](decisions/079-wait-by-words.md)
 - 待ち受けでは、話し終わりを待つあいだに、0.9 秒黙ったところで返事の用意を先に始める（声と文字は、話し終わりと決まるまで出さない。話が続いたら捨てる）。頭脳に先に渡すのは Claude Code のときだけ。くわしくは [071](decisions/071-early-reply.md)
 - 待ち受けでは、話している途中の言葉を、NEMU. の足もととチャットの入力欄の上に文字で出す。YouTube など、この PC から出ている音は、マイクの音から消してから聞き取る。くわしくは [078](decisions/078-hear-over-speakers.md)

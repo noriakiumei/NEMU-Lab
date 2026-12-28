@@ -31,13 +31,16 @@ function make(act, { say = true, level = "mid" } = {}) {
     idling: null,
     walking: false,
     dancing: false,
-    senses: { scene: "alone", sitting: false, canSit: true, standUp: false, walk: true, dance: true },
+    humming: false,
+    senses: { scene: "alone", sitting: false, canSit: true, standUp: false, walk: true, dance: true, hum: true },
     say: (words) => log.push(`say:${words}`),
     idle: (name) => (log.push(`idle:${name}`), (stage.idling = name)),
     walk: () => (log.push("walk"), (stage.walking = true)),
     seat: (on) => log.push(`seat:${on}`),
     dance: () => (log.push("dance"), (stage.dancing = true)),
     endDance: () => (log.push("endDance"), (stage.dancing = false)),
+    hum: () => (log.push("hum"), (stage.humming = true)),
+    endHum: () => (log.push("endHum"), (stage.humming = false)),
   };
   let asked = 0;
   const mind = {
@@ -221,4 +224,20 @@ test("意思で踊っているあいだに本物の曲が鳴り始めたら、�
   idle.stage.music = true;
   await idle.run(0.2);
   assert.deepEqual(idle.log, ["idle:stretch"]);
+});
+
+test("口ずさみ終わったら知らせる。話しかけられた・曲が鳴り始めたら、やめる", async () => {
+  const w = make({ do: "hum" }, { say: false });
+  await w.run(8);
+  assert.deepEqual(w.log, ["hum"]);
+  w.stage.humming = false;
+  await w.run(0.3);
+  assert.deepEqual(w.log, ["hum", "done:1"]);
+  for (const cut of [(m) => m.runner.stop(), (m) => (m.stage.music = true)]) {
+    const m = make({ do: "hum" }, { say: false });
+    await m.run(5.5);
+    cut(m);
+    await m.run(0.2);
+    assert.deepEqual(m.log, ["hum", "endHum", "stopped:1"]);
+  }
 });

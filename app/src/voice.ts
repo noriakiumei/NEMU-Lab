@@ -65,7 +65,8 @@ const STYLES: Record<Emotion, VoiceStyle> = {
 export type VoiceEngine = "speechcpp" | "irodori";
 type VoiceRequest =
   | { type: "configure"; enabled: boolean; volume: number; engine?: VoiceEngine; localOnly: boolean; pattern?: VoicePattern; restMinutes?: number }
-  | { type: "bubble"; text: string; style: VoiceStyle; pattern?: VoicePattern; queue?: BubbleQueue };
+  | { type: "bubble"; text: string; style: VoiceStyle; pattern?: VoicePattern; queue?: BubbleQueue }
+  | { type: "humStop" };
 
 // 1 つずつ順に渡す。続けて出した設定が入れ替わって届くと、画面と違う声で話すことがある
 let sent: Promise<unknown> = Promise.resolve();
@@ -148,6 +149,23 @@ export function sayBubble(text: string, emotion: Emotion = "neutral", queue: Bub
     reactedAt = now;
   }
   void request({ type: "bubble", text, style: STYLES[emotion], queue });
+}
+
+let humVoice = false;
+/** 鼻歌の録音と同じ声（パターン2・3）で話せるか。その声は speech.cpp でだけ話せ、なければワーカーがパターン1 で代わりに話す */
+export async function checkHumVoice() {
+  humVoice = voiceEngine() !== "irodori" && (await voicePc()).found.speechcpp;
+}
+export const canHumVoice = () => humVoice;
+
+/** 録音してある鼻歌を鳴らす（hum.ts）。何も鳴っていないときだけ */
+export function sayHum(text: string) {
+  void request({ type: "bubble", text, style: "sleepy", queue: "light" });
+}
+
+/** 鳴っている鼻歌だけを止める（ほかの声は止めない） */
+export function stopHum() {
+  void request({ type: "humStop" });
 }
 
 /** 前の声を止めて、すぐ読み上げる（設定の「聞く」と、終わりのあいさつ） */

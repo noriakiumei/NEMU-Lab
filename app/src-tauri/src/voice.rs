@@ -134,6 +134,8 @@ pub enum VoiceRequest {
     ChatFinish { text: String },
     ChatStop,
     Stop,
+    /// 鳴っている鼻歌だけを止める（決定 094）
+    HumStop,
     /// 鳴っている声を、その場で休める（on）・続ける。使う人が割り込んだかを確かめるあいだだけ（hear/over.rs）
     Hush { on: bool },
     /// 使う人が話している途中の、短い相づち（決定 087）。何も鳴っていないときだけ鳴らし、鳴っていることは知らせてこない。
@@ -355,6 +357,12 @@ pub fn speaking() -> bool {
     now.on || now.voicing
 }
 
+/// 声を作っているか・鳴っているかを、デスクトップのキャラに知らせる（返事の声より先に、踊り・鼻歌を始めないように）
+fn tell_voicing(app: &AppHandle) {
+    use tauri::Emitter;
+    let _ = app.emit_to("main", "voice-voicing", speaking());
+}
+
 pub fn stage(app: &AppHandle, name: &str) {
     use tauri::Emitter;
     let mut current = STAGE.lock().unwrap_or_else(|e| e.into_inner());
@@ -456,6 +464,7 @@ fn start_worker(app: &AppHandle, runtime: &Runtime, engine: Engine) -> std::io::
                     continue;
                 }
                 if value.as_ref().is_some_and(|v| sounding().report(worker, v, std::time::Instant::now())) {
+                    tell_voicing(&app);
                     continue;
                 }
                 if let Some(report) = value.as_ref().and_then(cloud_report) {
@@ -494,6 +503,7 @@ fn start_worker(app: &AppHandle, runtime: &Runtime, engine: Engine) -> std::io::
                 }
             }
             sounding().worker_ended(worker, std::time::Instant::now());
+            tell_voicing(&app);
         });
     }
     Ok(child)
@@ -898,7 +908,7 @@ pub fn voice_request(app: AppHandle, voice: State<'_, Voice>, request: VoiceRequ
                 return Ok(());
             }
         }
-        VoiceRequest::Configure { .. } | VoiceRequest::ChatStop => {}
+        VoiceRequest::Configure { .. } | VoiceRequest::ChatStop | VoiceRequest::HumStop => {}
         _ => return Err("使えない読み上げ操作です".into()),
     }
     voice.request(&app, request)
