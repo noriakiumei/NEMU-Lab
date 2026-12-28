@@ -260,7 +260,7 @@ html,
 .who-head .chip.is-right { border-color: var(--color-success); }
 .who-head .chip:is(.is-missed, .is-wrong) { color: var(--color-danger); border-color: var(--color-danger); }
 #hear-who-moods :is(th, td) { white-space: nowrap; }
-#hear-who-moods[hidden], .who-marks[hidden] { display: none; }
+#hear-who-moods[hidden], .who-marks[hidden], .who-marks .button[hidden] { display: none; }
 .who-marks .button { padding: 0 var(--space-md); }
 .who-mixed { display: inline-flex; align-items: center; gap: var(--space-xs); min-height: 40px; font: var(--type-label-md); cursor: pointer; }
 .who-meant .input { flex: 1 1 240px; min-width: 0; }

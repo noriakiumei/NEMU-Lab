@@ -257,13 +257,19 @@ pub enum Label {
 
 /// 使う人が付ける、声の調子の印（決定 089）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 pub enum Mood {
     /// ふだんどおり
     Usual,
     Lively,
     Tired,
     Irritated,
+    /// 笑い声だけ
+    LaughOnly,
+    /// 笑いながら話す
+    LaughTalk,
+    Singing,
+    /// 笑い方を分ける前の印。新しくは付けない
     Laughing,
 }
 
@@ -419,51 +425,65 @@ fn everyday(row: &Row, limit: f32) -> bool {
     row.own(limit) && row.pitch.is_some() && row.moods().iter().all(|mood| *mood == Mood::Usual)
 }
 
-/// `before`（古い順）の最近の記録から出した、ふだんの値（真ん中の値）。数ごとに、足りなければ None
-fn usual(before: &[Row], limit: f32) -> Tone {
-    let recent: Vec<Tone> = before.iter().rev().filter(|row| everyday(row, limit)).take(RECENT).map(Row::tone).collect();
-    std::array::from_fn(|i| {
-        let numbers = || recent.iter().map(|tone| tone[i]);
-        spread(numbers()).filter(|_| numbers().flatten().count() >= ENOUGH_ROWS).map(|spread| spread.1)
-    })
+/// 最近の記録から出した、ふだんの値（真ん中の値）。どの記録・どの印も、この 1 つと比べる。`rows` は古い順。数ごとに、足りなければ None
+fn usual(rows: &[Row], limit: f32) -> Tone {
+    let recent: Vec<Tone> = rows.iter().rev().filter(|row| everyday(row, limit)).take(RECENT).map(Row::tone).collect();
+    std::array::from_fn(|i| Some(middle(recent.iter().map(|tone| tone[i]))).filter(|(count, _)| *count >= ENOUGH_ROWS).and_then(|(_, middle)| Some(middle?.1)))
 }
 
-/// 記録 1 つの、声の調子と、その前までのふだんとの差（大きさは dB、高さと抑揚は半音、速さは 1 秒の字数）
+/// 数のある記録の件数と、真ん中の半分：下から 4 分の 1・真ん中・上から 4 分の 1 の値。いちばん端の 1 件に引っぱられない
+fn middle(numbers: impl Iterator<Item = Option<f32>>) -> (usize, Option<Spread>) {
+    let mut numbers: Vec<f32> = numbers.flatten().collect();
+    numbers.sort_by(f32::total_cmp);
+    let at = |share: f32| {
+        let place = (numbers.len() - 1) as f32 * share;
+        let (low, high) = (numbers[place.floor() as usize], numbers[place.ceil() as usize]);
+        low + (high - low) * place.fract()
+    };
+    (numbers.len(), (!numbers.is_empty()).then(|| Spread(at(0.25), at(0.5), at(0.75))))
+}
+
+/// 記録 1 つの、声の調子と、ふだんとの差（大きさは dB、高さと抑揚は半音、速さは 1 秒の字数）
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 struct Heard {
     tone: Tone,
     apart: Tone,
 }
 
-/// `rows`（古い順）の `at` 番めの声の調子。本人の声と分からなければ None
-fn heard(rows: &[Row], at: usize, limit: f32) -> Option<Heard> {
-    let row = rows.get(at).filter(|row| row.own(limit))?;
-    let (tone, usual) = (row.tone(), usual(&rows[..at], limit));
+/// 本人の声と分からなければ None
+fn heard(row: &Row, usual: &Tone, limit: f32) -> Option<Heard> {
+    let tone = Some(row).filter(|row| row.own(limit))?.tone();
     let apart = std::array::from_fn(|i| tone[i].zip(usual[i]).map(|(now, usual)| if i == 1 { tone::semitones(now, usual) } else { now - usual }));
     Some(Heard { tone, apart })
 }
 
-/// 調子の印ごとのまとめ：4 つの数の散らばりと、ふだんとの差の散らばり。数は 1 件の全体のものなので、印が 2 つ以上の記録は、組み合わせごとに分ける
+/// 調子の印ごとのまとめ。数は 1 件の全体のものなので、印が 2 つ以上の記録は、組み合わせごとに分ける
 #[derive(Debug, PartialEq, Serialize)]
 struct MoodGroup {
     moods: Vec<Mood>,
     count: usize,
+    /// 4 つの数ごとの、ふだんとの差を出せた件数
+    counts: [usize; 4],
     tone: [Option<Spread>; 4],
     apart: [Option<Spread>; 4],
 }
 
-fn moods(rows: &[Row], limit: f32) -> Vec<MoodGroup> {
+fn moods(rows: &[Row], usual: &Tone, limit: f32) -> Vec<MoodGroup> {
     let mut by: std::collections::BTreeMap<Vec<Mood>, Vec<Heard>> = Default::default();
-    for (at, row) in rows.iter().enumerate() {
-        if let Some(heard) = row.mood.and_then(|_| heard(rows, at, limit)) {
+    for row in rows.iter().filter(|row| row.mood.is_some()) {
+        if let Some(heard) = heard(row, usual, limit) {
             by.entry(row.moods()).or_default().push(heard);
         }
     }
-    let group = |(moods, all): (Vec<Mood>, Vec<Heard>)| MoodGroup {
-        moods,
-        count: all.len(),
-        tone: std::array::from_fn(|i| spread(all.iter().map(|heard| heard.tone[i]))),
-        apart: std::array::from_fn(|i| spread(all.iter().map(|heard| heard.apart[i]))),
+    let group = |(moods, all): (Vec<Mood>, Vec<Heard>)| {
+        let apart: [_; 4] = std::array::from_fn(|i| middle(all.iter().map(|heard| heard.apart[i])));
+        MoodGroup {
+            moods,
+            count: all.len(),
+            counts: std::array::from_fn(|i| apart[i].0),
+            tone: std::array::from_fn(|i| middle(all.iter().map(|heard| heard.tone[i])).1),
+            apart: apart.map(|(_, middle)| middle),
+        }
     };
     // 印が 1 つのものを先に出す
     let (alone, several): (Vec<_>, Vec<_>) = by.into_iter().partition(|(moods, _)| moods.len() < 2);
@@ -903,7 +923,8 @@ pub struct State {
     /// 前の登録のものも合わせて、消せる記録があるか
     kept: bool,
     groups: Vec<Group>,
-    /// 調子の印ごとのまとめと、ふだんの値を出すのに足りない記録の数
+    /// ふだんの声の調子と、調子の印ごとのまとめと、ふだんの値を出すのに足りない記録の数
+    usual: Tone,
     moods: Vec<MoodGroup>,
     lacking: usize,
     /// 新しいものから
@@ -938,8 +959,9 @@ pub fn hear_who(app: AppHandle, limit: usize) -> Option<State> {
     let (label, left) = labeled(*lock(&LABEL), Instant::now());
     let mine = limits().voice;
     // `RUN` は待ち受けの耳も見るので、取る前に計算しておく
-    let (moods, lacking) = (moods(&rows, mine), ENOUGH_ROWS.saturating_sub(rows.iter().filter(|row| everyday(row, mine)).count()));
-    let recent = rows.iter().enumerate().rev().take(limit).map(|(at, row)| Shown { check: row.check(), slips: row.slips(), heard: heard(&rows, at, mine), row: row.clone() }).collect();
+    let usual = usual(&rows, mine);
+    let (moods, lacking) = (moods(&rows, &usual, mine), ENOUGH_ROWS.saturating_sub(rows.iter().filter(|row| everyday(row, mine)).count()));
+    let recent = rows.iter().rev().take(limit).map(|row| Shown { check: row.check(), slips: row.slips(), heard: heard(row, &usual, mine), row: row.clone() }).collect();
     let run = lock(&RUN);
     Some(State {
         ready: model.is_file(),
@@ -955,6 +977,7 @@ pub fn hear_who(app: AppHandle, limit: usize) -> Option<State> {
         label_left: left.map(|left| left.as_secs()),
         kept: length(&log_file(&dir)) > 0,
         groups: groups(&rows),
+        usual,
         moods,
         lacking,
         recent,
@@ -1174,8 +1197,8 @@ mod tests {
     fn the_usual_voice_needs_enough_records() {
         let mut rows = vec![spoken(-30.0, 100.0); ENOUGH_ROWS - 1];
         rows.push(spoken(-24.0, 200.0));
-        let last = |rows: &[Row]| heard(rows, rows.len() - 1, 0.36).unwrap();
-        assert_eq!(last(&rows), Heard { tone: [Some(-24.0), Some(200.0), Some(4.0), Some(6.0)], apart: [None; 4] }, "その記録より前が足りない");
+        let last = |rows: &[Row]| heard(rows.last().unwrap(), &usual(&rows[..rows.len() - 1], 0.36), 0.36).unwrap();
+        assert_eq!(last(&rows), Heard { tone: [Some(-24.0), Some(200.0), Some(4.0), Some(6.0)], apart: [None; 4] });
         rows.insert(0, spoken(-30.0, 100.0));
         assert_eq!(last(&rows).apart, [Some(6.0), Some(12.0), Some(0.0), Some(0.0)]);
         // 聞き取れなかった記録の速さは、0 とみない
@@ -1195,15 +1218,15 @@ mod tests {
         };
         let mut rows = vec![spoken(-30.0, 100.0); ENOUGH_ROWS];
         for other in [odd(|r| r.voice = Some(0.3)), odd(|r| r.voice = None), odd(|r| r.label = Label::Friend), odd(|r| r.mark(vec![Label::Me, Label::Friend])), odd(|r| r.part = Part::Before)] {
-            assert_eq!(heard(std::slice::from_ref(&other), 0, 0.36), None);
+            assert_eq!(heard(&other, &[None; 4], 0.36), None);
             rows.extend(vec![other; 20]);
         }
         rows.extend(vec![odd(|r| r.mood = Some(Mood::Irritated)); 20]);
         rows.extend(vec![odd(|r| r.feel(vec![Mood::Usual, Mood::Irritated])); 20]);
         rows.push(spoken(-30.0, 100.0));
-        assert_eq!(heard(&rows, rows.len() - 1, 0.36).unwrap().apart, [Some(0.0); 4]);
+        assert_eq!(heard(rows.last().unwrap(), &usual(&rows, 0.36), 0.36).unwrap().apart, [Some(0.0); 4]);
         // 点数が低くても、本人の印があれば数を出す
-        assert!(heard(&[odd(|r| (r.voice, r.label) = (Some(0.2), Label::Me))], 0, 0.36).is_some());
+        assert!(heard(&odd(|r| (r.voice, r.label) = (Some(0.2), Label::Me)), &[None; 4], 0.36).is_some());
     }
 
     #[test]
@@ -1222,12 +1245,44 @@ mod tests {
         let marked = |loud, mood| Row { mood: Some(mood), ..spoken(loud, 100.0) };
         let mut rows = vec![spoken(-30.0, 100.0); ENOUGH_ROWS];
         rows.extend([marked(-20.0, Mood::Irritated), marked(-36.0, Mood::Tired), marked(-24.0, Mood::Irritated), Row { label: Label::Friend, ..marked(0.0, Mood::Tired) }]);
-        let found: Vec<_> = moods(&rows, 0.36).into_iter().map(|group| (group.moods, group.count, group.tone[0].as_ref().unwrap().1, group.apart[0].as_ref().map(|s| (s.0, s.2)))).collect();
-        assert_eq!(found, [(vec![Mood::Tired], 1, -36.0, Some((-6.0, -6.0))), (vec![Mood::Irritated], 2, -20.0, Some((6.0, 10.0)))]);
-        assert!(moods(&rows[..ENOUGH_ROWS], 0.36).is_empty());
+        let groups = |rows: &[Row]| moods(rows, &usual(rows, 0.36), 0.36);
+        let found: Vec<_> = groups(&rows).into_iter().map(|mut group| (group.moods, group.count, group.tone[0].take().unwrap().1, group.apart[0].take().unwrap())).collect();
+        assert_eq!(found, [(vec![Mood::Tired], 1, -36.0, Spread(-6.0, -6.0, -6.0)), (vec![Mood::Irritated], 2, -22.0, Spread(7.0, 8.0, 9.0))]);
+        assert!(groups(&rows[..ENOUGH_ROWS]).is_empty());
         let text = serde_json::to_string(&rows[ENOUGH_ROWS]).unwrap();
         assert!(text.contains(r#""pitch":100.0,"swing":4.0,"mood":"irritated""#), "{text}");
         assert_eq!(serde_json::from_str::<Row>(&text).unwrap().moods(), [Mood::Irritated], "印が 1 つだけの、前の版の記録と同じ形");
+    }
+
+    /// 前は、記録ごとにその前までのふだんと比べていて、同じ大きさの 2 つの印が、違う差になった
+    #[test]
+    fn every_mood_is_compared_with_the_same_usual() {
+        let marked = |loud, mood| Row { mood: Some(mood), ..spoken(loud, 100.0) };
+        // 早いうちに付けた印と、ふだんの声が小さくなったあとに付けた印
+        let mut rows = vec![marked(-20.0, Mood::Lively), marked(-20.0, Mood::Lively)];
+        rows.extend(vec![spoken(-24.0, 100.0); ENOUGH_ROWS]);
+        rows.push(marked(-20.0, Mood::Lively));
+        rows.extend(vec![spoken(-30.0, 100.0); RECENT]);
+        rows.extend([marked(-20.0, Mood::LaughOnly), Row { pace: Some(0.0), ..marked(-20.0, Mood::LaughOnly) }]);
+        let usual = usual(&rows, 0.36);
+        let groups = moods(&rows, &usual, 0.36);
+        assert_eq!(groups.iter().map(|group| (group.count, group.counts, group.apart[0].as_ref().unwrap().1)).collect::<Vec<_>>(), [(3, [3, 3, 3, 3], 10.0), (2, [2, 2, 2, 1], 10.0)]);
+        assert_eq!(heard(&rows[0], &usual, 0.36).unwrap().apart[0], Some(10.0), "1 件ごとの差も、表と同じ相手と比べる");
+    }
+
+    #[test]
+    fn one_far_record_does_not_stretch_the_range() {
+        let far = middle([-90.0, -31.0, -30.0, -29.0, -28.0].map(Some).into_iter().chain([None]));
+        assert_eq!(far, (5, Some(Spread(-31.0, -30.0, -29.0))));
+        assert_eq!(middle([Some(1.0), Some(2.0)].into_iter()).1, Some(Spread(1.25, 1.5, 1.75)));
+        assert_eq!(middle([None].into_iter()), (0, None));
+    }
+
+    #[test]
+    fn marks_from_before_laughs_were_split_are_kept() {
+        let old: Mood = serde_json::from_str(r#""laughing""#).unwrap();
+        assert_eq!(old, Mood::Laughing);
+        assert_eq!(serde_json::to_string(&[Mood::LaughOnly, Mood::LaughTalk, Mood::Singing, Mood::Usual]).unwrap(), r#"["laugh-only","laugh-talk","singing","usual"]"#);
     }
 
     #[test]
@@ -1238,7 +1293,7 @@ mod tests {
         assert!(text.contains(r#""mood":"tired","mood_also":["laughing"]"#), "{text}");
         assert_eq!(serde_json::from_str::<Row>(&text).unwrap().moods(), [Mood::Tired, Mood::Laughing]);
         let alone = Row { mood: Some(Mood::Laughing), ..spoken(-20.0, 100.0) };
-        let found: Vec<_> = moods(&[changed.clone(), alone], 0.36).into_iter().map(|group| (group.moods, group.count)).collect();
+        let found: Vec<_> = moods(&[changed.clone(), alone], &[None; 4], 0.36).into_iter().map(|group| (group.moods, group.count)).collect();
         assert_eq!(found, [(vec![Mood::Laughing], 1), (vec![Mood::Tired, Mood::Laughing], 1)]);
         changed.feel(Vec::new());
         assert_eq!((changed.mood, changed.moods().len()), (None, 0));
