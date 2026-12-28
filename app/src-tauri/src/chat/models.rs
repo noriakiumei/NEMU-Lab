@@ -442,7 +442,7 @@ mod tests {
             agent.ask_early(early(said), said, after(30, Step::Go)).unwrap();
             assert!(!agent.replay.is_empty(), "待っているあいだに届いた行をためている");
             assert!(!may_change(), "引き継ぐまで、何かを変える道具は使えない");
-            agent.take_early(Room::Nemu, Some(said), |_, _| String::new()).unwrap();
+            agent.take_early(Room::Nemu, Some(said), false, |_, _| String::new()).unwrap();
             assert!(agent.asked && preparing(), "頼みを登録するまで開けない");
             open();
             assert!(may_change());
@@ -450,11 +450,11 @@ mod tests {
             assert_eq!(reply.text, if said == "思い出す" { "思い出した".to_string() } else { format!("聞いた：{said}") });
             assert!(!agent.unheard && agent.replay.is_empty() && !agent.asked);
         }
-        // 部屋かことばが違う・先に渡していない手がかりがあるなら、捨てて頼み直す
+        // 部屋かことばが違う・先に渡していない手がかり・声の調子があるなら、捨てて頼み直す
         let same = Some("こんにちは");
-        for (room, request, cues) in [(Room::Nelka, same, ""), (Room::Nemu, Some("別のこと"), ""), (Room::Nemu, None, ""), (Room::Nemu, same, "手がかり")] {
+        for (room, request, again, cues) in [(Room::Nelka, same, false, ""), (Room::Nemu, Some("別のこと"), false, ""), (Room::Nemu, None, false, ""), (Room::Nemu, same, false, "手がかり"), (Room::Nemu, same, true, "")] {
             agent.ask_early(early("こんにちは"), "こんにちは", after(3, Step::Go)).unwrap();
-            agent.take_early(room, request, |_, _| cues.to_string()).unwrap();
+            agent.take_early(room, request, again, |_, _| cues.to_string()).unwrap();
             assert!(!agent.asked && agent.unheard && agent.early.is_none() && may_change());
             assert_eq!(std::mem::take(&mut agent.cues), cues, "頼み直すときに渡す");
             assert_eq!(agent.claude_turn(None, "カレー").unwrap().text, "聞いた：カレー");

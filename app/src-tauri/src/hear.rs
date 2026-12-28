@@ -485,7 +485,7 @@ fn start_listening(app: &AppHandle) {
                 } else {
                     crate::chat::sound::forget();
                 }
-                let sent = heard_text(&app, text.clone(), false, pace::Said::now(Some(audio.ended()), heard_at).feeling(felt));
+                let sent = heard_text(&app, text.clone(), false, pace::Said::now(Some(audio.ended()), heard_at).feeling(felt, who::told(clip.as_ref(), felt)));
                 who::note_felt(&app, clip, who::Part::Talk, if sent { who::Did::Sent } else { who::Did::Dropped }, score, Some(judged), Some(&text), felt.filter(|_| sent));
             }
         };
@@ -1082,10 +1082,12 @@ fn send_later(app: AppHandle) {
     while (crate::chat::is_answering() || crate::voice::speaking()) && since.elapsed() < LATER_WAIT {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    let (texts, said): (Vec<_>, Vec<_>) = std::mem::take(&mut *LATER.lock().unwrap_or_else(|e| e.into_inner())).into_iter().unzip();
+    let (texts, mut said): (Vec<_>, Vec<_>) = std::mem::take(&mut *LATER.lock().unwrap_or_else(|e| e.into_inner())).into_iter().unzip();
     // 時間は、最後のことばから数える
-    let Some(said) = said.last() else { return };
-    send_text(app, texts.concat(), *said);
+    let Some(mut last) = said.pop() else { return };
+    // 笑い・歌と分かったのは最後のことばだけなので、まとめたことばには添えない
+    last.told = last.told.filter(|_| said.is_empty());
+    send_text(app, texts.concat(), last);
 }
 
 fn send_text(app: AppHandle, text: String, said: pace::Said) {
