@@ -265,6 +265,28 @@
               </div>
               <h4 class="memory-group">最近、気づいたこと</h4>
               <div id="heed-recent" class="memory-list"></div>
+              <h4 class="memory-group">覚えた結果</h4>
+              <label class="row">
+                <span class="row-text">
+                  <span class="row-title">結果を覚えて、次に使う</span>
+                  <span class="row-note">楽しかったことは少し気になりやすく、止められた反応は似た場面で控えめになります。覚えるのは、何に気づいて、どうして、どうなったかだけです。ことば・曲名・ウィンドウの題名・人の名前は残しません。この PC の中だけに置き、AI には渡しません。オフにすると、新しく覚えず、前に覚えた分も使いません。「チャットの記録を消す」でも、全部消えます。</span>
+                </span>
+                <input id="heed-learn" class="switch" type="checkbox" role="switch" />
+              </label>
+              <div id="heed-leaning" class="memory-list"></div>
+              <div id="heed-lessons" class="memory-list"></div>
+              <div class="button-row">
+                <button id="heed-more" class="button is-text" type="button">もっと見る</button>
+                <button id="heed-forget-all" class="button is-text" type="button">全部消す</button>
+              </div>
+              <label class="field">
+                <span class="field-label">前の日の状態に戻す</span>
+                <select id="heed-day" class="select"></select>
+              </label>
+              <div class="button-row">
+                <button id="heed-back" class="button is-tonal" type="button">この日の終わりに戻す</button>
+                <span id="heed-lesson-status" class="row-note" role="status"></span>
+              </div>
             </section>
 
             <section class="card" data-ui="stroll" aria-labelledby="stroll-title">

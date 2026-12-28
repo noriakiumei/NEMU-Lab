@@ -6,7 +6,7 @@
 // - 回された・運ばれたは、体が落ち着いてから返す。落ち着かなければ、何もしない
 
 import type { Emotion } from "./messages";
-import type { HeedAnswer, HeedReact, HeedSeen } from "./heed";
+import { within, type HeedAnswer, type HeedReact, type HeedSeen } from "./heed";
 
 export type TouchWhat = "pat" | "click" | "spin" | "carry";
 
@@ -20,14 +20,16 @@ export interface TouchStage {
   /** 使う人が通話しているか（前に調べた答えを、すぐ返す） */
   calling(): Promise<boolean>;
   face(emotion: Emotion): void;
-  /** ことばを言う。`over` なら、出ている吹き出しに替えて言う */
-  say(words: string, over: boolean): void;
+  /** ことばを言う。`over` なら、出ている吹き出しに替えて言う。言えなければ false */
+  say(words: string, over: boolean): boolean;
   /** 触った人のほうを、少し見る。`head` なら顔も */
-  look(head: boolean): void;
+  look(head: boolean): boolean;
   tilt(): void;
   leave(): void;
   /** なでられている顔・余韻を、もういい、という形にする（false なら、元に戻す） */
   enough(on: boolean): void;
+  /** 選んだ返しを、見せられなかった */
+  missed(answer: HeedAnswer): void;
 }
 
 /** 回された・運ばれたあと、返すまで待つ長さと、それより遅れたらやめる長さ（秒） */
@@ -46,7 +48,7 @@ export class Touch {
   /** いちばん最後の、なでられたときの返し（手が離れたあとの余韻のセリフにも使う） */
   private last: HeedReact | null = null;
   private pending: { what: "spin" | "carry"; t: number } | null = null;
-  private leaving = 0;
+  private leaving: { left: number; answer: HeedAnswer } | null = null;
   private token = 0;
   /** 選ぶ前・選べなかったときに、声を出してよいかを見る */
   private call = false;
@@ -66,7 +68,7 @@ export class Touch {
   patBegan(real = true) {
     this.last = null;
     this.pending = null;
-    this.leaving = 0;
+    this.stay();
     this.call = false;
     this.pat = real ? { react: null, wait: 0, asking: false } : null;
     if (real && this.stage.decides) void this.checkCall();
@@ -83,7 +85,7 @@ export class Touch {
     const token = ++this.token;
     const [answer] = await Promise.all([this.ask("click", null, this.slow), this.checkCall()]);
     // 待っているあいだに、ほかの指示・セリフが来た、いなくなった
-    if (token !== this.token || !this.stage.decides) return;
+    if (token !== this.token || !this.stage.decides) return answer ? this.stage.missed(answer) : undefined;
     if (answer && answer.react !== "usual") this.show(answer, true);
     else if (!answer && this.call) this.stage.look(true);
     else usual();
@@ -98,7 +100,13 @@ export class Touch {
   cancel() {
     this.token++;
     this.pending = null;
-    this.leaving = 0;
+    this.stay();
+  }
+
+  /** 離れるのを、やめる */
+  private stay() {
+    if (this.leaving) this.stage.missed(this.leaving.answer);
+    this.leaving = null;
   }
 
   /** 使う人に止められた・設定が変わった：なでられている途中なら、あとは黙っている */
@@ -125,12 +133,12 @@ export class Touch {
         void this.askMoved(pending.what);
       }
     }
-    if (this.leaving > 0 && !this.pat) {
-      this.leaving -= dt;
+    if (this.leaving && !this.pat) {
+      this.leaving.left -= dt;
       if (this.stage.free) {
-        this.leaving = 0;
+        this.leaving = null;
         this.stage.leave();
-      }
+      } else if (this.leaving.left <= 0) this.stay();
     }
   }
 
@@ -144,7 +152,8 @@ export class Touch {
     pat.asking = false;
     pat.wait = answer?.again ?? 20;
     // 聞いているあいだに、手が離れた・なで直された・止められた
-    if (!answer || this.pat !== pat || !this.stage.decides) return;
+    if (!answer) return;
+    if (this.pat !== pat || !this.stage.decides) return this.stage.missed(answer);
     const again = pat.react === answer.react;
     pat.react = this.last = answer.react;
     if (!again && answer.react !== "usual") this.show(answer, false);
@@ -153,7 +162,9 @@ export class Touch {
   private async askMoved(what: "spin" | "carry") {
     const token = ++this.token;
     const answer = await this.ask(what, null);
-    if (answer && token === this.token && this.stage.ready) this.show(answer, false);
+    if (!answer) return;
+    if (token === this.token && this.stage.ready) this.show(answer, false);
+    else this.stage.missed(answer);
   }
 
   private async ask(what: TouchWhat, now: HeedReact | null, slow?: number): Promise<HeedAnswer | null> {
@@ -162,31 +173,31 @@ export class Touch {
       return null;
     });
     if (slow === undefined) return answer;
-    return Promise.race([answer, new Promise<null>((done) => setTimeout(done, slow, null))]);
+    return within(answer, slow, (a) => this.stage.missed(a));
   }
 
-  private show({ react, words }: HeedAnswer, over: boolean) {
+  private show(answer: HeedAnswer, over: boolean) {
+    const { react, words } = answer;
     const { stage } = this;
     switch (react) {
       case "smile":
         return stage.face("happy");
       case "eyes":
-        return stage.look(false);
+        return stage.look(false) ? undefined : stage.missed(answer);
       case "glance":
-        return stage.look(true);
+        return stage.look(true) ? undefined : stage.missed(answer);
       case "tilt":
-        if (stage.free) stage.tilt();
-        return;
+        return stage.free ? stage.tilt() : stage.missed(answer);
       case "enough":
         stage.enough(true);
-        if (words) stage.say(words, over);
+        if (words && !stage.say(words, over)) stage.missed(answer);
         return;
       case "annoyed":
         stage.enough(true);
         return stage.face("angry");
       case "away":
         stage.enough(true);
-        this.leaving = LEAVE_IN;
+        this.leaving = { left: LEAVE_IN, answer };
         return;
       default:
     }

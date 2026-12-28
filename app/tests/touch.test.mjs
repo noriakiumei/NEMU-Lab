@@ -22,15 +22,17 @@ const answer = (react, over = {}) => ({ react, words: null, again: 8, ...over })
 function stand(answers, over = {}) {
   const asked = [];
   const did = [];
+  const missed = [];
   const stage = {
     decides: true, ready: true, free: true, call: false,
     calling: async () => stage.call,
     face: (emotion) => did.push(emotion),
-    say: (words, over) => did.push(over ? `${words}（替えて）` : words),
+    say: (words, over) => did.push(over ? `${words}（替えて）` : words) > 0,
     look: (head) => did.push(head ? "glance" : "eyes"),
     tilt: () => did.push("tilt"),
     leave: () => did.push("leave"),
     enough: (on) => did.push(on ? "enough" : "again"),
+    missed: (answer) => missed.push(answer.id),
     ...over,
   };
   const touch = new Touch(async (seen) => {
@@ -38,7 +40,7 @@ function stand(answers, over = {}) {
     const next = answers.length > 1 ? answers.shift() : answers[0];
     return typeof next === "function" ? next() : next;
   }, stage, 30);
-  return { touch, stage, asked, did };
+  return { touch, stage, asked, did, missed };
 }
 const settle = () => new Promise(setImmediate);
 async function pass(touch, seconds) {
@@ -230,4 +232,30 @@ test("もういい、と思ったら、とろけず、余韻も出さない。�
   assert.equal(clock.motion.mood, "smile");
   away(1);
   assert.notEqual(events.findLast((event) => event.type === "end").after, null);
+});
+
+test("選んだのに見せられなかった返しは、そう知らせる", async () => {
+  const { touch, did, missed } = stand([answer("tilt", { id: 5 })], { free: false });
+  touch.moved("spin");
+  await pass(touch, 4);
+  assert.deepEqual([did, missed], [[], [5]]);
+});
+
+test("遅れて届いた答え・離れられなかった返しも、見せられなかったと知らせる", async () => {
+  let reply;
+  const late = stand([() => new Promise((done) => (reply = done))]);
+  await late.touch.clicked(() => {});
+  assert.deepEqual(late.missed, []);
+  reply(answer("glance", { id: 6 }));
+  await settle();
+  assert.deepEqual([late.did, late.missed], [[], [6]]);
+
+  for (const end of [(touch) => touch.cancel(), (touch) => pass(touch, 10)]) {
+    const { touch, did, missed } = stand([answer("away", { id: 7 })], { free: false });
+    touch.moved("spin");
+    await pass(touch, 2);
+    await end(touch);
+    assert.ok(!did.includes("leave"));
+    assert.deepEqual(missed, [7]);
+  }
 });

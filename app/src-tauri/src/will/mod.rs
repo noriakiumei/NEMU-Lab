@@ -69,8 +69,10 @@ struct Runtime {
     page: String,
     /// 記録を書く人
     log: log::Writer,
-    /// 気づいたことと、選んだ反応（ファイルには残さない）
+    /// 気づいたことと、選んだ反応。結果（`heed/lessons`）だけ、ファイルに残す
     heed: heed::Heed,
+    heed_path: Option<PathBuf>,
+    heed_saved: NaiveDateTime,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -106,6 +108,19 @@ impl Runtime {
         if changed || now - self.saved >= SAVE_EVERY {
             self.save(now);
         }
+        if (now - self.heed_saved).abs() >= SAVE_EVERY {
+            let _ = self.save_lessons(now);
+        }
+    }
+
+    /// 反応の結果を残す。変わっていなければ、書かない
+    fn save_lessons(&mut self, now: NaiveDateTime) -> Result<(), String> {
+        self.heed_saved = now;
+        let Some(path) = &self.heed_path else { return Ok(()) };
+        self.heed.lessons.save(path).map_err(|e| {
+            eprintln!("ネムの反応の結果を残せなかった: {e}");
+            format!("ファイルに書けませんでした。少したつと、もう一度書きます（{e}）")
+        })
     }
 
     fn save(&mut self, now: NaiveDateTime) {
@@ -116,13 +131,16 @@ impl Runtime {
             self.page = page;
         }
         let Some(path) = &self.path else { return };
-        let written = serde_json::to_string(&self.mind)
-            .map_err(std::io::Error::other)
-            .and_then(|text| path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| crate::improvements::write(path, &text)));
-        if let Err(e) = written {
+        if let Err(e) = write_json(path, &self.mind) {
             eprintln!("ネムの意思の状態を残せなかった: {e}");
         }
     }
+}
+
+fn write_json(path: &std::path::Path, value: &impl Serialize) -> std::io::Result<()> {
+    let text = serde_json::to_string(value)?;
+    path.parent().map_or(Ok(()), std::fs::create_dir_all)?;
+    crate::improvements::write(path, &text)
 }
 
 fn log_dir() -> PathBuf {
@@ -132,6 +150,8 @@ fn log_dir() -> PathBuf {
 /// 起動したときに 1 回呼ぶ
 pub fn init(app: &AppHandle) {
     let path = app.path().app_data_dir().ok().map(|d| d.join("will.json"));
+    let heed_path = path.as_ref().map(|p| p.with_file_name("heed.json"));
+    let lessons = heed_path.as_deref().and_then(crate::improvements::read_json).unwrap_or_default();
     let now = now();
     let seed = now.and_utc().timestamp() as u64 ^ u64::from(std::process::id());
     let mut mind: Mind = path
@@ -140,7 +160,7 @@ pub fn init(app: &AppHandle) {
         .unwrap_or_else(|| Mind::new(seed));
     // 状態を残す前に終わっていても、同じ意思を 2 回書かない・同じ番号を使わない
     mind.logged(log::last_id(&log_dir()));
-    *RUNTIME.lock().unwrap_or_else(|e| e.into_inner()) = Some(Runtime { mind, path, saved: now, told: HashMap::new(), learned: None, talk: None, thought: None, seen: None, page: String::new(), log: log::Writer::start(log_dir()), heed: heed::Heed::new(seed ^ 0x6865_6564) });
+    *RUNTIME.lock().unwrap_or_else(|e| e.into_inner()) = Some(Runtime { mind, path, saved: now, told: HashMap::new(), learned: None, talk: None, thought: None, seen: None, page: String::new(), log: log::Writer::start(log_dir()), heed: heed::Heed::new(seed ^ 0x6865_6564).with(lessons), heed_path, heed_saved: now });
     std::thread::spawn(|| loop {
         std::thread::sleep(PONDER_EVERY);
         if crate::tray::is_quitting() {
@@ -206,6 +226,7 @@ pub fn clear() {
     with(|rt| {
         rt.mind.clear(now);
         rt.heed.clear();
+        let _ = rt.save_lessons(now);
         rt.log.scrub(Vec::new(), past::Past::topics());
         rt.save(now);
     });
@@ -304,7 +325,12 @@ pub fn will_finished(id: u64, how: End) {
 #[tauri::command]
 pub fn will_cared(much: f64, talk: bool) {
     if much.is_finite() {
-        with(|rt| rt.mind.cared(much.clamp(0.0, 1.0), talk, now()));
+        with(|rt| {
+            rt.mind.cared(much.clamp(0.0, 1.0), talk, now());
+            if !talk {
+                rt.heed.petted(now());
+            }
+        });
     }
 }
 
@@ -317,6 +343,8 @@ pub struct Body {
     asleep: bool,
     /// 待機の動き・歩くことを始めてよい
     free: bool,
+    /// 結果を覚えて、次に使うか（設定）
+    learn: bool,
 }
 
 /// `seen` に気づいて、どう反応するかを選ぶ（決定 098）。ネムがデスクトップにいなければ None
@@ -334,6 +362,8 @@ pub fn heed_choose(seen: heed::Seen, senses: Senses, body: Body) -> Option<heed:
         let lacks = mind.lacks(&around.life);
         let place = heed::Place {
             now,
+            lacks,
+            learn: body.learn,
             sleepy: lacks[self::core::Need::Sleep as usize],
             feeling: mind.feeling(&lacks, around.talk, now),
             scene: around.scene,
@@ -362,7 +392,60 @@ pub fn heed_call() -> bool {
 
 /// 使う人に「やめて」「静かに」と言われた（`body.rs`）。`riding` は、曲に乗っていたか
 fn told_to_stop(quiet: bool, riding: bool) {
-    with(|rt| rt.heed.stopped(quiet, riding, now()));
+    with(|rt| {
+        rt.heed.stopped(quiet, riding, now());
+        rt.mind.hushed(now());
+    });
+}
+
+/// 選んだ反応 `id` を、体で見せられなかった（`heed.ts`・`touch.ts`）
+#[tauri::command]
+pub fn heed_missed(id: u64) {
+    with(|rt| rt.heed.missed(id));
+}
+
+/// 設定に見せる、覚えた結果
+#[derive(Debug, Clone, Serialize)]
+pub struct LessonsView {
+    /// 新しい順
+    items: Vec<heed::lessons::Shown>,
+    /// 覚えたことのある日（新しい順）
+    days: Vec<chrono::NaiveDate>,
+    /// いま、次の選び方に効いていること
+    leaning: Vec<(&'static str, String)>,
+}
+
+/// 覚えた結果を、新しい順に `count` 件まで
+#[tauri::command(async)]
+pub fn heed_lessons(count: usize) -> Option<LessonsView> {
+    let now = now();
+    with(|rt| {
+        let lessons = &rt.heed.lessons;
+        LessonsView { items: lessons.shown(count), days: lessons.days(), leaning: lessons.leaning(now) }
+    })
+}
+
+/// 覚えた結果を 1 つ忘れる。`id` がなければ、全部
+#[tauri::command(async)]
+pub fn heed_forget(id: Option<u64>) -> Result<(), String> {
+    with(|rt| {
+        match id {
+            Some(id) => rt.heed.lessons.forget(id),
+            None => rt.heed.lessons.clear(),
+        }
+        rt.save_lessons(now())
+    })
+    .unwrap_or(Ok(()))
+}
+
+/// `day` の終わりの状態に戻す（そのあとに覚えた結果を忘れる）
+#[tauri::command(async)]
+pub fn heed_back(day: chrono::NaiveDate) -> Result<(), String> {
+    with(|rt| {
+        rt.heed.lessons.back_to(day);
+        rt.save_lessons(now())
+    })
+    .unwrap_or(Ok(()))
 }
 
 /// 会話の中で決めて、踊り始めた（`body.rs`）。意思で踊ったときと同じだけ、軽くなって飽きる
@@ -559,7 +642,7 @@ mod tests {
     fn reads_what_the_screen_sends_to_choose_a_reaction() {
         serde_json::from_str::<heed::Seen>(r#"{"what":"music","sudden":false,"calm":null,"now":null}"#).unwrap();
         serde_json::from_str::<Senses>(r#"{"scene":"alone","sitting":false,"canSit":true,"standUp":false,"walk":true,"dance":false,"hum":false,"pace":"mid"}"#).unwrap();
-        serde_json::from_str::<Body>(r#"{"typing":false,"busy":false,"asleep":false,"free":true}"#).unwrap();
+        serde_json::from_str::<Body>(r#"{"typing":false,"busy":false,"asleep":false,"free":true,"learn":true}"#).unwrap();
     }
 
     #[test]

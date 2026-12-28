@@ -12,6 +12,7 @@ import { DYNAMIC_IDLE_KEY, IDLE_FREQUENCY, IDLE_FREQUENCY_KEY, readDynamicIdle, 
 import { setupCloudView } from "./cloud-view";
 import { setupMemoryView } from "./memory-view";
 import { setupPersonaView } from "./persona-view";
+import { setupLessonView } from "./lesson-view";
 import { setupWillView } from "./will-view";
 import { setupHouse } from "./house";
 import { EFFECT_KINDS, EFFECT_LABELS } from "./effects";
@@ -616,6 +617,7 @@ void setupRoutines(status, chosenBrainId, debugStatus);
 void setupMemoryView(status);
 void setupPersonaView(status);
 setupWillView();
+setupLessonView();
 void setupCloudView(status);
 // クリックを試す（デバッグ用）：始めると、デスクトップで押した場所を NEMU. が押しに行く（src-tauri/src/ai/mod.rs の start_manual）
 for (const [selector, command, done] of [
