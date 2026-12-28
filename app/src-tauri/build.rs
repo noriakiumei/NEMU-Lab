@@ -182,6 +182,12 @@ fn main() {
             "care_storage_stop",
             "care_builds",
             "care_builds_remove",
+            "see_view",
+            "see_switch",
+            "see_pause",
+            "see_app",
+            "see_clear",
+            "see_look",
         ]),
     ))
     .expect("tauri-build に失敗した");
