@@ -59,7 +59,10 @@ export function setupLessonView() {
 
   const showLearn = () => (learn.checked = learns(localStorage.getItem(HEED_LEARN_KEY)));
   showLearn();
-  learn.addEventListener("change", () => localStorage.setItem(HEED_LEARN_KEY, learn.checked ? "on" : "off"));
+  learn.addEventListener("change", () => {
+    localStorage.setItem(HEED_LEARN_KEY, learn.checked ? "on" : "off");
+    void render(true);
+  });
   window.addEventListener("storage", (event) => {
     if (event.key === HEED_LEARN_KEY || event.key === null) showLearn();
   });
@@ -90,11 +93,16 @@ export function setupLessonView() {
 
   let count = PAGE;
   let shown = "";
+  /** 読み直しの番号。あとから始めたものがあれば、前の答えは使わない */
+  let turn = 0;
+  // 消すボタンの押し直しを待っているあいだや、日を選んでいるあいだに、作り直さない
+  const inUse = () => document.hidden || lessons.contains(document.activeElement) || document.activeElement === days;
   async function render(changed = false) {
-    // 消すボタンの押し直しを待っているあいだや、日を選んでいるあいだに、作り直さない
-    if (!changed && (document.hidden || lessons.contains(document.activeElement) || document.activeElement === days)) return;
+    if (!changed && inUse()) return;
+    const mine = ++turn;
     const view = await read(count + 1).catch(() => null);
-    const text = JSON.stringify([view, count]);
+    if (mine !== turn || (!changed && inUse())) return;
+    const text = JSON.stringify([view, count, learn.checked]);
     if (!view || (!changed && text === shown)) return;
     shown = text;
     const items = view.items.slice(0, count);
@@ -110,7 +118,7 @@ export function setupLessonView() {
       item.append(element("span", "memory-text", `${what}：${how}`));
       now.append(item);
     }
-    leaning.replaceChildren(...(view.leaning.length ? [element("p", "row-note", "いま、次の選び方に効いていること"), now, element("p", "row-note", "覚えていること（新しい順）")] : []));
+    leaning.replaceChildren(...(view.leaning.length && learn.checked ? [element("p", "row-note", "いま、次の選び方に効いていること"), now, element("p", "row-note", "覚えていること（新しい順）")] : []));
 
     // いちばん新しい日に戻しても、何も変わらない
     const older = view.days.slice(1);

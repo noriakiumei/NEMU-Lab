@@ -774,18 +774,27 @@ fn what_the_user_stopped_is_neither_unhappy_nor_unfinished() {
     let stop = |hushed: Option<i64>| {
         let mut mind = Mind::new(1);
         let will = mind.force("walk", &a).unwrap();
-        if let Some(seconds) = hushed {
+        if let Some(seconds) = hushed.filter(|s| *s >= 0) {
             mind.hushed(a.now - Duration::seconds(seconds));
         }
         mind.finished(will.id, End::Stopped, a.now);
+        // 打ち始めで先に止まり、あとから「やめて」が届くこともある（負の秒）
+        if let Some(seconds) = hushed.filter(|s| *s < 0) {
+            mind.hushed(a.now - Duration::seconds(seconds));
+        }
+        // 止められたのかが分かるまで待ってから、楽しさ・気分に入る
+        mind.pass(a.now + Duration::seconds(CUT_WAIT));
         assert_eq!(mind.recent.back().unwrap().outcome, Outcome::Stopped);
         mind
     };
     let mut fresh = Mind::new(1);
     fresh.force("walk", &a).unwrap();
+    fresh.pass(a.now + Duration::seconds(CUT_WAIT));
     let grow = |mind: &Mind| serde_json::to_string(&mind.grow).unwrap();
-    let hushed = stop(Some(1));
-    assert!(hushed.unfinished.is_none() && grow(&hushed) == grow(&fresh));
+    for hushed in [stop(Some(1)), stop(Some(-8))] {
+        assert!(hushed.unfinished.is_none() && grow(&hushed) == grow(&fresh));
+        assert_eq!(serde_json::to_string(&hushed.mood).unwrap(), serde_json::to_string(&fresh.mood).unwrap());
+    }
     // ほかの理由で止まったなら、前のまま
     for other in [stop(None), stop(Some(60))] {
         assert!(other.unfinished.is_some() && grow(&other) != grow(&fresh));

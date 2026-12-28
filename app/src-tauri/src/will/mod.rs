@@ -109,20 +109,18 @@ impl Runtime {
             self.save(now);
         }
         if (now - self.heed_saved).abs() >= SAVE_EVERY {
-            self.save_lessons(now);
+            let _ = self.save_lessons(now);
         }
     }
 
     /// 反応の結果を残す。変わっていなければ、書かない
-    fn save_lessons(&mut self, now: NaiveDateTime) {
+    fn save_lessons(&mut self, now: NaiveDateTime) -> Result<(), String> {
         self.heed_saved = now;
-        let Some(path) = &self.heed_path else { return };
-        if !self.heed.lessons.take_dirty() {
-            return;
-        }
-        if let Err(e) = write_json(path, &self.heed.lessons) {
+        let Some(path) = &self.heed_path else { return Ok(()) };
+        self.heed.lessons.save(path).map_err(|e| {
             eprintln!("ネムの反応の結果を残せなかった: {e}");
-        }
+            format!("ファイルに書けませんでした。少したつと、もう一度書きます（{e}）")
+        })
     }
 
     fn save(&mut self, now: NaiveDateTime) {
@@ -228,7 +226,7 @@ pub fn clear() {
     with(|rt| {
         rt.mind.clear(now);
         rt.heed.clear();
-        rt.save_lessons(now);
+        let _ = rt.save_lessons(now);
         rt.log.scrub(Vec::new(), past::Past::topics());
         rt.save(now);
     });
@@ -330,7 +328,7 @@ pub fn will_cared(much: f64, talk: bool) {
         with(|rt| {
             rt.mind.cared(much.clamp(0.0, 1.0), talk, now());
             if !talk {
-                rt.heed.lessons.petted(now());
+                rt.heed.petted(now());
             }
         });
     }
@@ -403,7 +401,7 @@ fn told_to_stop(quiet: bool, riding: bool) {
 /// 選んだ反応 `id` を、体で見せられなかった（`heed.ts`・`touch.ts`）
 #[tauri::command]
 pub fn heed_missed(id: u64) {
-    with(|rt| rt.heed.lessons.missed(id));
+    with(|rt| rt.heed.missed(id));
 }
 
 /// 設定に見せる、覚えた結果
@@ -429,23 +427,25 @@ pub fn heed_lessons(count: usize) -> Option<LessonsView> {
 
 /// 覚えた結果を 1 つ忘れる。`id` がなければ、全部
 #[tauri::command(async)]
-pub fn heed_forget(id: Option<u64>) {
+pub fn heed_forget(id: Option<u64>) -> Result<(), String> {
     with(|rt| {
         match id {
             Some(id) => rt.heed.lessons.forget(id),
             None => rt.heed.lessons.clear(),
         }
-        rt.save_lessons(now());
-    });
+        rt.save_lessons(now())
+    })
+    .unwrap_or(Ok(()))
 }
 
 /// `day` の終わりの状態に戻す（そのあとに覚えた結果を忘れる）
 #[tauri::command(async)]
-pub fn heed_back(day: chrono::NaiveDate) {
+pub fn heed_back(day: chrono::NaiveDate) -> Result<(), String> {
     with(|rt| {
         rt.heed.lessons.back_to(day);
-        rt.save_lessons(now());
-    });
+        rt.save_lessons(now())
+    })
+    .unwrap_or(Ok(()))
 }
 
 /// 会話の中で決めて、踊り始めた（`body.rs`）。意思で踊ったときと同じだけ、軽くなって飽きる
@@ -631,6 +631,14 @@ fn note(will: &Will, now: NaiveDateTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 画面側（`main.ts` の `chooseReact`）から届く形を読めるか。1 つでも足りないと、反応を選べず、ずっと「前のまま」になる
+    #[test]
+    fn reads_what_the_screen_sends_to_choose_a_reaction() {
+        serde_json::from_str::<heed::Seen>(r#"{"what":"music","sudden":false,"calm":null,"now":null}"#).unwrap();
+        serde_json::from_str::<Senses>(r#"{"scene":"alone","sitting":false,"canSit":true,"standUp":false,"walk":true,"dance":false,"hum":false,"pace":"mid"}"#).unwrap();
+        serde_json::from_str::<Body>(r#"{"typing":false,"busy":false,"asleep":false,"free":true,"learn":true}"#).unwrap();
+    }
 
     #[test]
     fn she_talks_about_her_tastes_only_when_asked() {

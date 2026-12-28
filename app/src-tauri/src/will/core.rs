@@ -93,6 +93,8 @@ const RESUME: f64 = 0.12;
 const RESUME_FOR: i64 = 120;
 /// 「やめて」のあと、これだけ（秒）のあいだに止まったことは、使う人に止められたとみる
 const HUSHED_FOR: i64 = 10;
+/// チャットに「やめて」と打つと、打ち始めたところで先に止まる。送られるまで、これだけ（秒）待つ
+const CUT_WAIT: i64 = 30;
 /// 止まってすぐは、続きをしようとしない（分）
 const RESUME_AFTER: i64 = 3;
 /// したことに飽きて、またしたくなるまでの目安（分）
@@ -323,6 +325,9 @@ pub struct Mind {
     /// 使う人に「やめて」と言われたとき
     #[serde(skip)]
     hushed: Option<NaiveDateTime>,
+    /// 途中で止まったばかりの意思。使う人に止められたのかが分かるまで、楽しさ・気分に入れない
+    #[serde(skip)]
+    cut: Option<(&'static str, NaiveDateTime)>,
     calls: Calls,
     said: Option<NaiveDateTime>,
     /// したいのに、まだできないこと（意思の種類 → 思った回数）
@@ -384,6 +389,9 @@ impl Mind {
     fn pass(&mut self, now: NaiveDateTime) {
         let seconds = self.clock.map_or(0.0, |c| (now - c).num_milliseconds() as f64 / 1000.0).max(0.0);
         self.clock = Some(now);
+        if self.cut.is_some_and(|(_, at)| !(0..CUT_WAIT).contains(&(now - at).num_seconds())) {
+            self.feel_cut();
+        }
         // 時計が戻った（PC の時刻を直した）ときは、先の時刻を今にする。そうしないと、戻った分だけ何も思わなくなる
         for at in self.recent.iter_mut().chain(&mut self.thoughts).map(|w| &mut w.at).chain(&mut self.said).chain(&mut self.calls.last).chain(self.unfinished.as_mut().map(|u| &mut u.at)).chain(&mut self.seen).chain(&mut self.back).chain(self.news.as_mut().map(|n| &mut n.0)) {
             *at = now.min(*at);
@@ -892,8 +900,8 @@ impl Mind {
         let believed = if will.cause.is_empty() || will.why == hidden::SOMEHOW { 0.0 } else { BELIEVED };
         let joy = match how {
             End::Done => Some(JOY * will.need.1 + believed),
-            End::Stopped => Some(-0.2),
-            End::Never => None,
+            // 使う人に止められたのでなければ、あとで入れる（`feel_cut`）
+            End::Stopped | End::Never => None,
         };
         // 声をかけたことは、応えてもらえたときに軽くなる（`cared`）。続きをせがまない
         if kind.act == Act::Call {
@@ -907,10 +915,15 @@ impl Mind {
             self.bored.insert(kind.id.into(), 0.2);
             return;
         }
-        if let Some(joy) = joy {
+        if how == End::Stopped {
+            self.feel_cut();
+            self.cut = Some((kind.id, now));
+        } else if let Some(joy) = joy {
             self.grow.felt(kind.id, joy, how == End::Done, now);
         }
-        self.felt_doing(kind, how, now);
+        if how != End::Stopped {
+            self.felt_doing(kind, how, now);
+        }
         match how {
             End::Done => self.ease(kind, 1.0),
             // 思い出しただけのことに、続きはない
@@ -928,6 +941,15 @@ impl Mind {
     pub fn hushed(&mut self, now: NaiveDateTime) {
         self.hushed = Some(now);
         self.unfinished = None;
+        self.cut = None;
+    }
+
+    /// 使う人に止められたのではなかった：途中で止まったのは、おもしろくない
+    fn feel_cut(&mut self) {
+        if let Some((kind, at)) = self.cut.take().and_then(|(id, at)| Some((super::kinds::find(id)?, at))) {
+            self.grow.felt(kind.id, -0.2, false, at);
+            self.felt_doing(kind, End::Stopped, at);
+        }
     }
 
     /// まだ記録していない意思（終わり方の決まったところまで。古い順）

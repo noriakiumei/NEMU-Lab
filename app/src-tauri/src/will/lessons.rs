@@ -9,7 +9,7 @@
 
 use std::collections::VecDeque;
 
-use chrono::{Duration, NaiveDate, NaiveDateTime, Timelike};
+use chrono::{NaiveDate, NaiveDateTime, Timelike};
 use serde::{Deserialize, Serialize};
 
 use super::{React, What, Why};
@@ -18,8 +18,6 @@ use crate::will::mood::Tone;
 
 /// 覚えておく数。ファイルが 2MB を超えない（`lessons_stay_small` が見る）
 pub const KEEP: usize = 8000;
-/// 撫でられたら、すぐ前の反応がうれしかったことになる長さ（分）
-const PETTED_IN: i64 = 5;
 /// 楽しさが半分に薄れるまで（日）と、止められたことが半分に薄れるまで（日）
 const JOY_HALF: f64 = 14.0;
 const STOP_HALF: f64 = 30.0;
@@ -105,6 +103,7 @@ fn night(at: NaiveDateTime) -> bool {
     !(6..22).contains(&at.hour())
 }
 
+/// PC の時計が戻って、先の時刻になったものは、いまのこととみる（覚えた時刻は書きかえない。時計が直れば、元どおりに効く）
 fn faded(at: NaiveDateTime, now: NaiveDateTime, half: f64) -> f64 {
     0.5f64.powf(((now - at).num_minutes().max(0) as f64) / (60.0 * 24.0 * half))
 }
@@ -121,34 +120,28 @@ impl Lessons {
         self.last_id
     }
 
-    /// PC の時計が戻ったら、先の時刻を今にする
-    pub fn pass(&mut self, now: NaiveDateTime) {
-        for lesson in self.all.iter_mut().rev().take_while(|l| l.at > now) {
-            lesson.at = now;
-            self.dirty = true;
-        }
+    fn find(&mut self, id: u64) -> Option<&mut Lesson> {
+        self.all.iter_mut().rev().find(|l| l.id == id)
     }
 
-    /// 反応 `react` を止められた
-    pub fn stopped(&mut self, react: React, since: NaiveDateTime) {
-        if let Some(lesson) = self.all.iter_mut().rev().take_while(|l| l.at >= since).find(|l| l.react == react) {
+    /// 反応 `id` を、使う人に止められた
+    pub fn stopped(&mut self, id: u64) {
+        if let Some(lesson) = self.find(id).filter(|l| l.how == How::Did) {
             lesson.how = How::Stopped;
             self.dirty = true;
         }
     }
 
-    /// 選んだ `id` は、体で見せられなかった
+    /// 選んだ `id` は、体で見せられなかった。選んでいるあいだに「やめて」と言われたときは、止められたのではなく、こちら
     pub fn missed(&mut self, id: u64) {
-        if let Some(lesson) = self.all.iter_mut().rev().find(|l| l.id == id).filter(|l| l.how == How::Did) {
+        if let Some(lesson) = self.find(id) {
             lesson.how = How::Missed;
             self.dirty = true;
         }
     }
 
-    /// 撫でてもらった。すぐ前に見せた反応 1 つだけ。触られたことへの返しは、数えない（撫でるほど撫でてほしがるようにしないため）
-    pub fn petted(&mut self, now: NaiveDateTime) {
-        let last = self.all.iter_mut().rev().take_while(|l| now - l.at <= Duration::minutes(PETTED_IN)).find(|l| !l.react.passes() && !l.what.touch());
-        if let Some(lesson) = last.filter(|l| l.how == How::Did && !l.petted) {
+    pub fn petted(&mut self, id: u64) {
+        if let Some(lesson) = self.find(id).filter(|l| l.how == How::Did && !l.petted) {
             lesson.petted = true;
             self.dirty = true;
         }
@@ -249,8 +242,12 @@ impl Lessons {
         out
     }
 
-    /// 前に聞いてから、変わったか
-    pub fn take_dirty(&mut self) -> bool {
-        std::mem::take(&mut self.dirty)
+    /// ファイルに書いていない変更があれば、`path` に書く。書けなかったら、次にまた書く
+    pub fn save(&mut self, path: &std::path::Path) -> std::io::Result<()> {
+        if self.dirty {
+            crate::will::write_json(path, self)?;
+            self.dirty = false;
+        }
+        Ok(())
     }
 }

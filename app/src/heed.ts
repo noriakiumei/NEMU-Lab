@@ -31,6 +31,13 @@ export interface HeedSeen {
   calm: boolean | null;
   now: HeedReact | null;
 }
+/** 答えを `ms` ミリ秒まで待つ。遅れて届いた答えは `late` に渡し、使わない */
+export function within(answer: Promise<HeedAnswer | null>, ms: number, late: (answer: HeedAnswer) => void): Promise<HeedAnswer | null> {
+  let over = false;
+  void answer.then((a) => over && a && late(a));
+  return Promise.race([answer, new Promise<null>((done) => setTimeout(() => ((over = true), done(null)), ms))]);
+}
+
 export interface HeedAnswer {
   /** 覚えた結果の番号。見せられなかったら、これで知らせる（missed） */
   id?: number | null;
@@ -58,7 +65,7 @@ export interface HeedStage {
   /** 曲にどれだけ乗ってよいか。null は、前のまま（必ず乗る） */
   ride(how: Ride | null): void;
   /** まわりのほうを、目だけで・顔も向けて、少し見る */
-  look(head: boolean, seconds: number): void;
+  look(head: boolean, seconds: number): boolean;
   act(act: IdleAct): void;
   face(emotion: Emotion): void;
   say(words: string): void;
@@ -132,10 +139,7 @@ export class Heeder {
   async news(what: HeedWhat, usual: () => void) {
     if (!this.stage.decides(what)) return usual();
     const { stops } = this;
-    const answer = await Promise.race([
-      this.choose({ what, sudden: false, calm: null, now: null }).catch(() => null),
-      new Promise<null>((done) => setTimeout(done, SLOW, null)),
-    ]);
+    const answer = await within(this.choose({ what, sudden: false, calm: null, now: null }).catch(() => null), SLOW, (a) => this.stage.missed(a));
     if (stops !== this.stops) return answer ? this.stage.missed(answer) : undefined;
     if (answer && answer.react !== "usual") this.show(answer);
     // 打っている・通話中は、選べなくても、体は動かさない
@@ -238,9 +242,9 @@ export class Heeder {
         this.later = LATER[0] + this.random() * (LATER[1] - LATER[0]);
         return;
       case "eyes":
-        return stage.look(false, 0.9);
+        return stage.look(false, 0.9) ? undefined : stage.missed(answer);
       case "glance":
-        return stage.look(true, 1.6);
+        return stage.look(true, 1.6) ? undefined : stage.missed(answer);
       case "smile":
         return stage.face("happy");
       case "say":

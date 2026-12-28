@@ -240,3 +240,22 @@ test("選んだのに見せられなかった返しは、そう知らせる", as
   await pass(touch, 4);
   assert.deepEqual([did, missed], [[], [5]]);
 });
+
+test("遅れて届いた答え・離れられなかった返しも、見せられなかったと知らせる", async () => {
+  let reply;
+  const late = stand([() => new Promise((done) => (reply = done))]);
+  await late.touch.clicked(() => {});
+  assert.deepEqual(late.missed, []);
+  reply(answer("glance", { id: 6 }));
+  await settle();
+  assert.deepEqual([late.did, late.missed], [[], [6]]);
+
+  for (const end of [(touch) => touch.cancel(), (touch) => pass(touch, 10)]) {
+    const { touch, did, missed } = stand([answer("away", { id: 7 })], { free: false });
+    touch.moved("spin");
+    await pass(touch, 2);
+    await end(touch);
+    assert.ok(!did.includes("leave"));
+    assert.deepEqual(missed, [7]);
+  }
+});
