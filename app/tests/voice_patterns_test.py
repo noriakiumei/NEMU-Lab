@@ -91,6 +91,42 @@ class PatternTests(unittest.TestCase):
     def reports(self):
         return [json.loads(line)["pattern"] for line in self.out.getvalue().splitlines() if line.startswith('{"pattern"')]
 
+    # --- the hums (decision 094) --------------------------------------------------------------------------------
+
+    def test_a_hum_is_only_ever_its_recording_and_only_in_its_voice(self):
+        (self.root / "presets.json").write_text('[{"text":"ふーん、ふん♪","style":"sleepy","file":"finished.wav","voices":["voice2"]}]', encoding="utf-8")
+        hum = {"type": "bubble", "text": "ふーん、ふん♪", "style": "sleepy", "queue": "light"}
+        reader = self.reader()
+        reader.handle(hum)  # the first voice has none: it is not made by the model either
+        self.assertFalse(reader.jobs or reader.clips)
+        reader.handle({"type": "pattern", "id": "voice2", "load": False})
+        reader.handle(hum)
+        self.assertEqual([job.key[0] for job in [*reader.jobs, *(clip[0] for clip in reader.clips)]], ["ふーん、ふん♪"])
+        self.assertEqual(reader.get_clip(reader.key("ふーん、ふん♪", "sleepy"))[1], "recorded")
+        reader.handle({"type": "humStop"})
+        self.assertFalse(reader.jobs or reader.clips)
+        # it stops the hum that sounds, and the line waiting behind it is said after all
+        reader.handle(hum)
+        reader.sounding = (reader.jobs or [clip[0] for clip in reader.clips])[0]
+        reader.jobs.clear()
+        reader.clips.clear()
+        reader.handle({"type": "bubble", "text": "終わったよ。", "style": "neutral", "queue": "more"})
+        reader.handle({"type": "humStop"})
+        self.assertTrue(reader.dead(reader.sounding))
+        self.assertEqual([(job.key[0], job.turn) for job in reader.jobs], [("終わったよ。", reader.turn)])
+        reader.sounding = None
+        reader.reset()
+        # another line is left alone
+        reader.handle({"type": "bubble", "text": "おはよう。", "style": "neutral", "queue": "next"})
+        reader.handle({"type": "humStop"})
+        self.assertTrue(reader.jobs or reader.clips)
+
+    def test_a_hum_written_in_an_answer_is_not_read(self):
+        for text in ("ふんふふーん♪", "ふーん、ふんふーん、ふーん……", "ららら〜♪"):
+            self.assertEqual(list(voice.speech_parts(text, True)), [], text)
+        for text in ("ふーん。", "ふんふん。", "うーん……", "ふふん。", "いい曲だね♪"):
+            self.assertEqual(list(voice.speech_parts(text, True)), [text])
+
     # --- the short "うん" while the user speaks (decision 087) ----------------------------------------------------
 
     def nodding(self, engine):
