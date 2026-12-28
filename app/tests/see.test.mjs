@@ -67,7 +67,7 @@ test("the extension answers only for one normal page in use", async () => {
     }
     const events = new Proxy({}, { get: (_, name) => (String(name).startsWith("on") ? event : async () => []) });
     const chrome = new Proxy(
-      { windows: new Proxy({ getAll: async (filter) => windows.filter((w) => filter.windowTypes.includes(w.type)) }, { get: (own, name) => own[name] ?? events[name] }) },
+      { windows: new Proxy({ getAll: async (filter) => windows.filter((w) => !filter?.windowTypes || filter.windowTypes.includes(w.type)) }, { get: (own, name) => own[name] ?? events[name] }) },
       { get: (own, name) => own[name] ?? (name === "runtime" ? { ...{ getManifest: () => ({ version: "0" }) }, onInstalled: event, onStartup: event, onMessage: event } : events) },
     );
     const context = createContext({ chrome, WebSocket: Socket, navigator: { userAgent: "" }, console, setTimeout: () => 0, setInterval: () => 0, clearInterval() {}, clearTimeout() {}, URL });
