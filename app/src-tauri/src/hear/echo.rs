@@ -3,6 +3,7 @@
 //! 2 つの強さで消す。強く消したもので「使う人が話しているか」を決め、弱く消したもの（声がくずれない）を文字にする。
 //! 数値は、人の読み上げの録音に、部屋の響きを付けた話し声・歌を重ねて比べて決めた（docs/decisions/078-hear-over-speakers.md）
 
+use crate::music::fft;
 use sonora::{config::EchoCanceller, AudioProcessing, Config, StreamConfig};
 use sonora_aec3::config::EchoCanceller3Config;
 use std::collections::VecDeque;
@@ -29,6 +30,13 @@ const NO_ECHO: f32 = 0.8;
 const OVER: f32 = 0.126;
 /// 音の大きさが続いているとみる割合（-7 dB。模擬では、使う人が話していれば -5 dB より上、消し残りだけなら -9 dB より下だった）
 const STEADY: f32 = 0.2;
+/// PC の音がマイクに入っているかを、1 回に比べる長さ（サンプル数。約 4 秒）。長いほど小さい音まで分かるが、2 つの時計のずれも大きくなる
+const MATCH: usize = 1 << 16;
+/// スピーカーの音がマイクに届くまでの遅れとして探す範囲（サンプル数。-0.1〜0.6 秒。Bluetooth のスピーカーは 0.3 秒ほど遅れる）
+const EARLY: usize = 1_600;
+const LATE: usize = 9_600;
+/// 同じ音が、ひとつの遅れでどれだけそろうか。関係のない音どうしのゆらぎ（標準偏差）の、この倍を超えたら、マイクに入っているとみる
+const MATCHED: f32 = 6.0;
 /// sonora が受け取る、消し方のゆるめの上限
 const EASIEST: f32 = 100.0;
 
@@ -205,6 +213,11 @@ impl Tape {
         &self.mic[self.range(from, to)]
     }
 
+    /// PC から出ていた音
+    pub fn sound(&self, from: usize, to: usize) -> &[f32] {
+        &self.played[self.range(from, to)]
+    }
+
     fn frames(&self, range: &std::ops::Range<usize>) -> &[(f32, f32)] {
         &self.left[range.start / FRAME..range.end.div_ceil(FRAME)]
     }
@@ -215,6 +228,30 @@ impl Tape {
         let (found, mic) = self.frames(&range).iter().fold((0.0, 0.0), |sum, frame| (sum.0 + frame.0, sum.1 + frame.1));
         let played = &self.played[range];
         (power(played) > AUDIBLE && found < mic * NO_ECHO).then(|| played.to_vec())
+    }
+
+    /// そのあいだに PC から音が出ていて、小さくてもマイクに入っているか。声のまま外へ渡す前に見る（決定 092）。
+    /// `played` は残った割合で決めるので、消すのに失敗したときと、声よりずっと小さく漏れたときに「入っていない」とみる。
+    /// ここでは消す前のマイクの音を、PC から出ていた音とじかに比べる。声の前も見る（漏れていれば、声のないところのほうがよく分かる）
+    pub fn leaked(&self, from: usize, to: usize) -> bool {
+        self.likeness(from, to) > MATCHED
+    }
+
+    /// `alike` の、いちばん高いところ。PC から音が出ていなければ 0
+    fn likeness(&self, from: usize, to: usize) -> f32 {
+        let range = self.range(from, to);
+        if power(&self.played[range.clone()]) <= AUDIBLE {
+            return 0.0;
+        }
+        let (mut end, mut most) = (range.end, 0.0f32);
+        loop {
+            let start = end.saturating_sub(MATCH);
+            most = most.max(alike(&self.played[start..end], &self.mic[start..end]));
+            if start <= range.start {
+                return most;
+            }
+            end = start.max(MATCH.min(end - 1));
+        }
     }
 
     /// PC の音を消したあとにも、マイクの音の十分な分が残っているか（使う人の声が重なっているかもしれない）
@@ -243,6 +280,40 @@ impl Tape {
         let found = frames.chunks(PEAK).filter(|part| part.len() == PEAK || frames.len() < PEAK).map(|part| part.iter().map(|frame| frame.0).sum::<f32>() / part.len() as f32).fold(0.0, f32::max);
         found < mic * LEFT
     }
+}
+
+/// played が、どれかの遅れで mic にふくまれている度合い。関係がなければ 4 くらい。
+/// 高さごとの強さをそろえてから重ねる（GCC-PHAT）ので、声よりずっと小さい音でも、遅れが 1 つにそろえば分かる
+fn alike(played: &[f32], mic: &[f32]) -> f32 {
+    let spectrum = |sound: &[f32]| {
+        let mut re: Vec<f64> = sound.iter().enumerate().map(|(i, s)| f64::from(*s) * (std::f64::consts::PI * (i as f64 + 0.5) / sound.len() as f64).sin()).collect();
+        re.resize(MATCH, 0.0);
+        let mut im = vec![0.0; MATCH];
+        fft(&mut re, &mut im);
+        (re, im)
+    };
+    let ((pr, pi), (mr, mi)) = (spectrum(played), spectrum(mic));
+    let hz = |hz: usize| hz * MATCH / RATE as usize;
+    let bins = hz(150)..hz(7_000);
+    // PC の音がほとんどない高さは、雑音どうしを比べることになるので使わない
+    let loud = |k: usize| pr[k] * pr[k] + pi[k] * pi[k];
+    let floor = bins.clone().map(loud).sum::<f64>() / bins.len() as f64 * 1e-6;
+    let (mut re, mut im) = (vec![0.0; MATCH], vec![0.0; MATCH]);
+    for k in bins {
+        let (x, y) = (mr[k] * pr[k] + mi[k] * pi[k], mi[k] * pr[k] - mr[k] * pi[k]);
+        let size = x.hypot(y);
+        if loud(k) > floor && size > 0.0 {
+            // 逆変換のかわりに、向きを裏返して同じ変換を使う
+            (re[k], im[k]) = (x / size, -y / size);
+        }
+    }
+    fft(&mut re, &mut im);
+    let mut sizes: Vec<f64> = re[..LATE].iter().chain(&re[MATCH - EARLY..]).map(|at| at.abs()).collect();
+    let best = sizes.iter().copied().fold(0.0, f64::max);
+    // ゆらぎの大きさは、真ん中の値から出す（音の長さや、鳴りはじめのそろい方で変わるため）
+    let middle = sizes.len() / 2;
+    let usual = *sizes.select_nth_unstable_by(middle, f64::total_cmp).1 / 0.6745;
+    if usual > 0.0 { (best / usual) as f32 } else { 0.0 }
 }
 
 /// 聞こえたことばが、同じあいだに PC から出ていたことばの一部とほとんど同じか。
@@ -390,6 +461,26 @@ mod tests {
             let kept = power(tape.voice(3 * S, 5 * S)) / power(&voice[3 * S..5 * S]);
             assert!((least..1.25).contains(&kept), "{kept}");
         }
+    }
+
+    /// 声よりずっと小さく漏れた音は、強く消しても割合がほとんど変わらないので、`played` では分からない
+    #[test]
+    fn a_quiet_leak_under_a_loud_voice_is_found() {
+        let (played, mut voice) = (sound(1, 6), vec![0.0; 6 * S]);
+        voice[3 * S..5 * S].copy_from_slice(&sound(9, 2));
+        let mic = |leak: f32| -> Vec<f32> { echo(&played).iter().zip(&voice).map(|(echo, voice)| echo * leak + voice).collect() };
+        for leak in [1.0, 0.3, 0.1] {
+            assert!(run(&played, &mic(leak)).leaked(3 * S, 5 * S), "{leak}");
+        }
+        assert!(run(&played, &mic(0.3)).played(3 * S, 5 * S).is_none(), "残った割合では見落とす");
+        // ヘッドホンで聞いている・何も鳴っていない
+        assert!(!run(&played, &mic(0.0)).leaked(3 * S, 5 * S));
+        assert!(!run(&vec![0.0; 6 * S], &mic(0.0)).leaked(3 * S, 5 * S));
+        // 話しているあいだは、もう鳴りやんでいた
+        let mut stopped = played.clone();
+        stopped[2 * S..].fill(0.0);
+        let mic: Vec<f32> = echo(&stopped).iter().zip(&voice).map(|(echo, voice)| echo + voice).collect();
+        assert!(!run(&stopped, &mic).leaked(3 * S, 5 * S));
     }
 
     #[test]
