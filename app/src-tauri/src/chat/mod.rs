@@ -87,7 +87,7 @@ const ROUTINE_CONTEXT_LIMIT: u64 = 50_000;
 
 /// NEMU. のキャラ設定（性格・口調・好き嫌い・生い立ち）。チームの Google ドライブのキャラクター設定をもとに、
 /// 頭脳への指示として使える形にまとめたもの。性格を直すときはこのファイルを直す
-const CHARACTER: &str = include_str!("nemu-character.md");
+pub(crate) const CHARACTER: &str = include_str!("nemu-character.md");
 
 /// NEMU. のチャットでのふるまい（記憶の1層目、固定）。どちらの CLI にも同じものを渡す。返事の長さは縛らない（#159）。
 /// 性格・口調は `CHARACTER` に分けてある
@@ -311,12 +311,14 @@ pub struct Answer {
     scene: Option<String>,
     /// 読み上げた返事の番号（`begin_speech`）。声を出せなかったとき、画面がどの返事かを見分ける（NEMU-Lab #75）
     speech: Option<u64>,
+    /// 見たものの話の番号（`see::told`）。画面は、これで返事を読みにきて出し、記録には `text` だけを残す
+    seen: Option<String>,
 }
 
 impl Answer {
     fn new(room: Room, owner: Owner, text: String, stopped: bool, failed: bool) -> Answer {
         let files = if failed { Vec::new() } else { crate::files::named_in(&text) };
-        Answer { text, stopped, failed, room, speaker: speaker_id(owner), reaction: None, photo: None, files, scene: None, speech: None }
+        Answer { text, stopped, failed, room, speaker: speaker_id(owner), reaction: None, photo: None, files, scene: None, speech: None, seen: None }
     }
 }
 
@@ -445,6 +447,10 @@ async fn send(
         return Err("ことばが空っぽだよ".into());
     }
     let room = room.unwrap_or_else(|| Room::with(memory::active()));
+    // 「やめて」「静かに」は、前の返事や日記の途中でも、待たずに体を止める。前置きや印の付かない、話したことばだけで見る
+    if announces_answer(room) {
+        crate::will::body::halt(&app, &spoken);
+    }
     // 日記に残すのは、使う人が言ったことだけ（このあとに付ける前置きは入れない）
     let kept = text.clone();
     // ほかの PC で話した続きなら、最近のやりとりを前に付けて渡す（頭脳はこの PC で話したことしか覚えていない）
@@ -486,8 +492,7 @@ async fn send(
         voice::send(&app, VoiceRequest::ChatStart);
         // ヘッドホンで曲を聞いている途中なら、外して聞き返す（体が決める。聞いていなければ何もしない）
         send_to_body(&app, BodyCommand::SpokenTo);
-        // 踊っている途中の「やめて」は、頭脳を待たずに体を止める。前置きや印の付かない、話したことばだけで見る
-        crate::will::body::heard(&app, room, &spoken);
+        crate::will::body::heard(room, &spoken);
     }
     let felt = felt_mood(room, memory::active(), feel);
     if felt.is_some() {
@@ -608,6 +613,7 @@ async fn send(
                     said: outline(&r.text).trim().chars().take(BUBBLE_CHARS).collect(),
                     mood: face_mood(room, *o, feel),
                     felt: felt_mood(room, *o, feel).is_some(),
+                    seen: false,
                 }),
             Err((o, e)) if *o == here => Some(BodyCommand::Say {
                 id: None,
@@ -1302,6 +1308,29 @@ pub fn add_line(app: &AppHandle, text: &str) {
     let _ = app.emit_to("settings", "chat-done", ());
 }
 
+/// 見たものの話の、チャットの記録に足す分。返事そのものは入れず、読みにいく番号だけを入れる
+fn seen_answer(owner: Owner, text: &str) -> Answer {
+    Answer { seen: Some(crate::see::told::keep(text)), ..Answer::new(Room::with(owner), owner, crate::see::told::KEPT.into(), false, false) }
+}
+
+/// 見る係の返事（`see::look`）を、チャットと吹き出しに出す。返事には見せたものの中身が入るので、いつもの出し方
+/// （`add_to_history`・`answer`）は使わない：チャットの記録・短期記憶・日記・頭脳・同期・通知には、決まった文だけが残る。
+/// 声も出さない（ElevenLabs を使っていると、返事が外へ送られるため）
+#[allow(dead_code)] // 呼ぶ所は、題名と画面の段階で作る（#316）
+pub fn post_seen(app: &AppHandle, text: &str) {
+    let owner = Owner::Nemu;
+    if let Ok(mut inbox) = INBOX.lock() {
+        inbox.done.push(seen_answer(owner, text));
+    }
+    note(owner, crate::see::told::FOR_BRAIN);
+    let short = clip(text, BUBBLE_CHARS);
+    // デスクトップにネルカがいるときは、ネムのことばを言わせない
+    if memory::active() == owner {
+        send_to_body(app, BodyCommand::ChatReply { text: short.clone(), said: short, mood: None, felt: false, seen: true });
+    }
+    let _ = app.emit_to("settings", "chat-done", ());
+}
+
 /// `owner` のチャットの頭脳に、次に話しかけるときに渡す知らせを足す
 fn note(owner: Owner, text: &str) {
     for apart in [false, true] {
@@ -1421,6 +1450,7 @@ pub fn chat_forget(app: AppHandle) -> Result<(), String> {
         *forgot = None;
     }
     crate::talk::clear();
+    crate::see::told::clear();
     crate::will::clear();
     crate::music::clear();
     pace::forget_words(&app);
@@ -1464,6 +1494,7 @@ pub fn forgot(app: &AppHandle, words: Vec<String>) {
     crate::life::forget(&own);
     crate::will::forget(&own);
     crate::talk::forget(&words);
+    crate::see::told::forget(&words);
     crate::music::forget(&words);
     pace::forget_words(app);
     crate::dances::forget(app, &words);
@@ -1515,6 +1546,7 @@ fn settle_forgotten(app: &AppHandle) {
 /// 起動しっぱなしの頭脳（チャット用・ルーティン用）を、ネムもネルカも止める（NEMU. を終了するとき・忘れたとき・記録を消したとき）
 pub fn shutdown() {
     early::cancel();
+    crate::see::look::stop();
     for table in [&AGENTS, &ROUTINE_AGENTS, &VOICE_AGENTS] {
         if let Ok(mut agents) = table.lock() {
             *agents = [None, None];
@@ -1943,6 +1975,15 @@ mod follow_up_tests {
 #[cfg(test)]
 mod note_tests {
     use super::*;
+
+    #[test]
+    fn what_was_seen_is_not_in_the_history_or_the_note() {
+        let answer = seen_answer(Owner::Nemu, "めじるし-9731 が見えた");
+        let sent = serde_json::to_string(&answer).unwrap();
+        assert!(!sent.contains("めじるし"), "{sent}");
+        assert_eq!(answer.text, crate::see::told::KEPT);
+        assert!(crate::see::told::see_told(answer.seen.unwrap()).unwrap().contains("めじるし"));
+    }
 
     #[test]
     fn hands_what_was_said_to_the_chat_brain_once() {

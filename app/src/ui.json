@@ -31,6 +31,7 @@
     {"id": "graphics", "kind": "user", "label": "グラフィック"},
     {"id": "dynamic-idle", "kind": "user", "label": "動的待機アニメーション"},
     {"id": "will", "kind": "user", "label": "ネムの意思"},
+    {"id": "heed", "kind": "user", "label": "気づいたことへの反応"},
     {"id": "stroll", "kind": "user", "label": "散歩"},
     {"id": "usual-screen", "kind": "user", "label": "ふだんいる画面"},
     {"id": "voice", "kind": "user", "label": "NEMU. の声"},

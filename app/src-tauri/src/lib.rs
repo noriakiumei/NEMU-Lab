@@ -211,6 +211,8 @@ pub fn run() {
             will::will_cared,
             will::body::body_now,
             will::body::body_chose,
+            will::heed_choose,
+            will::heed_call,
             will::will_view,
             will::will_log_open,
             dances::dances_list,
@@ -262,7 +264,8 @@ pub fn run() {
             see::see_pause,
             see::see_app,
             see::see_clear,
-            see::see_look
+            see::see_look,
+            see::told::see_told
         ])
         .setup(|app| {
             let window = app
