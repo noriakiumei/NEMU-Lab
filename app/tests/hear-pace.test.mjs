@@ -5,7 +5,7 @@ import { createServer } from "vite";
 
 const vite = await createServer({ root: fileURLToPath(new URL("../", import.meta.url)), configFile: false, server: { middlewareMode: true, ws: false }, appType: "custom" });
 after(() => vite.close());
-const { causeNote, earlyNote, heldNote, rowNote, stageRows, workRows } = await vite.ssrLoadModule("/src/hear-pace.ts");
+const { brainRows, causeNote, earlyNote, heldNote, rowNote, stageRows, workRows } = await vite.ssrLoadModule("/src/hear-pace.ts");
 
 test("a stage that was never measured is not shown as zero", () => {
   const some = { count: 12, middle: 1.234, slow: 3.96 };
@@ -20,6 +20,14 @@ test("the notes count the answers prepared ahead and the marks", () => {
   assert.match(earlyNote({ early: { used: 5, none: 1 }, drops: 3 }), /使った 5 回・捨てて考え直した 0 回・先に考え始めなかった 1 回。.*3 個/);
   assert.match(causeNote({ causes: {}, count: 4 }), /まだありません/);
   assert.equal(causeNote({ causes: { brain: 1, misheard: 2 }, count: 9 }), "会話と合わない返事：9 回のうち 3 回。聞き間違い 2・頭脳そのもの 1。");
+});
+
+test("each brain has its own row, and what is not known is said so", () => {
+  const spread = { count: 2, middle: 1, slow: 1.4 };
+  assert.deepEqual(brainRows({ brains: [{ with: "Claude Code・sonnet・low", count: 3, brain: spread, total: spread, off: 1 }, { with: "", count: 1, brain: null, total: null, off: 0 }] }), [
+    ["Claude Code・sonnet・low", "3 回", "1.0 秒 ／ 1.4 秒", "1.0 秒 ／ 1.4 秒", "1 回"],
+    ["（分からない）", "1 回", "—", "—", "0 回"],
+  ]);
 });
 
 test("one answer shows where its time went", () => {

@@ -9,9 +9,10 @@ type Row = {
   at: string; wait: number | null; text: number; held: number; think: number | null; voice: number | null; total: number | null;
   early: Early; cold: boolean; with: string; end: "said" | "silent" | "stopped" | "failed"; off?: Cause; heard: string | null; reply: string | null;
 };
+type Group = { with: string; count: number; brain: Spread | null; total: Spread | null; off: number };
 export type PaceState = {
   count: number; stages: (Spread | null)[]; work: (Spread | null)[]; held: number; drops: number;
-  early: Partial<Record<Early, number>>; causes: Partial<Record<Cause, number>>; recent: Row[];
+  early: Partial<Record<Early, number>>; causes: Partial<Record<Cause, number>>; brains: Group[]; recent: Row[];
 };
 
 const STAGES = ["話し終わりを待つ", "文字にする", "考える（最初の文字まで）", "声にする（音が出るまで）", "合計"];
@@ -32,6 +33,9 @@ const spreadRows = (names: string[], spreads: (Spread | null)[]) => names.map((n
 });
 export const stageRows = (state: Pick<PaceState, "stages">) => spreadRows(STAGES, state.stages);
 export const workRows = (state: Pick<PaceState, "work">) => spreadRows(WORK, state.work);
+
+const pair = (spread: Spread | null) => spread ? `${secs(spread.middle)} ／ ${secs(spread.slow)}` : "—";
+export const brainRows = ({ brains }: Pick<PaceState, "brains">) => brains.map(({ with: name, count, brain, total, off }) => [name || "（分からない）", `${count} 回`, pair(brain), pair(total), `${off} 回`]);
 
 export function heldNote(state: Pick<PaceState, "held">): string {
   return state.held ? `前の返事などを待ってから考え始めた ${state.held} 回は、合計に入れていません。` : "";
@@ -109,6 +113,7 @@ export async function setupHearPace() {
     find("-log").hidden = state.count === 0;
     fill(find<HTMLTableElement>("-stages"), stageRows(state));
     fill(find<HTMLTableElement>("-work"), workRows(state));
+    fill(find<HTMLTableElement>("-brains"), brainRows(state));
     find("-held").textContent = heldNote(state);
     find("-early").textContent = earlyNote(state);
     find("-causes").textContent = causeNote(state);
