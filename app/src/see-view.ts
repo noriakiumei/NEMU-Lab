@@ -1,0 +1,78 @@
+// 設定の「見せるもの」（see.ts）の、名前と文だけの部分。中身は src-tauri/src/see/
+export type Kind = "video" | "others" | "titles" | "screen" | "voice" | "work" | "touch" | "pc" | "own";
+export type Why = "asked" | "wanted" | "talked";
+export type Seen = { seen: "show" | "talking" | "hidden"; why?: string };
+export type View = {
+  on: Kind[];
+  ready: Kind[];
+  /** 「ちょっと見ないで」が終わる時刻（1970 年からの秒）。止めていなければ null */
+  pausedUntil: number | null;
+  apps: string[];
+  unknown: string[];
+  sent: { at: number; kind: Kind; why: Why }[];
+};
+
+type Text = { label: string; note: string; leaks?: string };
+
+/** 中身を渡すもの。道具を持たず、会話を残さない、1 回だけの呼び出しに渡す */
+export const CONTENTS: [Kind, Text][] = [
+  ["screen", { label: "画面", note: "いま使っているウィンドウの画像 1 枚。ファイルには残しません。", leaks: "ページの中の DM の小窓、重なって出た通知、配信のコメントは、写ることがあります。" }],
+  ["titles", { label: "アプリやタブの題名", note: "いま使っているものと、そのすぐ前のもの。", leaks: "題名やファイルの名前に入っている人の名前は、そのまま渡ります。" }],
+  ["video", { label: "動画の話し声", note: "文字にしたことば。動画を再生していて、通話中でないと分かるときだけ。" }],
+  ["others", { label: "ほかの人の声・通話", note: "文字にした相手のことば。相手に了解を取ってから使うものです。まとめてオンにはなりません。" }],
+];
+/** 決まった形の短い情報。いつもの頭脳に渡す */
+export const SIGNS: [Kind, Text][] = [
+  ["voice", { label: "あなたの声の調子・笑い・歌", note: "見立てと、ふだんとの差。気持ちの名前は付けません。" }],
+  ["work", { label: "打っている・離れている", note: "始まりと長さ、アプリの種類。どのキーかは読みません。" }],
+  ["touch", { label: "なでる・つかむ・クリック", note: "種類と回数、長さ、場所。" }],
+  ["pc", { label: "PC の様子", note: "音量、空き容量、電池。" }],
+  ["own", { label: "ネムが自分で気づいた好み・習慣", note: "いまは、聞かれたときだけ渡しています。オンにすると、聞かれなくても渡します。" }],
+];
+
+const LABELS = new Map([...CONTENTS, ...SIGNS].map(([kind, text]) => [kind, text.label]));
+const WHYS: Record<Why, string> = { asked: "あなたがたずねたから", wanted: "ネムが見たいと思ったから", talked: "話しかけられたから" };
+const HIDES: Record<string, string> = {
+  unread: "どのアプリか読めなかった",
+  own: "NEMU. のウィンドウ",
+  blocked: "触らせないアプリ",
+  secret: "パスワードを扱うアプリ",
+  browser: "ふつうのタブだと確かめられないブラウザ",
+  page: "Web のページではない",
+  payment: "支払いや銀行の画面とみた",
+  password: "パスワードの欄が見えている",
+  passwordUnknown: "パスワードの欄があるか、確かめられなかった",
+  unknownApp: "種類を知らないアプリ",
+};
+
+/** 見分けの結果の文 */
+export function lookText({ app, seen }: { app: string; seen: Seen }): string {
+  const name = app || "前にあるウィンドウ";
+  if (seen.seen === "show") return `${name}：見せてよい画面とみました。`;
+  if (seen.seen === "talking") return `${name}：見せません。「だれかと話している」とだけ分かります。`;
+  return `${name}：見せません（${HIDES[seen.why ?? ""] ?? "見分けられなかった"}）。`;
+}
+
+function clock(seconds: number): string {
+  return new Date(seconds * 1000).toLocaleTimeString("ja-JP", { hour: "numeric", minute: "2-digit" });
+}
+
+export function sentText({ at, kind, why }: View["sent"][number]): string {
+  const day = new Date(at * 1000).toLocaleDateString("ja-JP", { month: "numeric", day: "numeric" });
+  return `${day} ${clock(at)}　${LABELS.get(kind) ?? kind}（${WHYS[why] ?? why}）`;
+}
+
+/** チャットの上の印。何もオンでなければ出さない。押すと、止める・やめるが 1 回で替わる */
+export function mark(view: Pick<View, "on" | "pausedUntil">): { text: string; title: string; pause: boolean } | null {
+  if (view.on.length === 0) return null;
+  if (view.pausedUntil !== null) {
+    return { text: `${clock(view.pausedUntil)} まで見ない`, title: "押すと、また見せる", pause: false };
+  }
+  const names = view.on.map((kind) => LABELS.get(kind)).join("・");
+  return { text: "見ている", title: `ネムに見せているもの：${names}。押すと、1 時間止める`, pause: true };
+}
+
+export function stateText(view: Pick<View, "on" | "pausedUntil">): string {
+  if (view.pausedUntil !== null) return `${clock(view.pausedUntil)} まで、何も見せません。スイッチはそのまま残ります。`;
+  return view.on.length === 0 ? "いまは、どれも見せていません。" : `${view.on.length} 種類を見せています。`;
+}

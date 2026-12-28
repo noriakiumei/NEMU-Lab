@@ -109,6 +109,13 @@ async function run(m) {
     case "navigate":
       // アドレスバーに入れたのと同じに、ブラウザのほうで開く（描かれていないタブでも、DevTools の Page.navigate より確か）
       return info(await chrome.tabs.update(m.tabId, { url: m.url }));
+    case "focused": {
+      // 使う人がいま使っている、ふつうのウィンドウの選ばれているタブ（NEMU. が、見せてよい画面かを見分ける）。
+      // ほかのアプリ・シークレットウィンドウ・ポップアップを使っているときは null
+      const win = (await chrome.windows.getAll({ populate: true, windowTypes: ["normal"] })).find((w) => w.focused);
+      const tab = win && !win.incognito && win.tabs.find((t) => t.active);
+      return tab ? info(tab) : null;
+    }
     case "download_start":
       return await downloadStart(m.url, m.tabId);
     case "download_state":

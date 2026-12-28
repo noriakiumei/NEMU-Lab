@@ -53,6 +53,7 @@ mod projects;
 mod routine;
 mod screen;
 mod screens;
+mod see;
 mod settings;
 mod shortcut;
 mod shortcut_icon;
@@ -250,7 +251,13 @@ pub fn run() {
             care::care_storage_progress,
             care::care_storage_stop,
             care::care_builds,
-            care::care_builds_remove
+            care::care_builds_remove,
+            see::see_view,
+            see::see_switch,
+            see::see_pause,
+            see::see_app,
+            see::see_clear,
+            see::see_look
         ])
         .setup(|app| {
             let window = app

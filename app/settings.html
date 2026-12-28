@@ -19,6 +19,7 @@
       <main id="chat" class="chat sheet">
         <header class="app-bar">
           <span class="app-name">NEMU.</span>
+          <button id="see-mark" class="button is-tonal is-small" type="button" hidden></button>
           <button id="chat-place" class="button is-tonal is-small" type="button" hidden></button>
           <button id="open-chat-search" class="icon-button" type="button" title="会話の中を探す（Ctrl+F）" aria-label="会話の中を探す" hidden><span data-icon="search"></span></button>
           <button id="compact-chat" class="button is-tonal is-small" type="button" hidden>チャットだけ</button>
@@ -746,6 +747,57 @@
                   <button id="cloud-disconnect" class="button is-danger" type="button">切る</button>
                 </div>
               </div>
+            </section>
+          </div>
+
+          <div id="tab-see" class="tab-panel" role="tabpanel" data-tab-label="見せるもの" data-tab-icon="image">
+            <h2 class="tab-title">見せるもの</h2>
+            <section class="card" data-ui="see" data-fold="open" aria-labelledby="see-title">
+              <h3 id="see-title" class="card-title">ネムに見せるもの</h3>
+              <p class="card-note">オンにした種類だけを、選んでいる頭脳の会社の AI に送ります。はじめは、どれもオフです。</p>
+              <div class="row">
+                <span class="row-text">
+                  <span id="see-state" class="row-title" role="status"></span>
+                  <span class="row-note">タスクトレイの「ちょっと見ないで」でも止められます。</span>
+                </span>
+                <button id="see-pause" class="button is-tonal" type="button"></button>
+              </div>
+              <p id="see-status" class="card-note" role="alert"></p>
+            </section>
+            <section class="card" data-ui="see-contents" aria-labelledby="see-contents-title">
+              <h3 id="see-contents-title" class="card-title">中身まで見せるもの</h3>
+              <p class="card-note">PC の操作も記憶もできない AI を、そのときだけ呼んで見せます。いつもの会話には、中身を残しません。</p>
+              <div id="see-contents"></div>
+              <details class="more">
+                <summary>オンでも見せないもの</summary>
+                <p>メッセージ・メール・通話・会議のアプリとページ、パスワードの欄が見えている画面、支払いや銀行の画面、「触らせないアプリ」、シークレットウィンドウ、種類を知らないアプリ。ブラウザは、NEMU. の拡張でふつうのタブと確かめられた Chrome だけを見せます。</p>
+                <p>見分けは完全ではありません。見せたくないものを開くときは、「ちょっと見ないで」で止めてください。</p>
+              </details>
+            </section>
+            <section class="card" data-ui="see-signs" aria-labelledby="see-signs-title">
+              <h3 id="see-signs-title" class="card-title">様子だけを伝えるもの</h3>
+              <p class="card-note">数や種類だけの短い文にして、いつもの会話の頭脳に伝えます。</p>
+              <div id="see-signs"></div>
+            </section>
+            <section class="card" data-ui="see-apps" aria-labelledby="see-apps-title">
+              <h3 id="see-apps-title" class="card-title">見せてよい画面の見分け</h3>
+              <div class="row">
+                <span class="row-text">
+                  <span class="row-title">見分けを試す</span>
+                  <span class="row-note">押してから 5 秒後に、前にあるウィンドウを見せてよいと見分けるかを出します。AI には送りません。</span>
+                </span>
+                <button id="see-try" class="button is-tonal" type="button">試す</button>
+              </div>
+              <p id="see-try-result" class="row-note" role="status"></p>
+              <p id="see-apps-none" class="row-note">種類を知らないアプリがあると、ここに並びます。</p>
+              <ul id="see-apps" class="care-list"></ul>
+            </section>
+            <section class="card" data-ui="see-sent" aria-labelledby="see-sent-title">
+              <h3 id="see-sent-title" class="card-title">見せた記録</h3>
+              <p class="card-note">いつ・何の種類を・なぜ見せたかを、新しい 50 件まで残します。見せた中身は残しません。</p>
+              <p id="see-sent-none" class="row-note">まだ、何も見せていません。</p>
+              <ul id="see-sent" class="care-list"></ul>
+              <div class="button-row"><button id="see-clear" class="button is-danger is-small" type="button">記録を消す</button></div>
             </section>
           </div>
 
