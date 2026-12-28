@@ -50,6 +50,8 @@ pub use board::outline;
 pub use antigravity::{last_result as agy_last_result, result_ok as agy_result_ok, user_line as agy_user_line};
 mod claude;
 mod codex;
+pub mod diary;
+use diary::GroupLine;
 pub mod early;
 use early::When;
 pub mod history;
@@ -189,8 +191,8 @@ static AGENTS: Mutex<[Option<Agent>; 2]> = Mutex::new([None, None]);
 static ROUTINE_AGENTS: Mutex<[Option<Agent>; 2]> = Mutex::new([None, None]);
 /// チャットの頭脳に、次に話しかけるときに渡す知らせ（キャラごと）。ルーティンで使う人に話しかけたことなど
 static NOTES: Mutex<[Vec<String>; 2]> = Mutex::new([Vec::new(), Vec::new()]);
-/// グループチャットで言われたこと（だれが, 文）。頭脳には、前に話してからの分を渡す（`room::group_prompt`）
-static GROUP: Mutex<Vec<(Speaker, String)>> = Mutex::new(Vec::new());
+/// グループチャットで言われたこと。頭脳には、前に話してからの分を渡す（`room::group_prompt`）
+static GROUP: Mutex<Vec<GroupLine>> = Mutex::new(Vec::new());
 /// グループで、前に最初に答えた子（次はもう一方から、のために）
 static GROUP_FIRST: Mutex<Speaker> = Mutex::new(None);
 /// いま返事を作っている部屋と子と、PASS かもしれない間は画面に流さないか
@@ -434,6 +436,8 @@ async fn send(
         return Err("ことばが空っぽだよ".into());
     }
     let room = room.unwrap_or_else(|| Room::with(memory::active()));
+    // 日記に残すのは、使う人が言ったことだけ（このあとに付ける前置きは入れない）
+    let kept = text.clone();
     // ほかの PC で話した続きなら、最近のやりとりを前に付けて渡す（頭脳はこの PC で話したことしか覚えていない）
     if let Some(context) = history::context_from_elsewhere(room) {
         text = format!("{context}\n\n{text}");
@@ -465,6 +469,8 @@ async fn send(
     if let Some(said) = voiced {
         pace::sent(&app, said, &spoken);
     }
+    let hush = crate::talk::hushed(room, &spoken);
+    diary::asked(room, &spoken, hush);
     STOP.store(false, Ordering::SeqCst);
     *LAST_CHOICE.lock().unwrap_or_else(|e| e.into_inner()) = Some((brain, Setup { model: model.clone(), effort: effort.clone() }));
     if announces_answer(room) {
@@ -495,13 +501,13 @@ async fn send(
         let (brain, exe) = pick(brain).map_err(|e| (first, e))?;
         let setup = setup.resolved(brain);
         let hint = crate::tasks::toasted(room).map(|(c, _)| c.keys).unwrap_or_default();
-        let heard = Voiced { id, spoken, hint, sound: sound.filter(|_| brain == Brain::Antigravity && room != Room::Group), done: Cell::new(false) };
+        let heard = Voiced { id, spoken, hint, hush, sound: sound.filter(|_| brain == Brain::Antigravity && room != Room::Group), done: Cell::new(false) };
         if heard.sound.is_none() {
             heard.keep(&worker, room);
         }
         let result = match room {
-            Room::Group => group(&worker, brain, &exe, &setup, &text),
-            _ => answer(&worker, room, first, brain, &exe, &setup, Ask::Direct { text: &text, request: Some(&text), heard: heard.sound.is_some().then_some(&heard) }, may_pass, false)
+            Room::Group => group(&worker, brain, &exe, &setup, &text, &kept),
+            _ => answer(&worker, room, first, brain, &exe, &setup, Ask::Direct { text: &text, kept: &kept, request: Some(&text), heard: heard.sound.is_some().then_some(&heard) }, may_pass, false)
                 .map(|r| r.map(|r| vec![(first, r)]).unwrap_or_default())
                 .map_err(|e| (first, e)),
         };
@@ -631,14 +637,14 @@ fn announces_answer(room: Room) -> bool {
 
 /// グループチャット（#435）：最初に答える子を選び（`room::first_speaker`）、そのあと、もう 1 人・最初の子の順に、
 /// 言いたいことがあれば言ってもらう（多くて `GROUP_LINES` 回。PASS か、止められたら終わり）
-fn group(app: &AppHandle, brain: Brain, exe: &std::path::Path, setup: &Setup, text: &str) -> Result<Vec<(Owner, Reply)>, (Owner, String)> {
+fn group(app: &AppHandle, brain: Brain, exe: &std::path::Path, setup: &Setup, text: &str, kept: &str) -> Result<Vec<(Owner, Reply)>, (Owner, String)> {
     let first = {
         let mut last = GROUP_FIRST.lock().unwrap_or_else(|e| e.into_inner());
         let first = room::first_speaker(&crate::files::without_marks(text), *last);
         *last = Some(first);
         first
     };
-    GROUP.lock().unwrap_or_else(|e| e.into_inner()).push((None, text.to_string()));
+    GROUP.lock().unwrap_or_else(|e| e.into_inner()).push(GroupLine::user(text, kept));
     let mut said = Vec::new();
     let mut owner = first;
     for turn in 0..GROUP_LINES {
@@ -670,8 +676,9 @@ fn group(app: &AppHandle, brain: Brain, exe: &std::path::Path, setup: &Setup, te
 /// 頭脳に話しかける中身
 enum Ask<'a> {
     /// そのまま渡す文（個チャ・ルーティン）。`request` は使う人のことば（作業を任せられる。ルーティンなら None）
+    /// `kept` は日記に残す文（`text` から前置きを除いたもの）
     /// `heard` は、声を添えるときの、話したことば（まだ覚えていない）
-    Direct { text: &'a str, request: Option<&'a str>, heard: Option<&'a Voiced> },
+    Direct { text: &'a str, kept: &'a str, request: Option<&'a str>, heard: Option<&'a Voiced> },
     /// グループで、前に話してから言われたことを渡す。`turn` はこの話しかけで何回目の返事か
     Group { turn: usize, request: Option<&'a str> },
 }
@@ -689,6 +696,8 @@ struct Voiced {
     spoken: String,
     /// 通知で見せたひとことの手がかり（`talk::heard`）
     hint: Vec<String>,
+    /// 内緒の話か
+    hush: crate::talk::Hush,
     /// 頭脳に渡す声（`sound`）。渡さなければ None
     sound: Option<String>,
     /// 覚えたか、覚えないと決めた
@@ -701,7 +710,7 @@ impl Voiced {
         if self.done.replace(true) {
             return;
         }
-        crate::persona::heard(app, room, &self.spoken);
+        crate::persona::heard(app, room, &self.spoken, self.hush);
         crate::talk::heard(room, &self.spoken, &self.hint);
     }
 }
@@ -739,19 +748,21 @@ fn answer(
     let agent = slot.as_mut().expect("直前に起動した");
     let mut voice = None;
     let (prompt, said, request) = match ask {
-        Ask::Direct { text, request, heard } => {
+        Ask::Direct { text, kept, request, heard } => {
             voice = heard;
             let prompt = if request.is_some() && VOICE_TURN.swap(false, Ordering::SeqCst) { voice_prompt(text) } else { text.to_string() };
-            (prompt, text.to_string(), request)
+            (prompt, diary::Said::One(kept.to_string()), request)
         }
         Ask::Group { turn, request } => {
             let log = GROUP.lock().unwrap_or_else(|e| e.into_inner());
-            let heard: Vec<(Speaker, String)> =
-                log[agent.group_seen.min(log.len())..].iter().filter(|(who, _)| *who != Some(owner)).cloned().collect();
+            let lines: Vec<GroupLine> = log[agent.group_seen.min(log.len())..].iter().filter(|l| l.who != Some(owner)).cloned().collect();
+            let heard: Vec<(Speaker, String)> = lines.iter().map(|l| (l.who, l.text.clone())).collect();
             agent.group_seen = log.len();
-            (room::group_prompt(owner, &heard, turn), room::heard_line(&heard), request)
+            (room::group_prompt(owner, &heard, turn), diary::Said::Group(lines), request)
         }
     };
+    // ルーティンと日記の頼みは、使う人の話への返事ではない
+    let asked = if light || QUIET.load(Ordering::SeqCst) { diary::NONE } else { diary::now(room) };
     // 先の用意を止められなければ、起動し直して、はじめから話しかける
     if agent.take_early(room, request, |a, e| a.cues_for(room, request, e.fresh, [When::After { told: e.told[0] }, When::After { told: e.told[1] }]).concat()).is_err() {
         *slot = None;
@@ -770,12 +781,12 @@ fn answer(
         voice = None;
     }
     let turn = voice.map(|_| sound::Turn::begin());
-    let mut result = speak(app, slot, room, &prompt, &said, request, voice);
+    let mut result = speak(app, slot, room, &prompt, &said, request, voice, asked);
     // 声を渡したら CLI が落ちた：何も言わないうちなら、文字だけで頼み直す
     if result.is_err() && voice.is_some() && !STOP.load(Ordering::SeqCst) && sound::may_retry() && SPEECH.lock().is_ok_and(|speech| speech.0.is_empty()) {
         sound::refuse(true);
         sound::text_only();
-        result = prepare(slot, owner, brain, exe, setup, light, crate::confirm::full_access(app)).and_then(|_| speak(app, slot, room, &prompt, &said, request, None));
+        result = prepare(slot, owner, brain, exe, setup, light, crate::confirm::full_access(app)).and_then(|_| speak(app, slot, room, &prompt, &said, request, None, asked));
         // 文字でもだめなら、声のせいではない
         if result.is_err() {
             sound::refuse(false);
@@ -820,12 +831,12 @@ fn answer(
     }
     if !QUIET.load(Ordering::SeqCst) {
         if !reply.stopped {
-            crate::talk::said(room, owner, &outline(&reply.text), crate::talk::Source::Chat);
+            crate::talk::said(room, owner, &outline(&reply.text), crate::talk::Source::Chat, diary::secret(room, asked));
         }
         // LINE のように続けて送る残りの発言（`room::split_burst`、#508）
         let mut burst: Vec<String> = Vec::new();
         if room == Room::Group && !reply.text.trim().is_empty() {
-            GROUP.lock().unwrap_or_else(|e| e.into_inner()).push((Some(owner), outline(&reply.text)));
+            GROUP.lock().unwrap_or_else(|e| e.into_inner()).push(GroupLine::reply(Some(owner), outline(&reply.text), asked));
         }
         if let Ok(mut inbox) = INBOX.lock() {
             inbox.partial.clear();
@@ -983,7 +994,7 @@ pub fn ask_quietly(app: &AppHandle, brain: Option<Brain>, text: &str, request: O
     let brain = brain.or(current.as_ref().map(|(b, _)| *b));
     let result = pick(brain).and_then(|(brain, exe)| {
         let setup = current.filter(|(b, _)| *b == brain).map(|(_, s)| s).unwrap_or_default().resolved(brain);
-        let ask = Ask::Direct { text, request, heard: None };
+        let ask = Ask::Direct { text, kept: text, request, heard: None };
         match answer(app, Room::with(owner), owner, brain, &exe, &setup, ask, false, true)? {
             Some(r) if !r.stopped => Ok(r.text),
             _ => Err("途中で止めたよ".into()),
@@ -1057,7 +1068,7 @@ fn follow_up_failed(outcome: Outcome, result: &str, error: &str) -> String {
 pub fn follow_up(app: &AppHandle, origin: Origin, brain: Brain, setup: Setup, (id, task): (u64, &str), outcome: Outcome, result: &str) {
     let app = app.clone();
     let text = follow_up_prompt(id, task, outcome, result);
-    let said = format!("（任せた作業の結果）{task}");
+    let said = diary::Said::One(format!("（任せた作業の結果）{task}"));
     let result = result.to_string();
     std::thread::spawn(move || {
         // チャットの返事・日記・ルーティンが終わるのを待つ
@@ -1103,7 +1114,7 @@ pub fn follow_up(app: &AppHandle, origin: Origin, brain: Brain, setup: Setup, (i
         // チャットの画面に「考え中」を出してもらう（chat_status の busy が true になる）
         let _ = app.emit_to("settings", "chat-done", ());
         let speech = begin_speech(&app, owner, origin.room);
-        let answer = speak(&app, &mut agents[index], origin.room, &text, &said, None, None);
+        let answer = speak(&app, &mut agents[index], origin.room, &text, &said, None, None, origin.asked);
         *SPEAKING.lock().unwrap_or_else(|e| e.into_inner()) = None;
         drop(agents);
         end_speech(&app, owner, &answer);
@@ -1121,13 +1132,13 @@ pub fn follow_up(app: &AppHandle, origin: Origin, brain: Brain, setup: Setup, (i
             Err(e) => (follow_up_failed(outcome, &result, e), true),
         };
         if origin.room == Room::Group && !failed {
-            GROUP.lock().unwrap_or_else(|e| e.into_inner()).push((Some(owner), outline(&line)));
+            GROUP.lock().unwrap_or_else(|e| e.into_inner()).push(GroupLine::reply(Some(owner), outline(&line), origin.asked));
         }
         // ルーティンの頭脳が答えたことは、チャットの頭脳は知らないので、次に話しかけるときに渡す
         if light && !failed {
             note(owner, &said_note(&line));
         }
-        crate::talk::said(origin.room, owner, &outline(&line), crate::talk::Source::Notice);
+        crate::talk::said(origin.room, owner, &outline(&line), crate::talk::Source::Notice, diary::secret(origin.room, origin.asked));
         if let Ok(mut inbox) = INBOX.lock() {
             inbox.partial.clear();
             inbox.done.push(Answer { speech: Some(speech), ..Answer::new(origin.room, owner, line.clone(), false, failed) });
@@ -1156,7 +1167,7 @@ pub fn follow_up(app: &AppHandle, origin: Origin, brain: Brain, setup: Setup, (i
 pub fn report_session(app: &AppHandle, origin: Origin, line: &str) {
     let owner = Owner::ALL.into_iter().find(|o| LIVE[*o as usize].load(Ordering::SeqCst) == origin.conversation);
     if let Some(owner) = owner {
-        crate::talk::said(origin.room, owner, line, crate::talk::Source::Notice);
+        crate::talk::said(origin.room, owner, line, crate::talk::Source::Notice, diary::secret(origin.room, origin.asked));
         crate::hear::gate::told(line);
     }
     if let (Some(owner), Ok(mut inbox)) = (owner, INBOX.lock()) {
@@ -1188,7 +1199,7 @@ fn post(app: &AppHandle, scene: Option<String>, lines: Vec<(Owner, String)>) {
     GROUP
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .extend(lines.iter().map(|(owner, text)| (Some(*owner), format!("{mark}{text}"))));
+        .extend(lines.iter().map(|(owner, text)| GroupLine::life(Some(*owner), format!("{mark}{text}"))));
     for (owner, text) in &lines {
         crate::notify::chatter(app, *owner, text);
     }
@@ -1212,7 +1223,7 @@ pub fn post_photo(app: &AppHandle, shot: &crate::photo::Shot, name: String, capt
     };
     // 頭脳には、何の写真かの文と、写真そのもの（印）を渡す
     let said = format!("（{what}を送った：{}）{}", shot.what, crate::photo::mark(&name));
-    GROUP.lock().unwrap_or_else(|e| e.into_inner()).push((Some(owner), said));
+    GROUP.lock().unwrap_or_else(|e| e.into_inner()).push(GroupLine::life(Some(owner), said));
     if let Ok(mut inbox) = INBOX.lock() {
         inbox.done.push(Answer { photo: Some(name), ..Answer::new(Room::Group, owner, String::new(), false, false) });
     }
@@ -1229,7 +1240,7 @@ pub fn post_photo(app: &AppHandle, shot: &crate::photo::Shot, name: String, capt
 /// いまのキャラ（デスクトップにいる子）のひとことを、その子との個チャの記録に足す（ルーティンの「！」を読んだとき）
 /// チャットの頭脳はルーティンのひとことを知らないので、次に話しかけるときに渡す（使う人の返事が話の続きになるように）
 pub fn add_to_history(app: &AppHandle, text: &str) {
-    crate::talk::said(Room::with(memory::active()), memory::active(), text, crate::talk::Source::Notice);
+    crate::talk::said(Room::with(memory::active()), memory::active(), text, crate::talk::Source::Notice, false);
     add_line(app, text);
 }
 
@@ -1432,7 +1443,7 @@ fn settle_forgotten(app: &AppHandle) {
     for table in [&AGENTS, &ROUTINE_AGENTS] {
         if let Ok(mut agents) = table.lock() {
             for agent in agents.iter_mut().flatten() {
-                agent.transcript.retain(|(user, nemu)| !has(user) && !has(nemu));
+                agent.transcript.forget(has);
             }
         }
     }
@@ -1446,7 +1457,7 @@ fn settle_forgotten(app: &AppHandle) {
         return;
     }
     if let Ok(mut group) = GROUP.lock() {
-        group.retain(|(_, text)| !has(text));
+        group.retain(|l| !has(&l.text));
     }
     if let Ok(mut inbox) = INBOX.lock() {
         inbox.done.retain(|a| !has(&a.text));
@@ -1523,10 +1534,12 @@ fn compose(app: &AppHandle, agent: &mut Agent, room: Room, prompt: &str, request
 
 /// 起動している頭脳に、部屋 `room` で 1 回話しかける。`said` は日記に残す「聞いたこと」（使う人のことば、グループならだれが何を言ったか）。
 /// `request` は使う人のことば（作業を任せる道具 `start_task` が引き継ぐ。ルーティンや結果の知らせなら None）
+/// `asked` は、どの話しかけへの返事か（内緒の話なら、日記に残さず、記憶に書く道具も使わせない。`diary::secret`）
 /// `voice` は添える声。文字と食い違わなければ、返事のあとに、聞いたこととして覚える。食い違えば、日記にも残さない
-fn speak(app: &AppHandle, slot: &mut Option<Agent>, room: Room, prompt: &str, said: &str, request: Option<&str>, voice: Option<&Voiced>) -> Result<Reply, String> {
+#[allow(clippy::too_many_arguments)]
+fn speak(app: &AppHandle, slot: &mut Option<Agent>, room: Room, prompt: &str, said: &diary::Said, request: Option<&str>, voice: Option<&Voiced>, asked: u64) -> Result<Reply, String> {
     let agent = slot.as_mut().ok_or("依頼元の会話が終了した")?;
-    let origin = Origin { conversation: agent.conversation, room };
+    let origin = Origin { conversation: agent.conversation, room, asked };
     memory::set_chat(app, agent.brain, agent.setup.clone(), origin, request);
     // 頼みを登録したので、引き継いだ返事に、何かを変える道具を使わせる
     if agent.asked {
@@ -1558,7 +1571,7 @@ fn speak(app: &AppHandle, slot: &mut Option<Agent>, room: Room, prompt: &str, sa
     }
     match &result {
         // 使う人とのやりとりは、会話が終わったときに日記に残す（ルーティンや日記の頼み・PASS・リアクションだけの返事は残さない）
-        Ok(r) if !differs && !QUIET.load(Ordering::SeqCst) && !room::is_pass(&r.text) && !r.text.trim().is_empty() => agent.transcript.push((said.to_string(), outline(&r.text))),
+        Ok(r) if !differs && !QUIET.load(Ordering::SeqCst) && !room::is_pass(&r.text) && !r.text.trim().is_empty() => agent.transcript.add(room, asked, said, &outline(&r.text)),
         Ok(_) => {}
         // 失敗したら、次は起動し直す（止まったまま固まっているかもしれないので）
         Err(_) => *slot = None,
@@ -1640,7 +1653,7 @@ struct Agent {
     /// グループで言われたこと（`GROUP`）のうち、ここまでは頭脳に渡した
     group_seen: usize,
     /// この会話の、使う人とのやりとり（使う人のことば, NEMU. の返事）。会話が終わったら日記に残す
-    transcript: Vec<(String, String)>,
+    transcript: diary::Diary,
     /// ルーティン用の軽い頭脳（`ROUTINE_AGENTS`）
     light: bool,
     /// いまの会話の長さ（トークン）と、モデルの文脈の長さ
@@ -1681,7 +1694,7 @@ impl Drop for Agent {
         let _ = LIVE[self.owner as usize].compare_exchange(self.conversation, 0, Ordering::SeqCst, Ordering::SeqCst);
         let _ = std::fs::remove_dir_all(&self.work);
         // 会話が終わったので、最近のやりとりを日記に残す（OpenClaw の session-memory）
-        memory::save_session(self.owner, &self.transcript);
+        memory::save_session(self.owner, &self.transcript.turns());
     }
 }
 
