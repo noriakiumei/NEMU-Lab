@@ -347,7 +347,7 @@ fn work_and_news_keep_the_same_lines_not_to_cross() {
         let quiet = |r: React| r.passes() || (what == What::Task && r == React::Glance);
         assert!(by(Place { typing: true, ..place() }).iter().all(|a| quiet(a.react)), "{what:?}");
         assert!(by(Place { call: true, ..place() }).iter().all(|a| a.words.is_none() && (a.react.face_only() || (what == What::Window && a.react == React::Usual))), "{what:?}");
-        assert!(by(Place { heavy: true, ..place() }).iter().all(|a| !matches!(a.react, React::Say | React::Smile)), "{what:?}");
+        assert!(by(Place { heavy: true, ..place() }).iter().all(|a| !matches!(a.react, React::Say | React::Smile) && (what != What::Task || a.react == React::Glance)), "{what:?}");
         if what != What::Back {
             assert!(by(Place { scene: Scene::Beside, ..place() }).iter().all(|a| a.react.face_only() || a.react == React::Usual), "{what:?}");
         }
@@ -368,7 +368,7 @@ fn a_day_of_work_is_mostly_let_pass_but_not_always() {
         let all: Vec<Answer> = (0..60)
             .flat_map(|seed| {
                 let mut heed = Heed::new(seed);
-                (9..24).flat_map(move |hour| [(0, What::Hour), (5, What::Window), (12, What::Window), (25, What::Typed), (40, What::Back), (50, What::Window)].map(|e| (hour, e)))
+                (9..24).flat_map(move |hour| [(0, What::Hour), (5, What::Window), (12, What::Window), (25, What::Typed), (33, What::Task), (40, What::Back), (50, What::Window)].map(|e| (hour, e)))
                     .filter(|(hour, (_, what))| *what != What::Hour || !hour_lines(*hour).is_empty())
                     .map(|(hour, (minute, what))| {
                         let scene = if what == What::Hour { Scene::Alone } else { Scene::Beside };
@@ -381,7 +381,7 @@ fn a_day_of_work_is_mostly_let_pass_but_not_always() {
     };
     let (awake, drowsy) = (passed(0.2, LIVELY), passed(0.85, WEARY));
     println!("作業の 1 日で流した割合：元気な日 {awake:.2}・眠い日 {drowsy:.2}");
-    assert!((0.45..=0.7).contains(&awake) && (0.6..=0.8).contains(&drowsy), "{awake:.2} {drowsy:.2}");
+    assert!((0.5..=0.75).contains(&awake) && (0.6..=0.8).contains(&drowsy), "{awake:.2} {drowsy:.2}");
 }
 
 #[test]
@@ -391,4 +391,21 @@ fn hours_without_words_say_nothing() {
         assert_eq!(all.iter().any(|a| a.react == React::Say), !hour_lines(hour).is_empty(), "{hour}");
         assert!(all.iter().all(|a| (a.react == React::Say) == a.words.is_some()));
     }
+}
+
+#[test]
+fn stop_bars_what_was_shown_even_if_something_was_let_pass_since() {
+    for seed in 0..300 {
+        let mut heed = Heed::new(seed);
+        if heed.choose(&seen(What::Back), &place()).react != React::Say {
+            continue;
+        }
+        if !heed.choose(&seen(What::Window), &Place { now: at(21, 1), ..place() }).react.passes() {
+            continue;
+        }
+        heed.stopped(false, false, at(21, 2));
+        assert!(heed.barred.contains_key(&React::Say));
+        return;
+    }
+    panic!("試す組が見つからない");
 }

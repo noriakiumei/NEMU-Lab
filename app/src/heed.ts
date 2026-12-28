@@ -90,6 +90,8 @@ export class Heeder {
   /** 聞いている途中の番号。変わったら、前の答えは使わない */
   private token = 0;
   private asking = false;
+  /** 止められた回数 */
+  private stops = 0;
   /** 曲に乗る強さ（打っているあいだは、これより小さくする）と、最後に体へ渡したもの */
   private want: Ride | null = null;
   private sent: Ride | null = null;
@@ -122,12 +124,16 @@ export class Heeder {
   /** 知らせ：すぐに選ぶ。選べなければ `usual` */
   async news(what: HeedWhat, usual: () => void) {
     if (!this.stage.decides(what)) return usual();
+    const { stops } = this;
     const answer = await Promise.race([
       this.choose({ what, sudden: false, calm: null, now: null }).catch(() => null),
       new Promise<null>((done) => setTimeout(done, SLOW, null)),
     ]);
-    if (!answer || answer.react === "usual") usual();
-    else this.show(answer);
+    if (stops !== this.stops) return;
+    if (answer && answer.react !== "usual") this.show(answer);
+    // 打っている・通話中は、選べなくても、体は動かさない
+    else if (!answer && (this.stage.typing || this.items.has("call"))) this.stage.look(true, 1.6);
+    else usual();
   }
 
   /** 続いている途中で、様子が変わった（曲の雰囲気など）。1 件のまま */
@@ -143,6 +149,7 @@ export class Heeder {
   /** 使う人に止められた：見せている反応と、曲に乗るのをやめる */
   stop() {
     this.token++;
+    this.stops++;
     this.asking = false;
     this.later = 0;
     this.stage.halt();
@@ -186,6 +193,8 @@ export class Heeder {
     if (this.items.get(what) !== item) return;
     if (!answer) {
       item.wait = RETRY;
+      if (item.once) this.items.delete(what);
+      item.once?.usual?.();
       if (what === "music") this.setRide(null);
       return;
     }
@@ -287,14 +296,14 @@ export class HeedEars {
     private readonly now: () => number = () => performance.now() / 1000,
   ) {}
 
-  /** 曲・動画などが鳴っている */
+  /** 曲・動画などが鳴っている・通話している。通話中と、見分けられないときの札は unknown なので、それも入れる */
   get sounding(): boolean {
-    return this.song !== null || this.last.some((s) => s.going && s.from === "pc" && (s.what === "talk" || s.what === "music"));
+    return this.calling || this.song !== null || this.last.some((s) => s.going && s.from === "pc" && s.what !== "other");
   }
 
   /**
    * PC から出ている話し声・ほかの音。「はっきり」だけを使う（「たぶん」の話し声は、曲や雑音の取りちがえが多い。決定 097）。
-   * 曲は `music` で聞く。札が付くまで 6 秒ほどかかるので、急に鳴ったことには、もう驚かない
+   * ほかの音は、いまの札では「はっきり」にならないので、まだ始まらない。曲は `music` で聞く。札が付くまで 6 秒ほどかかるので、急に鳴ったことには、もう驚かない
    */
   sounds(all: readonly HeedSound[]) {
     this.last = all;
@@ -353,13 +362,19 @@ const TYPED = 3 * 60;
 /** 区切りとみる時刻（heed.rs の hour_lines と同じ） */
 export const HOURS: readonly number[] = [0, 12, 15, 18];
 /** 気づいてから、空くのを待つ長さ（秒） */
-const KEEP = { back: 20, typed: 20, hour: 60 } as const;
+const KEEP = { back: 20, typed: 20, hour: 60, window: 8 } as const;
+/** ウィンドウに気づくのは、前から、これだけ（秒）たってから（題名が変わり続けるページがあるので） */
+const WINDOW_GAP = 60;
+/** 見ていなかった時間がこれより長ければ（秒。スリープなど）、時刻の変わり目には気づかない */
+const SKIP = 120;
 
 /** 使う人の作業のようす（どのアプリか・何を打ったかは見ない）と時刻から、気づくことを見分ける。時刻はすべて秒 */
 export class HeedWork {
   private used: number | null = null;
   private typing: { from: number; to: number; on: boolean } | null = null;
   private hour: number | null = null;
+  private ticked = -Infinity;
+  private window = -Infinity;
 
   constructor(
     private readonly heed: Pick<Heeder, "once">,
@@ -380,15 +395,29 @@ export class HeedWork {
     if (this.typing) Object.assign(this.typing, { to: now, on });
   }
 
+  /** 使う人がいる（離れているあいだは、だれも見ていないので、選ばない） */
+  private here(now: number): boolean {
+    return this.used !== null && now - this.used < AWAY;
+  }
+
+  /** 新しいウィンドウ・ページが開いた。`see` は、前からの反応（そちらを見る） */
+  opened(now: number, see: () => void) {
+    if (!this.here(now) || now - this.window < WINDOW_GAP) return;
+    this.window = now;
+    this.heed.once("window", KEEP.window, see);
+  }
+
   tick(now: number, hour: number) {
+    this.used ??= now;
     const { typing } = this;
     if (this.sounding() || typing?.on) this.used = now;
     if (typing && !typing.on && now - typing.to >= TYPING_GAP) {
       this.typing = null;
       if (typing.to - typing.from >= TYPED) this.heed.once("typed", KEEP.typed);
     }
-    if (this.hour !== null && hour !== this.hour && HOURS.includes(hour)) this.heed.once("hour", KEEP.hour);
+    if (this.hour !== null && hour !== this.hour && HOURS.includes(hour) && now - this.ticked < SKIP && this.here(now)) this.heed.once("hour", KEEP.hour);
     this.hour = hour;
+    this.ticked = now;
   }
 }
 

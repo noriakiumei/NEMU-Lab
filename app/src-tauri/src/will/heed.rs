@@ -378,21 +378,20 @@ const ROWS: &[Row] = &[
     row(What::Carry, React::Smile, 0.2, 2.0, -1.0, 1.0),
     row(What::Carry, React::Annoyed, 0.04, -2.0, 0.5, 0.0).worn(5.0),
     row(What::Carry, React::Enough, 0.06, -1.0, 0.0, 0.0).worn(6.0),
-    row(What::Window, React::Ignore, 1.2, -1.5, 0.3, -0.3),
+    row(What::Window, React::Ignore, 3.2, -1.5, 0.3, -0.3),
     row(What::Window, React::Usual, 2.0, 1.0, -0.2, 0.3),
     row(What::Window, React::Eyes, 0.5, 0.0, 0.0, 0.0),
     row(What::Window, React::Later, 0.3, 0.5, 0.0, 0.0),
     row(What::Window, React::Tilt, 0.15, 1.5, -1.0, 0.0),
-    // 知らせの印そのものは、いつも出る。ここで選ぶのは、体の動きだけ
+    // 知らせの印そのものは、いつも出る。ここで選ぶのは、体の動きだけ。うまくいかなかった知らせのこともあるので、笑わない
     row(What::Task, React::Usual, 2.4, 0.5, -1.0, 0.5),
     row(What::Task, React::Glance, 0.6, 0.0, 1.0, 0.0),
-    row(What::Task, React::Smile, 0.3, 2.0, -1.0, 0.5),
-    row(What::Back, React::Ignore, 0.8, -2.0, 1.0, 0.0),
+    row(What::Back, React::Ignore, 1.1, -2.0, 1.0, 0.0),
     row(What::Back, React::Eyes, 0.6, 0.0, 0.0, 0.0),
     row(What::Back, React::Glance, 1.0, 1.0, 0.0, 0.0),
     row(What::Back, React::Smile, 0.5, 2.0, -1.0, 0.5),
     row(What::Back, React::Say, 0.9, 2.0, -1.0, 0.0),
-    row(What::Typed, React::Ignore, 1.4, -1.0, 0.3, 0.0),
+    row(What::Typed, React::Ignore, 2.4, -1.0, 0.3, 0.0),
     row(What::Typed, React::Eyes, 0.8, 0.0, 0.0, 0.0),
     row(What::Typed, React::Glance, 0.6, 1.0, -0.5, 0.0),
     row(What::Typed, React::Near, 0.7, 0.0, 0.0, 0.0),
@@ -489,7 +488,8 @@ impl Heed {
     /// `riding` は、いま曲に乗っているか
     pub fn stopped(&mut self, quiet: bool, riding: bool, now: NaiveDateTime) {
         self.pass(now);
-        let last = self.did.back().filter(|d| now - d.at <= Duration::minutes(JUST_NOW)).map(|d| d.react);
+        // 見せた反応のうち、最後のもの（流したことは、止められていない）
+        let last = self.did.iter().rev().find(|d| !d.react.passes()).filter(|d| now - d.at <= Duration::minutes(JUST_NOW)).map(|d| d.react);
         for row in ROWS {
             let react = row.react;
             let same = last == Some(react) || (riding && react.rides());
@@ -507,7 +507,7 @@ impl Heed {
         }
         // いつもの返しは、前からしていること。打っている・通話しているあいだは、触られたことへの答え・目を向けるだけのものだけ
         if react == React::Usual {
-            return !self.barred.contains_key(&react) && (what.touch() || !place.typing) && (what == What::Window || !place.call);
+            return !self.barred.contains_key(&react) && (what.touch() || !place.typing) && (what == What::Window || !place.call) && !(what == What::Task && place.heavy);
         }
         // 戻ってきたばかりなら、まだ作業していない
         let beside = place.scene == Scene::Beside && what != What::Back;

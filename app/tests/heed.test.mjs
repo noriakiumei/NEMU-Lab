@@ -386,6 +386,24 @@ test("短く打っただけ・少し手を止めただけでは、打ち終え�
   assert.deepEqual(said, ["typed"]);
 });
 
+test("離れているあいだ・スリープのあとは、時刻にもウィンドウにも気づかない。題名が変わり続けても、間をあける", () => {
+  const said = [];
+  const work = new HeedWork({ once: (what) => said.push(what) }, () => false);
+  for (let t = 0; t <= 300; t++) {
+    work.tick(t, 10);
+    work.opened(t, () => {});
+  }
+  assert.equal(said.length, 6);
+  said.length = 0;
+  for (let t = 301; t <= 1000; t++) work.tick(t, 11);
+  work.tick(1001, 12);
+  work.opened(1001, () => {});
+  assert.deepEqual(said, []);
+  work.use(1002);
+  work.tick(20000, 15);
+  assert.deepEqual(said, ["back"]);
+});
+
 test("区切りの時刻に、1 回だけ気づく。開いた時刻には気づかない", () => {
   const said = [];
   const work = new HeedWork({ once: (what) => said.push(what) }, () => false);
@@ -418,6 +436,23 @@ test("1 回だけのことは、空くのを待って 1 回だけ選ぶ。空か
   heed.once("back", 20);
   await pass(heed, 5);
   assert.deepEqual([asked.length, did.at(-1)], [2, "window"]);
+  const lost = stand([null]);
+  lost.heed.once("window", 8, () => lost.did.push("window"));
+  await pass(lost.heed, 30);
+  assert.deepEqual(lost.did, ["window"], "選べなければ、前の反応");
+});
+
+test("設定を「ネムが決める」に戻したら、いま鳴っている話し声に気づく", async () => {
+  const { heed, stage, asked } = stand([answer("glance")]);
+  const ears = new HeedEars(heed);
+  stage.before = ["talk"];
+  ears.sounds([sound("talk")]);
+  await pass(heed, 3);
+  assert.equal(asked.length, 0);
+  stage.before = [];
+  ears.again("call");
+  await pass(heed, 3);
+  assert.equal(asked[0].what, "talk");
 });
 
 test("知らせは、忙しくてもすぐ選ぶ。選べなければ、いつもの反応", async () => {
@@ -431,4 +466,13 @@ test("知らせは、忙しくてもすぐ選ぶ。選べなければ、いつ�
   stage.before = ["task"];
   await heed.news("task", hop);
   assert.deepEqual(did, ["glance", "hop", "hop", "hop"]);
+  stage.before = [];
+  stage.typing = true;
+  await heed.news("task", hop);
+  assert.equal(did.at(-1), "glance", "打っているあいだは、選べなくても跳ねない");
+  stage.typing = false;
+  const waiting = heed.news("task", hop);
+  heed.stop();
+  await waiting;
+  assert.equal(did.filter((d) => d === "hop").length, 3, "待っているあいだに止められたら、動かない");
 });

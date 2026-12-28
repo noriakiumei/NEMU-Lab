@@ -460,10 +460,12 @@ window.addEventListener("storage", (event) => {
   if (event.key !== HEED_MUSIC_KEY && event.key !== HEED_SOUND_KEY && event.key !== HEED_TOUCH_KEY && event.key !== HEED_WORK_KEY && event.key !== null) return;
   const [music, sound, touched, worked] = [HEED_MUSIC_KEY, HEED_SOUND_KEY, HEED_TOUCH_KEY, HEED_WORK_KEY].map((key) => heeds(localStorage.getItem(key)));
   // 「ネムが決める」に戻したら、いま続いているものから、また気づく
-  if (music !== heedMusic) ears.again("music");
-  if (sound !== heedSound) ears.again("call");
-  if (touched !== heedTouch) touch.settings();
+  // 決め方を先に変える（again が、いま鳴っているものに気づき直すので）
+  const was = [heedMusic, heedSound, heedTouch];
   [heedMusic, heedSound, heedTouch, heedWork] = [music!, sound!, touched!, worked!];
+  if (heedMusic !== was[0]) ears.again("music");
+  if (heedSound !== was[1]) ears.again("call");
+  if (heedTouch !== was[2]) touch.settings();
   heed.settings();
 });
 function useDynamicIdle() {
@@ -1995,7 +1997,11 @@ void backend.onDesk((map) => {
   deskShape = shape;
   setDesk(map.windows);
   workPlace.setWindows(map.windows);
-  if (opened) heed.once("window", 8, () => nemu.noticeWindow(opened));
+  if (opened) {
+    const see = () => nemu.noticeWindow(opened);
+    if (!heed.stage.decides("window")) see();
+    else if (nemu.canNotice) working.opened(seconds(), see);
+  }
   edgeLedges = map.ledges;
   const key = JSON.stringify(map.windows);
   if (key !== deskKey) {
