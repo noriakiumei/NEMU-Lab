@@ -1,0 +1,232 @@
+[
+ {
+  "id": "read-wifi",
+  "file": "read-wifi.wav",
+  "kind": "ふつう",
+  "said": "彼はWi-Fiで鳴るドアベルを作ったそうです。",
+  "lang": "ja",
+  "credit": "FLEURS (Google) CC BY 4.0 17468873847526062022",
+  "seconds": 6.6,
+  "asr": "彼はWi−Fiで鳴るドアベルを作ったそうです"
+ },
+ {
+  "id": "read-season",
+  "file": "read-season.wav",
+  "kind": "ふつう",
+  "said": "今シーズン最初の発病例が報告されたのは7月下旬でした。",
+  "lang": "ja",
+  "credit": "FLEURS (Google) CC BY 4.0 2346865306129310786",
+  "seconds": 7.68,
+  "asr": "今シーズン最初の初病例が報告されたのは七月下旬でした"
+ },
+ {
+  "id": "read-swim",
+  "file": "read-swim.wav",
+  "kind": "ふつう",
+  "said": "流れから抜け出れば、泳いで戻るのはそれほど難しくありません。",
+  "lang": "ja",
+  "credit": "FLEURS (Google) CC BY 4.0 17926442008321115107",
+  "seconds": 8.16,
+  "asr": "流れから抜け出れば泳いで戻るのはそれほど難しくありません"
+ },
+ {
+  "id": "read-satellite",
+  "file": "read-satellite.wav",
+  "kind": "ふつう",
+  "said": "宇宙にある人工衛星は通話を受信して、ほぼ瞬時にそれを反映します。",
+  "lang": "ja",
+  "credit": "FLEURS (Google) CC BY 4.0 18146068393309246703",
+  "seconds": 7.92,
+  "asr": "宇宙にある人工衛星は通話を受信してほぼ瞬時にそれを反映します"
+ },
+ {
+  "id": "read-family",
+  "file": "read-family.wav",
+  "kind": "ふつう",
+  "said": "ヘブライ人家族はほとんど戸外で暮らしていました。",
+  "lang": "ja",
+  "credit": "FLEURS (Google) CC BY 4.0 891704832837712524",
+  "seconds": 6.72,
+  "asr": "ヘブライ人家族はほとんど都外で暮らしていました"
+ },
+ {
+  "id": "read-moldova",
+  "file": "read-moldova.wav",
+  "kind": "ふつう",
+  "said": "モルドバの主な宗教は正統派キリスト教です。",
+  "lang": "ja",
+  "credit": "FLEURS (Google) CC BY 4.0 7902003506077742776",
+  "seconds": 7.2,
+  "asr": "モルドバの主な宗教は正統派キリスト教です"
+ },
+ {
+  "id": "same-1001-ang",
+  "file": "same-1001-ang.wav",
+  "kind": "怒り",
+  "said": "It's eleven o'clock.",
+  "lang": "en",
+  "credit": "CREMA-D (Cao et al.) ODbL 1001_IEO_ANG_HI",
+  "seconds": 1.94,
+  "asr": "はい"
+ },
+ {
+  "id": "same-1001-hap",
+  "file": "same-1001-hap.wav",
+  "kind": "喜び",
+  "said": "It's eleven o'clock.",
+  "lang": "en",
+  "credit": "CREMA-D (Cao et al.) ODbL 1001_IEO_HAP_HI",
+  "seconds": 1.77,
+  "asr": "はい"
+ },
+ {
+  "id": "same-1001-sad",
+  "file": "same-1001-sad.wav",
+  "kind": "悲しみ",
+  "said": "It's eleven o'clock.",
+  "lang": "en",
+  "credit": "CREMA-D (Cao et al.) ODbL 1001_IEO_SAD_HI",
+  "seconds": 2.0,
+  "asr": "そこまで変わる"
+ },
+ {
+  "id": "same-1001-neu",
+  "file": "same-1001-neu.wav",
+  "kind": "ふつう",
+  "said": "It's eleven o'clock.",
+  "lang": "en",
+  "credit": "CREMA-D (Cao et al.) ODbL 1001_IEO_NEU_XX",
+  "seconds": 1.6,
+  "asr": "検査なかなか"
+ },
+ {
+  "id": "same-1002-ang",
+  "file": "same-1002-ang.wav",
+  "kind": "怒り",
+  "said": "It's eleven o'clock.",
+  "lang": "en",
+  "credit": "CREMA-D (Cao et al.) ODbL 1002_IEO_ANG_HI",
+  "seconds": 2.74,
+  "asr": "はい"
+ },
+ {
+  "id": "same-1002-hap",
+  "file": "same-1002-hap.wav",
+  "kind": "喜び",
+  "said": "It's eleven o'clock.",
+  "lang": "en",
+  "credit": "CREMA-D (Cao et al.) ODbL 1002_IEO_HAP_HI",
+  "seconds": 2.5,
+  "asr": "はい"
+ },
+ {
+  "id": "same-1002-sad",
+  "file": "same-1002-sad.wav",
+  "kind": "悲しみ",
+  "said": "It's eleven o'clock.",
+  "lang": "en",
+  "credit": "CREMA-D (Cao et al.) ODbL 1002_IEO_SAD_HI",
+  "seconds": 2.74,
+  "asr": "いつもだから怖く"
+ },
+ {
+  "id": "same-1002-neu",
+  "file": "same-1002-neu.wav",
+  "kind": "ふつう",
+  "said": "It's eleven o'clock.",
+  "lang": "en",
+  "credit": "CREMA-D (Cao et al.) ODbL 1002_IEO_NEU_XX",
+  "seconds": 2.57,
+  "asr": "はい"
+ },
+ {
+  "id": "act-happy-1",
+  "file": "act-happy-1.wav",
+  "kind": "喜び",
+  "said": null,
+  "lang": "ja",
+  "credit": "JVNV (Xin et al.) CC BY-SA 4.0 F1_happy_regular_46.wav",
+  "seconds": 6.47,
+  "asr": "きょうのプレゼンテーションはとてもすばらしかったナイスな仕事だったね"
+ },
+ {
+  "id": "act-anger-1",
+  "file": "act-anger-1.wav",
+  "kind": "怒り",
+  "said": null,
+  "lang": "ja",
+  "credit": "JVNV (Xin et al.) CC BY-SA 4.0 F1_anger_regular_34.wav",
+  "seconds": 6.88,
+  "asr": "無駄遣いばかりして何が楽しいの金を大事にしろよ"
+ },
+ {
+  "id": "laugh-f0003",
+  "file": "laugh-f0003.wav",
+  "kind": "笑い声",
+  "said": null,
+  "lang": "none",
+  "credit": "VocalSound (Gong et al.) CC BY-SA 4.0 f0003_0_laughter",
+  "seconds": 4.55,
+  "asr": "ハハ"
+ },
+ {
+  "id": "laugh-f0010",
+  "file": "laugh-f0010.wav",
+  "kind": "笑い声",
+  "said": null,
+  "lang": "none",
+  "credit": "VocalSound (Gong et al.) CC BY-SA 4.0 f0010_0_laughter",
+  "seconds": 7.0,
+  "asr": "ハハ"
+ },
+ {
+  "id": "laugh-f0007",
+  "file": "laugh-f0007.wav",
+  "kind": "笑い声",
+  "said": null,
+  "lang": "none",
+  "credit": "VocalSound (Gong et al.) CC BY-SA 4.0 f0007_0_laughter",
+  "seconds": 3.41,
+  "asr": "フフ"
+ },
+ {
+  "id": "cough-f0003",
+  "file": "cough-f0003.wav",
+  "kind": "せき",
+  "said": null,
+  "lang": "none",
+  "credit": "VocalSound (Gong et al.) CC BY-SA 4.0 f0003_0_cough",
+  "seconds": 4.18,
+  "asr": "ハハ"
+ },
+ {
+  "id": "song-1",
+  "file": "song-1.wav",
+  "kind": "歌",
+  "said": null,
+  "lang": "any",
+  "credit": "VocalSet (Wilkins et al.) CC BY 4.0 f2_dona_straight.wav",
+  "seconds": 7.0,
+  "asr": "どんなのピスパッて"
+ },
+ {
+  "id": "song-2",
+  "file": "song-2.wav",
+  "kind": "歌",
+  "said": null,
+  "lang": "any",
+  "credit": "VocalSet (Wilkins et al.) CC BY 4.0 m3_row_straight.wav",
+  "seconds": 7.0,
+  "asr": "ロボッ"
+ },
+ {
+  "id": "song-3",
+  "file": "song-3.wav",
+  "kind": "歌",
+  "said": null,
+  "lang": "any",
+  "credit": "VocalSet (Wilkins et al.) CC BY 4.0 m5_caro_straight.wav",
+  "seconds": 7.0,
+  "asr": "かろみょべんりみ"
+ }
+]
