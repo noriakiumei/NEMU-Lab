@@ -1142,11 +1142,21 @@ export class Actor extends FollowActor {
     this.wasTucked = tucked;
     if (!first || this.backOffWait > 0 || !this.canStroll || this.idle || this.random() > 0.4) return;
     this.backOffWait = 10;
-    const step = 0.16 * PX_PER_METER;
-    let dir = watch!.x > this.x ? -1 : 1;
+    this.stepFrom(watch!.x, 0.16);
+  }
+
+  /** x と反対の側（狭ければ、空いている側）へ、meters だけ歩く。作業の場所にかかるなら動かない */
+  private stepFrom(x: number, meters: number) {
+    const step = meters * PX_PER_METER;
+    let dir = x > this.x ? -1 : 1;
     if (Math.abs(this.clampX(this.x + dir * step) - this.x) < step * 0.9) dir = -dir;
     if (!this.clearWay(this.x + dir * step)) return;
     this.walkTo(this.x + dir * step, undefined, "free");
+  }
+
+  /** マウスカーソルから、少し離れる（heed.ts・touch.ts）。かまわれてすぐでも歩く */
+  stepAway() {
+    if (this.canReact && !this.sitClock.active && this.onFloor) this.stepFrom(this.cursor?.x ?? this.stage.width / 2, 0.45);
   }
 
   private emotionAge = 0;
@@ -1237,6 +1247,11 @@ export class Actor extends FollowActor {
   /** 指示された動き・考え中などでなく、顔と目を自由にしてよいか（heed.ts） */
   get atEase(): boolean {
     return !this.commandActive && !this.dragging && (this.state === "idle" || this.state === "done") && !this.follow && !this.patted;
+  }
+
+  /** 撫でられるのは、もういい（touch.ts）：顔と余韻を変える。false なら、元に戻す */
+  patEnough(on = true) {
+    this.patClock.enough(on);
   }
 
   /** 使う人に「やめて」と言われた：指示されたのではない歩き（散歩・ふらっと歩く）と、待機の動きをやめる */

@@ -241,7 +241,98 @@ fn a_clock_set_back_does_not_bar_her_forever() {
 
 #[test]
 fn her_lines_blame_and_ask_nothing() {
-    for line in LINES {
+    let touched = [What::Pat, What::Click, What::Spin, What::Carry].map(enough);
+    for line in touched.iter().copied().flatten().chain(LINES) {
         assert!(!["てよ", "ないで", "！", "あなた", "もっと"].iter().any(|w| line.contains(w)), "{line}");
+    }
+}
+
+const TOUCHES: [What; 4] = [What::Pat, What::Click, What::Spin, What::Carry];
+
+/// `gap` 秒おきに `times` 回触られたときの、最後の反応
+fn touched(what: What, times: i64, gap: i64, place: &Place) -> Vec<Answer> {
+    (0..600)
+        .map(|seed| {
+            let mut heed = Heed::new(seed);
+            (0..times).map(|i| heed.choose(&seen(what), &Place { now: place.now + Duration::seconds(i * gap), ..place.clone() })).last().unwrap()
+        })
+        .collect()
+}
+
+fn fed_up(react: React) -> bool {
+    matches!(react, React::Annoyed | React::Enough | React::Away)
+}
+
+#[test]
+fn a_first_touch_is_answered_as_before_and_many_are_not() {
+    for what in TOUCHES {
+        let (first, many) = (touched(what, 1, 20, &place()), touched(what, 8, 20, &place()));
+        println!("{what:?}：もういい、の割合 1 回め {:.2}・8 回め {:.2}", share(&first, fed_up), share(&many, fed_up));
+        assert!(share(&first, fed_up) < 0.05, "{what:?}");
+        // 運ぶのは、どいてほしいときにもするので、いやがることは少なめ
+        assert!(share(&many, fed_up) > if what == What::Carry { 0.15 } else { 0.4 }, "{what:?}");
+        // 間をあければ、また、はじめのように返す
+        assert!(share(&touched(what, 8, 30 * 60, &place()), fed_up) < 0.12, "{what:?}");
+    }
+    for what in [What::Pat, What::Click] {
+        assert!(share(&touched(what, 1, 20, &place()), |r| r == React::Usual) > 0.5, "{what:?}");
+    }
+}
+
+#[test]
+fn patting_on_and_on_changes_her_mind_halfway() {
+    let turned = (0..200).filter(|seed| {
+        let (mut heed, mut now, mut t) = (Heed::new(*seed), None, 0.0);
+        while t < 90.0 {
+            let answer = heed.choose(&Seen { now, ..seen(What::Pat) }, &Place { now: at(21, 0) + Duration::seconds(t as i64), ..place() });
+            now = Some(answer.react);
+            t += answer.again;
+            if fed_up(answer.react) {
+                return true;
+            }
+        }
+        false
+    });
+    let turned = turned.count();
+    assert!((120..=199).contains(&turned), "{turned}");
+}
+
+#[test]
+fn a_click_is_never_ignored() {
+    let (mut barred, mut called) = (Heed::new(3), place());
+    barred.stopped(true, false, called.now);
+    called.call = true;
+    for (heed, place) in [(barred, place()), (Heed::new(4), called), (Heed::new(5), Place { typing: true, heavy: true, sleepy: 0.95, asleep: true, busy: true, ..place() })] {
+        let mut heed = heed;
+        for i in 0..100 {
+            let react = heed.choose(&seen(What::Click), &Place { now: place.now + Duration::seconds(i * 5), ..place.clone() }).react;
+            assert!(!react.passes(), "{react:?}");
+        }
+    }
+}
+
+#[test]
+fn touch_keeps_the_same_lines_not_to_cross() {
+    for what in TOUCHES {
+        let by = |place: Place| touched(what, 8, 20, &place);
+        let new = |r: React| !(r.passes() || r == React::Usual || (what == What::Click && r == React::Glance));
+        assert!(by(Place { typing: true, ..place() }).iter().all(|a| !new(a.react)), "{what:?}");
+        assert!(by(Place { call: true, ..place() }).iter().all(|a| a.words.is_none() && a.react != React::Usual), "{what:?}");
+        assert!(by(Place { scene: Scene::Beside, ..place() }).iter().all(|a| a.react.face_only() || a.react == React::Usual), "{what:?}");
+        assert!(by(Place { heavy: true, ..place() }).iter().all(|a| !fed_up(a.react) && a.react != React::Smile), "{what:?}");
+        // 「やめて」と言われた返しは、1 時間しない
+        for seed in 0..200 {
+            let mut heed = Heed::new(seed);
+            let first = heed.choose(&seen(what), &place()).react;
+            heed.stopped(false, false, at(21, 1));
+            for minutes in 2..60 {
+                let react = heed.choose(&seen(what), &Place { now: at(21, minutes), ..place() }).react;
+                assert!(react != first || first.passes() || first == React::Glance, "{what:?} {first:?}");
+            }
+        }
+    }
+    // 触られたときだけの返しは、ほかのことには選ばない
+    for what in [What::Music, What::Talk, What::Other, What::Call] {
+        assert!(often(&seen(what), &place()).iter().all(|a| !matches!(a.react, React::Usual | React::Mute | React::Enough)));
     }
 }

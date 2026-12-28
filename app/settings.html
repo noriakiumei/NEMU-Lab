@@ -247,7 +247,14 @@
                   <option value="before">前のまま（反応しない）</option>
                 </select>
               </label>
-              <p class="row-note">「ネムが決める」では、気分・眠さ・慣れで、乗る・小さく乗る・目だけ向ける・気にしない、などを選びます。踊ると決めてある曲では、いつもどおり踊ります。あなたが打っているあいだは、新しい反応を始めません。「やめて」「待って」「静かに」とだけ言うとすぐやめて、1 時間ほどは同じ反応をしません（「前のまま」でも、すぐやめます）。AI は使わず、この PC の中だけで決めます。</p>
+              <label class="field">
+                <span class="field-label">触られたとき</span>
+                <select id="heed-touch" class="select">
+                  <option value="decide">ネムが決める</option>
+                  <option value="before">前のまま（いつも同じように返す）</option>
+                </select>
+              </label>
+              <p class="row-note">「ネムが決める」では、気分・眠さ・慣れで、乗る・小さく乗る・目だけ向ける・気にしない、などを選びます。踊ると決めてある曲では、いつもどおり踊ります。なでる・クリック・回す・運ぶを何度も続けると、途中から返しが変わります。あなたが打っているあいだは、新しい反応を始めません。「やめて」「待って」「静かに」とだけ言うとすぐやめて、1 時間ほどは同じ反応をしません（「前のまま」でも、すぐやめます）。AI は使わず、この PC の中だけで決めます。</p>
               </div>
               <h4 class="memory-group">最近、気づいたこと</h4>
               <div id="heed-recent" class="memory-list"></div>
@@ -492,6 +499,17 @@
                 <div class="cue-actions"><button id="hear-who-clear-words" class="button is-text" type="button" hidden>セリフと正しい文だけを消す</button><button id="hear-who-clear" class="button is-text" type="button" hidden>記録をすべて消す</button></div>
               </div>
               <p class="card-note">声を見分けるモデル：WeSpeaker の ResNet34-LM（https://github.com/wenet-e2e/wespeaker、VoxCeleb で学習、CC BY 4.0 https://creativecommons.org/licenses/by/4.0/）。sherpa-onnx が配っている形のまま使います。話・笑い・歌を見分けるモデル：CED-tiny（Heinrich Dinkel ほか、https://github.com/RicherMans/CED、AudioSet で学習、Apache-2.0 https://www.apache.org/licenses/LICENSE-2.0）。sherpa-onnx の開発元が変換し、小さくしたものを使います。</p>
+            </section>
+            <section id="notices" class="card" data-ui="notices" aria-labelledby="notices-title">
+              <h3 id="notices-title" class="card-title">まわりの音</h3>
+              <p class="card-note">いま聞こえている音と、10 分前までの音です。何の音かと、どれだけ確かかを、この PC の中だけで見分けます。音もことばも残さず、外へ送りません。アプリを閉じると消えます。いまは見るだけで、NEMU. の返事や動きには使いません。</p>
+              <p class="card-note">PC の音は、曲や動画を再生しているあいだだけ見分けます。上の「話・笑い・歌の見立て」のモデルを用意していないとき・通話中は「分からない音」になります。マイクの声は、「待ち受け」がオンのとき、言い終えてから出ます。声を登録していなければ「分からない声」です。「あなたではない声」が、そばの人か、スマホやテレビの声かは、分けられません。</p>
+              <p id="notices-empty" class="card-note">いまは、何も聞こえていません。</p>
+              <ul id="notices-now"></ul>
+              <details id="notices-past" hidden>
+                <summary>少し前の音</summary>
+                <ul id="notices-past-list"></ul>
+              </details>
             </section>
             <section id="hear-pace" class="card" data-ui="hear-pace" aria-labelledby="hear-pace-title" hidden>
               <h3 id="hear-pace-title" class="card-title">返事の速さと食い違い</h3>
