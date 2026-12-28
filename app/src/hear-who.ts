@@ -135,7 +135,7 @@ export function toneNote(heard: Heard | null): string {
   return `声の調子：${parts.join("・")}`;
 }
 
-/** 調子の印ごとの表の中身。ふだんとの差（真ん中と、真ん中の半分の範囲）・測ったままの真ん中の値・差を出せた件数 */
+/** 調子の印ごとの表の中身。ふだんとの差（真ん中と、真ん中の半分の範囲）。次の行に、測ったままの真ん中の値・差を出せた件数 */
 export function moodRows(groups: MoodGroup[]): string[][] {
   return groups.map((g) => [
     MOODS.filter(([mood]) => g.moods.includes(mood)).map(([, name]) => name).join("＋"),
@@ -144,7 +144,7 @@ export function moodRows(groups: MoodGroup[]): string[][] {
       const [value, apart, count] = [g.tone[i], g.apart[i], g.counts[i]];
       if (!value) return "—";
       const range = apart && count >= ENOUGH_RANGE ? `（${signed(apart[0])}〜${signed(apart[2])}）` : "";
-      return `${apart ? `${signed(apart[1])} ${apartUnit}${range}` : "差はまだ出せない"}／${plain(value[1], digits)} ${unit}${apart ? `・${count} 件` : ""}`;
+      return `${apart ? `${signed(apart[1])} ${apartUnit}${range}` : "差はまだ出せない"}\n${plain(value[1], digits)} ${unit}${apart ? `・${count} 件` : ""}`;
     }),
   ]);
 }
