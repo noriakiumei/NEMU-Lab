@@ -13,13 +13,14 @@ import type { Ride } from "./actor/groove";
 /** 設定（localStorage）。"before" なら前のまま。ほかは、ネムが決める */
 export const HEED_MUSIC_KEY = "nemu.heed.music";
 export const HEED_SOUND_KEY = "nemu.heed.sound";
+export const HEED_TOUCH_KEY = "nemu.heed.touch";
 export const HEED_BEFORE = "before";
 export const heeds = (value: string | null) => value !== HEED_BEFORE;
 
 /** heed.rs の What・React・Seen・Answer と同じ */
-export type HeedWhat = "music" | "talk" | "other" | "call";
+export type HeedWhat = "music" | "talk" | "other" | "call" | "pat" | "click" | "spin" | "carry";
 export type HeedReact =
-  | "ignore" | "eyes" | "later" | "pass" | "glance" | "listen" | "tilt" | "faint" | "groove" | "say" | "startle" | "smile" | "annoyed" | "away" | "nap" | "near";
+  | "ignore" | "eyes" | "later" | "pass" | "glance" | "listen" | "tilt" | "faint" | "groove" | "say" | "startle" | "smile" | "annoyed" | "away" | "nap" | "near" | "usual" | "mute" | "enough";
 export interface HeedSeen {
   what: HeedWhat;
   sudden: boolean;
@@ -92,7 +93,7 @@ export class Heeder {
 
   constructor(
     private readonly choose: (seen: HeedSeen) => Promise<HeedAnswer | null>,
-    private readonly stage: HeedStage,
+    readonly stage: HeedStage,
     private readonly random: () => number = Math.random,
   ) {}
 
@@ -185,6 +186,10 @@ export class Heeder {
       case "groove":
       // 黙ってそばにいる：何もしないことで見せる
       case "near":
+      // 触られたときだけのもの（touch.ts が見せる）
+      case "usual":
+      case "mute":
+      case "enough":
         return;
       case "later":
         this.later = LATER[0] + this.random() * (LATER[1] - LATER[0]);
@@ -266,7 +271,7 @@ export class HeedEars {
   }
 }
 
-/** ブラウザだけで開いたとき（npm run dev）の代わり：曲には乗り、ほかはちらっと見る */
-export async function mockHeed(seen: HeedSeen): Promise<HeedAnswer> {
-  return { react: seen.what === "music" ? "groove" : "glance", words: null, again: 150 };
+/** ブラウザだけで開いたとき（npm run dev）の代わり：曲には乗り、触られたらいつもの返し、ほかはちらっと見る */
+export async function mockHeed({ what }: HeedSeen): Promise<HeedAnswer> {
+  return { react: what === "music" ? "groove" : what === "pat" || what === "click" ? "usual" : "glance", words: null, again: 150 };
 }

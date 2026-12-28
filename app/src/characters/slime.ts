@@ -39,6 +39,7 @@ const PAT_EMOTIONS: Record<PatMood, Emotion> = {
   tickled: "happy",
   melty: "relaxed",
   sleepy: "relaxed",
+  enough: "angry",
   more: "sad",
   shy: "happy",
 };

@@ -1239,6 +1239,11 @@ export class Actor extends FollowActor {
     return !this.commandActive && !this.dragging && (this.state === "idle" || this.state === "done") && !this.follow && !this.patted;
   }
 
+  /** 撫でられるのは、もういい（touch.ts）：顔と余韻を変える */
+  patEnough() {
+    this.patClock.enough();
+  }
+
   /** 使う人に「やめて」と言われた：指示されたのではない歩き（散歩・ふらっと歩く）と、待機の動きをやめる */
   halt() {
     if (this.walk && !this.walk.dodge && (this.walk.own || this.walk.autonomous)) this.interruptMotion()();

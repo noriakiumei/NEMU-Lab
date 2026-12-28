@@ -174,6 +174,8 @@ pub enum BodyCommand {
     Settle { dancing: bool },
     /// 使う人に「やめて」「待って」と言われた。ネムが自分で選んだ反応（`will/heed.rs`、決定 096）をやめる。`quiet`（「静かに」）なら、歩く・曲に乗るなどもやめて静かにする
     Hush { quiet: bool },
+    /// クリックされた。知らせ・止める確認・チャットの最小化など、ほかの役目がなかったので、体が返す（決定 096）
+    Poked,
     /// 吹き出しにセリフを出し、そのあいだ表情を変える
     Say {
         #[serde(skip_serializing_if = "Option::is_none")]
