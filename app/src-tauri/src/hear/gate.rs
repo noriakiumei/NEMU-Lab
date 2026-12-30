@@ -25,6 +25,8 @@ pub struct Limits {
     pub words: f32,
     /// 聞き取ったセリフを、記録に残す
     pub keep_words: bool,
+    /// 流したことば・返事をしなかったことばも、記録に残す（評価用。はじめはオフ）
+    pub keep_dropped: bool,
     /// 本人の声の調子に、表情と話し方を合わせる（決定 091）
     pub feel_on: bool,
     /// 本人の声を、声のまま頭脳（Antigravity）に渡す（決定 092）。声が Google に送られるので、はじめはオフ
@@ -33,7 +35,7 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { voice_on: true, words_on: true, voice: 0.36, words: 0.5, keep_words: true, feel_on: true, send_voice: false }
+        Self { voice_on: true, words_on: true, voice: 0.36, words: 0.5, keep_words: true, keep_dropped: false, feel_on: true, send_voice: false }
     }
 }
 
@@ -55,7 +57,7 @@ const SHORT: f32 = 1.5;
 const SOON: f32 = 10.0;
 const LATER: f32 = 30.0;
 /// NEMU. がたずねたあと、答えとみる長さ（秒）
-const ASKED: f32 = 20.0;
+pub(super) const ASKED: f32 = 20.0;
 /// NEMU. の返事ができてから、声で読み終えるまでに待つ長さの上限。過ぎて鳴った声は、別のひとことの声とみる
 const READING: Duration = Duration::from_secs(90);
 
@@ -97,6 +99,8 @@ pub struct Around {
     pub busy: bool,
     /// いまの会話に出たことば（NEMU. が言ったこと）。どこにも残さない
     pub about: Arc<[String]>,
+    /// まわりに人がいるらしい（別の人の声・宛てでないことばがあった。`entry.rs`）。名前を呼んだときだけ通す
+    pub crowd: bool,
 }
 
 /// 答えた・流したわけ（記録に残す）
@@ -113,13 +117,15 @@ pub enum Why {
     Asking,
     /// 登録した声と違う
     OtherVoice,
-    /// だれの声か決められず、名前も呼ばず、会話の続きでもない
+    /// だれの声か決められず、名前も呼んでいない
     #[serde(alias = "short-voice")]
     UnsureVoice,
     /// 話しかけられたことばではなさそう
     NotForNemu,
     /// ことばを聞き取れなかった
     NoWords,
+    /// 通話中・まわりに人がいるのに、名前を呼んでいない
+    Crowd,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -130,26 +136,30 @@ pub struct Verdict {
     pub points: Option<f32>,
 }
 
+/// ことば 1 つが NEMU. への話しかけか（`entry.rs` が呼ぶ）。名前を呼んでいなければ、手がかり（頼み・質問・あいさつ・返事のことば・同じ話）が要る。
+/// 時間だけ（会話の続き）では通さない。NEMU. がたずねて 20 秒以内のことばは、答えとみる
 pub fn judge(limits: &Limits, voice: Voice, text: &str, around: &Around) -> Verdict {
     if voice == Voice::Other {
         return Verdict { pass: false, why: Why::OtherVoice, points: None };
     }
-    let (points, called) = points(text, around);
-    let going_on = around.since.is_some_and(|since| since <= LATER);
-    if voice == Voice::Unsure && !called && !going_on {
+    let Points { points, called, clue } = points(text, around);
+    // 決められない声は、ほかの人かもしれないので、名前を呼んだときだけ
+    if voice == Voice::Unsure && !called {
         return Verdict { pass: false, why: Why::UnsureVoice, points: Some(points) };
     }
     if !limits.words_on {
         return Verdict { pass: true, why: Why::Off, points: None };
     }
-    let pass = points >= limits.words - 1e-4;
+    let going_on = around.since.is_some_and(|since| since <= LATER);
+    let answering = around.asked && around.since.is_some_and(|since| since <= ASKED);
     let why = match () {
-        _ if !pass => Why::NotForNemu,
         _ if called => Why::Called,
+        _ if !(clue || answering) || points < limits.words - 1e-4 => Why::NotForNemu,
+        _ if around.call || around.crowd => Why::Crowd,
         _ if going_on => Why::GoingOn,
         _ => Why::Asking,
     };
-    Verdict { pass, why, points: Some(points) }
+    Verdict { pass: !matches!(why, Why::NotForNemu | Why::Crowd), why, points: Some(points) }
 }
 
 /// NEMU. が話しているところに割り込んでよいことばか。`voice` はモデルを動かすので、ことばが合ったときだけ呼ぶ。
@@ -160,52 +170,54 @@ pub fn may_cut_in(limits: &Limits, voice: impl FnOnce() -> Voice, seconds: f32, 
     judge(limits, Voice::Any, text, &around).pass
         && match voice() {
             Voice::Mine | Voice::Any => true,
-            Voice::Unsure => seconds >= SHORT && points(text, &around).1,
+            Voice::Unsure => seconds >= SHORT && points(text, &around).called,
             Voice::Other => false,
         }
 }
 
-/// 話しかけられたとみてよいか（0 が、手がかりなし）と、名前を呼ばれたか。
-/// 通話しているあいだは、会話の続きでなければ、名前を呼ばれないかぎり既定の境（0.5）に届かない
-fn points(text: &str, around: &Around) -> (f32, bool) {
+/// 話しかけられたことばの手がかり
+struct Points {
+    /// 0 が、手がかりなし
+    points: f32,
+    /// 名前を呼んだ
+    called: bool,
+    /// 時間のほかの手がかりがある（頼み・質問・あいさつ・返事のことば・同じ話）
+    clue: bool,
+}
+
+fn points(text: &str, around: &Around) -> Points {
     let sentences: Vec<&str> = text.split_inclusive(['。', '？', '！']).map(str::trim).filter(|s| !s.is_empty()).collect();
     let clauses = || text.split(['。', '？', '！', '、']).map(str::trim).filter(|s| !s.is_empty());
     let names: Vec<bool> = clauses().filter_map(called).collect();
     if names.contains(&true) {
-        return (1.0, true);
+        return Points { points: 1.0, called: true, clue: true };
     }
     let bare = |s: &str| s.trim_end_matches(['。', '？', '！', '、']).to_string();
     let last = sentences.last().map(|s| bare(s)).unwrap_or_default();
     let asks = sentences.iter().any(|s| s.ends_with('？') || is_question(&bare(s)) || bare(s).ends_with("っけ")) && !ends_any(&last, &["かな", "かなあ", "だろう"]);
-    let request = sentences.iter().any(|s| is_request(&bare(s)));
+    // 「見ないで」は、名前がなくても聞く（決定 095）
+    let request = sentences.iter().any(|s| is_request(&bare(s))) || crate::see::eyes::refuses(text);
     let greets = clauses().any(|s| GREETINGS.contains(&s));
     let answers = clauses().any(|s| starts_any(s, &["えっと", "えーと", "うん", "いや", "あ", "ごめん"]) && ANSWERS.iter().any(|word| s.contains(word)) || starts_any(s, &ANSWERS)) || ["もっと", "もうちょっと", "もう少し"].iter().any(|word| text.contains(word)) && request;
     let same_topic = around.about.iter().any(|word| text.contains(word.as_str()));
     let job = JOBS.iter().any(|word| text.contains(word));
-    let mut points = if around.call { 0.0 } else { 0.2 };
+    let mut points = 0.2;
     points += match around.since {
-        // 通話しながら返事を待つあいだは、友達との話に戻っていることが多い。名前か、返事を直す・止めることばだけを聞く
-        _ if around.busy && around.call => 0.0,
         Some(since) if around.asked && since <= ASKED => 0.5,
         Some(since) if since <= SOON => 0.35,
-        Some(since) if since <= LATER => if around.call { 0.15 } else { 0.25 },
+        Some(since) if since <= LATER => 0.25,
         _ => 0.0,
     };
     // 名前は出たが、呼んではいない（「ネムがさっき」）
     points += if names.is_empty() { 0.0 } else { 0.3 };
-    // 通話の相手への頼み・質問と、ことばだけでは分けられないので、通話中は弱く数える
-    points += match (request, asks || greets) {
-        (true, _) => if around.call { 0.2 } else { 0.3 },
-        (_, true) => if around.call { 0.2 } else { 0.3 },
-        _ => 0.0,
-    };
+    points += if request || asks || greets { 0.3 } else { 0.0 };
     if job && (request || asks) {
         points += 0.2;
     }
     if answers && around.since.is_some() {
         points += 0.2;
     }
-    if same_topic && around.since.is_some() && !(around.busy && around.call) {
+    if same_topic && around.since.is_some() {
         points += 0.2;
     }
     if clauses().next().is_some_and(is_someone) {
@@ -214,7 +226,8 @@ fn points(text: &str, around: &Around) -> (f32, bool) {
     if clauses().next().is_some_and(|s| starts_any(s, &CRIES)) {
         points -= 0.3;
     }
-    (points, false)
+    let clue = request || asks || greets || (answers || same_topic) && around.since.is_some();
+    Points { points, called: false, clue }
 }
 
 const GREETINGS: [&str; 9] = ["おはよう", "おはよ", "ただいま", "おやすみ", "行ってきます", "いってきます", "こんにちは", "こんばんは", "お疲れさま"];
@@ -342,7 +355,7 @@ const LOOSE: Duration = Duration::from_secs(1);
 /// まだ文字にしていなければ、NEMU. の声が終わったすぐあとに始まった話だけに打つ（声の途中から話していたなら、友達との話かもしれない）。
 /// 通話しているあいだは、友達に聞こえるので打たない
 pub fn may_nod(around: &Around, known: Option<bool>) -> bool {
-    !around.call && known.unwrap_or_else(|| !around.busy && around.since.is_some_and(|since| since <= SOON))
+    !around.call && !around.crowd && known.unwrap_or_else(|| !around.busy && around.since.is_some_and(|since| since <= SOON))
 }
 
 /// `began` に話しはじめたときの、会話のようす。`busy` は、いま NEMU. が考えているか話しているか。`voiced` は、NEMU. の声が最後に鳴り終えた時刻
@@ -356,7 +369,7 @@ pub fn around(began: Instant, busy: bool, voiced: Option<Instant>, call: bool) -
     if since > LATER {
         return Around { call, ..Around::default() };
     }
-    Around { call, since: Some(since), asked: talk.asked && !busy, busy, about: talk.about.clone() }
+    Around { call, since: Some(since), asked: talk.asked && !busy, busy, about: talk.about.clone(), crowd: false }
 }
 
 #[cfg(test)]

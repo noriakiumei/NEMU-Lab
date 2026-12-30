@@ -139,7 +139,8 @@ fn misses_and_false_replies_are_both_counted() {
     let missed: Vec<_> = FOR_NEMU.iter().filter(|(text, around)| !passes(text, *around)).map(|(text, _)| text).collect();
     let wrong: Vec<_> = NOT_FOR_NEMU.iter().filter(|(text, around)| passes(text, *around)).map(|(text, _)| text).collect();
     println!("取りこぼし {} / {}：{missed:?}\n誤反応 {} / {}：{wrong:?}", missed.len(), FOR_NEMU.len(), wrong.len(), NOT_FOR_NEMU.len());
-    assert!(missed.len() <= 4 && wrong.len() <= 2);
+    // 取りこぼし 23 のうち 16 は通話中（名前を呼んだときだけ通す。決定 100）。残り 7 は、手がかりのないひとこと
+    assert!(missed.len() <= 23 && wrong.is_empty());
 }
 
 #[test]
@@ -164,12 +165,16 @@ fn another_voice_gets_no_answer_even_by_name() {
     let limits = Limits::default();
     let why = |voice, text, set| judge(&limits, voice, text, &at(set)).why;
     assert_eq!(why(Voice::Other, "ネム、音楽止めて。", soon(false)), Why::OtherVoice);
-    // 決められない声は、名前か、会話の続きのときだけ
+    // 決められない声は、名前を呼んだときだけ
     assert_eq!(why(Voice::Unsure, "今何時？", NONE), Why::UnsureVoice);
     assert_eq!(why(Voice::Unsure, "ネム。", CALL), Why::Called);
-    assert_eq!(why(Voice::Unsure, "うん。", asked(true)), Why::GoingOn);
+    assert_eq!(why(Voice::Unsure, "うん。", asked(false)), Why::UnsureVoice);
+    // 通話中は、会話の続きでも、名前を呼んだときだけ
+    assert_eq!(why(Voice::Mine, "もっと詳しく教えて。", soon(true)), Why::Crowd);
+    assert_eq!(why(Voice::Mine, "うん。", asked(false)), Why::GoingOn, "たずねた答えは、手がかりがなくても聞く");
+    assert_eq!(why(Voice::Mine, "僕もそう思う。", soon(false)), Why::NotForNemu, "時間だけでは通さない");
     assert_eq!(why(Voice::Mine, "今何時？", NONE), Why::Asking);
-    assert_eq!(why(Voice::Mine, "今何時？", CALL), Why::NotForNemu);
+    assert_eq!(why(Voice::Mine, "今何時？", CALL), Why::Crowd);
     // どちらもオフなら、何でも聞く
     let off = Limits { voice_on: false, words_on: false, ..limits };
     assert!(judge(&off, voice(&off, Some(Some(0.0)), 9.0), "それな。", &at(CALL)).pass);
@@ -278,7 +283,8 @@ fn sentences_written_without_seeing_the_rules_are_counted_too() {
     };
     let (missed, false_replies) = (wrong(true), wrong(false));
     println!("取りこぼし {} / 20：{missed:?}\n誤反応 {} / 20：{false_replies:?}", missed.len(), false_replies.len());
-    assert!(missed.len() <= 2 && false_replies.len() <= 4);
+    // 取りこぼしは、通話中に名前を呼んでいないものと、手がかりのないもの（決定 100）
+    assert!(missed.len() <= 9 && false_replies.is_empty());
 }
 
 /// 通話しながら返事を待つ・聞くあいだに、友達へ言ったことでは、止まらず、送らない
@@ -309,7 +315,7 @@ fn a_name_followed_by_an_order_is_a_call() {
 #[test]
 fn the_same_topic_counts_as_going_on() {
     assert_eq!(&*subjects("今日の天気は雨で、カレーが人気だよ。ネムも食べたい。"), ["カレー", "人気", "天気"]);
-    let around = |about: &str| Around { call: true, since: Some(5.0), about: subjects(about), ..Default::default() };
+    let around = |about: &str| Around { since: Some(5.0), about: subjects(about), ..Default::default() };
     let passes = |text, about| judge(&Limits::default(), Voice::Mine, text, &around(about)).pass;
     assert!(passes("カレーおいしいよね。", "カレーが人気だよ。") && !passes("カレーおいしいよね。", "明日は雨だよ。"));
 }

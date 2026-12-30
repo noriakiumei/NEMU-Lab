@@ -51,6 +51,9 @@ pub(crate) mod who;
 /// 聞いたことばに答えるかを決める（決定 083）
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) mod gate;
+/// 聞こえた声が全部通る入口（決定 100）
+#[cfg_attr(not(windows), allow(dead_code))]
+mod entry;
 /// ほかのアプリがマイクを使っているか（通話しているか）
 pub mod call;
 
@@ -403,7 +406,7 @@ fn start_listening(app: &AppHandle) {
             let app = app.clone();
             move |audio: engine::Audio| {
                 // 友達と通話しているあいだは、話した途中のことばを出さない。NEMU. への話しかけと分かってから出す
-                let aside = || who::limits().words_on && call::on() && around(&audio, 0.0).since.is_none();
+                let aside = || who::limits().words_on && (crowded() || call::on() && around(&audio, 0.0).since.is_none());
                 if ALWAYS.load(Ordering::SeqCst) && !crate::voice::speaking() && !aside() {
                     words_so_far(&app, audio);
                 }
@@ -457,26 +460,14 @@ fn start_listening(app: &AppHandle) {
                     waiting(&app);
                     return who::note(&app, clip, who::Part::Talk, who::Did::Dropped, score, Some(who::Judgement::NO_WORDS), Some(""));
                 }
-                let judged = {
-                    let around = match cut_in {
-                        // 止めたあとは、NEMU. に話しているところ
-                        Some(_) => gate::Around { busy: false, since: Some(0.0), ..around.clone() },
-                        None => around.clone(),
-                    };
-                    let mut verdict = gate::judge(&who::limits(), voice, &text, &around);
-                    // 話しかけとみて声を止めたのに、返事をしないことにはしない（言い終えて、別の人の声と分かったときのほか）
-                    if cut_in == Some(over::Answer::Differs) && !verdict.pass && voice != gate::Voice::Other {
-                        verdict = gate::Verdict { pass: true, why: gate::Why::GoingOn, ..verdict };
-                    }
-                    // すぐ前に PC の中で返した本人の言い直し・呼び直しは、手前の見分けで流さない（決定 099）
-                    if !verdict.pass && local_on() && matches!(voice, gate::Voice::Mine | gate::Voice::Any) && !call::on() && matches!(local::peek(&text, scene(false)), local::Route::Again { .. }) {
-                        verdict = gate::Verdict { pass: true, why: gate::Why::GoingOn, ..verdict };
-                    }
-                    who::Judgement { verdict, letters: text.chars().count() }
-                };
-                if !judged.verdict.pass {
+                // 聞こえた声は、全部ここ（入口）を通る。AI に送るのは「ネムに話しかけた」だけ（決定 100）
+                let said_again = local_on() && !call::on() && matches!(local::peek(&text, scene(false)), local::Route::Again { .. });
+                let spoken = entry::Spoken { voice, text: &text, seconds: audio.seconds(), around: around.clone(), cut_in, said_again, at: heard_at };
+                let decision = entry::door().take(&who::limits(), &spoken);
+                let judged = who::Judgement { verdict: decision.verdict, letters: text.chars().count() };
+                if decision.answer != entry::Answer::Talk {
                     // 友達との話に戻ったら、会話が切れたとみる。だれの声か決められないものと、短いことば（「えっと」）と、返事が届く前から話していたことばでは決めない
-                    if judged.letters > SHORT_WORDS && judged.verdict.why == gate::Why::NotForNemu && matches!(voice, gate::Voice::Mine | gate::Voice::Any) && !around.busy && cut_in.is_none() {
+                    if judged.letters > entry::SHORT_WORDS && judged.verdict.why == gate::Why::NotForNemu && matches!(voice, gate::Voice::Mine | gate::Voice::Any) && !around.busy && cut_in.is_none() {
                         gate::turned_away(heard_at);
                     }
                     forget_early();
@@ -497,8 +488,21 @@ fn start_listening(app: &AppHandle) {
                 } else {
                     crate::chat::sound::forget();
                 }
-                let sent = heard_text(&app, text.clone(), false, pace::Said::now(Some(audio.ended()), heard_at).feeling(felt, who::told(clip.as_ref(), felt)));
-                who::note_felt(&app, clip, who::Part::Talk, if sent { who::Did::Sent } else { who::Did::Dropped }, score, Some(judged), Some(&text), felt.filter(|_| sent));
+                if let Some(missed) = &decision.recall {
+                    // 先の用意には入っていないので、頼み直す
+                    forget_early();
+                    crate::chat::note_recalled(missed);
+                }
+                let said = pace::Said::now(Some(audio.ended()), heard_at).feeling(felt, who::told(clip.as_ref(), felt));
+                // 記録は、返事が決まってから。PASS なら、流したことばとして残す（文字は残さない）
+                let record: crate::chat::Record = {
+                    let (app, text) = (app.clone(), text.clone());
+                    Box::new(move |addressed| {
+                        let did = if addressed { who::Did::Sent } else { who::Did::Ignored };
+                        who::note_felt(&app, clip, who::Part::Talk, did, score, Some(judged), Some(&text), felt.filter(|_| addressed));
+                    })
+                };
+                heard_text(&app, text, false, said, Some(record));
             }
         };
         let on_over = {
@@ -641,12 +645,14 @@ fn may_cut_in(app: &AppHandle, answer: over::Answer, heard: &str, audio: &engine
     match answer {
         over::Answer::Stop => voice() != gate::Voice::Other,
         // ことばのほうが、早く決められる
-        over::Answer::Differs => gate::may_cut_in(&limits, voice, audio.seconds(), heard, call::on()),
+        over::Answer::Differs => gate::may_cut_in(&limits, voice, audio.seconds(), heard, call::on() || crowded()),
     }
 }
 
-/// これより長いことばを流したら、会話が切れたとみる（字）
-const SHORT_WORDS: usize = 6;
+/// まわりに人がいるらしいか（入口が覚えている）
+fn crowded() -> bool {
+    entry::door().crowded(std::time::Instant::now())
+}
 
 /// 待ち受けに戻ったことを出す。NEMU. が考えている・話しているあいだは、その段階のままにする
 fn waiting(app: &AppHandle) {
@@ -767,7 +773,9 @@ static WORDS_TURN: Mutex<()> = Mutex::new(());
 
 fn emit_words(app: &AppHandle, text: &str, done: bool) {
     use tauri::Emitter;
-    for window in ["main", "settings"] {
+    // 待ち受けのことばは、チャットの画面には出さない（返すと決まったら、発言として出る。決定 100）。消すのは両方
+    let to_chat = text.is_empty() || !ALWAYS.load(Ordering::SeqCst);
+    for window in ["main", "settings"].into_iter().filter(|window| *window == "main" || to_chat) {
         let _ = app.emit_to(window, "heard-words", HeardWords { text, done });
     }
 }
@@ -825,7 +833,8 @@ fn prepare_early(app: &AppHandle, audio: engine::Audio, clip: Option<who::Clip>)
             return;
         }
         // NEMU. への話しかけでなければ、頭脳に送らない・うなずかない
-        let pass = gate::judge(&who::limits(), whose(score, clip.as_ref(), &audio), &text, &around).pass;
+        let spoken = entry::Spoken { voice: whose(score, clip.as_ref(), &audio), text: &text, seconds: audio.seconds(), around: around.clone(), cut_in: None, said_again: false, at: audio.ended() };
+        let pass = entry::door().look(&who::limits(), &spoken).answer == entry::Answer::Talk;
         *FOR_NEMU.lock().unwrap_or_else(|e| e.into_inner()) = Some(pass);
         if !pass {
             return;
@@ -924,7 +933,7 @@ fn nod_aloud(app: &AppHandle, spoken: f32, audio: engine::Audio, clip: Option<wh
         return;
     }
     let known = *FOR_NEMU.lock().unwrap_or_else(|e| e.into_inner());
-    if !gate::may_nod(&around_since(spoken), known) {
+    if !gate::may_nod(&gate::Around { crowd: crowded(), ..around_since(spoken) }, known) {
         return;
     }
     let (app, at) = (app.clone(), std::time::Instant::now());
@@ -1131,7 +1140,7 @@ fn heard_audio(app: &AppHandle, audio: engine::Audio, released: std::time::Insta
     }
     if let Some(text) = transcribed(app, &audio) {
         if !answered_here(app, &text, None, KEY_OVER.swap(false, Ordering::SeqCst)) {
-            heard_text(app, text, true, pace::Said::now(None, released));
+            heard_text(app, text, true, pace::Said::now(None, released), None);
         }
     }
 }
@@ -1171,8 +1180,8 @@ fn transcribed(app: &AppHandle, audio: &engine::Audio) -> Option<String> {
         .ok()
 }
 
-/// 文字にしたことばを、チャットに送る。送るものがなければ false
-fn heard_text(app: &AppHandle, text: String, key: bool, said: pace::Said) -> bool {
+/// 文字にしたことばを、チャットに送る。`record` は、返事が決まったら呼ぶ記録
+fn heard_text(app: &AppHandle, text: String, key: bool, said: pace::Said, record: Option<crate::chat::Record>) {
     show_state(app, AgentState::Idle, None);
     show_words(app, text.trim());
     if text.trim().is_empty() {
@@ -1180,26 +1189,25 @@ fn heard_text(app: &AppHandle, text: String, key: bool, said: pace::Said) -> boo
             say(app, "うまく聞きとれなかった…もう一回言って？", Emotion::Sad);
         }
         crate::voice::stage(app, "終わり");
-        return false;
+        return;
     }
     let app = app.clone();
     // 「見ないで」は、ためずに、すぐ止める（決定 095）
     if !key && !crate::see::eyes::refuses(&text) {
         let mut later = LATER.lock().unwrap_or_else(|e| e.into_inner());
         if !later.is_empty() || crate::chat::is_answering() || crate::voice::speaking() {
-            later.push((text, said));
+            later.push((text, said, record));
             if later.len() == 1 {
                 std::thread::spawn(move || send_later(app));
             }
-            return true;
+            return;
         }
     }
-    send_text(app, text, said);
-    true
+    send_text(app, text, said, key, record.into_iter().collect());
 }
 
 /// 返事を考えている・返事の声を作っているあいだに、待ち受けで聞いたことば。返事が終わったら、まとめて送る
-static LATER: Mutex<Vec<(String, pace::Said)>> = Mutex::new(Vec::new());
+static LATER: Mutex<Vec<(String, pace::Said, Option<crate::chat::Record>)>> = Mutex::new(Vec::new());
 /// それを取っておく長さ。過ぎたら、ふつうに送って断ってもらう
 const LATER_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
 
@@ -1209,17 +1217,22 @@ fn send_later(app: AppHandle) {
     while (crate::chat::is_answering() || crate::voice::speaking()) && since.elapsed() < LATER_WAIT {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    let (texts, mut said): (Vec<_>, Vec<_>) = std::mem::take(&mut *LATER.lock().unwrap_or_else(|e| e.into_inner())).into_iter().unzip();
+    let (mut texts, mut said, mut records) = (Vec::new(), Vec::new(), Vec::new());
+    for (text, at, record) in std::mem::take(&mut *LATER.lock().unwrap_or_else(|e| e.into_inner())) {
+        texts.push(text);
+        said.push(at);
+        records.extend(record);
+    }
     // 時間は、最後のことばから数える
     let Some(mut last) = said.pop() else { return };
     // 笑い・歌と分かったのは最後のことばだけなので、まとめたことばには添えない
     last.told = last.told.filter(|_| said.is_empty());
-    send_text(app, texts.concat(), last);
+    send_text(app, texts.concat(), last, false, records);
 }
 
-fn send_text(app: AppHandle, text: String, said: pace::Said) {
+fn send_text(app: AppHandle, text: String, said: pace::Said, key: bool, records: Vec<crate::chat::Record>) {
     tauri::async_runtime::spawn(async move {
-        if let Err(e) = crate::chat::send_heard(app.clone(), text, said).await {
+        if let Err(e) = crate::chat::send_heard(app.clone(), text, said, key, records).await {
             // 断られたら、先の用意も要らない
             forget_early();
             crate::voice::stage(&app, "終わり");
