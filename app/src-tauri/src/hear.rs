@@ -495,13 +495,7 @@ fn start_listening(app: &AppHandle) {
                 }
                 let said = pace::Said::now(Some(audio.ended()), heard_at).feeling(felt, who::told(clip.as_ref(), felt));
                 // 記録は、返事が決まってから。PASS なら、流したことばとして残す（文字は残さない）
-                let record: crate::chat::Record = {
-                    let (app, text) = (app.clone(), text.clone());
-                    Box::new(move |addressed| {
-                        let did = if addressed { who::Did::Sent } else { who::Did::Ignored };
-                        who::note_felt(&app, clip, who::Part::Talk, did, score, Some(judged), Some(&text), felt.filter(|_| addressed));
-                    })
-                };
+                let record: crate::chat::Record = Box::new(who::held(&app, clip, score, Some(judged), text.clone(), felt));
                 heard_text(&app, text, false, said, Some(record));
             }
         };

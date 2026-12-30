@@ -637,6 +637,10 @@ async fn send(
     }
     // 日記に残すのは、使う人が言ったことだけ（このあとに付ける前置きは入れない）
     let kept = text.clone();
+    // 流したばかりの本人のことば（名前を呼ばれたとき。決定 100）。日記には残さない
+    if let Some(recalled) = line.as_mut().and_then(|line| line.recalled.take()) {
+        text = format!("{recalled}\n\n{text}");
+    }
     // ほかの PC で話した続きなら、最近のやりとりを前に付けて渡す（頭脳はこの PC で話したことしか覚えていない）
     if let Some(context) = history::context_from_elsewhere(room) {
         text = format!("{context}\n\n{text}");
@@ -710,7 +714,7 @@ async fn send(
         // もう一方の頭脳にも、話したことを伝える（`spoken` には、写真・ファイルの印が入っていない）。声のまま渡したものは、文字と食い違うことがあるので伝えない
         // 返事をしないと決まったことばは、覚えない（PASS。止めた・失敗したときは、話しかけられたとみる）
         let passed = result.as_ref().is_ok_and(|lines| lines.is_empty()) && !STOP.load(Ordering::SeqCst);
-        if let Some(lines) = result.as_ref().ok().filter(|_| !(heard.defer && passed) && room != Room::Group && mind.told_apart() && heard.sound.is_none()) {
+        if let Some(lines) = result.as_ref().ok().filter(|_| !(heard.defer && passed && waiting_line()) && room != Room::Group && mind.told_apart() && heard.sound.is_none()) {
             let reply = lines.last().map(|(_, reply)| outline(&reply.text)).unwrap_or_default();
             tell_other(first, mind.apart(), &quick::exchange_note(mind.apart(), &heard.spoken, &reply));
         }
@@ -1015,6 +1019,10 @@ fn answer(
         pace::asking(used, [Some(brain.label()), setup.model.as_deref(), setup.effort.as_deref()].into_iter().flatten().collect::<Vec<_>>().join("・"));
     }
     *SPEAKING.lock().unwrap_or_else(|e| e.into_inner()) = Some((room, owner, may_pass));
+    // ことばはまだ出さなくても、考えていることは出す（止めるボタン・打ったことばの順番待ち）
+    if waiting_line() {
+        let _ = app.emit_to("settings", "chat-done", ());
+    }
     let aloud = !QUIET.load(Ordering::SeqCst);
     let speech = aloud.then(|| begin_speech(app, owner, room));
     // 声を受け取れる会話を始められなかったら、文字だけで話す
@@ -1227,6 +1235,9 @@ pub async fn send_heard(app: AppHandle, text: String, said: Said, key: bool, rec
     let room = Room::with(memory::active());
     let (brain, setup) = LAST_CHOICE.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
     let mut line = Pending::new(Heard { id: heard_id(said.closed), room, text: text.clone() }, records);
+    if !key {
+        line.recalled = RECALLED.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
     if key {
         line.show();
         // チャットの画面が開いていれば、すぐ使う人の発言として出してもらう
@@ -1604,9 +1615,12 @@ fn add_local(list: &mut Vec<String>, said: &str, replied: &str) {
 }
 
 /// 流したばかりの本人のことばを、名前を呼ばれたので一緒に渡す（決定 100）
+/// 次の待ち受けのことば 1 回だけに付ける（使わなかった頭脳に残さない）
 pub fn note_recalled(said: &str) {
-    note(memory::active(), &format!("（NEMU. のアプリから：少し前に使う人は「{said}」と言った。話しかけかが分からず流した。いまの呼びかけに関わるなら、ふまえて答える）\n\n"));
+    *RECALLED.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("（NEMU. のアプリから：少し前に使う人は「{said}」と言った。話しかけかが分からず流した。いまの呼びかけに関わるなら、ふまえて答える）"));
 }
+
+static RECALLED: Mutex<Option<String>> = Mutex::new(None);
 
 /// PC の中で返したことばを、言い直した・呼び直した。前のことばと一緒に考えてもらう
 pub fn note_again(said: &str, replied: &str, must: bool) {

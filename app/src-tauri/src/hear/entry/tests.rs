@@ -51,6 +51,16 @@ fn talk_around_nemu_is_not_for_her_and_her_name_still_is() {
 }
 
 #[test]
+fn stop_looking_is_heard_even_in_a_crowd() {
+    let mut door = Door::new();
+    let at = Instant::now();
+    door.take(&Limits::default(), &spoken(Voice::Other, "それでさ。", None, at));
+    for voice in [Voice::Mine, Voice::Unsure] {
+        assert_eq!(door.look(&Limits::default(), &spoken(voice, "見ないで。", None, at)).answer, Answer::Talk);
+    }
+}
+
+#[test]
 fn a_crowd_is_forgotten_after_a_minute() {
     let limits = Limits::default();
     let start = Instant::now();

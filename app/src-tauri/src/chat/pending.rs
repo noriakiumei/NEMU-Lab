@@ -10,11 +10,13 @@ pub type Record = Box<dyn FnOnce(bool) + Send>;
 pub struct Pending {
     line: Option<Heard>,
     records: Vec<Record>,
+    /// この返事だけに一緒に渡す文（流したばかりの本人のことば）
+    pub(super) recalled: Option<String>,
 }
 
 impl Pending {
     pub(super) fn new(line: Heard, records: Vec<Record>) -> Self {
-        Self { line: Some(line), records }
+        Self { line: Some(line), records, recalled: None }
     }
 
     /// まだ出していないか

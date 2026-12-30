@@ -143,6 +143,10 @@ pub fn judge(limits: &Limits, voice: Voice, text: &str, around: &Around) -> Verd
         return Verdict { pass: false, why: Why::OtherVoice, points: None };
     }
     let Points { points, called, clue } = points(text, around);
+    // 「見ないで」は、名前がなくても、まわりに人がいても聞く（決定 095）。止めるだけで、AI には渡さない
+    if crate::see::eyes::refuses(text) {
+        return Verdict { pass: true, why: if called { Why::Called } else { Why::Asking }, points: Some(points) };
+    }
     // 決められない声は、ほかの人かもしれないので、名前を呼んだときだけ
     if voice == Voice::Unsure && !called {
         return Verdict { pass: false, why: Why::UnsureVoice, points: Some(points) };
@@ -195,8 +199,7 @@ fn points(text: &str, around: &Around) -> Points {
     let bare = |s: &str| s.trim_end_matches(['。', '？', '！', '、']).to_string();
     let last = sentences.last().map(|s| bare(s)).unwrap_or_default();
     let asks = sentences.iter().any(|s| s.ends_with('？') || is_question(&bare(s)) || bare(s).ends_with("っけ")) && !ends_any(&last, &["かな", "かなあ", "だろう"]);
-    // 「見ないで」は、名前がなくても聞く（決定 095）
-    let request = sentences.iter().any(|s| is_request(&bare(s))) || crate::see::eyes::refuses(text);
+    let request = sentences.iter().any(|s| is_request(&bare(s)));
     let greets = clauses().any(|s| GREETINGS.contains(&s));
     let answers = clauses().any(|s| starts_any(s, &["えっと", "えーと", "うん", "いや", "あ", "ごめん"]) && ANSWERS.iter().any(|word| s.contains(word)) || starts_any(s, &ANSWERS)) || ["もっと", "もうちょっと", "もう少し"].iter().any(|word| text.contains(word)) && request;
     let same_topic = around.about.iter().any(|word| text.contains(word.as_str()));
