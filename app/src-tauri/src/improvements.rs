@@ -37,6 +37,9 @@ pub const SYNC_SKIP: &str = "sync-skip";
 /// 使う人が話している途中で、短い声の相づちを打つ（`hear/nod.rs`）
 pub const VOICE_NOD: &str = "voice-nod";
 
+/// 相づち・あいさつ・お礼などの短い声かけに、AI に送らず返す（`hear/local.rs`）
+pub const LOCAL_REPLY: &str = "local-reply";
+
 static ON: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// その改善がオンか
@@ -178,7 +181,7 @@ mod tests {
     fn every_id_is_in_the_list() {
         let list: serde_json::Value = serde_json::from_str(include_str!("../../src/improvements.json")).unwrap();
         let ids: Vec<&str> = list["items"].as_array().unwrap().iter().filter_map(|x| x["id"].as_str()).collect();
-        for id in [MEMORY_FUZZY, QUIET_NIGHT, SAFE_SAVE, WINDOW_PLACE, NIGHT_TOAST, VOICE_NOD] {
+        for id in [MEMORY_FUZZY, QUIET_NIGHT, SAFE_SAVE, WINDOW_PLACE, NIGHT_TOAST, VOICE_NOD, LOCAL_REPLY] {
             assert!(ids.contains(&id), "improvements.json に {id} がない");
             assert!(!on(id), "{id} が、はじめからオンになっている");
         }

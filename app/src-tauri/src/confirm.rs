@@ -50,6 +50,11 @@ const READ_VERBS: [&str; 14] = [
 /// 待っている確認（番号・質問・答えを送る先）。チャットと AI に任せる作業が同時に聞くこともあるので、並べて待つ。
 /// 答えは番号で返すので、カードに出していた確認と別の確認に OK が届くことはない
 static PENDING: Mutex<Vec<(u64, String, Sender<bool>)>> = Mutex::new(Vec::new());
+/// 「押していい？」の答えを待っているか
+pub fn waiting() -> bool {
+    !PENDING.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+}
+
 /// 次の確認の番号
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 /// フルアクセスモード（はじめはオン）

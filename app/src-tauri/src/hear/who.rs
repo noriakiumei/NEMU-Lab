@@ -261,6 +261,8 @@ pub enum Did {
     Stopped,
     /// 読み上げを続けた
     WentOn,
+    /// AI に送らず、この PC の中で返した（決定 099）
+    Local,
 }
 
 /// 試すあいだ、使う人が選ぶ「いま話しているのは」
@@ -428,7 +430,7 @@ impl Row {
     /// 答えるかを決めていない記録（割り込みの前後・1 段目）と、印のない記録は None。混ざっていても、NEMU. に話しかけていれば答えるのが正しい
     fn check(&self) -> Option<Check> {
         self.why.filter(|_| self.part == Part::Talk && self.label != Label::None)?;
-        Some(match (self.labels().contains(&Label::Me), self.did == Did::Sent) {
+        Some(match (self.labels().contains(&Label::Me), matches!(self.did, Did::Sent | Did::Local)) {
             (true, false) => Check::Missed,
             (false, true) => Check::Wrong,
             _ => Check::Right,
@@ -1052,7 +1054,7 @@ fn groups(rows: &[Row]) -> Vec<Group> {
             part,
             count: rows.len(),
             voice: spread(rows.iter().map(|row| row.voice)),
-            reacted: rows.iter().filter(|row| matches!(row.did, Did::Sent | Did::Stopped)).count(),
+            reacted: rows.iter().filter(|row| matches!(row.did, Did::Sent | Did::Stopped | Did::Local)).count(),
             right: checked(Check::Right),
             missed: checked(Check::Missed),
             wrong: checked(Check::Wrong),
@@ -1750,6 +1752,7 @@ mod tests {
         };
         assert_eq!(judged(&[Label::Me], Did::Sent).check(), Some(Check::Right));
         assert_eq!(judged(&[Label::Me], Did::Ignored).check(), Some(Check::Missed));
+        assert_eq!(judged(&[Label::Me], Did::Local).check(), Some(Check::Right));
         assert_eq!(judged(&[Label::Aside], Did::Sent).check(), Some(Check::Wrong));
         assert_eq!(judged(&[Label::Game], Did::Ignored).check(), Some(Check::Right));
         assert_eq!(Row { why: Some(Why::NoWords), ..judged(&[Label::Me], Did::Dropped) }.check(), Some(Check::Missed));

@@ -5,7 +5,7 @@ import { formatSize } from "./pc-care-view";
 
 export type WhoLabel = "me" | "aside" | "friend" | "game" | "tv" | "phone" | "other" | "none";
 export type WhoPart = "talk" | "before" | "after";
-type Did = "sent" | "dropped" | "ignored" | "stopped" | "went-on";
+type Did = "sent" | "dropped" | "ignored" | "stopped" | "went-on" | "local";
 /** いちばん低い・真ん中・いちばん高い */
 type Spread = [number, number, number];
 type Group = { labels: WhoLabel[]; part: WhoPart; count: number; voice: Spread | null; reacted: number; right: number; missed: number; wrong: number; slips: number; letters: number };
@@ -46,7 +46,7 @@ const KINDS: [WhoKind, string][] = [["talk", "話"], ["laugh", "笑い"], ["song
 const TONES = [["大きさ", "dB", 1, "dB"], ["高さ", "Hz", 0, "半音"], ["抑揚", "半音", 1, "半音"], ["速さ", "字/秒", 1, "字/秒"]] as const;
 const FEELS: Record<WhoFeel, string> = { laughing: "笑っている", singing: "歌っている", lively: "ふだんより弾んでいる", quiet: "ふだんより静か" };
 const CHECKS: Record<Check, string> = { right: "合っていた", missed: "答えそこねた", wrong: "よけいに答えた" };
-const DIDS: Record<Did, string> = { sent: "送った", dropped: "ことばがなかった", ignored: "流した", stopped: "読み上げを止めた", "went-on": "読み上げを続けた" };
+const DIDS: Record<Did, string> = { sent: "送った", dropped: "ことばがなかった", ignored: "流した", stopped: "読み上げを止めた", "went-on": "読み上げを続けた", local: "AI に送らず返した" };
 
 const WHYS: Record<Why, string> = {
   off: "", called: "名前を呼んだ", "going-on": "会話の続き", asking: "頼み・質問・あいさつ", "other-voice": "登録した声と違う", "unsure-voice": "だれの声か、はっきりしない", "not-for-nemu": "話しかけたことばではなさそう", "no-words": "",

@@ -274,8 +274,37 @@ fn talk() -> std::sync::MutexGuard<'static, Option<Talk>> {
     TALK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// NEMU. が答えを待っている時刻。会話がそれても、短い返事を PC の中で済ませないように、別に覚える（決定 099）
+static WAITS: Mutex<Option<Instant>> = Mutex::new(None);
+/// たずねたあと、答えを待っているとみる長さ
+const WAITS_FOR: Duration = Duration::from_secs(180);
+
+/// NEMU. が何かをたずねて、まだ返事を待っていそうか
+pub fn waits_answer() -> bool {
+    WAITS.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|at| at.elapsed() < WAITS_FOR)
+}
+
+/// 言ったことのどこかに、答えを待つ形があるか。迷ったら、待っているとみる
+pub fn wants_answer(text: &str) -> bool {
+    const ASKING: [&str; 15] = ["かな", "どう", "どれ", "どっち", "何", "なに", "教え", "聞かせ", "話して", "てね", "ほしい", "やろう", "しよう", "ましょう", "いい？"];
+    // 「どういたしまして」は、たずねていない
+    let text = text.replace("どういたしまして", "");
+    text.contains(['？', '?'])
+        || ASKING.iter().any(|word| text.contains(word))
+        || text.replace("（笑）", "").split(['。', '！', '!', '\n', '♪', '〜', '～']).map(|s| s.trim_end_matches(|c: char| !c.is_alphabetic())).any(|s| is_question(s) || ends_any(s, &["か"]))
+}
+
+/// 使う人のことばが AI に渡った。待っていた答えは、もう届いた
+pub fn answered() {
+    *WAITS.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 /// NEMU. が使う人に言った。ここから、会話の続きを待つ
 pub fn told(text: &str) {
+    // 知らせなど、たずねていないことばで、前の問いの待ちは消さない
+    if wants_answer(text) {
+        *WAITS.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    }
     let last = text.trim().trim_end_matches(['」', '♪', '〜', '～', '…', '！', '!', '。', ' ']);
     let asked = last.ends_with(['？', '?']) || is_question(last.rsplit(['。', '！', '\n']).next().unwrap_or(last));
     *talk() = Some(Talk { at: Instant::now(), asked, about: subjects(text) });

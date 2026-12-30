@@ -325,3 +325,13 @@ fn nods_aloud_only_in_a_talk_with_nemu() {
         assert!(!may_nod(&around, known), "{around:?} {known:?}");
     }
 }
+
+#[test]
+fn a_question_or_a_wait_for_an_answer_is_noticed() {
+    for text in ["今日はもう寝る？", "どっちにするか教えて。", "やっておこうか。", "終わったら言ってね。どうする。", "いい？じゃあ待ってる。", "一緒にやろう。", "よかったら聞かせてほしいな。", "何があったのか話して。", "次はどうしよう。", "どうかな（笑）", "今日はどうする～", "どうだった😊"] {
+        assert!(wants_answer(text), "{text}");
+    }
+    for text in ["おはよう！", "どういたしまして〜", "いってらっしゃい！", "おやすみ〜", "タイマーをかけたよ。"] {
+        assert!(!wants_answer(text), "{text}");
+    }
+}
