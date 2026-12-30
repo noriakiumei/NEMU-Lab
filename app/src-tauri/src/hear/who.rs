@@ -677,8 +677,10 @@ impl Judgement {
 }
 
 /// 記録に残すセリフ
-fn kept_words(said: Option<&str>, limits: &Limits) -> Option<String> {
-    said.filter(|_| limits.keep_words).map(|said| said.trim().to_string())
+/// 流したことば・返事をしなかったことばは、評価用の設定をオンにしたときだけ残す（決定 100）
+fn kept_words(said: Option<&str>, limits: &Limits, did: Did) -> Option<String> {
+    let dropped = matches!(did, Did::Ignored | Did::Stopped | Did::WentOn);
+    said.filter(|_| limits.keep_words && (!dropped || limits.keep_dropped)).map(|said| said.trim().to_string())
 }
 
 /// セリフを消した回数。頼まれてから書くまでのあいだに消されたら、そのセリフは書かない
@@ -808,7 +810,30 @@ pub fn note(app: &AppHandle, clip: Option<Clip>, part: Part, did: Did, score: Op
 #[allow(clippy::too_many_arguments)]
 pub fn note_felt(app: &AppHandle, clip: Option<Clip>, part: Part, did: Did, score: Option<Score>, judged: Option<Judgement>, said: Option<&str>, felt: Option<Feel>) {
     let Some(clip) = clip.filter(|_| watching()) else { return };
-    let job = Job { app: app.clone(), clip, score, judged, call: call::on(), part, did, label: labeled(*lock(&LABEL), Instant::now()).0, at: now(), said: kept_words(said, &limits()), laughs: said.is_some_and(kind::laughs), felt, erased: ERASED.load(Ordering::SeqCst) };
+    let job = job(app, clip, part, did, score, judged, said, felt);
+    send(job);
+}
+
+/// 返事が決まってから書く記録。時刻・通話・印は、聞いたときのもの。`true` なら返事をした、`false` なら流したのと同じ扱い（決定 100）
+pub fn held(app: &AppHandle, clip: Option<Clip>, score: Option<Score>, judged: Option<Judgement>, said: String, felt: Option<Feel>) -> impl FnOnce(bool) + Send + 'static {
+    let held = clip.filter(|_| watching()).map(|clip| job(app, clip, Part::Talk, Did::Sent, score, judged, Some(&said), felt));
+    move |addressed| {
+        let Some(mut held) = held else { return };
+        if !addressed {
+            held.did = Did::Ignored;
+            held.said = kept_words(Some(&said), &limits(), Did::Ignored);
+            held.felt = None;
+        }
+        send(held);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn job(app: &AppHandle, clip: Clip, part: Part, did: Did, score: Option<Score>, judged: Option<Judgement>, said: Option<&str>, felt: Option<Feel>) -> Job {
+    Job { app: app.clone(), clip, score, judged, call: call::on(), part, did, label: labeled(*lock(&LABEL), Instant::now()).0, at: now(), said: kept_words(said, &limits(), did), laughs: said.is_some_and(kind::laughs), felt, erased: ERASED.load(Ordering::SeqCst) }
+}
+
+fn send(job: Job) {
     let queue = lock(&QUEUE)
         .get_or_insert_with(|| {
             let (queue, jobs) = sync_channel::<Job>(8);
@@ -1769,9 +1794,14 @@ mod tests {
     #[test]
     fn heard_words_are_kept_only_when_asked_and_can_be_erased_alone() {
         let on: Limits = serde_json::from_str(r#"{"voice_on":true,"words_on":true,"voice":0.32,"words":0.5}"#).unwrap();
-        assert_eq!(kept_words(Some(" ネム。 "), &on).as_deref(), Some("ネム。"), "前の版の設定では、残す");
-        assert_eq!(kept_words(Some(""), &on).as_deref(), Some(""));
-        assert_eq!(kept_words(Some("ネム。"), &Limits { keep_words: false, ..on }), None);
+        assert_eq!(kept_words(Some(" ネム。 "), &on, Did::Sent).as_deref(), Some("ネム。"), "前の版の設定では、残す");
+        assert_eq!(kept_words(Some(""), &on, Did::Sent).as_deref(), Some(""));
+        assert_eq!(kept_words(Some("ネム。"), &Limits { keep_words: false, ..on }, Did::Sent), None);
+        // 流した・返事をしなかったことばは、はじめは残さない
+        for did in [Did::Ignored, Did::Stopped, Did::WentOn] {
+            assert_eq!(kept_words(Some("袋はいりますか？"), &on, did), None);
+            assert!(kept_words(Some("袋はいりますか？"), &Limits { keep_dropped: true, ..on }, did).is_some());
+        }
         let dir = dir("words");
         let mut told = Row { said: Some("ネム。".into()), meant: Some("眠い".into()), ..row(Label::None, Part::Talk, Some(0.5)) };
         told.mark(vec![Label::Friend, Label::Me]);

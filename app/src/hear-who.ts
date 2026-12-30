@@ -9,9 +9,9 @@ type Did = "sent" | "dropped" | "ignored" | "stopped" | "went-on" | "local";
 /** いちばん低い・真ん中・いちばん高い */
 type Spread = [number, number, number];
 type Group = { labels: WhoLabel[]; part: WhoPart; count: number; voice: Spread | null; reacted: number; right: number; missed: number; wrong: number; slips: number; letters: number };
-type Why = "off" | "called" | "going-on" | "asking" | "other-voice" | "unsure-voice" | "not-for-nemu" | "no-words";
+type Why = "off" | "called" | "going-on" | "asking" | "other-voice" | "unsure-voice" | "not-for-nemu" | "no-words" | "crowd";
 /** 答えるかを決める境（hear/gate.rs の Limits） */
-export type WhoLimits = { voice_on: boolean; words_on: boolean; voice: number; words: number; keep_words: boolean; feel_on: boolean; send_voice: boolean };
+export type WhoLimits = { voice_on: boolean; words_on: boolean; voice: number; words: number; keep_words: boolean; keep_dropped: boolean; feel_on: boolean; send_voice: boolean };
 type Check = "right" | "missed" | "wrong";
 /** 声の調子の印 */
 export type WhoMood = "usual" | "lively" | "tired" | "irritated" | "laugh-only" | "laugh-talk" | "singing" | "laughing";
@@ -49,7 +49,7 @@ const CHECKS: Record<Check, string> = { right: "合っていた", missed: "答�
 const DIDS: Record<Did, string> = { sent: "送った", dropped: "ことばがなかった", ignored: "流した", stopped: "読み上げを止めた", "went-on": "読み上げを続けた", local: "AI に送らず返した" };
 
 const WHYS: Record<Why, string> = {
-  off: "", called: "名前を呼んだ", "going-on": "会話の続き", asking: "頼み・質問・あいさつ", "other-voice": "登録した声と違う", "unsure-voice": "だれの声か、はっきりしない", "not-for-nemu": "話しかけたことばではなさそう", "no-words": "",
+  off: "", called: "名前を呼んだ", "going-on": "会話の続き", asking: "頼み・質問・あいさつ", "other-voice": "登録した声と違う", "unsure-voice": "だれの声か、はっきりしない", "not-for-nemu": "話しかけたことばではなさそう", "no-words": "", crowd: "まわりに人がいるので、名前を呼んだときだけ",
 };
 
 /** 登録で、これだけ話したら終われる・ひとりでに終わる（秒） */
@@ -359,6 +359,7 @@ export async function setupHearWho() {
   const voiceOn = find<HTMLInputElement>("-voice-on");
   const wordsOn = find<HTMLInputElement>("-words-on");
   const keepWords = find<HTMLInputElement>("-keep-words");
+  const keepDropped = find<HTMLInputElement>("-keep-dropped");
   const feelOn = find<HTMLInputElement>("-feel-on");
   const sendVoice = find<HTMLInputElement>("-send-voice");
   const sendRefused = find("-send-refused");
@@ -424,6 +425,7 @@ export async function setupHearWho() {
     voiceOn.checked = state.limits.voice_on;
     wordsOn.checked = state.limits.words_on;
     keepWords.checked = state.limits.keep_words;
+    keepDropped.checked = state.limits.keep_dropped;
     feelOn.checked = state.limits.feel_on;
     sendVoice.checked = state.limits.send_voice;
     sendRefused.hidden = !state.send_refused;
@@ -491,8 +493,8 @@ export async function setupHearWho() {
     void look();
   });
   label.addEventListener("change", () => void ask("hear_who_label", { label: label.value }));
-  const setLimits = () => void ask("hear_who_limits", { limits: { voice_on: voiceOn.checked, words_on: wordsOn.checked, voice: Number(voice.value), words: Number(words.value), keep_words: keepWords.checked, feel_on: feelOn.checked, send_voice: sendVoice.checked } });
-  for (const input of [voiceOn, wordsOn, keepWords, feelOn, sendVoice, voice, words]) input.addEventListener("change", setLimits);
+  const setLimits = () => void ask("hear_who_limits", { limits: { voice_on: voiceOn.checked, words_on: wordsOn.checked, voice: Number(voice.value), words: Number(words.value), keep_words: keepWords.checked, keep_dropped: keepDropped.checked, feel_on: feelOn.checked, send_voice: sendVoice.checked } });
+  for (const input of [voiceOn, wordsOn, keepWords, keepDropped, feelOn, sendVoice, voice, words]) input.addEventListener("change", setLimits);
   for (const input of [voice, words]) input.addEventListener("input", showLimits);
   find("-reset").addEventListener("click", () => {
     voice.value = "0.36";

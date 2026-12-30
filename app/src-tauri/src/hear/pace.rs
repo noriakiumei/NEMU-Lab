@@ -400,7 +400,9 @@ fn keep_in(path: &Path, turn: Turn) -> std::io::Result<()> {
     let mut spoken = lock(&SPOKEN);
     // 忘れさせるほうも、`SPOKEN` を取ってから数える
     if turn.born[0] == FORGOTTEN.load(Ordering::SeqCst) {
-        spoken.push_back((turn.at, turn.heard, turn.reply));
+        // 返事をしなかったことばは、画面にも出さない（決定 100）
+        let heard = if turn.end == Some(End::Silent) { String::new() } else { turn.heard };
+        spoken.push_back((turn.at, heard, turn.reply));
         let extra = spoken.len().saturating_sub(WORDS);
         spoken.drain(..extra);
     }
