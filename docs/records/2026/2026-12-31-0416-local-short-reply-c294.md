@@ -39,6 +39,7 @@
 ## 確かめたこと
 
 - Linux で `cargo test --lib -- local:: hear::gate words_answered waits improvements hear::who`：54 件通過。例文 114（PC で返してよい 50、AI に渡すべき 64）で、AI に送る回数は前 111 → 後 61（先に考え始めた分は前 105 → 後 55）。作った例文での数で、ふだんの減り方ではない。本物の AI は呼んでいない。
+- Linux で `cargo test --locked` 全部：797 件通過、21 件は対象外。手元の clippy と models は落ちる（Windows 専用の部分が使われない警告と、LFS の実体がないため）。Windows の CI で確かめる。
 - 独立レビュー：Claude の別のエージェント、指摘 10 件、9 件を直した。見送り 1 件（判断待ちの作業が残るあいだ働かないのは、頼まれた条件どおり）。
 
 
