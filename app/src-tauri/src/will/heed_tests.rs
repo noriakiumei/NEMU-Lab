@@ -598,6 +598,18 @@ fn a_heard_voice_gets_only_quiet_reactions() {
     }
 }
 
+/// 聞こえた声を何百回流しても、記録は増えない
+#[test]
+fn passed_voices_are_not_kept() {
+    let mut heed = Heed::new(7);
+    for minute in 0..50 {
+        for _ in 0..10 {
+            heed.choose(&seen(What::Voice), &learning(minute));
+        }
+    }
+    assert!(heed.recent().iter().all(|(_, _, did, _)| !["気にしなかった", "目だけ向けた"].contains(did)));
+}
+
 /// 新しい順の、どうなったか
 fn afters(heed: &Heed) -> Vec<Option<String>> {
     heed.lessons.shown(usize::MAX).iter().map(|s| serde_json::to_value(s).unwrap()["after"].as_str().map(Into::into)).collect()

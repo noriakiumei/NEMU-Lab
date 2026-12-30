@@ -466,7 +466,7 @@ fn start_listening(app: &AppHandle) {
                 let decision = entry::door().take(&who::limits(), &spoken);
                 let judged = who::Judgement { verdict: decision.verdict, letters: text.chars().count() };
                 // 「宛てではないが気にする」は、体に知らせるだけ（ことばは渡さない）。どうするかは heed.rs が選ぶ（黙った反応だけ）
-                if decision.answer == entry::Answer::Notice && !crate::chat::is_answering() && !crate::voice::speaking() {
+                if entry::tells_body(decision.answer, crate::chat::is_answering(), crate::voice::speaking()) {
                     use tauri::Emitter;
                     let _ = app.emit_to("main", "hear-notice", ());
                 }

@@ -636,6 +636,10 @@ impl Heed {
             lines[self.line]
         });
         let mut id = None;
+        // 聞こえた声は何度も届くので、流した分は覚えない・並べない（前の記録と、回数の上限の元を押し出さないように）
+        if seen.what == What::Voice && react.passes() {
+            return Answer { id, react, why, words, again: 70.0 };
+        }
         if let Some(did) = self.did.back_mut().filter(|d| d.what == seen.what && seen.now == Some(react)) {
             did.until = place.now;
         }

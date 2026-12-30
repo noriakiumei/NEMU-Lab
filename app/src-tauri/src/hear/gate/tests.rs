@@ -320,6 +320,16 @@ fn the_same_topic_counts_as_going_on() {
     assert!(passes("カレーおいしいよね。", "カレーが人気だよ。") && !passes("カレーおいしいよね。", "明日は雨だよ。"));
 }
 
+#[test]
+fn asking_to_be_listened_to_is_a_request_only_in_that_form() {
+    for text in ["聞いてほしいことがあるんだけど。", "ちょっと聞いてくれる？", "話を聞いてほしい。"] {
+        assert!(passes(text, NONE), "{text}");
+    }
+    for text in ["あいつ全然聞いてくれるわけないよ。", "先生が聞いてくれるって言ってた。"] {
+        assert!(!passes(text, NONE), "{text}");
+    }
+}
+
 /// 声の相づちは、会話の続きか、話しかけと分かった話だけに。通話中と、別の人への話には打たない
 #[test]
 fn nods_aloud_only_in_a_talk_with_nemu() {

@@ -199,8 +199,9 @@ fn points(text: &str, around: &Around) -> Points {
     let bare = |s: &str| s.trim_end_matches(['。', '？', '！', '、']).to_string();
     let last = sentences.last().map(|s| bare(s)).unwrap_or_default();
     let asks = sentences.iter().any(|s| s.ends_with('？') || is_question(&bare(s)) || bare(s).ends_with("っけ")) && !ends_any(&last, &["かな", "かなあ", "だろう"]);
-    // 「聞いてほしい」は、文の終わりでなくても、聞き手への頼み
-    let request = sentences.iter().any(|s| is_request(&bare(s))) || ["聞いてほしい", "聞いてくれる", "聞いてもらえる"].iter().any(|word| text.contains(word));
+    // 「聞いてほしい」は、聞き手への頼みの形だけ（「聞いてくれるって言ってた」は、頼みではない）
+    let listen = sentences.iter().any(|s| ends_any(&bare(s), &["聞いてほしい", "聞いてくれる", "聞いてもらえる"])) || ["聞いてほしいことがあ", "聞いてほしいんだ"].iter().any(|word| text.contains(word));
+    let request = listen || sentences.iter().any(|s| is_request(&bare(s)));
     let greets = clauses().any(|s| GREETINGS.contains(&s));
     let answers = clauses().any(|s| starts_any(s, &["えっと", "えーと", "うん", "いや", "あ", "ごめん"]) && ANSWERS.iter().any(|word| s.contains(word)) || starts_any(s, &ANSWERS)) || ["もっと", "もうちょっと", "もう少し"].iter().any(|word| text.contains(word)) && request;
     let same_topic = around.about.iter().any(|word| text.contains(word.as_str()));

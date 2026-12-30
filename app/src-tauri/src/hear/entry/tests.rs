@@ -51,6 +51,14 @@ fn talk_around_nemu_is_not_for_her_and_her_name_still_is() {
 }
 
 #[test]
+fn the_body_is_told_only_of_a_voice_not_for_her() {
+    assert!(tells_body(Answer::Notice, false, false));
+    for (answer, answering, speaking) in [(Answer::Talk, false, false), (Answer::Ignore, false, false), (Answer::Notice, true, false), (Answer::Notice, false, true)] {
+        assert!(!tells_body(answer, answering, speaking));
+    }
+}
+
+#[test]
 fn stop_looking_is_heard_even_in_a_crowd() {
     let mut door = Door::new();
     let at = Instant::now();

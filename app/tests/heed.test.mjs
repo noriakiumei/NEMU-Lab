@@ -30,7 +30,7 @@ function stand(answers, over = {}) {
     decides: (what) => !stage.before.includes(what),
     ride: (how) => (stage.rides = how),
     look: (head) => did.push(head ? "glance" : "eyes"),
-    nod: () => did.push("nod"),
+    nod: () => !!did.push("nod"),
     act: (act) => did.push(act),
     face: (emotion) => did.push(emotion),
     say: (words) => did.push(words),

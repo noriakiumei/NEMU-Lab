@@ -396,7 +396,12 @@ const heed = new Heeder(
       nemu.lookAt({ x: nemu.x + side * 420, y: nemu.headSpot.y - 60, weight: head ? 0.8 : 0 });
       return true;
     },
-    nod: () => nemu.nodAlong(),
+    nod: () => {
+      // 曲に乗っている・待機の動きの途中は、うなずきが見えないので、したことにしない
+      if (!heedFree() || nemu.musicMove) return false;
+      nemu.nodAlong();
+      return true;
+    },
     act: (act) => {
       will.stop();
       nemu.chooseIdle(act);

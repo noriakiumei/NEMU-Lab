@@ -66,8 +66,8 @@ export interface HeedStage {
   ride(how: Ride | null): void;
   /** まわりのほうを、目だけで・顔も向けて、少し見る */
   look(head: boolean, seconds: number): boolean;
-  /** 声を出さずに、1 回うなずく */
-  nod(): void;
+  /** 声を出さずに、1 回うなずく。体がほかのことをしていて、できなければ false */
+  nod(): boolean;
   act(act: IdleAct): void;
   face(emotion: Emotion): void;
   say(words: string): void;
@@ -248,7 +248,7 @@ export class Heeder {
       case "glance":
         return stage.look(true, 1.6) ? undefined : stage.missed(answer);
       case "nod":
-        return stage.nod();
+        return stage.nod() ? undefined : stage.missed(answer);
       case "smile":
         return stage.face("happy");
       case "say":

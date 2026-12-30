@@ -125,6 +125,11 @@ impl Door {
     }
 }
 
+/// 体に「気になる声があった」と知らせるか。返事を考えている・話しているあいだは知らせない
+pub fn tells_body(answer: Answer, answering: bool, speaking: bool) -> bool {
+    answer == Answer::Notice && !answering && !speaking
+}
+
 static DOOR: Mutex<Door> = Mutex::new(Door::new());
 
 pub fn door() -> std::sync::MutexGuard<'static, Door> {
