@@ -32,6 +32,7 @@ mod over;
 mod mic;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod nod;
+mod local;
 /// 声の会話の、返事までの時間を測る（決定 088）
 pub mod pace;
 /// 文字起こしのモデルの一覧と、どれを使うか
@@ -484,6 +485,9 @@ fn start_listening(app: &AppHandle) {
                     crate::voice::send(&app, crate::voice::VoiceRequest::Stop);
                 }
                 let felt = who::feel(clip.as_ref(), score, &text);
+                if answered_here(&app, &text, felt, cut_in.is_some()) {
+                    return who::note_felt(&app, clip, who::Part::Talk, who::Did::Local, score, Some(judged), Some(&text), None);
+                }
                 if crate::chat::sound::fits(audio.samples(), audio.rate()) && who::may_send(&app, clip.as_ref(), score) {
                     crate::chat::sound::offer(heard_at, &text, audio.samples(), audio.rate());
                 } else {
@@ -827,11 +831,65 @@ fn prepare_early(app: &AppHandle, audio: engine::Audio, clip: Option<who::Clip>)
             use tauri::Emitter;
             let _ = app.emit_to("main", "hear-nod", ());
         }
-        // まだ続く形なら、頭脳には渡さない（ほとんどが捨てる返事になる）
-        if ending != words::Ending::Open {
+        // まだ続く形なら、頭脳には渡さない（ほとんどが捨てる返事になる）。この PC の中で返すことば・言い直しも、先に渡さない
+        if ending != words::Ending::Open && !(local_on() && local::peek(&text, scene(false)) != local::Route::Ai) {
             crate::chat::early::start(&app, &text, still);
         }
     });
+}
+
+/// 短い声かけに、この PC の中で返すか（決定 099）。設定でオンにした、ネムがいるときだけ
+fn local_on() -> bool {
+    crate::improvements::on(crate::improvements::LOCAL_REPLY) && crate::memory::active() == crate::memory::Owner::Nemu
+}
+
+/// いまの、ことばのほかのようす。`busy` は、呼ぶ側だけが知っている理由
+fn scene(busy: bool) -> local::Scene {
+    local::Scene {
+        asked: gate::waits_answer() || crate::confirm::waiting() || crate::tasks::waiting_answer(),
+        heavy: crate::talk::heavy(crate::memory::Owner::Nemu),
+        call: call::on(),
+        busy: busy || crate::chat::is_answering() || crate::voice::speaking() || !LATER.lock().unwrap_or_else(|e| e.into_inner()).is_empty(),
+    }
+}
+
+/// 話し終わったことばに、AI に送らずに返せれば返して true。言い直し・呼び直しなら、前のことばを頭脳に伝えて false
+fn answered_here(app: &AppHandle, text: &str, feel: Option<feel::Feel>, cut_in: bool) -> bool {
+    if !local_on() {
+        return false;
+    }
+    let mut scene = scene(cut_in);
+    scene.heavy |= feel == Some(feel::Feel::Quiet);
+    match local::take(text, scene) {
+        local::Route::Ai => false,
+        local::Route::Again { said, reply } => {
+            crate::chat::note_again(&said, reply.told());
+            false
+        }
+        local::Route::Local(reply) => {
+            forget_early();
+            crate::chat::sound::forget();
+            show_state(app, AgentState::Idle, None);
+            show_words(app, text.trim());
+            crate::chat::note_local(text.trim(), reply.told());
+            match reply {
+                local::Reply::Nod => {
+                    use tauri::Emitter;
+                    if !nodded_just_now() {
+                        let _ = app.emit_to("main", "hear-nod", ());
+                    }
+                    waiting(app);
+                }
+                local::Reply::Say(line) => {
+                    say(app, line, Emotion::Happy);
+                    // 続きのことばを、名前を呼ばなくても聞く
+                    gate::told(line);
+                    crate::voice::stage(app, "終わり");
+                }
+            }
+            true
+        }
+    }
 }
 
 /// いまの話が、NEMU. への話しかけと分かったか（少し黙ったときに決める）。まだなら None
@@ -1056,7 +1114,9 @@ fn heard_audio(app: &AppHandle, audio: engine::Audio, released: std::time::Insta
         return;
     }
     if let Some(text) = transcribed(app, &audio) {
-        heard_text(app, text, true, pace::Said::now(None, released));
+        if !answered_here(app, &text, None, false) {
+            heard_text(app, text, true, pace::Said::now(None, released));
+        }
     }
 }
 

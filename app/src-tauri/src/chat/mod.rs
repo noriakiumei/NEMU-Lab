@@ -1513,6 +1513,36 @@ fn said_note(text: &str) -> String {
     )
 }
 
+const LOCAL_MARK: &str = "（NEMU. のアプリから：次の短いことばには、あなたに送らず、この PC の中で返した。話の続きとして知っておくだけでよい）\n";
+/// まとめて伝える数
+const LOCAL_KEPT: usize = 5;
+
+/// PC の中で返したやりとりを、ネムの頭脳に次に話しかけるときに伝える（決定 099）。知らせの枠を埋めないように、1 つにまとめる
+pub fn note_local(said: &str, replied: &str) {
+    let mut notes = NOTES.lock().unwrap_or_else(|e| e.into_inner());
+    for brain in notes.iter_mut() {
+        add_local(&mut brain[Owner::Nemu as usize], said, replied);
+    }
+}
+
+fn add_local(list: &mut Vec<String>, said: &str, replied: &str) {
+    let mut lines: Vec<String> = list
+        .iter()
+        .position(|note| note.starts_with(LOCAL_MARK))
+        .map(|at| list.remove(at).trim_start_matches(LOCAL_MARK).lines().filter(|line| !line.is_empty()).map(str::to_string).collect())
+        .unwrap_or_default();
+    lines.push(format!("使う人「{said}」→ NEMU.「{replied}」"));
+    let from = lines.len().saturating_sub(LOCAL_KEPT);
+    list.push(format!("{LOCAL_MARK}{}\n\n", lines[from..].join("\n")));
+    let extra = list.len().saturating_sub(NOTES_KEPT);
+    list.drain(..extra);
+}
+
+/// PC の中で返したことばを、言い直した・呼び直した。前のことばと一緒に考えてもらう
+pub fn note_again(said: &str, replied: &str) {
+    note(Owner::Nemu, &format!("（NEMU. のアプリから：さっきの使う人の「{said}」には、この PC の中で「{replied}」とだけ返した。いま言い直したか呼び直したので、前のことばもふまえて、PASS にせず答える）\n\n"));
+}
+
 /// 頭脳を捨てる前に、渡したが返事をもらえなかった知らせを戻す。次の会話で渡し直す
 fn give_back(agent: &Agent) {
     if !agent.told.is_empty() {
@@ -2139,6 +2169,17 @@ mod follow_up_tests {
 #[cfg(test)]
 mod note_tests {
     use super::*;
+
+    #[test]
+    fn words_answered_here_are_told_in_one_short_note() {
+        let mut list = vec!["ほかの知らせ".to_string()];
+        for n in 0..LOCAL_KEPT + 2 {
+            add_local(&mut list, &format!("ことば{n}"), "返事");
+        }
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[1].matches("使う人「").count(), LOCAL_KEPT);
+        assert!(!list[1].contains("ことば1」") && list[1].contains("ことば6」"), "{}", list[1]);
+    }
 
     #[test]
     fn what_was_seen_is_not_in_the_history_or_the_note() {

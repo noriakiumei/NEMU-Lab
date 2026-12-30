@@ -630,6 +630,11 @@ fn keep_last_step(book: &mut Book, id: u64, last: &str) {
     }
 }
 
+/// 使う人の答えを待っている作業があるか
+pub fn waiting_answer() -> bool {
+    read_book(|book| book.tasks.iter().any(waits))
+}
+
 /// 使う人の答えを待って止まっているか
 fn waits(task: &Task) -> bool {
     !task.closed && task.state == TaskState::NeedsAnswer
