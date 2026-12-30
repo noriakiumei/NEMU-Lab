@@ -1519,6 +1519,10 @@ const LOCAL_KEPT: usize = 5;
 
 /// PC の中で返したやりとりを、ネムの頭脳に次に話しかけるときに伝える（決定 099）。知らせの枠を埋めないように、1 つにまとめる
 pub fn note_local(said: &str, replied: &str) {
+    // 作っている途中や待っている雑談は、古い会話のもの。ルーティンから見ても、いま話した
+    crate::talk::arrive(Room::Nemu);
+    crate::routine::touch(LAST_CHOICE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|(brain, _)| *brain));
+    let said = &said.replace('\n', " ");
     let mut notes = NOTES.lock().unwrap_or_else(|e| e.into_inner());
     for brain in notes.iter_mut() {
         add_local(&mut brain[Owner::Nemu as usize], said, replied);
@@ -1528,7 +1532,8 @@ pub fn note_local(said: &str, replied: &str) {
 fn add_local(list: &mut Vec<String>, said: &str, replied: &str) {
     let mut lines: Vec<String> = list
         .iter()
-        .position(|note| note.starts_with(LOCAL_MARK))
+        // 返事がもらえず戻された知らせ（`give_back`）は、ほかの知らせとつながっていることがあるので、まとめ直さない
+        .position(|note| note.strip_prefix(LOCAL_MARK).is_some_and(|rest| rest.find("\n\n") == Some(rest.len().saturating_sub(2))))
         .map(|at| list.remove(at).trim_start_matches(LOCAL_MARK).lines().filter(|line| !line.is_empty()).map(str::to_string).collect())
         .unwrap_or_default();
     lines.push(format!("使う人「{said}」→ NEMU.「{replied}」"));
@@ -1539,8 +1544,9 @@ fn add_local(list: &mut Vec<String>, said: &str, replied: &str) {
 }
 
 /// PC の中で返したことばを、言い直した・呼び直した。前のことばと一緒に考えてもらう
-pub fn note_again(said: &str, replied: &str) {
-    note(Owner::Nemu, &format!("（NEMU. のアプリから：さっきの使う人の「{said}」には、この PC の中で「{replied}」とだけ返した。いま言い直したか呼び直したので、前のことばもふまえて、PASS にせず答える）\n\n"));
+pub fn note_again(said: &str, replied: &str, must: bool) {
+    let then = if must { "前のことばもふまえて、PASS にせず答える" } else { "返事がほしそうなら、前のことばもふまえて答える" };
+    note(Owner::Nemu, &format!("（NEMU. のアプリから：さっきの使う人の「{said}」には、この PC の中で「{replied}」とだけ返した。いま言い直したか呼び直した。{then}）\n\n"));
 }
 
 /// 頭脳を捨てる前に、渡したが返事をもらえなかった知らせを戻す。次の会話で渡し直す

@@ -285,14 +285,26 @@ pub fn waits_answer() -> bool {
 }
 
 /// 言ったことのどこかに、答えを待つ形があるか。迷ったら、待っているとみる
-fn wants_answer(text: &str) -> bool {
+pub fn wants_answer(text: &str) -> bool {
+    const ASKING: [&str; 15] = ["かな", "どう", "どれ", "どっち", "何", "なに", "教え", "聞かせ", "話して", "てね", "ほしい", "やろう", "しよう", "ましょう", "いい？"];
+    // 「どういたしまして」は、たずねていない
+    let text = text.replace("どういたしまして", "");
     text.contains(['？', '?'])
-        || text.split(['。', '！', '!', '\n', '♪', '〜']).map(|s| s.trim_end_matches(['」', '…', ' '])).any(|s| is_question(s) || ends_any(s, &["か", "かな", "かなあ", "かしら", "てね", "教えて", "聞かせて", "どう", "どっち"]))
+        || ASKING.iter().any(|word| text.contains(word))
+        || text.replace("（笑）", "").split(['。', '！', '!', '\n', '♪', '〜', '～']).map(|s| s.trim_end_matches(|c: char| !c.is_alphabetic())).any(|s| is_question(s) || ends_any(s, &["か"]))
+}
+
+/// 使う人のことばが AI に渡った。待っていた答えは、もう届いた
+pub fn answered() {
+    *WAITS.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// NEMU. が使う人に言った。ここから、会話の続きを待つ
 pub fn told(text: &str) {
-    *WAITS.lock().unwrap_or_else(|e| e.into_inner()) = wants_answer(text).then(Instant::now);
+    // 知らせなど、たずねていないことばで、前の問いの待ちは消さない
+    if wants_answer(text) {
+        *WAITS.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    }
     let last = text.trim().trim_end_matches(['」', '♪', '〜', '～', '…', '！', '!', '。', ' ']);
     let asked = last.ends_with(['？', '?']) || is_question(last.rsplit(['。', '！', '\n']).next().unwrap_or(last));
     *talk() = Some(Talk { at: Instant::now(), asked, about: subjects(text) });
