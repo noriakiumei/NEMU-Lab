@@ -384,7 +384,7 @@ const heed = new Heeder(
     },
     decides: (what) => {
       if (what === "music") return isNemu() && heedMusic;
-      if (what === "talk" || what === "other" || what === "call") return isNemu() && heedSound;
+      if (what === "talk" || what === "other" || what === "call" || what === "voice") return isNemu() && heedSound;
       return heedPresent() && heedWork;
     },
     ride: (how) => nemu.rideMusic(how),
@@ -396,6 +396,7 @@ const heed = new Heeder(
       nemu.lookAt({ x: nemu.x + side * 420, y: nemu.headSpot.y - 60, weight: head ? 0.8 : 0 });
       return true;
     },
+    nod: () => nemu.nodAlong(),
     act: (act) => {
       will.stop();
       nemu.chooseIdle(act);
@@ -864,6 +865,8 @@ if (backend.name === "tauri") {
     nemu.nodAlong();
     keepBusy();
   });
+  // ネム宛てではないが気になる声（決定 100）。空くのが遅れたら、やめる
+  void listen("hear-notice", () => heed.once("voice", 4));
   void listen<boolean>("voice-making", (event) => {
     voiceMakingUntil = event.payload ? performance.now() + VOICE_MAKING_MAX : 0;
   });

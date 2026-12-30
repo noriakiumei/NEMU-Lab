@@ -47,11 +47,13 @@ pub enum What {
     Typed,
     /// 区切りの時刻になった（`hour_lines`）
     Hour,
+    /// 聞こえた声が、ネム宛てではないが気になった（`hear/entry.rs`、決定 100）。中のことばは受け取らない。反応は黙ったものだけ
+    Voice,
 }
 
 impl What {
     /// 全部（`#[derive]` では作れないので、足したらここにも足す。`every_kind_is_listed` が見る）
-    const ALL: &[What] = &[What::Music, What::Talk, What::Other, What::Call, What::Pat, What::Click, What::Spin, What::Carry, What::Window, What::Task, What::Back, What::Typed, What::Hour];
+    const ALL: &[What] = &[What::Music, What::Talk, What::Other, What::Call, What::Pat, What::Click, What::Spin, What::Carry, What::Window, What::Task, What::Back, What::Typed, What::Hour, What::Voice];
 
     fn name(self) -> &'static str {
         match self {
@@ -68,6 +70,7 @@ impl What {
             What::Back => "戻ってきたこと",
             What::Typed => "打ち終えたこと",
             What::Hour => "時刻",
+            What::Voice => "聞こえた声",
         }
     }
 
@@ -101,6 +104,7 @@ impl What {
             What::Back => (1.0, 0.55),
             What::Typed => (0.8, 0.35),
             What::Hour => (0.7, 0.35),
+            What::Voice => (0.6, 0.4),
         }
     }
 }
@@ -120,6 +124,8 @@ pub enum React {
     Glance,
     /// 動きを止めて、耳をすます
     Listen,
+    /// 声を出さずに、うなずく（聞こえた声にだけ）
+    Nod,
     /// 首をかしげる
     Tilt,
     /// 小さく乗る・いつものように乗る（曲だけ）
@@ -154,6 +160,7 @@ impl React {
             React::Pass => "乗らなかった",
             React::Glance => "ちらっと見た",
             React::Listen => "耳をすました",
+            React::Nod => "うなずいた",
             React::Tilt => "首をかしげた",
             React::Faint => "小さく乗った",
             React::Groove => "乗った",
@@ -194,6 +201,7 @@ impl React {
     fn at_most(self) -> Option<(usize, i64)> {
         match self {
             React::Listen | React::Tilt => Some((3, 60)),
+            React::Nod => Some((2, 10)),
             React::Enough => Some((3, 30)),
             React::Startle => Some((1, 10)),
             React::Annoyed | React::Away | React::Nap => Some((1, 60)),
@@ -365,6 +373,11 @@ const ROWS: &[Row] = &[
     row(What::Other, React::Tilt, 0.2, 1.5, -1.0, 0.0),
     row(What::Other, React::Startle, 0.0, 0.0, -1.0, 0.5),
     row(What::Other, React::Annoyed, 0.05, -5.0, 1.5, 0.0),
+    // 聞こえた声（決定 100）：目を向ける・耳をすます・うなずく・何もしない、だけ。つぶやかない
+    row(What::Voice, React::Ignore, 2.4, -2.5, 1.0, 0.0),
+    row(What::Voice, React::Eyes, 0.9, 0.0, 0.0, 0.0),
+    row(What::Voice, React::Listen, 0.35, 2.0, -1.0, 0.0),
+    row(What::Voice, React::Nod, 0.4, 2.0, -1.0, 0.0),
     row(What::Call, React::Near, 1.6, 0.0, 0.0, 0.0),
     row(What::Call, React::Ignore, 1.2, -1.0, 1.0, 0.0),
     row(What::Call, React::Eyes, 0.7, 0.0, 0.0, 0.0),
@@ -591,7 +604,7 @@ impl Heed {
             _ if react.passes() => return None,
             React::Groove => 0.45 * lack(Need::Thrill) + 0.35 * lack(Need::Body),
             React::Faint => 0.2 * lack(Need::Thrill) + 0.2 * lack(Need::Body),
-            React::Glance | React::Listen | React::Tilt => 0.45 * lack(Need::Curiosity),
+            React::Glance | React::Listen | React::Tilt | React::Nod => 0.45 * lack(Need::Curiosity),
             React::Say | React::Smile | React::Usual => 0.45 * lack(Need::Company),
             React::Near => 0.3 * lack(Need::Quiet),
             React::Nap => 0.5 * lack(Need::Sleep),

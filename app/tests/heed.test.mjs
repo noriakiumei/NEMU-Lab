@@ -30,6 +30,7 @@ function stand(answers, over = {}) {
     decides: (what) => !stage.before.includes(what),
     ride: (how) => (stage.rides = how),
     look: (head) => did.push(head ? "glance" : "eyes"),
+    nod: () => did.push("nod"),
     act: (act) => did.push(act),
     face: (emotion) => did.push(emotion),
     say: (words) => did.push(words),
@@ -167,6 +168,13 @@ test("知らんぷりは、少したってから、ちらっと見る。体が�
   busy.heed.begin("music");
   await pass(busy.heed, 2);
   assert.deepEqual(busy.did, []);
+});
+
+test("聞こえた声には、黙ってうなずくだけ（決定 100）", async () => {
+  const { heed, did, asked } = stand([answer("nod")]);
+  heed.once("voice", 4);
+  await pass(heed, 2);
+  assert.deepEqual([asked[0].what, did], ["voice", ["nod"]]);
 });
 
 test("選べなかったら、曲は前のままに乗る", async () => {
