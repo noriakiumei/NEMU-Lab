@@ -1266,7 +1266,7 @@ pub fn hear_who_start(app: AppHandle) -> Result<(), String> {
     }
     if ready {
         // NEMU. の声が、登録に入らないように
-        crate::voice::send(&app, crate::voice::VoiceRequest::Stop);
+        crate::voice::send(&app, crate::voice::VoiceRequest::stop(crate::voice::StopBy::Enroll));
     }
     std::thread::spawn(move || {
         // 途中で落ちても、待ち受けを止めたままにしない

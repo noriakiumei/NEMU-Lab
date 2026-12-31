@@ -105,6 +105,30 @@ class BubbleTests(unittest.TestCase):
         self.assertEqual(reader.played, 0)
         self.assertNotIn("skipped", self.out.getvalue())
 
+    def test_listen_is_not_stopped_by_what_the_app_hears(self):
+        listen = {"type": "bubble", "text": "さっきの作業、終わったよ。", "style": "neutral"}
+        for by in ("heard", "talked_over"):
+            engine = HeldEngine()
+            reader = self.both(engine)
+            reader.handle(listen)
+            reader.handle({"type": "stop", "by": by})
+            made = len(FakeOutput.played)
+            engine.go.set()
+            self.assertTrue(wait_until(lambda: len(FakeOutput.played) == made + 1), by)
+        self.assertFalse(self.lines("dropped"))
+        self.assertTrue(any("by=talked_over" in line for line in self.lines("kept")))
+
+    def test_the_key_stops_listen_and_what_the_app_hears_stops_a_bubble(self):
+        listen = {"type": "bubble", "text": "さっきの作業、終わったよ。", "style": "neutral"}
+        for message, by in ((listen, "key"), (listen, None), (bubble("ねえねえ。"), "heard")):
+            engine = HeldEngine()
+            reader = self.both(engine)
+            reader.handle(message)
+            reader.handle({"type": "stop", "by": by} if by else {"type": "stop"})
+            self.assertFalse(reader.jobs or reader.clips, by)
+            engine.go.set()
+        self.assertTrue(any("by=heard" in line for line in self.lines("request")))
+
     def test_an_answer_that_has_begun_is_never_touched(self):
         for queue in ("next", "more", "light"):
             engine = HeldEngine()

@@ -219,7 +219,7 @@ fn revoked(app: &AppHandle) {
     crate::login::login_cancel();
     crate::ai::stop();
     // 頭脳が止まるので、読みかけの返事の声も止める
-    crate::voice::send(app, crate::voice::VoiceRequest::Stop);
+    crate::voice::send(app, crate::voice::VoiceRequest::stop(crate::voice::StopBy::Consent));
 }
 
 #[cfg(test)]

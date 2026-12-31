@@ -329,6 +329,7 @@ def timing(event, **fields):
 
 # What happened to each line, in voice.log (#74): when no voice is heard, the log says at which step it stopped.
 # One short line for each step. Never the words, the sound or a key: only kinds, counts, sizes and times.
+HEARD_STOPS = ("heard", "talked_over")  # the "by" of a stop that comes from what the microphone heard (hear.rs)
 NOTE_LIMIT = 4000  # lines for one run of the worker (about 400 KB); after that only what went wrong is written
 NOTE_ALWAYS = ("dropped", "failed", "play_error", "silent", "quiet_device", "worker")
 notes_written = 0
@@ -478,6 +479,7 @@ class Job:
     local: bool = False  # made on this PC whatever is set: the settings' comparison of the voices
     aside: bool = False  # a bubble said while an answer is being prepared (#74): never a part of the answer
     nod: bool = False  # a short "うん" while the user speaks (Reader.nod): the app is not told that it sounds
+    asked: bool = False  # a line the user asked to hear (the settings' "listen"): what the app hears does not stop it
 
 
 class WaveFormat(ctypes.Structure):
@@ -811,7 +813,7 @@ class Reader:
         if (self.rendering is not None or self.nod_making) and hasattr(engine, "cancel"):
             engine.cancel()
 
-    def add(self, parts, style, expiry=None, direct=False, pattern=None, local=False, aside=False):
+    def add(self, parts, style, expiry=None, direct=False, pattern=None, local=False, aside=False, asked=False):
         """aside: a bubble said while an answer is being prepared. It is not a sentence of the answer."""
         pattern = pattern or self.pattern
         answering = self.chat and not aside
@@ -841,7 +843,8 @@ class Reader:
             for index, piece in enumerate(pieces):
                 self.numbered += 1
                 job = Job(self.turn, self.key(piece, said, pattern), time.monotonic(), expiry, f"{self.turn}.{self.numbered}",
-                          index == len(pieces) - 1 and not aside, self.answer if answering else None, local, aside)
+                          index == len(pieces) - 1 and not aside, self.answer if answering else None, local, aside,
+                          asked=asked)
                 if data is not None:
                     self.clips.append((job, *data))
                 else:
@@ -985,6 +988,7 @@ class Reader:
                 self.deltas += 1
             else:
                 note("request", type=kind, chat="yes" if self.chat else "no", turn=self.turn,
+                     by=message.get("by") if kind == "stop" else None,  # who stopped it: a fixed word, never what was heard
                      volume=message.get("volume") if kind == "volume" else None,
                      chars=len(message["text"]) if kind in ("bubble", "chatFinish") else None,
                      pieces=self.deltas if kind == "chatFinish" else None,
@@ -1006,7 +1010,7 @@ class Reader:
                 # A newer utterance supersedes the next bubble. The deadline also drops cold results.
                 # A voice heard for the first time is made first (some 20 s): "listen" waits for it, a bubble does not.
                 wait = 90 if message.get("pattern") else 15
-                self.add(parts, style, time.monotonic() + wait, direct=True, pattern=heard, local=bool(message.get("pattern")))
+                self.add(parts, style, time.monotonic() + wait, direct=True, pattern=heard, local=bool(message.get("pattern")), asked=True)
             elif kind == "bubble":
                 # An answer is being read or prepared: it goes first. A recorded line may still play in the quiet.
                 if message.get("pattern") or not self.aside(message["text"].strip(), message["style"]):
@@ -1120,9 +1124,17 @@ class Reader:
                 self.jobs = deque(jobs)
                 self.clips = deque(clips)
                 self.tell_voicing()
+            elif kind == "stop" and message.get("by") in HEARD_STOPS and not self.chat and self.asked_waits():
+                # A voice or a noise the app heard must not swallow the line the user pressed "listen" for.
+                note("kept", turn=self.turn, by=message.get("by"))
             elif kind in ("stop", "forget") or (kind == "chatStop" and self.chat):
                 self.reset(forget=kind == "forget", why=kind)
             self.changed.notify_all()
+
+    def asked_waits(self):
+        """Whether a line the user asked to hear is still to be made, waits or sounds."""
+        jobs = [*self.jobs, *(clip[0] for clip in self.clips), self.rendering, self.sounding]
+        return any(job and job.asked and not self.dead(job) for job in jobs)
 
     def update_chat(self, parts):
         if parts[:len(self.submitted)] == self.submitted:
