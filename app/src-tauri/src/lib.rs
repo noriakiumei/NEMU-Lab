@@ -216,6 +216,7 @@ pub fn run() {
             will::body::body_now,
             will::body::body_chose,
             will::heed_choose,
+            music::song_uncared,
             will::heed_call,
             will::heed_missed,
             will::heed_lessons,

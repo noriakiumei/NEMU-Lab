@@ -454,6 +454,10 @@ struct Shelf {
     planned: Option<(String, String, plan::Plan)>,
     /// 忘れるよう言われた曲。音を聞いているスレッドが受け取って、集めている途中のものも捨てる
     forgot: Vec<Forgot>,
+    /// いま流れているもの（曲名, アーティスト名）。曲かどうかは、まだ分からないものも
+    current: Option<(String, String)>,
+    /// ネムが気にした曲（曲名, アーティスト名）。別の曲になったら忘れる（決定 102）
+    cared: Option<(String, String)>,
     /// チャットの頭脳（ネム・ネルカ）に、前に渡した文と、その会話の番号
     sent: [(u64, String); 2],
 }
@@ -513,20 +517,49 @@ fn save_heard(heard: &Heard) {
     }
 }
 
-/// チャットの頭脳に話しかける前に渡す文：いま聞いている曲と、最近聞いた曲。同じ会話で前に渡したのと同じか、渡すことがなければ空
-pub fn for_chat(owner: crate::memory::Owner, conversation: u64) -> String {
-    with_shelf(|shelf| {
-        let now = shelf.now.as_ref().map(|(t, a, bpm)| (t.as_str(), a.as_str(), *bpm));
-        let text = shelf.heard.as_ref().map(|h| h.context(now)).unwrap_or_default();
-        // 同じかどうかは、テンポを除いて比べる（測るたびに 1 くらい動くので）
-        let key = shelf.heard.as_ref().map(|h| h.context(now.map(|(t, a, _)| (t, a, 0.0)))).unwrap_or_default();
-        let sent = &mut shelf.sent[owner as usize];
-        if text.is_empty() || *sent == (conversation, key.clone()) {
-            return String::new();
+/// ネムが、いま流れている曲を気にした（耳をすます・乗る・つぶやくなど）
+pub fn cared() {
+    with_shelf(|shelf| shelf.cared.clone_from(&shelf.current));
+}
+
+/// ネムの曲への反応を「前のまま」にした：気にしたことを忘れる
+#[tauri::command]
+pub fn song_uncared() {
+    with_shelf(|shelf| shelf.cared = None);
+}
+
+impl Shelf {
+    /// 渡す文と、前と同じかを比べる文。`asked` はたずねられた（いまの曲と最近の曲）、`noticed` は、ネムが気にした曲を渡してよい
+    fn tell(&self, asked: bool, noticed: bool) -> Option<(String, String)> {
+        let now = self.now.as_ref().map(|(t, a, bpm)| (t.as_str(), a.as_str(), *bpm));
+        let cared = self.now.as_ref().is_some_and(|(t, a, _)| self.cared.as_ref().is_some_and(|(ct, ca)| ct == t && ca == a));
+        if !asked && !(noticed && cared) {
+            return None;
         }
-        *sent = (conversation, key);
-        format!("（使う人が聞いている曲。NEMU. のアプリの記録で、使う人のことばではない。曲の話が出たときの手がかりにする）\n{text}\n（ここまで）\n\n")
-    })
+        let heard = self.heard.as_ref()?;
+        let text = |now| if asked { heard.context(now) } else { heard.now_line(now) };
+        // 同じかどうかは、テンポを除いて比べる（測るたびに 1 くらい動くので）
+        let (shown, key) = (text(now), text(now.map(|(t, a, _)| (t, a, 0.0))));
+        (!shown.is_empty()).then_some((shown, key))
+    }
+}
+
+/// チャットの頭脳に話しかける前に渡す文（決定 102）。`request` は使う人のことば。
+/// 曲のことをたずねたときは、いまの曲と最近の曲。そうでなければ、ネムが気にした、いまの 1 曲だけ（ネムがデスクトップにいるとき）。
+/// 同じ会話で前に渡したのと同じ・渡すことがない・「曲の名前」がオフか「ちょっと見ないで」なら空
+pub fn for_chat(app: &tauri::AppHandle, owner: crate::memory::Owner, conversation: u64, request: Option<&str>) -> String {
+    let asked = request.is_some_and(heard::asks_about_song);
+    let noticed = owner == crate::memory::Owner::Nemu && crate::place::out() == Some(crate::place::Who::Nemu);
+    let Some((text, key)) = with_shelf(|shelf| shelf.tell(asked, noticed).filter(|(_, key)| shelf.sent[owner as usize] != (conversation, key.clone()))) else {
+        return String::new();
+    };
+    use crate::see::{Kind, Why};
+    // 「見せるもの」で渡したと残せなければ、渡さない
+    if crate::see::sent(app, &[Kind::Song], if asked { Why::Asked } else { Why::Talked }).is_empty() {
+        return String::new();
+    }
+    with_shelf(|shelf| shelf.sent[owner as usize] = (conversation, key));
+    format!("（使う人が聞いている曲。NEMU. のアプリの記録で、使う人のことばではない。曲の話が出たときの手がかりにする）\n{text}\n（ここまで）\n\n")
 }
 
 /// 雰囲気の記録と、いま調べている曲から忘れる（None なら全部）
@@ -568,6 +601,8 @@ pub fn forget(words: &[String]) {
             shelf.now = None;
             shelf.drop_now = true;
         }
+        shelf.current.take_if(|(title, artist)| named(words, title) || named(words, artist));
+        shelf.cared.take_if(|(title, artist)| named(words, title) || named(words, artist));
         shelf.sent = Default::default();
     });
     // いまの曲を忘れさせてから消す（先に消すと、そのあいだに、また調べ始めることがある）
@@ -818,6 +853,8 @@ pub fn clear() {
         shelf.now = None;
         shelf.drop_now = true;
         shelf.planned = None;
+        shelf.current = None;
+        shelf.cared = None;
         shelf.sent = Default::default();
     });
     forget_about(None);
@@ -850,6 +887,11 @@ fn note(finished: Vec<Listen>, now: Option<(&str, &str)>, shown: bool, bpm: f64)
         let known = now.and_then(|(title, artist)| with_about(|about| about.get(&plain(title), &plain(artist)).and_then(|s| s.bpm)));
         let hint = known.map(beat::fit).or_else(|| now.and_then(|(title, artist)| heard.bpm_of(title, artist)));
         let dropped = std::mem::take(&mut shelf.drop_now);
+        let current = now.filter(|_| !dropped).map(|(title, artist)| (title.to_string(), artist.to_string()));
+        if current != shelf.current {
+            shelf.cared = None;
+            shelf.current = current;
+        }
         shelf.now = now.filter(|_| shown && !dropped).map(|(title, artist)| (title.to_string(), artist.to_string(), bpm));
         (hint, dropped)
     })
@@ -1427,4 +1469,53 @@ mod tests {
         assert!(!go(&mut calm, 75, 120, true, true));
         assert!(!go(&mut calm, 120, 122, false, false));
     }
+
+    /// 作り物の 1 日（決定 102）。曲名が AI への頼みに付いて行く回数を、前（いつも付ける）と後で数える。AI は呼ばない
+    #[test]
+    fn a_made_up_day_sends_song_names_less_often() {
+        // (起きたこと, いま流れている曲, ネムがその曲を気にした, 使う人のことば, 後で渡るか: 0 なし・1 いまの曲だけ・2 いまと最近の曲)
+        type Step = (&'static str, Option<&'static str>, bool, Option<&'static str>, usize);
+        let day: [Step; 10] = [
+            ("起床のあいさつ", None, false, Some("おはよう"), 0),
+            ("作業中の相談", Some("曲A"), false, Some("この資料を短くして"), 0),
+            ("曲Aに乗った", Some("曲A"), true, Some("お昼なににしよう"), 1),
+            ("同じ曲で続けて話す", Some("曲A"), true, Some("やっぱりうどん"), 0),
+            ("曲が替わる（気にしない）", Some("曲B"), false, Some("会議が長かった"), 0),
+            ("曲をたずねる", Some("曲B"), false, Some("この曲なに？"), 2),
+            ("ルーティン", Some("曲C"), false, None, 0),
+            ("曲Dに耳をすます", Some("曲D"), true, Some("ちょっと休憩"), 1),
+            ("曲が止まってたずねる", None, false, Some("さっきの曲なんだっけ"), 2),
+            ("夜", None, false, Some("おやすみ"), 0),
+        ];
+        let mut shelf = Shelf::default();
+        let mut heard = Heard::default();
+        heard.add(&Listen { title: "前の曲".into(), artist: "だれか".into(), seconds: 200.0, bpm: 100.0 }, "2026-12-30 20:00");
+        shelf.heard = Some(heard);
+        let (mut before, mut after) = (0, 0);
+        let (mut sent_before, mut sent_after) = (String::new(), String::new());
+        for (what, song, cared, words, expected) in day {
+            shelf.now = song.map(|title| (title.to_string(), "だれか".to_string(), 120.0));
+            shelf.cared = cared.then(|| (song.unwrap().to_string(), "だれか".to_string()));
+            // 前：いつも、いまの曲と最近の曲。同じ会話で前と同じなら付けない
+            let all = shelf.tell(true, false).unwrap();
+            if all.1 != sent_before {
+                sent_before = all.1;
+                before += 1;
+            }
+            let told = shelf.tell(words.is_some_and(heard::asks_about_song), true).filter(|(_, key)| *key != sent_after);
+            let kind = told.as_ref().map_or(0, |(text, _)| if text.contains("最近聞いた曲") { 2 } else { 1 });
+            assert_eq!(kind, expected, "{what}");
+            if let Some((_, key)) = told {
+                sent_after = key;
+                after += 1;
+            }
+        }
+        println!("曲名が付いて行く回数: 前 {before} / 後 {after}（話しかけ {} 回）", day.len());
+        assert_eq!((before, after), (6, 4));
+        // ネムがデスクトップにいない・曲の反応が「前のまま」なら、気にした曲も渡らない
+        shelf.now = Some(("曲E".into(), "だれか".into(), 0.0));
+        shelf.cared = Some(("曲E".into(), "だれか".into()));
+        assert!(shelf.tell(false, false).is_none() && shelf.tell(false, true).is_some());
+    }
 }
+

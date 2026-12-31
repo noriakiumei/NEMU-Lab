@@ -1,5 +1,5 @@
 // 設定の「見せるもの」（see.ts）の、名前と文だけの部分。中身は src-tauri/src/see/
-export type Kind = "video" | "others" | "titles" | "screen" | "voice" | "work" | "touch" | "pc" | "own";
+export type Kind = "video" | "others" | "titles" | "screen" | "voice" | "work" | "touch" | "pc" | "own" | "song";
 export type Why = "asked" | "wanted" | "talked";
 export type Seen = { seen: "show" | "talking" | "hidden"; why?: string };
 export type View = {
@@ -47,6 +47,7 @@ export const SIGNS: [Kind, Text][] = [
   ["touch", { label: "なでる・つかむ・クリック", note: "種類と回数、長さ、場所。" }],
   ["pc", { label: "PC の様子", note: "音量、空き容量、電池。" }],
   ["own", { label: "ネムが自分で気づいた好み・習慣", note: "いまは、聞かれたときだけ渡しています。オンにすると、聞かれなくても渡します。" }],
+  ["song", { label: "曲の名前", note: "ネムが曲を気にしたときは、いまの 1 曲の名前と歌手を、曲のことをたずねたときは、いまの曲と最近の曲を渡します。はじめはオンです。", leaks: "「アプリやタブの題名」もオンなら、タブの題名に入った曲名は、そちらで渡ります。" }],
 ];
 
 const LABELS = new Map([...CONTENTS, ...SIGNS].map(([kind, text]) => [kind, text.label]));
@@ -89,12 +90,14 @@ export function canShow(view: Pick<View, "on" | "pausedUntil">): boolean {
 
 /** チャットの上の印。何もオンでなければ出さない。押すと、止める・やめるが 1 回で替わる */
 export function mark(view: Pick<View, "on" | "pausedUntil" | "listening">): { text: string; title: string } | null {
-  if (view.on.length === 0) return null;
+  // 「曲の名前」は、はじめからオンなので、それだけでは印を出さない
+  const on = view.on.filter((kind) => kind !== "song");
+  if (on.length === 0) return null;
   if (view.pausedUntil !== null) {
     return { text: `${clock(view.pausedUntil)} まで見ない`, title: "押すと、また見せる" };
   }
   if (view.listening) return { text: "通話を聞いている", title: "通話の相手のことばを、AI に見せられるようにしている。押すと、やめてオフに戻す" };
-  const names = view.on.map((kind) => LABELS.get(kind)).join("・");
+  const names = on.map((kind) => LABELS.get(kind)).join("・");
   return { text: "見ている", title: `ネムに見せているもの：${names}。押すと、1 時間止める` };
 }
 

@@ -262,6 +262,8 @@ impl Smtc {
                 )
             })
             .unwrap_or_default();
+        // シークレットウィンドウの曲は、ブラウザが曲名を隠して知らせるので、曲名のない音にする（渡さず、記録もしない。決定 102）
+        let (title, artist): (String, String) = if super::heard::hidden_by_browser(&title, &artist) { Default::default() } else { (title, artist) };
         let (position, length) = timeline(&session).unwrap_or_default();
         Media { playing: true, track: format!("{app}\n{title}\n{artist}"), title, artist, position, length, read_at: Some(std::time::Instant::now()) }
     }

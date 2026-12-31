@@ -1,6 +1,6 @@
 //! ネムが見聞きしたことを、使う人が種類ごとにオンにした分だけ AI に見せる（決定 095）。ここは、スイッチと守り。
 //!
-//! - どの種類も、はじめはオフ。オンにできるのは、使う人が設定の「見せるもの」で押したときだけ
+//! - どの種類も、はじめはオフ（「曲の名前」だけは、はじめはオン。決定 102）。オンにするのは、使う人が設定の「見せるもの」で押したときだけ
 //! - 「ちょっと見ないで」は、1 時間、全部を止める。スイッチはそのまま残る
 //! - 渡したら、いつ・何の種類を・なぜ渡したかだけを残す（`KEEP` 件まで）。中身も、アプリの名前も残さない
 //! - 設定のファイルが読めない・壊れているときは、全部オフとみる
@@ -55,11 +55,13 @@ pub enum Kind {
     Pc,
     /// ネムが自分について気づいた好み・習慣
     Own,
+    /// 聞いている曲の名前（決定 102）。この種類だけは、はじめからオン
+    Song,
 }
 
 /// 渡すところまで作った種類。ここにない種類は、オンにできず、ファイルにオンと書いてあってもオフとみる。
 /// 作る前にオンにしておくと、アプリを新しくしたときに、知らないうちに渡りはじめるため
-const READY: &[Kind] = &[Kind::Video, Kind::Others, Kind::Titles, Kind::Screen, Kind::Voice, Kind::Work, Kind::Touch, Kind::Pc, Kind::Own];
+const READY: &[Kind] = &[Kind::Video, Kind::Others, Kind::Titles, Kind::Screen, Kind::Voice, Kind::Work, Kind::Touch, Kind::Pc, Kind::Own, Kind::Song];
 
 /// なぜ渡したか
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,6 +91,8 @@ pub struct Sent {
 #[serde(rename_all = "camelCase", default)]
 struct Settings {
     on: Vec<Kind>,
+    /// 「曲の名前」をオフにした（はじめはオンなので、`on` には入れない）
+    song_off: bool,
     /// 「ちょっと見ないで」が終わる時刻（1970 年からの秒）
     paused_until: Option<i64>,
     /// 使う人が「見せてよい」と決めた、見分けられないアプリ
@@ -104,12 +108,24 @@ impl Settings {
     }
 
     fn may(&self, kind: Kind, ready: &[Kind], now: i64) -> bool {
-        ready.contains(&kind) && self.on.contains(&kind) && !self.paused(now)
+        ready.contains(&kind) && self.chosen(kind) && !self.paused(now)
+    }
+
+    /// 使う人がオンにしているか（止めているかは見ない）
+    fn chosen(&self, kind: Kind) -> bool {
+        match kind {
+            Kind::Song => !self.song_off,
+            _ => self.on.contains(&kind),
+        }
     }
 
     fn switch(&mut self, kind: Kind, on: bool, ready: &[Kind]) -> Result<(), String> {
         if on && !ready.contains(&kind) {
             return Err("この種類は、まだ作っている途中".into());
+        }
+        if kind == Kind::Song {
+            self.song_off = !on;
+            return Ok(());
         }
         self.on.retain(|k| *k != kind);
         if on {
@@ -172,15 +188,27 @@ fn file(app: &AppHandle) -> Option<PathBuf> {
 
 /// 読めない・壊れているときは、全部オフ
 fn parse(text: Option<String>) -> Settings {
-    let mut settings: Settings = text.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    // ファイルがあるのに読めないときは、はじめからオンの「曲の名前」もオフ
+    let mut settings: Settings = match text {
+        Some(text) => serde_json::from_str(&text).unwrap_or_else(|_| Settings { song_off: true, ..Default::default() }),
+        None => Settings::default(),
+    };
     // 相手に了解を取ったのは、その通話だけ。アプリを開き直したら、オフに戻す
     settings.on.retain(|kind| *kind != Kind::Others);
     settings
 }
 
+/// ファイルがないときだけ、はじめの設定。あるのに読めないときは、壊れているときと同じ
+fn load(read: std::io::Result<String>) -> Settings {
+    match read {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => parse(None),
+        read => parse(Some(read.unwrap_or_default())),
+    }
+}
+
 fn settings(app: &AppHandle) -> Settings {
     let mut slot = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
-    slot.get_or_insert_with(|| parse(file(app).and_then(|f| std::fs::read_to_string(f).ok()))).clone()
+    slot.get_or_insert_with(|| file(app).map_or_else(|| parse(None), |f| load(std::fs::read_to_string(f)))).clone()
 }
 
 /// 設定を変えて、ファイルに残す。残せなくても、止める・オフにする変更（`stops`）は、いま動いているアプリには効かせる
@@ -438,7 +466,7 @@ fn view(app: &AppHandle) -> View {
     let paused_until = s.paused_until.filter(|_| s.paused(now()));
     let unknown = UNKNOWN.lock().unwrap_or_else(|e| e.into_inner()).iter().rev().cloned().collect();
     View {
-        on: s.on.into_iter().filter(|k| READY.contains(k)).collect(),
+        on: READY.iter().copied().filter(|k| s.chosen(*k)).collect(),
         ready: READY,
         paused_until,
         apps: s.apps,
@@ -560,14 +588,36 @@ pub async fn see_look(app: AppHandle) -> Result<Look, String> {
 mod tests {
     use super::*;
 
-    const ALL: &[Kind] = &[Kind::Video, Kind::Others, Kind::Titles, Kind::Screen, Kind::Voice, Kind::Work, Kind::Touch, Kind::Pc, Kind::Own];
+    const ALL: &[Kind] = &[Kind::Video, Kind::Others, Kind::Titles, Kind::Screen, Kind::Voice, Kind::Work, Kind::Touch, Kind::Pc, Kind::Own, Kind::Song];
 
     #[test]
     fn everything_starts_off() {
         for text in [None, Some(String::new()), Some("{".into()), Some(r#"{"on":["nothing"]}"#.into()), Some("{}".into())] {
             let s = parse(text);
-            assert!(ALL.iter().all(|k| !s.may(*k, ALL, 0)));
+            assert!(ALL.iter().filter(|k| **k != Kind::Song).all(|k| !s.may(*k, ALL, 0)));
         }
+    }
+
+    /// 「曲の名前」だけは、はじめからオン。オフと「ちょっと見ないで」のあいだは渡さない。壊れたファイルならオフ
+    #[test]
+    fn the_song_name_starts_on_and_can_be_turned_off() {
+        for text in [None, Some("{}".into()), Some(r#"{"on":["pc"]}"#.into())] {
+            assert!(parse(text).may(Kind::Song, ALL, 0));
+        }
+        for text in [String::new(), "{".into(), r#"{"on":["nothing"]}"#.into()] {
+            assert!(!parse(Some(text)).may(Kind::Song, ALL, 0));
+        }
+        assert!(load(Err(std::io::ErrorKind::NotFound.into())).may(Kind::Song, ALL, 0));
+        assert!(!load(Err(std::io::ErrorKind::PermissionDenied.into())).may(Kind::Song, ALL, 0));
+        let mut s = Settings::default();
+        s.pause(true, 0);
+        assert!(!s.may(Kind::Song, ALL, 1) && s.pass(&[Kind::Song], Why::Asked, ALL, 1).is_empty());
+        s.pause(false, 2);
+        assert_eq!(s.pass(&[Kind::Song], Why::Asked, ALL, 3), [Kind::Song]);
+        s.switch(Kind::Song, false, ALL).unwrap();
+        assert!(!parse(Some(serde_json::to_string(&s).unwrap())).may(Kind::Song, ALL, 4));
+        s.switch(Kind::Song, true, ALL).unwrap();
+        assert!(s.may(Kind::Song, ALL, 4) && s.on.is_empty());
     }
 
     /// まだ作っていない種類は、オンにできず、ファイルに書いてあっても渡さない
@@ -604,7 +654,7 @@ mod tests {
 
     #[test]
     fn pausing_stops_everything_and_keeps_the_switches() {
-        let mut s = Settings { on: ALL.to_vec(), ..Default::default() };
+        let mut s = Settings { on: ALL.iter().copied().filter(|k| *k != Kind::Song).collect(), ..Default::default() };
         s.paused_until = Some(100 + PAUSE);
         assert!(ALL.iter().all(|k| !s.may(*k, ALL, 100) && !s.may(*k, ALL, 99 + PAUSE)));
         assert!(ALL.iter().all(|k| s.may(*k, ALL, 100 + PAUSE)));

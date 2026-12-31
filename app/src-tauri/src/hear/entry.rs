@@ -25,7 +25,7 @@ pub enum Answer {
     Later,
 }
 
-/// 聞こえた声 1 件。時間の出来事は `time.rs`（決定 101）。曲名は、あとで並べて足す
+/// 聞こえた声 1 件。時間の出来事は `time.rs`（決定 101）。曲名を渡すかは `music`（決定 102）
 #[derive(Debug, Clone)]
 pub struct Spoken<'a> {
     pub voice: Voice,

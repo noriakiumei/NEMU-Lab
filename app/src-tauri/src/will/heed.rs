@@ -186,6 +186,11 @@ impl React {
         matches!(self, React::Ignore | React::Eyes | React::Later | React::Pass | React::Mute)
     }
 
+    /// 曲を気にした（耳をすます・乗る・つぶやく・少し笑う）。曲名を頭脳に渡してよい
+    pub fn cares_for_song(self) -> bool {
+        self == React::Listen || self.rides()
+    }
+
     /// 曲に乗る
     fn rides(self) -> bool {
         matches!(self, React::Faint | React::Groove | React::Say | React::Smile)

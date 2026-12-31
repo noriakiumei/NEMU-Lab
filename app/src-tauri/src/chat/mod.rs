@@ -1872,7 +1872,7 @@ fn compose(app: &AppHandle, agent: &mut Agent, room: Room, prompt: &str, request
     let told_cues = [!cues[0].is_empty(), !cues[1].is_empty()];
     let inner = std::mem::take(&mut agent.cues) + &cues.concat();
     // 使う人が聞いている曲・最近聞いた曲（決定 050）。曲の話についていけるように
-    let inner = if agent.light { inner } else { inner + &crate::music::for_chat(owner, agent.conversation) };
+    let inner = if agent.light { inner } else { inner + &crate::music::for_chat(app, owner, agent.conversation, request) };
     // 性格のつまみ（設定）：ネムだけ。ふだんのまま・前に渡したのと同じなら空
     let inner = if owner == Owner::Nemu { inner + &crate::dials::for_chat(app, agent.conversation) } else { inner };
     // 使う人がオンにした、まわりの様子（決定 095）。ネムとの個チャだけ（グループで、ネルカのいる所に出さない）
