@@ -872,6 +872,8 @@ if (backend.name === "tauri") {
   });
   // ネム宛てではないが気になる声（決定 100）。空くのが遅れたら、やめる
   void listen("hear-notice", () => heed.once("voice", 4));
+  // ルーティンの時間に、話しかけずに身ぶりだけにした（決定 101）
+  void listen("routine-gesture", () => heed.once("routine", 8));
   void listen<boolean>("voice-making", (event) => {
     voiceMakingUntil = event.payload ? performance.now() + VOICE_MAKING_MAX : 0;
   });

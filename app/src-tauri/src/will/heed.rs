@@ -49,11 +49,13 @@ pub enum What {
     Hour,
     /// 聞こえた声が、ネム宛てではないが気になった（`hear/entry.rs`、決定 100）。中のことばは受け取らない。反応は黙ったものだけ
     Voice,
+    /// ルーティンの時間が来て、話しかけずに身ぶりだけにした（`hear/entry/time.rs`、決定 101）。声も吹き出しも出さない
+    Routine,
 }
 
 impl What {
     /// 全部（`#[derive]` では作れないので、足したらここにも足す。`every_kind_is_listed` が見る）
-    const ALL: &[What] = &[What::Music, What::Talk, What::Other, What::Call, What::Pat, What::Click, What::Spin, What::Carry, What::Window, What::Task, What::Back, What::Typed, What::Hour, What::Voice];
+    const ALL: &[What] = &[What::Music, What::Talk, What::Other, What::Call, What::Pat, What::Click, What::Spin, What::Carry, What::Window, What::Task, What::Back, What::Typed, What::Hour, What::Voice, What::Routine];
 
     fn name(self) -> &'static str {
         match self {
@@ -71,6 +73,7 @@ impl What {
             What::Typed => "打ち終えたこと",
             What::Hour => "時刻",
             What::Voice => "聞こえた声",
+            What::Routine => "話しかける時間",
         }
     }
 
@@ -105,6 +108,7 @@ impl What {
             What::Typed => (0.8, 0.35),
             What::Hour => (0.7, 0.35),
             What::Voice => (0.6, 0.4),
+            What::Routine => (1.0, 0.5),
         }
     }
 }
@@ -378,6 +382,11 @@ const ROWS: &[Row] = &[
     row(What::Voice, React::Eyes, 0.9, 0.0, 0.0, 0.0),
     row(What::Voice, React::Listen, 0.35, 2.0, -1.0, 0.0),
     row(What::Voice, React::Nod, 0.4, 2.0, -1.0, 0.0),
+    // 話しかける代わりの身ぶり（決定 101）。声は出さない
+    row(What::Routine, React::Eyes, 0.8, 0.0, 0.0, 0.0),
+    row(What::Routine, React::Glance, 1.6, 0.5, 0.0, 0.0),
+    row(What::Routine, React::Smile, 0.3, 2.0, -1.0, 0.5),
+    row(What::Routine, React::Tilt, 0.2, 1.0, -0.5, 0.0),
     row(What::Call, React::Near, 1.6, 0.0, 0.0, 0.0),
     row(What::Call, React::Ignore, 1.2, -1.0, 1.0, 0.0),
     row(What::Call, React::Eyes, 0.7, 0.0, 0.0, 0.0),

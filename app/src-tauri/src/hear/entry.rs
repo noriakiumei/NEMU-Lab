@@ -1,4 +1,4 @@
-//! NEMU. の脳の、声の入口（決定 100）。聞こえた声は、全部ここを通る。AI を呼ぶ前に、この PC の中の決まりと計算だけで、
+//! NEMU. の脳の入口（決定 100・101）。聞こえた声と、ルーティンの時間は、全部ここを通る。AI を呼ぶ前に、この PC の中の決まりと計算だけで、
 //! 「ネムに話しかけた」「宛てではないが気にする」「気にしない」のどれかに分ける。
 //! チャットに出して AI に送るのは「話しかけた」だけ。ほかのことばは、文字を残さない。
 //! 宛てかを決めるのは `gate.rs`。ここは、その前後の、少しのあいだ覚えておくこと（まわりに人がいるか・流したばかりの本人のことば）を持つ
@@ -9,7 +9,10 @@ use std::time::{Duration, Instant};
 use super::gate::{self, Around, Limits, Verdict, Voice, Why};
 use super::over;
 
-/// 3 つの答え
+mod time;
+pub use time::{judge_time, Due, Moment, TimeWhy, Timed};
+
+/// 答え。声は `Later` のほかの 3 つ
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer {
     /// ネムに話しかけた：返事を考える
@@ -18,9 +21,11 @@ pub enum Answer {
     Notice,
     /// 気にしない
     Ignore,
+    /// 時間の出来事だけ：出したことにせず、理由がなくなってから、もう一度決める
+    Later,
 }
 
-/// 聞こえた声 1 件。ほかの種類の出来事（時間・曲名）は、あとで並べて足す
+/// 聞こえた声 1 件。時間の出来事は `time.rs`（決定 101）。曲名は、あとで並べて足す
 #[derive(Debug, Clone)]
 pub struct Spoken<'a> {
     pub voice: Voice,

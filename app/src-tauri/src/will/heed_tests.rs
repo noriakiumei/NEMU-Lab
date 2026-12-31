@@ -581,10 +581,10 @@ fn every_kind_is_listed() {
     // What を足すと、この match がコンパイルできなくなる。ALL にも足す
     for what in What::ALL {
         match what {
-            What::Music | What::Talk | What::Other | What::Call | What::Pat | What::Click | What::Spin | What::Carry | What::Window | What::Task | What::Back | What::Typed | What::Hour | What::Voice => {}
+            What::Music | What::Talk | What::Other | What::Call | What::Pat | What::Click | What::Spin | What::Carry | What::Window | What::Task | What::Back | What::Typed | What::Hour | What::Voice | What::Routine => {}
         }
     }
-    assert_eq!(What::ALL.iter().collect::<std::collections::BTreeSet<_>>().len(), 14);
+    assert_eq!(What::ALL.iter().collect::<std::collections::BTreeSet<_>>().len(), 15);
 }
 
 /// 聞こえた声（決定 100）には、黙った反応だけ。つぶやくことばは付かない
@@ -596,6 +596,16 @@ fn a_heard_voice_gets_only_quiet_reactions() {
     for quiet in [Place { typing: true, ..place() }, Place { call: true, ..place() }] {
         assert!(often(&seen(What::Voice), &quiet).iter().all(|a| a.react.passes()));
     }
+}
+
+/// 話しかける代わりの身ぶり（決定 101）は、声も吹き出しも出さない。外側の決まりはそのまま
+#[test]
+fn a_routine_gesture_is_silent() {
+    let answers = often(&seen(What::Routine), &place());
+    assert!(answers.iter().all(|a| a.words.is_none() && matches!(a.react, React::Ignore | React::Eyes | React::Glance | React::Smile | React::Tilt)));
+    assert!(answers.iter().any(|a| a.react == React::Glance));
+    assert!(often(&seen(What::Routine), &Place { typing: true, ..place() }).iter().all(|a| a.react.passes()));
+    assert!(often(&seen(What::Routine), &Place { call: true, ..place() }).iter().all(|a| a.react != React::Tilt));
 }
 
 /// 聞こえた声を何百回流しても、記録は増えない

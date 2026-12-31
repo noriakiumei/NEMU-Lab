@@ -5,6 +5,7 @@
 //! マウスの位置もボタンも変わっていなければ、キーボードの入力とみなす（ホイールも入る。どちらも作業中なので分けない）。
 //! 見るのは、マウスの位置を見るついで（`cursor.rs`。約 16 ミリ秒ごと）。
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// 続けて打っているとみなす、入力と入力の間
@@ -40,6 +41,18 @@ impl Typing {
         }
         (typing != std::mem::replace(&mut self.typing, typing)).then_some(typing)
     }
+}
+
+static NOW: AtomicBool = AtomicBool::new(false);
+
+/// ほかのアプリで打っているかが変わった（`cursor.rs`）
+pub fn set(on: bool) {
+    NOW.store(on, Ordering::SeqCst);
+}
+
+/// いま打っているか。NEMU. のウィンドウ（チャットなど）では、前にあって数秒のうちに入力があれば、打っているとみる
+pub fn busy() -> bool {
+    NOW.load(Ordering::SeqCst) || own_window_in_front() && idle().is_some_and(|d| d < Duration::from_secs(5))
 }
 
 /// Windows が覚えている、最後に入力があった時刻。読めなければ None

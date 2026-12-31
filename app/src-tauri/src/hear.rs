@@ -53,7 +53,7 @@ pub(crate) mod who;
 pub(crate) mod gate;
 /// 聞こえた声が全部通る入口（決定 100）
 #[cfg_attr(not(windows), allow(dead_code))]
-mod entry;
+pub(crate) mod entry;
 /// ほかのアプリがマイクを使っているか（通話しているか）
 pub mod call;
 

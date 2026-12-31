@@ -71,6 +71,7 @@ fn main() {
             "routine_list",
             "routine_save",
             "routine_try",
+            "routine_said",
             "ai_confirm_status",
             "ai_confirm",
             "ai_settings",

@@ -50,6 +50,7 @@
     "allow-routine-list",
     "allow-routine-save",
     "allow-routine-try",
+    "allow-routine-said",
     "allow-ai-confirm-status",
     "allow-ai-confirm",
     "allow-ai-settings",
