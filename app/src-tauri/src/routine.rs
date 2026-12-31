@@ -106,6 +106,15 @@ impl Routine {
         defaults().iter().any(|d| d.id == self.id && d.when == self.when && d.ask == self.ask)
     }
 
+    /// 時間が来た。`Every`（見回り）は、入口を通さず、前のまま（手がふさがっていなければ見る）
+    fn judge(&self, at: &Moment) -> Timed {
+        if matches!(self.when, When::Every { .. }) {
+            let (answer, why) = if at.full { (Answer::Later, TimeWhy::Full) } else { (Answer::Talk, TimeWhy::Fine) };
+            return Timed { answer, why, mark: false };
+        }
+        entry::judge_time(self.due_kind(), at)
+    }
+
     /// 時間が来たときの扱い（決定 101）
     fn due_kind(&self) -> Due {
         if self.untouched() && self.is_chatty() {
@@ -113,7 +122,12 @@ impl Routine {
         }
         // 時刻どおりでないと意味がないもの
         const NOW: &[&str] = &["起こし", "起きる", "タイマー", "アラーム", "時間だ", "出発"];
-        let on_time = matches!(self.when, When::Daily { .. }) && has_errand(&self.ask) && (names_a_time(&self.ask) || NOW.iter().any(|w| self.ask.contains(w)));
+        // 調べたり読んだりしてから言うものは、頼みの文だけでは用が足りないので、待たせて AI に作らせる
+        const LOOK: &[&str] = &["調べ", "まとめ", "確認", "確かめ", "チェック", "天気", "ニュース", "メール", "予定", "カレンダー", "聞"];
+        let on_time = matches!(self.when, When::Daily { .. })
+            && has_errand(&self.ask)
+            && (names_a_time(&self.ask) || NOW.iter().any(|w| self.ask.contains(w)))
+            && !LOOK.iter().any(|w| self.ask.contains(w));
         Due::Promised { on_time }
     }
 
@@ -227,6 +241,8 @@ struct State {
     /// 時刻が来たが、まだ届けていない毎日のルーティン（id と、時刻が来た日）。起動し直しても消えないよう、ファイルに残す
     waiting: HashMap<String, NaiveDate>,
     waiting_file: Option<PathBuf>,
+    /// いま頭脳に作らせているもの（id）
+    making: HashSet<String>,
     /// 届ける前に「！」だけを出したもの（id）
     marked: HashSet<String>,
     /// 頭脳が続けて答えなかった回数
@@ -251,6 +267,7 @@ impl State {
             fired_file,
             waiting,
             waiting_file,
+            making: HashSet::new(),
             marked: HashSet::new(),
             failed: HashMap::new(),
             said: HashMap::new(),
@@ -358,7 +375,7 @@ pub fn touch(brain: Option<Brain>) {
 /// いま時間が来ているルーティンと、どうするか（`hear/entry.rs` の入口で決める）。
 /// `Later` は、「！」だけを先に出すとき（`mark`）のほかは返さない
 fn due() -> Option<(Routine, Timed)> {
-    let full = RUNNING.load(Ordering::SeqCst) || crate::ai::is_running() || crate::tasks::unread_notices() >= crate::tasks::NOTICE_LIMIT;
+    let full = RUNNING.load(Ordering::SeqCst) || chat::is_busy() || crate::ai::is_running() || crate::tasks::unread_notices() >= crate::tasks::NOTICE_LIMIT;
     let now = Local::now().naive_local();
     let tick = Instant::now();
     // 時間が来ていなければ、様子は調べない
@@ -388,7 +405,7 @@ fn due() -> Option<(Routine, Timed)> {
     let state = guard.as_mut()?;
     state.next_due(now, tick, |r| {
         let talking = ready.iter().zip(&talking).any(|(x, t)| x.id == r.id && *t);
-        entry::judge_time(r.due_kind(), &Moment { talking, ..at })
+        r.judge(&Moment { talking, ..at })
     })
 }
 
@@ -403,12 +420,14 @@ fn act(app: &AppHandle, routine: Routine, timed: Timed) {
             delivered(&routine.id);
         }
         Answer::Talk => {
+            started(&routine.id);
             let app = app.clone();
             std::thread::spawn(move || match run(&app, &routine, None, false) {
                 // 終了の途中では出していないので、次の起動に残す
                 Ok(_) if !crate::tray::is_quitting() => delivered(&routine.id),
-                Ok(_) => {}
+                Ok(_) => finished(&routine.id),
                 Err(e) => {
+                    finished(&routine.id);
                     eprintln!("ルーティン「{}」を出せなかった: {e}", routine.ask);
                     retry_later(&routine);
                 }
@@ -434,7 +453,21 @@ fn failures(id: &str) -> u32 {
 
 fn delivered(id: &str) {
     if let Some(state) = STATE.lock().ok().as_mut().and_then(|g| g.as_mut()) {
+        state.finished(id);
         state.delivered(id);
+    }
+}
+
+/// 頭脳に作らせはじめた・終わった。そのあいだは、同じものを決め直さない（「！」が 2 つにならないように）
+fn started(id: &str) {
+    if let Some(state) = STATE.lock().ok().as_mut().and_then(|g| g.as_mut()) {
+        state.making.insert(id.to_string());
+    }
+}
+
+fn finished(id: &str) {
+    if let Some(state) = STATE.lock().ok().as_mut().and_then(|g| g.as_mut()) {
+        state.finished(id);
     }
 }
 

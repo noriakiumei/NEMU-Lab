@@ -21,7 +21,7 @@ fn daily(id: &str, time: &str, ask: &str) -> Routine {
 /// 様子 `moment` で決めて、AI を呼ぶことにしたものは届いたことにする
 fn step(state: &mut State, local: NaiveDateTime, tick: Instant, moment: Moment) -> Option<(String, Timed)> {
     state.arrive(local, tick);
-    let (r, timed) = state.next_due(local, tick, |r| judge_time(r.due_kind(), &moment))?;
+    let (r, timed) = state.next_due(local, tick, |r| r.judge(&moment))?;
     if timed.answer == Answer::Talk {
         state.delivered(&r.id);
     }
@@ -103,6 +103,43 @@ fn on_time_reminders_show_the_mark_without_the_ai() {
     assert!(step(&mut state, at(16, 0), tick, FREE).is_none(), "同じ日に、もう一度は出さない");
 }
 
+/// 見回りは変えない：通話中・打っている・離席中でも見る。手がふさがっていれば待つ
+#[test]
+fn watching_routines_are_as_before() {
+    let tick = Instant::now();
+    let every = routine("every", When::Every { minutes: 10 }, "カレンダーを見て知らせる");
+    for moment in [Moment { call: true, ..FREE }, Moment { typing: true, ..FREE }, Moment { away: true, night: true, ..FREE }] {
+        assert_eq!(talks(step(&mut state(tick, vec![every.clone()]), at(3, 0), tick, moment)).as_deref(), Some("every"));
+    }
+    assert!(step(&mut state(tick, vec![every]), at(3, 0), tick, Moment { full: true, ..FREE }).is_none());
+}
+
+/// 頭脳に作らせているあいだは、打ち始めても「！」を足さない
+#[test]
+fn nothing_is_added_while_the_line_is_being_made() {
+    let tick = Instant::now();
+    let mut state = state(tick, vec![daily("leave", "15:00", "15時に出かけると知らせる")]);
+    state.arrive(at(15, 0), tick);
+    assert!(state.next_due(at(15, 0), tick, |r| r.judge(&FREE)).is_some());
+    state.making.insert("leave".into());
+    let typing = Moment { typing: true, full: true, ..FREE };
+    assert!(step(&mut state, at(15, 1), tick, typing).is_none());
+    // うまくいかなければ、待たせたまま、少しあとでやり直す
+    state.finished("leave");
+    state.retry_daily("leave", tick);
+    assert!(state.waiting.contains_key("leave") && state.failed["leave"] == 1);
+    assert!(talks(step(&mut state, at(15, 40), tick + DAILY_RETRY, FREE)).is_some());
+}
+
+/// 調べてから言うものは、頼みの文の「！」で済ませず、手が空いてから AI に作らせる
+#[test]
+fn reminders_that_need_the_ai_wait_for_it() {
+    let tick = Instant::now();
+    let mut state = state(tick, vec![daily("weather", "07:00", "7時に天気を調べて教えて")]);
+    assert!(step(&mut state, at(7, 0), tick, Moment { away: true, ..FREE }).is_none());
+    assert_eq!(talks(step(&mut state, at(9, 0), tick, FREE)).as_deref(), Some("weather"));
+}
+
 #[test]
 fn edited_or_removed_routines_stop_waiting() {
     let tick = Instant::now();
@@ -171,7 +208,7 @@ fn a_made_up_day_calls_the_ai_less() {
             let next = state.next_due(local, tick, |r| {
                 let talking = matches!(r.when, When::Quiet { .. }) && unanswered >= 3;
                 if brain {
-                    judge_time(r.due_kind(), &Moment { talking: talking && r.due_kind() == Due::Chat, ..now })
+                    r.judge(&Moment { talking: talking && r.due_kind() == Due::Chat, ..now })
                 } else if talking {
                     Timed { answer: Answer::Later, ..judge_time(Due::Chat, &FREE) }
                 } else {

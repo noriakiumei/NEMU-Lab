@@ -35,7 +35,7 @@ impl State {
     /// 時間が来ている（待っている）ルーティン
     pub(super) fn ready(&self, local: NaiveDateTime, tick: Instant) -> impl Iterator<Item = &Routine> {
         self.routines.iter().filter(move |r| {
-            r.on && !r.ask.trim().is_empty()
+            r.on && !r.ask.trim().is_empty() && !self.making.contains(&r.id)
                 && if r.waits_until_delivered() {
                     self.waiting.contains_key(&r.id) && self.checked.get(&r.id).is_none_or(|at| tick.duration_since(*at) >= DAILY_RETRY)
                 } else {
@@ -74,6 +74,10 @@ impl State {
             return Some((routine, timed));
         }
         None
+    }
+
+    pub(super) fn finished(&mut self, id: &str) {
+        self.making.remove(id);
     }
 
     pub(super) fn delivered(&mut self, id: &str) {
