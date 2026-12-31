@@ -1474,7 +1474,8 @@ mod tests {
     #[test]
     fn a_made_up_day_sends_song_names_less_often() {
         // (起きたこと, いま流れている曲, ネムがその曲を気にした, 使う人のことば, 後で渡るか: 0 なし・1 いまの曲だけ・2 いまと最近の曲)
-        let day: [(&str, Option<&str>, bool, Option<&str>, usize); 10] = [
+        type Step = (&'static str, Option<&'static str>, bool, Option<&'static str>, usize);
+        let day: [Step; 10] = [
             ("起床のあいさつ", None, false, Some("おはよう"), 0),
             ("作業中の相談", Some("曲A"), false, Some("この資料を短くして"), 0),
             ("曲Aに乗った", Some("曲A"), true, Some("お昼なににしよう"), 1),
