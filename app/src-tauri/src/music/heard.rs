@@ -1,7 +1,7 @@
 //! 使う人と一緒に聞いた曲の記録（決定 050）。
 //!
 //! - 曲名・アーティスト名・聞いた回数と長さ・最後に聞いた時刻・テンポを、ドキュメント\NEMU\music\heard.json に残す
-//! - チャットで話しかけられたとき、いま流れている曲と、最近聞いた曲を、頭脳に渡す（曲の話についていけるように）
+//! - 頭脳に渡すのは、ネムが気にした曲（いまの 1 曲）と、使う人が曲のことをたずねたときだけ（決定 102）
 //! - 前に聞いた曲がまた流れたら、覚えているテンポを手がかりにする（倍・半分の数え間違いを減らす）
 //! - 1 回通して聞いた曲は、区切りの時刻と盛り上がりの高さも残す（`plan.rs`。決定 070）
 //! - 「〜は忘れて」と言われたら、そのことばをふくむ曲を消す。「チャットの記録を消す」では全部消す
@@ -47,6 +47,30 @@ pub struct Listen {
     pub seconds: f64,
     /// 聞いているあいだのテンポ（まん中の値）。分からなければ 0
     pub bpm: f64,
+}
+
+/// 曲のことをたずねている言い方（決定 102）。決まったものだけで、推測はしない
+const ASKS: &[&str] = &[
+    "この曲", "この歌", "あの曲", "あの歌", "その曲", "その歌", "さっきの曲", "さっきの歌", "いまの曲", "今の曲", "いまの歌", "今の歌", "何の曲", "なんの曲", "何の歌", "なんの歌",
+    "何ていう曲", "なんていう曲", "何ていう歌", "なんていう歌", "何という曲", "何て曲", "なんて曲", "何聞いて", "何聴いて", "なに聞いて", "なに聴いて", "曲名", "曲の名前", "歌の名前",
+    "聞いてる曲", "聴いてる曲", "聞いてる歌", "聴いてる歌", "流れてる曲", "流れてる歌", "かかってる曲", "かかってる歌", "聞いた曲", "聴いた曲", "誰の曲", "だれの曲", "誰の歌", "だれの歌",
+    "歌ってるの誰", "歌ってるのだれ", "この音楽", "いまの音楽", "今の音楽",
+];
+
+/// 使う人のことばが、曲のことをたずねているか
+pub fn asks_about_song(text: &str) -> bool {
+    let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    ASKS.iter().any(|ask| text.contains(ask))
+}
+
+/// シークレット（プライベート）ウィンドウで再生しているとき、ブラウザが曲名の代わりに OS に知らせる文（アーティスト名は空）。
+/// Chrome の `IDS_MEDIA_CONTROLS_TITLE_PLACEHOLDER_INCOGNITO` と、Firefox の `mediastatus-fallback-title`
+const HIDDEN_TITLES: &[&str] = &["A site is playing media", "サイトでメディアが再生されています", "Firefox is playing media", "Firefox がメディアを再生しています"];
+
+/// ブラウザが曲名を隠して知らせたものか。そうなら、曲名のない音として扱う（渡さず、記録もしない）
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn hidden_by_browser(title: &str, artist: &str) -> bool {
+    artist.trim().is_empty() && HIDDEN_TITLES.contains(&title.trim())
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -124,26 +148,33 @@ impl Heard {
         self.songs.len() != before
     }
 
-    /// チャットの頭脳に渡す文。`now` は、いま流れている曲（曲名, アーティスト名, テンポ）。渡すことがなければ空
+    /// チャットの頭脳に渡す文：いま流れている曲だけ。`now` は（曲名, アーティスト名, テンポ）。渡すことがなければ空
+    pub fn now_line(&self, now: Option<(&str, &str, f64)>) -> String {
+        let Some((title, artist, bpm)) = now.map(|(t, a, bpm)| (clip(t), clip(a), bpm)).filter(|(t, _, _)| !t.is_empty()) else { return String::new() };
+        let before = self.songs.iter().find(|s| s.title == title && s.artist == artist);
+        let times = before.map_or("はじめて聞く曲".to_string(), |s| format!("前にも {} 回聞いた", s.plays));
+        let tempo = if bpm > 0.0 { format!("、テンポは {} BPM くらい", bpm.round()) } else { String::new() };
+        format!("- いま使う人が聞いている曲：{}（{times}{tempo}）", name(&title, &artist))
+    }
+
+    /// チャットの頭脳に渡す文：いま流れている曲と、最近聞いた曲。渡すことがなければ空
     pub fn context(&self, now: Option<(&str, &str, f64)>) -> String {
-        let name = |title: &str, artist: &str| if artist.is_empty() { format!("「{title}」") } else { format!("「{title}」（{artist}）") };
-        let mut lines = Vec::new();
-        let playing = now.map(|(t, a, bpm)| (clip(t), clip(a), bpm)).filter(|(t, _, _)| !t.is_empty());
-        if let Some((title, artist, bpm)) = &playing {
-            let before = self.songs.iter().find(|s| &s.title == title && &s.artist == artist);
-            let times = before.map_or("はじめて聞く曲".to_string(), |s| format!("前にも {} 回聞いた", s.plays));
-            let tempo = if *bpm > 0.0 { format!("、テンポは {} BPM くらい", bpm.round()) } else { String::new() };
-            lines.push(format!("- いま使う人が聞いている曲：{}（{times}{tempo}）", name(title, artist)));
-        }
+        let playing = now.map(|(t, a, _)| (clip(t), clip(a))).filter(|(t, _)| !t.is_empty());
         let recent = self
             .recent()
             .into_iter()
-            .filter(|s| playing.as_ref().is_none_or(|(t, a, _)| &s.title != t || &s.artist != a))
-            .take(RECENT);
-        for s in recent {
-            lines.push(format!("- 最近聞いた曲：{}（{} 回、最後は {}）", name(&s.title, &s.artist), s.plays, s.last));
-        }
-        lines.join("\n")
+            .filter(|s| playing.as_ref().is_none_or(|(t, a)| &s.title != t || &s.artist != a))
+            .take(RECENT)
+            .map(|s| format!("- 最近聞いた曲：{}（{} 回、最後は {}）", name(&s.title, &s.artist), s.plays, s.last));
+        std::iter::once(self.now_line(now)).filter(|line| !line.is_empty()).chain(recent).collect::<Vec<_>>().join("\n")
+    }
+}
+
+fn name(title: &str, artist: &str) -> String {
+    if artist.is_empty() {
+        format!("「{title}」")
+    } else {
+        format!("「{title}」（{artist}）")
     }
 }
 
@@ -216,5 +247,24 @@ mod tests {
         assert!(text.contains("最近聞いた曲：「朝の歌」（1 回、最後は 2026-12-24 11:00）"), "{text}");
         assert_eq!(text.matches("夜の歌").count(), 1, "いま聞いている曲は、最近聞いた曲に重ねない");
         assert!(h.context(Some(("新しい歌", "", 0.0))).contains("はじめて聞く曲"));
+    }
+
+    #[test]
+    fn knows_when_the_song_is_asked_about() {
+        for text in ["この曲なに？", "いまの 歌いいね、何ていう曲", "さっきの曲だれの曲？", "何聞いてるか分かる？", "曲名教えて"] {
+            assert!(asks_about_song(text), "{text}");
+        }
+        for text in ["今日は寒いね", "作曲ってむずかしい", "カラオケで歌いたい", "会議の資料を直して", ""] {
+            assert!(!asks_about_song(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_title_hidden_by_the_browser_is_not_a_song() {
+        assert!(hidden_by_browser("サイトでメディアが再生されています", ""));
+        assert!(hidden_by_browser("A site is playing media", " "));
+        assert!(hidden_by_browser("Firefox がメディアを再生しています", ""));
+        assert!(!hidden_by_browser("A site is playing media", "だれか"));
+        assert!(!hidden_by_browser("夜の歌", ""));
     }
 }

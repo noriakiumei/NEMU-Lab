@@ -489,6 +489,8 @@ window.addEventListener("storage", (event) => {
   const was = [heedMusic, heedSound, heedTouch];
   [heedMusic, heedSound, heedTouch, heedWork] = [music!, sound!, touched!, worked!];
   if (heedMusic !== was[0]) ears.again("music");
+  // 「前のまま」では、曲名はたずねたときだけ渡す（決定 102）
+  if (!heedMusic && backend.name === "tauri") void invoke("song_uncared").catch(console.error);
   if (heedSound !== was[1]) ears.again("call");
   if (heedTouch !== was[2]) touch.settings();
   heed.settings();

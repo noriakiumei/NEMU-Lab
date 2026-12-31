@@ -370,7 +370,8 @@ pub fn heed_choose(seen: heed::Seen, senses: Senses, body: Body) -> Option<heed:
     let around = around(now, Some(&senses));
     // `on` の答えは古いことがあるので、その場で調べる。鍵を持つ前に聞く
     let call = seen.what == heed::What::Call || crate::hear::call::now();
-    with(|rt| {
+    let music = seen.what == heed::What::Music;
+    let answer = with(|rt| {
         let mind = rt.mind.at(now);
         let lacks = mind.lacks(&around.life);
         let place = heed::Place {
@@ -394,7 +395,12 @@ pub fn heed_choose(seen: heed::Seen, senses: Senses, body: Body) -> Option<heed:
             rt.mind.spoke(now);
         }
         answer
-    })
+    });
+    // 気にした曲は、次に話しかけたときに、名前を頭脳に渡してよい（決定 102）
+    if music && answer.as_ref().is_some_and(|answer| answer.react.cares_for_song()) {
+        crate::music::cared();
+    }
+    answer
 }
 
 /// 使う人が通話しているか。前に調べた答えを返し、古ければ裏で調べ直す

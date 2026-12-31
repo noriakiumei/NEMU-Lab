@@ -145,6 +145,7 @@ fn main() {
             "heed_choose",
             "heed_call",
             "heed_missed",
+            "song_uncared",
             "heed_lessons",
             "heed_forget",
             "heed_back",

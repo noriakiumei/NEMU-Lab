@@ -35,6 +35,8 @@ test("every reason has words of its own", () => {
 test("the mark shows only while something is on, and one press stops it", () => {
   assert.equal(mark({ on: [], pausedUntil: null }), null);
   assert.equal(mark({ on: [], pausedUntil: 100 }), null);
+  assert.equal(mark({ on: ["song"], pausedUntil: null }), null, "はじめからオンの「曲の名前」だけでは、印を出さない");
+  assert.doesNotMatch(mark({ on: ["pc", "song"], pausedUntil: null }).title, /曲の名前/);
   const on = mark({ on: ["screen", "pc"], pausedUntil: null });
   assert.match(on.title, /1 時間止める/);
   assert.match(on.title, /画面・PC の様子/);
