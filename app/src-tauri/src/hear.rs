@@ -482,7 +482,7 @@ fn start_listening(app: &AppHandle) {
                 }
                 // 返事を考えている・声を作っているあいだの言い足しでは、返事を止めない。ことばは取っておく（heard_text）
                 if !crate::chat::is_answering() && !crate::voice::speaking() {
-                    crate::voice::send(&app, crate::voice::VoiceRequest::Stop);
+                    crate::voice::send(&app, crate::voice::VoiceRequest::stop(crate::voice::StopBy::Heard));
                 }
                 let felt = who::feel(clip.as_ref(), score, &text);
                 if answered_here(&app, &text, felt, around.busy || cut_in.is_some()) {
@@ -522,7 +522,7 @@ fn start_listening(app: &AppHandle) {
                     if !stop {
                         return;
                     }
-                    crate::voice::send(&app, crate::voice::VoiceRequest::Stop);
+                    crate::voice::send(&app, crate::voice::VoiceRequest::stop(crate::voice::StopBy::TalkedOver));
                     crate::voice::stage(&app, "聞いている");
                 }
                 Overlap::Judged { before, after, stopped } => {
@@ -1071,7 +1071,7 @@ pub fn on_key(app: &AppHandle, state: ShortcutState) {
         ShortcutState::Pressed => {
             KEY_OVER.store(crate::chat::is_answering() || crate::voice::speaking(), Ordering::SeqCst);
             // NEMU. が話している途中でも、押したら読み上げを止めて聞く（#595）
-            crate::voice::send(app, crate::voice::VoiceRequest::Stop);
+            crate::voice::send(app, crate::voice::VoiceRequest::stop(crate::voice::StopBy::Key));
             pace::listen();
             // マイクが開くまで 0.4 秒ほどかかる。「聞いているよ」は、開いて音を取りはじめてから出す（それより前の声は入らないため）
             let listening = app.clone();

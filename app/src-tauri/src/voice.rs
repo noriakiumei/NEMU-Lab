@@ -133,7 +133,11 @@ pub enum VoiceRequest {
     ChatDelta { text: String },
     ChatFinish { text: String },
     ChatStop,
-    Stop,
+    /// 読み上げをやめる。by は止めたところで、ワーカーが voice.log に書く（聞こえたことばは渡さない）
+    Stop {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<StopBy>,
+    },
     /// 鳴っている鼻歌だけを止める（決定 094）
     HumStop,
     /// 鳴っている声を、その場で休める（on）・続ける。使う人が割り込んだかを確かめるあいだだけ（hear/over.rs）
@@ -146,6 +150,30 @@ pub enum VoiceRequest {
     /// ElevenLabs のキーと声（#591）。バックエンドだけが送る（フロントエンドからは受けない）。キーが空なら使わない
     /// nelka はネルカの声の ID（空ならネルカは話さない）
     Cloud { key: String, voice: String, nelka: String },
+}
+
+/// 読み上げを止めたところ。待ち受けの 2 つ（heard・talked_over）は、設定の「聞く」を止めない（ワーカーの HEARD_STOPS）
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopBy {
+    /// 待ち受けが、NEMU. への話しかけと決めた
+    Heard,
+    /// NEMU. の声にかぶせて、話し声がした
+    TalkedOver,
+    /// 話すキーを押した
+    Key,
+    /// 声の登録を始めた
+    Enroll,
+    /// AI の利用の同意を取り消した
+    Consent,
+    /// 「声を出す」をオフにした
+    Off,
+}
+
+impl VoiceRequest {
+    pub fn stop(by: StopBy) -> Self {
+        Self::Stop { by: Some(by) }
+    }
 }
 
 fn full_volume() -> f32 {
@@ -616,12 +644,12 @@ impl Voice {
                 if enabled {
                     VoiceRequest::Warm
                 } else {
-                    VoiceRequest::Stop
+                    VoiceRequest::stop(StopBy::Off)
                 }
             }
             other => for_voice(other, &state.pattern),
         };
-        let quiet = matches!(request, VoiceRequest::Stop | VoiceRequest::Forget | VoiceRequest::ChatStop);
+        let quiet = matches!(request, VoiceRequest::Stop { .. } | VoiceRequest::Forget | VoiceRequest::ChatStop);
         if !state.enabled && !quiet {
             return Ok(());
         }
@@ -1132,6 +1160,10 @@ mod tests {
 
     #[test]
     fn configure_reads_the_rest_minutes_and_gives_seconds_to_the_worker() {
+        // 名前がワーカーの HEARD_STOPS とずれると、押した「聞く」がまた止まる
+        for (by, name) in [(StopBy::Heard, "heard"), (StopBy::TalkedOver, "talked_over")] {
+            assert_eq!(serde_json::to_value(VoiceRequest::stop(by)).unwrap(), json!({"type": "stop", "by": name}));
+        }
         let request: VoiceRequest = serde_json::from_value(json!({"type": "configure", "enabled": true, "restMinutes": 10})).unwrap();
         assert!(matches!(request, VoiceRequest::Configure { rest_minutes: Some(10), .. }));
         let request: VoiceRequest = serde_json::from_value(json!({"type": "configure", "enabled": true})).unwrap();
