@@ -98,6 +98,7 @@ pub fn watch(window: WebviewWindow) {
             let key = (lx.round() as i64, ly.round() as i64, button);
             if let Some(on) = input.and_then(|at| typing.sample(at, key, crate::typing::own_window_in_front(), std::time::Instant::now())) {
                 is_typing = on;
+                crate::typing::set(on);
                 crate::see::signs::typing(window.app_handle(), on);
                 let _ = window.emit_to(window.label(), "typing", on);
             }

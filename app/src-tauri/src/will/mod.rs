@@ -283,6 +283,19 @@ fn around(now: NaiveDateTime, senses: Option<&Senses>) -> Around {
     }
 }
 
+/// いまのネムの眠さ（0〜1）と、機嫌が沈んでいる・とがっているか（ルーティンの時間に使う。決定 101）
+pub fn mind_now() -> (f64, bool) {
+    let now = now();
+    let around = around(now, None);
+    with(|rt| {
+        let mind = rt.mind.at(now);
+        let lacks = mind.lacks(&around.life);
+        let tone = mind.feeling(&lacks, around.talk, now).tone();
+        (lacks[self::core::Need::Sleep as usize], matches!(tone, mood::Tone::Low | mood::Tone::Prickly))
+    })
+    .unwrap_or_default()
+}
+
 /// 少し考える。したいことが決まれば返す。`kind` は、確かめるために待たずに出す意思の種類（設定の「意思を試す」）
 // 会話の気分を聞くので（`talk`）、画面を止めないように別のスレッドで動かす
 #[tauri::command(async)]

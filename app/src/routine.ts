@@ -42,6 +42,8 @@ const mockDefaults: Routine[] = [
 ];
 
 let routines: Routine[] = [];
+/** ルーティンごとの、最後の判断（`routine_said`。決定 101） */
+let said: Record<string, string> = {};
 let saveTimer = 0;
 
 async function load(): Promise<Routine[]> {
@@ -198,7 +200,7 @@ export async function setupRoutines(status: HTMLElement, brain: () => string | n
     });
     const note = document.createElement("small");
     note.className = "routine-next";
-    const showNote = () => (note.textContent = improved("routine-next") ? routineNote(routine) : "");
+    const showNote = () => (note.textContent = [improved("routine-next") ? routineNote(routine) : "", said[routine.id] ?? ""].filter(Boolean).join("・"));
     showNote();
     // 直した値が入ったあとに書き直す
     for (const kind of ["input", "change"]) item.addEventListener(kind, showNote);
@@ -248,6 +250,12 @@ export async function setupRoutines(status: HTMLElement, brain: () => string | n
   const showNotes = () => notes.forEach((show) => show());
   watchImprovements(showNotes);
   window.setInterval(showNotes, 60_000);
+  // ルーティンの判断は、時間が来るたびに変わる
+  if (desktop)
+    window.setInterval(async () => {
+      said = await invoke<Record<string, string>>("routine_said");
+      showNotes();
+    }, 15_000);
 
   function render() {
     notes = [];

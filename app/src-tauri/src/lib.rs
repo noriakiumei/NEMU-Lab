@@ -144,6 +144,7 @@ pub fn run() {
             routine::routine_list,
             routine::routine_save,
             routine::routine_try,
+            routine::routine_said,
             confirm::ai_confirm_status,
             confirm::ai_confirm,
             confirm::ai_settings,

@@ -14,8 +14,6 @@ use tauri::Manager;
 
 /// 記憶を探すとき、ひらがなとカタカナ・全角と半角を区別しない
 pub const MEMORY_FUZZY: &str = "memory-fuzzy";
-/// 夜と、席を外しているあいだは、自分から雑談を始めない
-pub const QUIET_NIGHT: &str = "quiet-night";
 /// 設定のファイルを、書き終えてから置きかえる
 pub const SAFE_SAVE: &str = "safe-save";
 
@@ -181,7 +179,7 @@ mod tests {
     fn every_id_is_in_the_list() {
         let list: serde_json::Value = serde_json::from_str(include_str!("../../src/improvements.json")).unwrap();
         let ids: Vec<&str> = list["items"].as_array().unwrap().iter().filter_map(|x| x["id"].as_str()).collect();
-        for id in [MEMORY_FUZZY, QUIET_NIGHT, SAFE_SAVE, WINDOW_PLACE, NIGHT_TOAST, VOICE_NOD, LOCAL_REPLY] {
+        for id in [MEMORY_FUZZY, SAFE_SAVE, WINDOW_PLACE, NIGHT_TOAST, VOICE_NOD, LOCAL_REPLY] {
             assert!(ids.contains(&id), "improvements.json に {id} がない");
             assert!(!on(id), "{id} が、はじめからオンになっている");
         }

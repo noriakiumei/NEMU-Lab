@@ -22,7 +22,7 @@ export const learns = (value: string | null) => value !== "off";
 export const heeds = (value: string | null) => value !== HEED_BEFORE;
 
 /** heed.rs の What・React・Seen・Answer と同じ */
-export type HeedWhat = "music" | "talk" | "other" | "call" | "pat" | "click" | "spin" | "carry" | "window" | "task" | "back" | "typed" | "hour" | "voice";
+export type HeedWhat = "music" | "talk" | "other" | "call" | "pat" | "click" | "spin" | "carry" | "window" | "task" | "back" | "typed" | "hour" | "voice" | "routine";
 export type HeedReact =
   | "ignore" | "eyes" | "later" | "pass" | "glance" | "listen" | "nod" | "tilt" | "faint" | "groove" | "say" | "startle" | "smile" | "annoyed" | "away" | "nap" | "near" | "usual" | "mute" | "enough";
 export interface HeedSeen {
