@@ -198,9 +198,17 @@ fn parse(text: Option<String>) -> Settings {
     settings
 }
 
+/// ファイルがないときだけ、はじめの設定。あるのに読めないときは、壊れているときと同じ
+fn load(read: std::io::Result<String>) -> Settings {
+    match read {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => parse(None),
+        read => parse(Some(read.unwrap_or_default())),
+    }
+}
+
 fn settings(app: &AppHandle) -> Settings {
     let mut slot = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
-    slot.get_or_insert_with(|| parse(file(app).and_then(|f| std::fs::read_to_string(f).ok()))).clone()
+    slot.get_or_insert_with(|| file(app).map_or_else(|| parse(None), |f| load(std::fs::read_to_string(f)))).clone()
 }
 
 /// 設定を変えて、ファイルに残す。残せなくても、止める・オフにする変更（`stops`）は、いま動いているアプリには効かせる
@@ -599,6 +607,8 @@ mod tests {
         for text in [String::new(), "{".into(), r#"{"on":["nothing"]}"#.into()] {
             assert!(!parse(Some(text)).may(Kind::Song, ALL, 0));
         }
+        assert!(load(Err(std::io::ErrorKind::NotFound.into())).may(Kind::Song, ALL, 0));
+        assert!(!load(Err(std::io::ErrorKind::PermissionDenied.into())).may(Kind::Song, ALL, 0));
         let mut s = Settings::default();
         s.pause(true, 0);
         assert!(!s.may(Kind::Song, ALL, 1) && s.pass(&[Kind::Song], Why::Asked, ALL, 1).is_empty());
