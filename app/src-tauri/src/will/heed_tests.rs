@@ -581,10 +581,33 @@ fn every_kind_is_listed() {
     // What を足すと、この match がコンパイルできなくなる。ALL にも足す
     for what in What::ALL {
         match what {
-            What::Music | What::Talk | What::Other | What::Call | What::Pat | What::Click | What::Spin | What::Carry | What::Window | What::Task | What::Back | What::Typed | What::Hour => {}
+            What::Music | What::Talk | What::Other | What::Call | What::Pat | What::Click | What::Spin | What::Carry | What::Window | What::Task | What::Back | What::Typed | What::Hour | What::Voice => {}
         }
     }
-    assert_eq!(What::ALL.iter().collect::<std::collections::BTreeSet<_>>().len(), 13);
+    assert_eq!(What::ALL.iter().collect::<std::collections::BTreeSet<_>>().len(), 14);
+}
+
+/// 聞こえた声（決定 100）には、黙った反応だけ。つぶやくことばは付かない
+#[test]
+fn a_heard_voice_gets_only_quiet_reactions() {
+    let answers = often(&seen(What::Voice), &place());
+    assert!(answers.iter().all(|a| matches!(a.react, React::Ignore | React::Eyes | React::Listen | React::Nod) && a.words.is_none()));
+    assert!(answers.iter().any(|a| a.react == React::Nod) && answers.iter().any(|a| a.react == React::Eyes));
+    for quiet in [Place { typing: true, ..place() }, Place { call: true, ..place() }] {
+        assert!(often(&seen(What::Voice), &quiet).iter().all(|a| a.react.passes()));
+    }
+}
+
+/// 聞こえた声を何百回流しても、記録は増えない
+#[test]
+fn passed_voices_are_not_kept() {
+    let mut heed = Heed::new(7);
+    for minute in 0..50 {
+        for _ in 0..10 {
+            heed.choose(&seen(What::Voice), &learning(minute));
+        }
+    }
+    assert!(heed.recent().iter().all(|(_, _, did, _)| !["気にしなかった", "目だけ向けた"].contains(did)));
 }
 
 /// 新しい順の、どうなったか

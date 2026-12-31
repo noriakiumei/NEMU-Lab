@@ -465,6 +465,11 @@ fn start_listening(app: &AppHandle) {
                 let spoken = entry::Spoken { voice, text: &text, seconds: audio.seconds(), around: around.clone(), cut_in, said_again, at: heard_at };
                 let decision = entry::door().take(&who::limits(), &spoken);
                 let judged = who::Judgement { verdict: decision.verdict, letters: text.chars().count() };
+                // 「宛てではないが気にする」は、体に知らせるだけ（ことばは渡さない）。どうするかは heed.rs が選ぶ（黙った反応だけ）
+                if entry::tells_body(decision.answer, crate::chat::is_answering(), crate::voice::speaking()) {
+                    use tauri::Emitter;
+                    let _ = app.emit_to("main", "hear-notice", ());
+                }
                 if decision.answer != entry::Answer::Talk {
                     // 友達との話に戻ったら、会話が切れたとみる。だれの声か決められないものと、短いことば（「えっと」）と、返事が届く前から話していたことばでは決めない
                     if judged.letters > entry::SHORT_WORDS && judged.verdict.why == gate::Why::NotForNemu && matches!(voice, gate::Voice::Mine | gate::Voice::Any) && !around.busy && cut_in.is_none() {

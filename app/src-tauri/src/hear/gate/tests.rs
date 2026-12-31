@@ -139,8 +139,8 @@ fn misses_and_false_replies_are_both_counted() {
     let missed: Vec<_> = FOR_NEMU.iter().filter(|(text, around)| !passes(text, *around)).map(|(text, _)| text).collect();
     let wrong: Vec<_> = NOT_FOR_NEMU.iter().filter(|(text, around)| passes(text, *around)).map(|(text, _)| text).collect();
     println!("取りこぼし {} / {}：{missed:?}\n誤反応 {} / {}：{wrong:?}", missed.len(), FOR_NEMU.len(), wrong.len(), NOT_FOR_NEMU.len());
-    // 取りこぼし 23 のうち 16 は通話中（名前を呼んだときだけ通す。決定 100）。残り 7 は、手がかりのないひとこと
-    assert!(missed.len() <= 23 && wrong.is_empty());
+    // 取りこぼし 22 のうち 16 は通話中（名前を呼んだときだけ通す。決定 100）。残り 6 は、手がかりのないひとこと
+    assert!(missed.len() <= 22 && wrong.is_empty());
 }
 
 #[test]
@@ -318,6 +318,16 @@ fn the_same_topic_counts_as_going_on() {
     let around = |about: &str| Around { since: Some(5.0), about: subjects(about), ..Default::default() };
     let passes = |text, about| judge(&Limits::default(), Voice::Mine, text, &around(about)).pass;
     assert!(passes("カレーおいしいよね。", "カレーが人気だよ。") && !passes("カレーおいしいよね。", "明日は雨だよ。"));
+}
+
+#[test]
+fn asking_to_be_listened_to_is_a_request_only_in_that_form() {
+    for text in ["聞いてほしいことがあるんだけど。", "ちょっと聞いてくれる？", "話を聞いてほしい。"] {
+        assert!(passes(text, NONE), "{text}");
+    }
+    for text in ["あいつ全然聞いてくれるわけないよ。", "先生が聞いてくれるって言ってた。"] {
+        assert!(!passes(text, NONE), "{text}");
+    }
 }
 
 /// 声の相づちは、会話の続きか、話しかけと分かった話だけに。通話中と、別の人への話には打たない
