@@ -789,10 +789,10 @@ class Reader:
             self.told = (pattern.id, state)
             pattern_report(pattern, state, reason)
 
-    def reset(self, forget=False, why="newer"):
+    def reset(self, forget=False, why="newer", by=None):
         waiting = len(self.jobs) + len(self.clips) + bool(self.rendering) + bool(self.output)
         if waiting:
-            note("dropped", turn=self.turn, lines=waiting, reason=why)
+            note("dropped", turn=self.turn, lines=waiting, reason=why, by=by)
         self.turn += 1
         self.jobs.clear()
         self.clips.clear()
@@ -1127,8 +1127,9 @@ class Reader:
             elif kind == "stop" and message.get("by") in HEARD_STOPS and not self.chat and self.asked_waits():
                 # A voice or a noise the app heard must not swallow the line the user pressed "listen" for.
                 note("kept", turn=self.turn, by=message.get("by"))
+                self.hushed_until = 0.0  # no "go on" follows a stop: do not leave the line resting
             elif kind in ("stop", "forget") or (kind == "chatStop" and self.chat):
-                self.reset(forget=kind == "forget", why=kind)
+                self.reset(forget=kind == "forget", why=kind, by=message.get("by"))
             self.changed.notify_all()
 
     def asked_waits(self):

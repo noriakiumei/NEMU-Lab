@@ -105,29 +105,42 @@ class BubbleTests(unittest.TestCase):
         self.assertEqual(reader.played, 0)
         self.assertNotIn("skipped", self.out.getvalue())
 
-    def test_listen_is_not_stopped_by_what_the_app_hears(self):
-        listen = {"type": "bubble", "text": "さっきの作業、終わったよ。", "style": "neutral"}
+    # not one of the recordings, so that it is made
+    LISTEN = {"type": "bubble", "text": "聞き比べの一文です。", "style": "neutral"}
+
+    def test_listen_is_not_stopped_while_made_or_sounding_by_what_the_app_hears(self):
         for by in ("heard", "talked_over"):
+            FakeOutput.hold = True
             engine = HeldEngine()
             reader = self.both(engine)
-            reader.handle(listen)
-            reader.handle({"type": "stop", "by": by})
             made = len(FakeOutput.played)
+            reader.handle(self.LISTEN)
+            reader.handle({"type": "stop", "by": by})  # while it is made
             engine.go.set()
-            self.assertTrue(wait_until(lambda: len(FakeOutput.played) == made + 1), by)
+            self.assertTrue(wait_until(lambda: len(FakeOutput.played) == made + 1 and reader.output is not None), by)
+            reader.handle({"type": "hush", "on": True})
+            reader.handle({"type": "stop", "by": by})  # while it sounds
+            self.assertIsNotNone(reader.output)
+            self.assertEqual(reader.hushed_until, 0.0)
+            turn = reader.turn
+            self.finish()
+            self.assertTrue(wait_until(lambda: reader.output is None and not reader.playing))
+            self.assertEqual(reader.turn, turn)
         self.assertFalse(self.lines("dropped"))
         self.assertTrue(any("by=talked_over" in line for line in self.lines("kept")))
 
     def test_the_key_stops_listen_and_what_the_app_hears_stops_a_bubble(self):
-        listen = {"type": "bubble", "text": "さっきの作業、終わったよ。", "style": "neutral"}
-        for message, by in ((listen, "key"), (listen, None), (bubble("ねえねえ。"), "heard")):
-            engine = HeldEngine()
-            reader = self.both(engine)
+        for message, by in ((self.LISTEN, "key"), (self.LISTEN, None), (bubble("ねえねえ。"), "heard")):
+            FakeOutput.hold = True
+            reader = self.both()
+            made = len(FakeOutput.played)
             reader.handle(message)
+            self.assertTrue(wait_until(lambda: len(FakeOutput.played) == made + 1 and reader.output is not None), by)
+            turn = reader.turn
             reader.handle({"type": "stop", "by": by} if by else {"type": "stop"})
-            self.assertFalse(reader.jobs or reader.clips, by)
-            engine.go.set()
-        self.assertTrue(any("by=heard" in line for line in self.lines("request")))
+            self.assertEqual(reader.turn, turn + 1, by)
+            self.finish()
+        self.assertTrue(any("by=heard" in line for line in self.lines("dropped")))
 
     def test_an_answer_that_has_begun_is_never_touched(self):
         for queue in ("next", "more", "light"):

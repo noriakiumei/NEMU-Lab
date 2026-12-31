@@ -1160,6 +1160,10 @@ mod tests {
 
     #[test]
     fn configure_reads_the_rest_minutes_and_gives_seconds_to_the_worker() {
+        // 名前がワーカーの HEARD_STOPS とずれると、押した「聞く」がまた止まる
+        for (by, name) in [(StopBy::Heard, "heard"), (StopBy::TalkedOver, "talked_over")] {
+            assert_eq!(serde_json::to_value(VoiceRequest::stop(by)).unwrap(), json!({"type": "stop", "by": name}));
+        }
         let request: VoiceRequest = serde_json::from_value(json!({"type": "configure", "enabled": true, "restMinutes": 10})).unwrap();
         assert!(matches!(request, VoiceRequest::Configure { rest_minutes: Some(10), .. }));
         let request: VoiceRequest = serde_json::from_value(json!({"type": "configure", "enabled": true})).unwrap();
