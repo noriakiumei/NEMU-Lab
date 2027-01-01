@@ -927,16 +927,20 @@ fn nodded_just_now() -> bool {
     NODDED.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2))
 }
 
+/// 頼まれた相づちが鳴らなかった。待ち受けが `nod::Breaths` に伝える
+static NOD_MISSED: AtomicBool = AtomicBool::new(false);
+
 /// 話している途中の息つぎで、短い声の相づちを打つ（決定 087）。文字にするのを待たずに決める
 fn nod_aloud(app: &AppHandle, spoken: f32, audio: engine::Audio, clip: Option<who::Clip>) {
     let quiet = || !crate::chat::is_answering() && !crate::voice::speaking();
     let on = crate::improvements::on(crate::improvements::VOICE_NOD) || crate::improvements::on(crate::improvements::MAAI_NOD);
+    let missed = || NOD_MISSED.store(true, Ordering::SeqCst);
     if !on || !ALWAYS.load(Ordering::SeqCst) || !quiet() {
-        return;
+        return missed();
     }
     let known = *FOR_NEMU.lock().unwrap_or_else(|e| e.into_inner());
     if !gate::may_nod(&gate::Around { crowd: crowded(), ..around_since(spoken) }, known) {
-        return;
+        return missed();
     }
     let (app, at) = (app.clone(), std::time::Instant::now());
     std::thread::spawn(move || {
@@ -945,7 +949,7 @@ fn nod_aloud(app: &AppHandle, spoken: f32, audio: engine::Audio, clip: Option<wh
         let voice = whose(score, clip.as_ref(), &audio);
         let left = NOD_WITHIN.saturating_sub(at.elapsed());
         if voice != gate::Voice::Mine || left.is_zero() || !TALKING.load(Ordering::SeqCst) || !quiet() {
-            return;
+            return missed();
         }
         *NODDED.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
         crate::voice::send(&app, crate::voice::VoiceRequest::Nod { within: left.as_secs_f32() });
@@ -1940,6 +1944,9 @@ mod engine {
             // PC の音を読めないと、相づちが使う人の声に混ざるので、打たない
             let aloud = read_at.is_some() && mic.speakers.steady.load(Ordering::SeqCst) && !own && !unsure;
             let began = (aloud && talk.talking() && !talk.quiet()).then(|| talk.began());
+            if super::NOD_MISSED.swap(false, Ordering::SeqCst) {
+                breaths.missed();
+            }
             // MaAI の確率が来ているあいだは MaAI が、ほかは息つぎの決まりが、相づちを打つところを決める
             let nod = match maai.as_ref().and_then(|maai| maai.probability().map(|p| (maai, p))) {
                 Some((maai, p)) => {

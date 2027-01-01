@@ -1,8 +1,8 @@
 //! 使う人が話している途中の息つぎを見つけ、声で相づちを打つところを決める（決定 087）。
 //! 0.9 秒黙ってからのうなずき（決定 086）では、人の相づち（途切れてから中央値で 0.32 秒）に間に合わない
 
-/// これだけ話してから、はじめの相づちを打つ（ミリ秒）。短い話にも打つ（本人の指示 2027-01-01）。
-/// これより短い声は、本人でも声の聞き分けの点数が下がる（gate.rs の `SHORT`）
+/// 話しはじめから、これだけたてば相づちを打つ（ミリ秒）。短い話にも打つ（本人の指示 2027-01-01）。
+/// 前の余白と息つぎの黙りを含むので、声そのものは 1 秒前後から
 const FIRST_MS: usize = 1500;
 /// ひとつの話のなかで、相づちのあいだを、これだけあける（秒）。人は話 1 分に 6 回ほど打つので、その半分までにする
 const EVERY: usize = 18;
@@ -17,18 +17,25 @@ const EVERY_PREDICTED: usize = 4;
 pub struct Breaths {
     voiced: bool,
     last: Option<usize>,
+    /// 前に決めた相づちが、鳴らずに終わった
+    missed: bool,
 }
 
 impl Breaths {
+    /// 決めた相づちが鳴らなかった（本人と分からない・間に合わないなど）。次の息つぎを 18 秒待たせない
+    pub fn missed(&mut self) {
+        self.missed = true;
+    }
+
     /// いまの位置 `now` まで進める。`began` は、使う人が話しているときの話しはじめ（黙ったあと・NEMU. の声があるときは None）。
     /// `near` は、いま声らしい音がしているか（0.3 秒とぎれると false）。相づちを打つところなら true
     pub fn step(&mut self, now: usize, rate: usize, began: Option<usize>, near: bool) -> bool {
         let voiced = std::mem::replace(&mut self.voiced, near && began.is_some());
         let far = |from: usize, seconds: usize| now.saturating_sub(from) >= seconds * rate;
         // 間をあけるのは、同じ話のなかだけ。前の相づちのあとに始まった話には、すぐ打てる
-        let breath = voiced && !near && began.is_some_and(|began| long_enough(now, rate, began) && self.last.is_none_or(|last| began > last || far(last, EVERY)));
+        let breath = voiced && !near && began.is_some_and(|began| long_enough(now, rate, began) && self.last.is_none_or(|last| began > last || self.missed || far(last, EVERY)));
         if breath {
-            self.last = Some(now);
+            (self.last, self.missed) = (Some(now), false);
         }
         breath
     }
@@ -89,6 +96,21 @@ mod tests {
         let nods: Vec<usize> = (0..150).filter(|&t| breaths.predicted(t, 10, Some(0), if t % 10 == 0 { 0.7 } else { 0.3 })).collect();
         assert_eq!(nods, [20, 60, 100, 140]);
         assert!(!Breaths::default().predicted(100, 10, None, 0.9));
+    }
+
+    #[test]
+    fn a_nod_that_did_not_sound_does_not_hold_back_the_next_breath() {
+        let mut breaths = Breaths::default();
+        let nods: Vec<usize> = (0..200)
+            .filter(|&t| {
+                let nod = breaths.step(t, 10, Some(0), t % 50 < 45);
+                if nod && t == 45 {
+                    breaths.missed();
+                }
+                nod
+            })
+            .collect();
+        assert_eq!(nods, [45, 95]);
     }
 
     #[test]
