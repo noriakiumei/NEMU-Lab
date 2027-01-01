@@ -1,0 +1,41 @@
+{
+  "id": "study-plan-ics",
+  "category": "計画",
+  "title": "勉強の計画をカレンダーの形で",
+  "turns": [
+    {
+      "say": "来週の金曜までに、レポート（2000字）、数学の課題プリント、英単語テスト（範囲100語）がある。平日は18時からなら勉強できて、土日は昼からもいける。毎日の計画を立てて、カレンダーに入れられる形（.ics）にして"
+    }
+  ],
+  "checks": [
+    {
+      "kind": "file",
+      "ext": [
+        "ics"
+      ]
+    },
+    {
+      "kind": "count",
+      "ext": [
+        "ics"
+      ],
+      "pattern": "BEGIN:VEVENT",
+      "min": 5
+    },
+    {
+      "kind": "contains",
+      "ext": [
+        "ics"
+      ],
+      "all": [
+        "BEGIN:VCALENDAR",
+        "DTSTART",
+        "END:VCALENDAR"
+      ]
+    }
+  ],
+  "rubric": [
+    "今日から来週の金曜までの日付になっていて、締め切りに間に合う",
+    "平日は18時以降、土日は昼からという条件を守っている"
+  ]
+}

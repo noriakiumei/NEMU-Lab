@@ -1,0 +1,398 @@
+"""Lip sync (#lip-sync): the mouth shapes for a clip, read from the sound itself.
+
+Works the same for ElevenLabs, Irodori and the recorded lines, because it only looks at the wave that is played.
+For each frame (FPS per second) it gives how open the mouth is and how much it looks like each vowel (a i u e o):
+- open: the loudness, relative to the loud parts of the same clip.
+- vowels: the first two formants (resonances of the mouth) from LPC, compared with the Japanese vowels.
+  Voices differ in size, so the vowel chart is moved to the middle of this clip's own formants first
+  (vocal tract length normalisation), with a prior for each speaker while the clip is still short.
+
+Without numpy only the loudness is used (every open frame is "a").
+"""
+
+import io
+import math
+import wave as wav
+
+FPS = 50
+# Analysis frames: 32 ms windows every 10 ms, then 2 of them make one output frame.
+WINDOW = 0.032
+HOP = 0.01
+# Formants are looked for in a voice resampled to about this rate (enough for F1 and F2).
+LPC_RATE = 11025
+LPC_ORDER = 12
+# F1 is under this (Hz), and a peak under PITCH_NEAR times the pitch is likely the first harmonic
+F1_MAX = 1250
+PITCH_NEAR = 0  # off: with Nemu's breathy voice it made things worse (kept to try with other voices)
+# The mouth moves a little before the sound is heard (it reads as in sync; after the sound reads as late).
+LEAD = 0.04
+# Loudness: this many dB under the loud parts of the clip is closed, LOUD_RANGE above that is fully open.
+QUIET_DB = 34
+LOUD_RANGE = 26
+VOWELS = "aiueo"
+# Japanese vowels, F1 and F2 in Hz (a young woman's voice). Other voices are moved as a whole (see above).
+CHART = {
+    "a": (880, 1480),
+    "i": (330, 2700),
+    "u": (370, 1600),
+    "e": (560, 2350),
+    "o": (520, 960),
+}
+# Where the middle of a speaker's formants is, compared with CHART (a log ratio). Nelka's voice is lower.
+SPEAKER_SHIFT = {"nemu": 0.0, "nelka": -0.14}
+# How wide each vowel is on the chart (in log frequency) for F1 and F2.
+SPREAD = (0.2, 0.16)
+# Voiced frames needed before the clip's own middle counts fully (fewer: mixed with the prior).
+TRUST_FRAMES = 60
+
+
+def read_wave(data):
+    """(samples as floats in -1..1, rate) from a 16-bit wave, or None."""
+    try:
+        with wav.open(io.BytesIO(data)) as clip:
+            if clip.getsampwidth() != 2:
+                return None
+            channels, rate = clip.getnchannels(), clip.getframerate()
+            raw = clip.readframes(clip.getnframes())
+    except (wav.Error, EOFError):
+        return None
+    return raw, channels, rate
+
+
+def track(data, speaker="nemu", text=""):
+    """{"fps", "frames": [[open, a, i, u, e, o], ...]} (each 0..100) for a wave, or None if it cannot be read.
+    text is what the wave says: its kana give the order of the vowels (see `align`)."""
+    found = read_wave(data)
+    if not found:
+        return None
+    raw, channels, rate = found
+    try:
+        import numpy as np
+    except ImportError:
+        return loudness_only(raw, channels, rate)
+    sound = np.frombuffer(raw[:len(raw) // (2 * channels) * 2 * channels], dtype="<i2").astype(np.float64) / 32768
+    if channels > 1:
+        sound = sound.reshape(-1, channels).mean(axis=1)
+    frames = analyse(np, sound, rate, SPEAKER_SHIFT.get(speaker, 0.0), text)
+    return {"fps": FPS, "frames": frames}
+
+
+def loudness_only(raw, channels, rate):
+    """Without numpy: open from the loudness, every open frame "a"."""
+    from array import array
+    samples = array("h")
+    samples.frombytes(raw[:len(raw) // 2 * 2])
+    step = max(1, int(rate / FPS)) * channels
+    levels = []
+    for start in range(0, len(samples), step):
+        part = samples[start:start + step:channels]
+        power = sum(s * s for s in part) / max(1, len(part)) / 32768 ** 2
+        levels.append(10 * math.log10(power + 1e-10))
+    if not levels:
+        return {"fps": FPS, "frames": []}
+    loud = sorted(levels)[int(len(levels) * 0.95)]
+    frames = []
+    for level in levels:
+        opened = min(1.0, max(0.0, (level - (loud - QUIET_DB)) / LOUD_RANGE))
+        frames.append([round(opened * 100), 100, 0, 0, 0, 0])
+    return {"fps": FPS, "frames": frames}
+
+
+def lpc(np, frame, order):
+    """LPC coefficients (autocorrelation method, Levinson-Durbin)."""
+    full = np.correlate(frame, frame, "full")[len(frame) - 1:len(frame) + order]
+    if full[0] <= 0:
+        return None
+    full[0] *= 1.0001  # a little white noise keeps it stable
+    a = np.zeros(order + 1)
+    a[0] = 1.0
+    error = full[0]
+    for i in range(1, order + 1):
+        k = -(full[i] + a[1:i] @ full[i - 1:0:-1]) / error
+        a[1:i + 1] += k * a[i - 1::-1][:i]
+        error *= 1 - k * k
+        if error <= 0:
+            return None
+    return a
+
+
+def formants(np, a, rate, pitch=0.0):
+    """(F1, F2) in Hz from LPC coefficients, or None. pitch is the voice's F0: a breathy voice has a strong
+    first harmonic that LPC takes for F1, so a peak near it is skipped when there is another one under F1_MAX."""
+    roots = np.roots(a)
+    roots = roots[np.imag(roots) > 0]
+    freqs = np.angle(roots) * rate / (2 * math.pi)
+    widths = -np.log(np.abs(roots)) * rate / math.pi
+    picked = sorted(f for f, w in zip(freqs, widths) if 180 < f < rate / 2 - 300 and w < 600)
+    low = [f for f in picked if f < F1_MAX]
+    if pitch and len(low) >= 2 and low[0] < PITCH_NEAR * pitch:
+        picked.remove(low[0])
+    f1 = next((f for f in picked if f < F1_MAX), None)
+    if f1 is None:
+        return None
+    f2 = next((f for f in picked if f > f1 + 220 and f > 650), None)
+    return (f1, f2) if f2 else None
+
+
+def resample(np, sound, rate):
+    """The sound at about LPC_RATE (an integer step after a low-pass), and that rate."""
+    step = max(1, round(rate / LPC_RATE))
+    if step == 1:
+        return sound, rate
+    taps = 8 * step + 1
+    t = np.arange(taps) - taps // 2
+    kernel = np.sinc(t / step) * np.hamming(taps)
+    kernel /= kernel.sum()
+    return np.convolve(sound, kernel, "same")[::step], rate / step
+
+
+def voicing(np, frame, rate):
+    """(0..1, F0 in Hz): how periodic the frame is (the peak of the normalized autocorrelation at a voice's pitch)."""
+    frame = frame - frame.mean()
+    energy = frame @ frame
+    low, high = int(rate / 600), int(rate / 70)
+    if energy <= 1e-9 or high >= len(frame) - 1:
+        return 0.0, 0.0
+    corr = np.correlate(frame, frame, "full")[len(frame) - 1:]
+    lag = low + int(np.argmax(corr[low:high]))
+    return float(max(0.0, corr[lag] / energy)), rate / lag
+
+
+def analyse(np, sound, rate, shift, text=""):
+    hop = int(rate * HOP)
+    size = int(rate * WINDOW)
+    if len(sound) < size or hop <= 0:
+        return []
+    count = (len(sound) - size) // hop + 1
+    window = np.hanning(size)
+    # Loudness of each analysis frame
+    levels = np.empty(count)
+    for i in range(count):
+        part = sound[i * hop:i * hop + size]
+        levels[i] = 10 * math.log10(float(part @ part) / size + 1e-10)
+    loud = np.percentile(levels, 95)
+    opened = np.clip((levels - (loud - QUIET_DB)) / LOUD_RANGE, 0, 1)
+    # Formants of the voiced frames
+    small, small_rate = resample(np, np.append(sound[0], sound[1:] - 0.97 * sound[:-1]), rate)
+    small_hop, small_size = hop * small_rate / rate, int(size * small_rate / rate)
+    small_window = np.hanning(small_size)
+    found = [None] * count
+    for i in range(count):
+        if opened[i] < 0.12:
+            continue
+        periodic, pitch = voicing(np, sound[i * hop:i * hop + size] * window, rate)
+        if periodic < 0.35:
+            continue
+        start = int(i * small_hop)
+        part = small[start:start + small_size]
+        if len(part) < small_size:
+            continue
+        a = lpc(np, part * small_window, LPC_ORDER)
+        if a is not None:
+            found[i] = formants(np, a, small_rate, pitch)
+    # Smooth F1 and F2 (median of 5) so that one wrong root does not flip the vowel
+    logs = np.full((count, 2), np.nan)
+    for i, pair in enumerate(found):
+        if pair:
+            logs[i] = np.log(pair)
+    smooth = logs.copy()
+    for i in range(count):
+        near = logs[max(0, i - 2):i + 3]
+        near = near[~np.isnan(near[:, 0])]
+        if len(near) and not np.isnan(logs[i, 0]):
+            smooth[i] = np.median(near, axis=0)
+    # Move the chart to this clip's middle (mixed with the speaker's prior while there are few frames)
+    chart = np.log(np.array([CHART[v] for v in VOWELS], dtype=float))
+    middle = chart.mean(axis=0) + shift
+    voiced = smooth[~np.isnan(smooth[:, 0])]
+    if len(voiced):
+        trust = min(1.0, len(voiced) / TRUST_FRAMES)
+        middle = (1 - trust) * middle + trust * np.median(voiced, axis=0)
+    chart = chart - chart.mean(axis=0) + middle
+    spread = np.array(SPREAD)
+    # Vowel likeness of each frame; frames without formants keep the last vowel (consonants, breath)
+    likeness = np.zeros((count, len(VOWELS)))
+    last = np.full(len(VOWELS), 1 / len(VOWELS))
+    for i in range(count):
+        if not np.isnan(smooth[i, 0]):
+            distance = (((smooth[i] - chart) / spread) ** 2).sum(axis=1)
+            weights = np.exp(-0.5 * (distance - distance.min()))
+            last = weights / weights.sum()
+        likeness[i] = last
+    # Unvoiced but loud frames (s, sh, h, t) are consonants: a smaller mouth
+    voiced_frames = ~np.isnan(smooth[:, 0])
+    for i in range(count):
+        if not voiced_frames[i]:
+            opened[i] *= 0.55
+    # With the text, put its vowels in order over the frames
+    states = text_states(text)
+    if states:
+        likeness, closed = align(np, states, likeness, opened, voiced_frames)
+        opened = opened * (1 - closed)
+    # The mouth opens quickly and closes a little more slowly
+    shaped = np.empty(count)
+    level = 0.0
+    for i in range(count):
+        level += (opened[i] - level) * (0.7 if opened[i] > level else 0.45)
+        shaped[i] = level
+    # Out at FPS, a little early
+    lead = int(round(LEAD / HOP))
+    per = max(1, int(round(1 / (FPS * HOP))))
+    frames = []
+    for start in range(lead, count + per, per):
+        part = slice(min(start, count - 1), min(start + per, count))
+        open_part = shaped[part]
+        if not len(open_part):
+            break
+        vowel = likeness[part].mean(axis=0)
+        frames.append([int(round(float(open_part.max()) * 100))] + [int(round(float(v) * 100)) for v in vowel])
+    return frames
+
+
+# ---- The text's vowels in order (forced alignment) ----
+KANA_VOWEL = {}
+for _vowel, _kana in {
+    "a": "あかさたなはまやらわがざだばぱ", "i": "いきしちにひみりぎじぢびぴ", "u": "うくすつぬふむゆるぐずづぶぷゔ",
+    "e": "えけせてねへめれげぜでべぺ", "o": "おこそとのほもよろをごぞどぼぽ",
+}.items():
+    for _char in _kana:
+        KANA_VOWEL[_char] = _vowel
+# Small kana change the vowel of the kana before them (きゃ is "a")
+SMALL_VOWEL = {"ぁ": "a", "ぃ": "i", "ぅ": "u", "ぇ": "e", "ぉ": "o", "ゃ": "a", "ゅ": "u", "ょ": "o", "ゎ": "a"}
+PAUSE_MARKS = set("、。，,．.!?！？…‥・「」『』（）()\n")
+# A kanji is read as about this many kana
+KANJI_MORAE = 2
+# Kinds of states: a vowel, "n" (ん and っ: the mouth closes), "p" (a pause that may be skipped), "*" (unknown: the sound decides)
+
+
+def text_states(text):
+    """The states the voice goes through for the text, such as ["p", "a", "n", "a", "p"] for "あった"."""
+    states = ["p"]
+    word = 0
+    for char in text:
+        code = ord(char)
+        if 0x30A1 <= code <= 0x30F6:  # katakana as hiragana
+            char = chr(code - 0x60)
+        if char.isascii() and char.isalnum():
+            word += 1
+            continue
+        if word:
+            states += ["*"] * max(1, word // 2)
+            word = 0
+        if char in KANA_VOWEL:
+            vowel = KANA_VOWEL[char]
+            # おう is a long お and えい a long え (どう, せんせい)
+            if char in "うい" and (states[-1], char) in (("o", "う"), ("e", "い")):
+                vowel = states[-1]
+            states.append(vowel)
+        elif char in SMALL_VOWEL:
+            if states[-1] in VOWELS:
+                states[-1] = SMALL_VOWEL[char]
+            else:
+                states.append(SMALL_VOWEL[char])
+        elif char in "んっ":
+            states.append("n")
+        elif char in "ーー〜～":
+            if states[-1] in VOWELS:
+                states.append(states[-1])  # the vowel before goes on for one more mora
+        elif char in PAUSE_MARKS or char.isspace():
+            if states[-1] != "p":
+                states.append("p")
+        elif 0x4E00 <= ord(char) <= 0x9FFF or char in "々":
+            states += ["*"] * KANJI_MORAE
+    if word:
+        states += ["*"] * max(1, word // 2)
+    if states[-1] != "p":
+        states.append("p")
+    return states if any(state in VOWELS for state in states) else []
+
+
+# Log cost of skipping a vowel (a whispered i or u, as in です) or a pause
+SKIP = math.log(0.04)
+# How much the sound's own vowel likeness counts in the alignment (the rest is the text and the timing).
+# Low, because the formants of a breathy, high voice are often wrong; the order of the vowels comes from the text.
+SOUND_WEIGHT = 0.3
+
+
+def align(np, states, likeness, opened, voiced):
+    """Vowel likeness and how closed the mouth is (0..1) for each frame, with the text's vowels in order (Viterbi).
+    Every mora (a vowel, ん, っ or an unknown kana) lasts about as long as the others: the sounding frames are shared
+    out evenly, with a minimum, and longer stays cost a little more each frame."""
+    count = len(likeness)
+    quiet = opened < 0.12
+    morae = sum(1 for state in states if state != "p")
+    mean = max(2.0, (count - int(quiet.sum())) / max(1, morae))
+    least = max(2, int(mean * 0.45))
+    extra = max(1.0, mean - least)
+    stay, move = math.log(1 - 1 / (extra + 1)), math.log(1 / (extra + 1))
+    # Each mora is `least` states in a row (it cannot be passed quicker), the last of which may repeat
+    expanded, owner, last = [], [], []
+    for at, state in enumerate(states):
+        repeat = 1 if state == "p" else least
+        expanded += [state] * repeat
+        owner += [at] * repeat
+        last += [False] * (repeat - 1) + [True]
+    size = len(expanded)
+    emit = np.empty((count, size))
+    for j, state in enumerate(expanded):
+        if state in VOWELS:
+            column = np.log(likeness[:, VOWELS.index(state)] * SOUND_WEIGHT + (1 - SOUND_WEIGHT) / len(VOWELS))
+            emit[:, j] = np.where(quiet, math.log(0.05), np.where(voiced, column, math.log(0.15)))
+        elif state == "n":
+            emit[:, j] = np.where(quiet | (opened < 0.35), math.log(0.3), math.log(0.05))
+        elif state == "p":
+            emit[:, j] = np.where(quiet, math.log(0.5), math.log(0.002))
+        else:
+            emit[:, j] = np.where(quiet, math.log(0.05), math.log(0.2))
+    # Costs out of each state: a repeat (only the last state of a mora, and pauses, which cost nothing), and moving on
+    self_cost = np.array([0.0 if state == "p" else stay if end else -np.inf for state, end in zip(expanded, last)])
+    out_cost = np.array([0.0 if state == "p" else move if end else 0.0 for state, end in zip(expanded, last)])
+    # Skips: over a pause, or over a whispered i or u (from the state before it to the state after it)
+    jumps = []
+    starts = [j for j in range(size) if j == 0 or owner[j] != owner[j - 1]]
+    for at, begin in enumerate(starts):
+        end = starts[at + 1] if at + 1 < len(starts) else size
+        if 0 < begin and end < size and (expanded[begin] == "p" or expanded[begin] in "iu"):
+            jumps.append((begin - 1, end))
+    score = np.full(size, -np.inf)
+    score[0] = emit[0, 0]
+    if size > 1 and expanded[0] == "p":
+        score[1] = emit[0, 1] + SKIP
+    back = np.zeros((count, size), dtype=np.int32)
+    index = np.arange(size)
+    for t in range(1, count):
+        best = score + self_cost
+        came = index.copy()
+        moved = np.concatenate(([-np.inf], (score + out_cost)[:-1]))
+        better = moved > best
+        best[better], came[better] = moved[better], index[better] - 1
+        for source, target in jumps:
+            value = score[source] + out_cost[source] + SKIP
+            if value > best[target]:
+                best[target], came[target] = value, source
+        back[t] = came
+        score = best + emit[t]
+    # End in the last state (or before the last pause, when it is skipped)
+    j = size - 1
+    if size > 1 and expanded[-1] == "p" and score[-2] + SKIP > score[-1]:
+        j = size - 2
+    path = np.empty(count, dtype=np.int32)
+    for t in range(count - 1, -1, -1):
+        path[t] = j
+        j = back[t, j]
+    out = likeness.copy()
+    closed = np.zeros(count)
+    last = None  # while the mouth closes (ん, っ, a pause) it keeps the shape of the vowel before
+    for t, j in enumerate(path):
+        state = expanded[j]
+        if state in VOWELS:
+            last = likeness[t] * 0.1
+            last[VOWELS.index(state)] += 0.9
+            out[t] = last
+        elif state in "np":
+            closed[t] = 0.7 if state == "n" else 1.0
+            if last is not None:
+                out[t] = last
+        else:
+            last = None
+    return out, closed

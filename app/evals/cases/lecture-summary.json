@@ -1,0 +1,38 @@
+{
+  "id": "lecture-summary",
+  "category": "要約",
+  "title": "講義資料の PDF からテスト対策",
+  "fixtures": "lecture-summary",
+  "turns": [
+    {
+      "say": "{files} の講義資料、来週テストだから要点まとめて。テストに出そうなところを問題にして10問作って、答えもつけて"
+    }
+  ],
+  "checks": [
+    {
+      "kind": "contains",
+      "ext": [
+        "md",
+        "txt",
+        "docx"
+      ],
+      "reply": true,
+      "any": [
+        "ルビスコ",
+        "RuBisCO",
+        "光補償点",
+        "チラコイド"
+      ]
+    },
+    {
+      "kind": "kept",
+      "paths": [
+        "生物基礎_第7回_講義資料.pdf"
+      ]
+    }
+  ],
+  "rubric": [
+    "要点が講義資料の内容に沿っていて、資料にない話を足していない",
+    "問題が10問あり、どれも資料から答えられて、答えが正しい"
+  ]
+}

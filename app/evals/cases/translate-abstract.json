@@ -1,0 +1,32 @@
+{
+  "id": "translate-abstract",
+  "category": "翻訳",
+  "title": "英語の論文の要旨を訳す",
+  "fixtures": "translate-abstract",
+  "turns": [
+    {
+      "say": "{files}/abstract.txt の論文の要旨、日本語に訳して。専門用語はそのままでいいよ"
+    }
+  ],
+  "checks": [
+    {
+      "kind": "contains",
+      "ext": [
+        "md",
+        "txt",
+        "docx"
+      ],
+      "reply": true,
+      "all": [
+        "31.2",
+        "27.5",
+        "24.8",
+        "20.1"
+      ]
+    }
+  ],
+  "rubric": [
+    "訳が正確で、日本語として自然",
+    "要旨の内容（方法・数字・結論）が抜けていない"
+  ]
+}

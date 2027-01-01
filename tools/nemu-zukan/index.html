@@ -1,0 +1,537 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>NEMU. 図鑑</title>
+<meta name="description" content="NEMU. がいまできること・動き・進み具合を1枚で見るページ">
+<!--
+  NEMU. 図鑑：NEMU. がいま何をできて、どこまで進んだかを 1 枚で見るページ。
+  開き方は node tools/dev/dev.mjs zukan（この PC だけ。tools/nemu-zukan/serve.mjs）。外の場所とは通信しない。
+  - 動き図鑑：app/src/motions.json の動きを並べ、押すとブラウザ版の NEMU.（../play/、app/ のフロントエンド）がその場で演じる
+  - できること：README.md の「推しポイント」と、使う人向けの機能（app/src/ui.json。build.mjs が data.json に入れる）。「機能」の PR も出す
+  - 進み具合：NEMU-Lab の Issue と PR（progress.json。開くたびに、serve.mjs が gh のログインで読む。ブラウザに鍵は渡らない）
+-->
+<style>
+:root {
+  --paper: #f2f1ee; --surface: #ffffff; --ink: #1d1f24; --muted: #646873; --line: #d8d6cf;
+  --accent: #2f63c7; --accent-soft: #dbe6fb; --good: #127a5b; --good-soft: #d4efe4; --new: #c2410c; --new-soft: #fde6d8;
+  --track: #e6e5e1; --stage: #2a2c3a;
+  --font-body: "Zen Kaku Gothic New", "Hiragino Kaku Gothic ProN", "Yu Gothic", "Noto Sans JP", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #17181b; --surface: #202227; --ink: #e9eaee; --muted: #9a9ea8; --line: #34373e;
+    --accent: #7ea4ff; --accent-soft: #1d2a47; --good: #43c79b; --good-soft: #173a2f; --new: #fb923c; --new-soft: #3a2414;
+    --track: #2c2e33; --stage: #101118; color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html { scroll-behavior: smooth; scroll-padding-top: 64px; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 500 15px/1.65 var(--font-body); }
+a { color: var(--accent); }
+.wrap { max-width: 1180px; margin: 0 auto; padding: 0 20px; }
+
+/* 上の帯 */
+.top { position: sticky; top: 0; z-index: 10; background: color-mix(in srgb, var(--paper) 88%, transparent); backdrop-filter: blur(8px); border-bottom: 1px solid var(--line); }
+.top .wrap { display: flex; align-items: center; gap: 16px; height: 56px; }
+.brand { font-weight: 900; font-size: 18px; letter-spacing: .02em; white-space: nowrap; }
+.brand small { font-weight: 700; color: var(--muted); font-size: 12px; margin-left: 6px; }
+.top nav { display: flex; gap: 4px; margin-left: auto; overflow-x: auto; }
+.top nav a { color: var(--ink); text-decoration: none; padding: 6px 10px; border-radius: 8px; font-weight: 700; font-size: 13px; white-space: nowrap; }
+.top nav a:hover { background: var(--surface); }
+
+/* 見出しと数字 */
+.hero { padding: 32px 0 8px; }
+.hero h1 { margin: 0; font-size: clamp(24px, 4vw, 34px); font-weight: 900; line-height: 1.3; }
+.hero p { margin: 6px 0 0; color: var(--muted); }
+.tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 22px 0 8px; }
+.tile { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; }
+.tile b { display: block; font: 700 30px/1.1 var(--font-mono); }
+.tile b small { font-size: 15px; color: var(--muted); }
+.tile span { color: var(--muted); font-size: 13px; font-weight: 700; }
+.tile em { font-style: normal; color: var(--new); font-weight: 700; font-size: 13px; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 0; }
+.btn { display: inline-flex; align-items: center; gap: 6px; padding: 9px 14px; border-radius: 10px; font-weight: 700; font-size: 14px; text-decoration: none; border: 1px solid var(--line); background: var(--surface); color: var(--ink); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+section { padding: 34px 0 6px; }
+section > h2 { font-size: 22px; font-weight: 900; margin: 0 0 4px; }
+section > .lead { margin: 0 0 16px; color: var(--muted); }
+
+/* できること */
+.features { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.feature { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; }
+.feature h3 { margin: 0 0 4px; font-size: 15px; font-weight: 900; }
+.feature p { margin: 0; color: var(--muted); font-size: 14px; }
+
+.subhead { font-size: 15px; font-weight: 900; margin: 22px 0 10px; }
+.subhead small { color: var(--muted); font-weight: 700; font-size: 12px; margin-left: 6px; }
+.feature.small { padding: 10px 14px; position: relative; }
+.feature.small h3 { font-size: 14px; padding-right: 40px; }
+.feature.small p { font-size: 13px; }
+.feature .meta { font-size: 11px; color: var(--muted); margin-top: 4px; }
+code { font: 600 12px var(--font-mono); }
+
+/* 動き図鑑：左（スマホは上）に舞台、右に動きのカード */
+.zukan { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+.stage { position: sticky; top: 68px; border-radius: 16px; overflow: hidden; background: var(--stage); border: 1px solid var(--line); }
+.stage iframe { display: block; width: 100%; height: min(62vh, 560px); border: 0; }
+.stage .now { position: absolute; left: 12px; top: 10px; color: #fff; font-weight: 900; font-size: 15px; text-shadow: 0 1px 4px #0008; pointer-events: none; }
+.stage .now small { display: block; font: 600 12px var(--font-mono); opacity: .8; }
+.stage .loading { position: absolute; inset: 0; display: grid; place-items: center; color: #fff; font-weight: 700; background: var(--stage); }
+.stage .hint { margin: 0; padding: 8px 12px; font-size: 12px; color: #c9cbd6; background: #0003; }
+.groups h3 { font-size: 14px; color: var(--muted); margin: 18px 0 8px; font-weight: 900; }
+.groups h3:first-child { margin-top: 0; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.card { position: relative; text-align: left; font: inherit; color: inherit; cursor: pointer; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px 9px; display: flex; flex-direction: column; gap: 2px; min-height: 92px; }
+.card:hover { border-color: var(--accent); }
+.card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.card.playing { border-color: var(--accent); background: var(--accent-soft); }
+.card[disabled] { cursor: default; opacity: .55; }
+.card .sym { font-size: 20px; line-height: 1.2; }
+.card .name { font-weight: 900; font-size: 14px; line-height: 1.35; }
+.card .ani { font: 600 11px var(--font-mono); color: var(--muted); }
+.card .meta { font-size: 11px; color: var(--muted); margin-top: auto; }
+.badge { position: absolute; right: 8px; top: 8px; font: 700 10px var(--font-mono); padding: 2px 6px; border-radius: 6px; background: var(--new-soft); color: var(--new); }
+
+/* 進み具合 */
+.progress { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 16px 18px; }
+.panel h3 { margin: 0 0 12px; font-size: 16px; font-weight: 900; }
+.panel h3 small { color: var(--muted); font-weight: 700; font-size: 12px; margin-left: 6px; }
+.area { display: grid; grid-template-columns: 9em minmax(0, 1fr) 4.5em; align-items: center; gap: 10px; margin: 8px 0; font-size: 14px; }
+.area .label { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bar { height: 10px; border-radius: 5px; background: var(--track); overflow: hidden; display: flex; gap: 2px; }
+.bar i { display: block; height: 100%; }
+.bar i.done { background: var(--good); border-radius: 5px 4px 4px 5px; }
+.bar i.wip { background: var(--accent); opacity: .55; border-radius: 4px; }
+.area .num { font: 700 13px var(--font-mono); text-align: right; color: var(--muted); }
+.legend { display: flex; gap: 14px; font-size: 12px; color: var(--muted); margin-top: 10px; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 4px; vertical-align: -1px; }
+.list { list-style: none; margin: 0; padding: 0; }
+.list li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 10px; padding: 9px 0; border-top: 1px solid var(--line); }
+.list li:first-child { border-top: 0; padding-top: 0; }
+.list .day { font: 700 12px var(--font-mono); color: var(--muted); padding-top: 2px; min-width: 4.2em; }
+.list a { color: var(--ink); text-decoration: none; font-weight: 700; }
+.list a:hover { color: var(--accent); }
+.list .sub { grid-column: 2; font-size: 12px; color: var(--muted); }
+.chip { display: inline-block; font-size: 11px; font-weight: 700; padding: 0 6px; border-radius: 5px; background: var(--track); color: var(--muted); margin-right: 4px; }
+.chip.draft { background: transparent; border: 1px solid var(--line); }
+.empty, .error { color: var(--muted); font-size: 14px; margin: 0; }
+.error { color: var(--new); }
+.stack { display: grid; gap: 18px; }
+footer { padding: 40px 0 60px; color: var(--muted); font-size: 12px; }
+
+@media (max-width: 860px) {
+  .tiles { grid-template-columns: repeat(2, 1fr); }
+  .zukan, .progress { grid-template-columns: 1fr; }
+  .stage { top: 57px; z-index: 5; }
+  .stage iframe { height: 42vh; }
+  .stage .hint { display: none; }
+  .area { grid-template-columns: 7em minmax(0, 1fr) 4em; }
+  .top nav a { padding: 6px 7px; }
+  .brand small { display: none; }
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <div class="brand">NEMU. 図鑑<small>いまどこまで？</small></div>
+    <nav>
+      <a href="#can">できること</a>
+      <a href="#motions">動き</a>
+      <a href="#progress">進み具合</a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+  <div class="hero">
+    <h1>NEMU. はいま、こんなことができる。</h1>
+    <p>main に入っているものを、開くたびに読み直して出します。動きのカードを押すと、その場で NEMU. が演じます。</p>
+    <div class="tiles" id="tiles">
+      <div class="tile"><b id="t-motions">–</b><span>できる動き</span> <em id="t-motions-new"></em></div>
+      <div class="tile"><b id="t-merged">–</b><span>この1週間で main に入った PR</span></div>
+      <div class="tile"><b id="t-open">–</b><span>いま進めている PR</span></div>
+      <div class="tile"><b id="t-issues">–</b><span>終わった Issue</span></div>
+    </div>
+    <div class="actions">
+      <a class="btn" href="../play/" target="_blank" rel="noopener">NEMU. を大きな画面で動かす ↗</a>
+    </div>
+  </div>
+
+  <section id="can">
+    <h2>できること</h2>
+    <p class="lead">アピールシート（README.md）の「推しポイント」と、アプリの使う人向けの画面・設定・メニュー（<code>app/src/ui.json</code>）から。main に入るたびに増えます。</p>
+    <div class="features" id="features"><p class="empty">読み込み中…</p></div>
+    <div id="app-features"></div>
+    <div id="fresh-box" hidden>
+      <h3 class="subhead">きのう・きょう入った機能<small id="fresh-more"></small></h3>
+      <ul class="list panel" id="fresh"></ul>
+    </div>
+  </section>
+
+  <section id="motions">
+    <h2>動き図鑑</h2>
+    <p class="lead">カードを押すと、左（スマホは上）の NEMU. がその動きをします。<span style="color:var(--new);font-weight:700">NEW</span> は2日以内に増えた動き。</p>
+    <div class="zukan">
+      <div class="stage">
+        <iframe id="stage" src="../play/" title="ブラウザ版の NEMU." loading="lazy"></iframe>
+        <div class="now" id="now"></div>
+        <div class="loading" id="stage-loading">NEMU. を呼んでいます…</div>
+        <p class="hint">NEMU. はつかんで投げたり、頭の上でカーソルを往復させて撫でたりもできます。</p>
+      </div>
+      <div class="groups" id="groups"><p class="empty">読み込み中…</p></div>
+    </div>
+  </section>
+
+  <section id="progress">
+    <h2>進み具合</h2>
+    <p class="lead">NEMU-Lab の Issue と PR から。</p>
+    <div class="progress">
+      <div class="stack">
+        <div class="panel">
+          <h3>領域ごとの Issue</h3>
+          <div id="areas"><p class="empty">読み込み中…</p></div>
+          <div class="legend"><span><i style="background:var(--good)"></i>終わった</span><span><i style="background:var(--accent);opacity:.55"></i>作業中</span><span><i style="background:var(--track)"></i>まだ</span></div>
+        </div>
+        <div class="panel">
+          <h3>いま進めている PR<small id="open-count"></small></h3>
+          <ul class="list" id="open-prs"><li class="empty">読み込み中…</li></ul>
+        </div>
+        <div class="panel">
+          <h3>次に始められる Issue<small>上から順に</small></h3>
+          <ul class="list" id="free"><li class="empty">読み込み中…</li></ul>
+        </div>
+      </div>
+      <div class="panel">
+        <h3>最近 main に入ったもの</h3>
+        <ul class="list" id="merged"><li class="empty">読み込み中…</li></ul>
+      </div>
+    </div>
+  </section>
+</main>
+<footer class="wrap" id="foot"></footer>
+
+<script type="module">
+const CONFIG = {
+  // 動きのグループの見出し（motions.json の group）
+  groups: { motion: "動き", state: "状態ごとの動き", idle: "待機の動き", pointer: "マウスとあそぶ" },
+  // NEW を付ける日数
+  newDays: 2,
+  hiddenLabels: ["用語"],
+  mergedCount: 25,
+  // 機能（ui.json の kind が user のもの）のひとこと説明。ここにない新しい機能は、名前だけで出る（説明を足すときはここに）
+  featureNotes: {
+    "index.html": "デスクトップの上に立つ NEMU. 本体。体以外のところは、ほかのアプリをふつうにクリックできる",
+    "settings.html": "NEMU. を右クリックすると開く。話しかけて、PC の操作を頼める",
+    "preview.html": "AI が作業している画面を、右下に小さく出す",
+    theme: "画面の色が、ネムの家の時間に合わせて昼は明るく、夜は暗くなる。明るい・暗いに固定もできる",
+    reset: "チャットの記録と NEMU. の記憶を全部消す",
+    brain: "自分の PC に入れた Claude Code か Codex を、そのまま頭脳にする（API キーは要らない）",
+    memory: "話したことを覚えておく。頭脳を替えても続く",
+    ai: "PC の操作を AI に任せる。全部任せるか、取り消せない操作の前だけ聞くかを選べる",
+    routine: "朝のあいさつ・もうすぐ始まる予定・新しいメールの見回りなど、NEMU. のほうから話しかける",
+    size: "デスクトップの上の NEMU. の大きさを変える",
+    look: "NEMU. の見た目を変える",
+    "ai-stop": "任せている AI を止める",
+    "ai-background": "本物のマウス・キーボードを使わず、ウィンドウの中だけで操作する。NEMU. が作業しているあいだも自分の作業を続けられる",
+    "ai-chrome-extension": "ふだん使っている Chrome を、NEMU. が操作できるようにする",
+    shadow: "NEMU. の足もとに影をつける",
+    hide: "NEMU. を一時的に隠す",
+    quit: "NEMU. が退場して、アプリが終わる",
+  },
+  featureGroups: { pages: "画面", settings: "設定", tray: "タスクトレイのメニュー" },
+};
+const $ = (id) => document.getElementById(id);
+const el = (tag, attrs = {}, ...kids) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) k === "class" ? (e.className = v) : e.setAttribute(k, v);
+  e.append(...kids.filter((k) => k != null && k !== false));
+  return e;
+};
+const DAY = 86400000;
+const jst = (iso) => new Date(new Date(iso).getTime() + 9 * 3600000);
+const md = (iso) => { const d = jst(iso); return `${d.getUTCMonth() + 1}/${d.getUTCDate()}`; };
+function ago(iso) {
+  const m = Math.round((Date.now() - new Date(iso)) / 60000);
+  if (m < 60) return `${Math.max(m, 1)}分前`;
+  if (m < 60 * 24) return `${Math.round(m / 60)}時間前`;
+  return `${Math.round(m / 60 / 24)}日前`;
+}
+
+const labelsOf = (x) => x.labels;
+const areaOf = (x) => labelsOf(x).find((l) => l.startsWith("領域:"));
+const areaChip = (x) => { const a = areaOf(x); return a ? el("span", { class: "chip" }, a.replace("領域:", "")) : null; };
+
+/* ---------- できること（README の推しポイント） ---------- */
+async function loadFeatures() {
+  const box = $("features");
+  try {
+    const r = await fetch("README.md");
+    if (!r.ok) throw new Error();
+    const text = await r.text();
+    const part = text.split(/^## 推しポイント\s*$/m)[1]?.split(/^## /m)[0] ?? "";
+    const items = [...part.matchAll(/^- \*\*(.+?)\*\*[：:\s]\s*(.+)$/gm)];
+    box.replaceChildren(...items.map(([, title, body]) => el("div", { class: "feature" }, el("h3", {}, title), el("p", {}, body.replace(/\*\*|`/g, "")))));
+    if (!items.length) box.replaceChildren(el("p", { class: "empty" }, "README.md に「推しポイント」が見つかりませんでした。"));
+  } catch {
+    box.replaceChildren(el("p", { class: "error" }, "README.md を読めませんでした。"));
+  }
+}
+
+/* ---------- 動き図鑑 ---------- */
+// ブラウザ版のデモのボタン（app/src/motion-demo.ts）の名前が、motions.json の label と違うもの
+const BUTTON_NAMES = {
+  "motion-move": "移動する",
+  "motion-panel": "パネル",
+  "motion-pat": "撫でられる",
+  "motion-groove-slow": "曲に乗る（ゆっくり）",
+  "motion-open-tab": "openTab",
+  "motion-sit": "座る・立つ",
+  "motion-exit": "退場",
+};
+// デモのボタンがなく、指示をそのまま送るもの。アプリのメニュー（app/src-tauri/src/tray.rs）と同じ
+const COMMANDS = {
+  "motion-head-bump": { type: "sample", motion: "headBump" },
+  "motion-stand-up": { type: "sit", on: false },
+  "motion-stroll": { type: "strollNow" },
+  ...Object.fromEntries(["full", "on", "press", "off"].map((action) => [`headphones-${action}`, { type: "headphones", action }])),
+  ...Object.fromEntries(["success", "failure", "waiting", "search"].map((kind) => [`react-${kind}`, { type: "react", kind }])),
+};
+/**
+ * 動きの id から、ブラウザ版の NEMU. にさせること。できなければ null。
+ * 返す関数は、次のカードを押したときに、出しっぱなしのもの（パネル・仮のウィンドウ・状態・マウスとあそぶ）を片づける関数を返す。
+ * 片づけないと、たとえば透明なパネルを出したままだと、あとのカードの動きが出ない
+ */
+function playerFor(m) {
+  const send = (w, command) => w.nemu.send(command);
+  if (m.id.startsWith("state-")) {
+    const state = m.id.slice(6);
+    return (w) => { send(w, { type: "status", state }); return () => send(w, { type: "status", state: "idle" }); };
+  }
+  if (m.id === "idle-skip") return (w) => void send(w, { type: "idle" });
+  if (m.id.startsWith("idle-")) return (w) => void send(w, { type: "idle", act: m.id.slice(5) });
+  if (m.id === "follow-chase" || m.id === "follow-become") {
+    const mode = m.id.slice(7);
+    return (w) => { send(w, { type: "followCursor", mode }); return () => send(w, { type: "followCursor", mode: "off" }); };
+  }
+  if (m.id === "follow-off") return (w) => void send(w, { type: "followCursor", mode: "off" });
+  if (m.id === "motion-say") return (w) => void send(w, { type: "say", text: "こんにちは、NEMU. だよ。" });
+  if (COMMANDS[m.id]) return (w) => void send(w, COMMANDS[m.id]);
+  // 透明なパネル：出して、少ししたらしまう
+  if (m.id === "motion-panel") {
+    return (w) => {
+      send(w, { type: "panel", on: true });
+      const t = setTimeout(() => send(w, { type: "panel", on: false }), 5000);
+      return () => { clearTimeout(t); send(w, { type: "panel", on: false }); };
+    };
+  }
+  const name = BUTTON_NAMES[m.id] ?? m.label;
+  const click = (w) => {
+    const b = [...w.document.querySelectorAll("#motion-demo button")].find((b) => b.textContent.startsWith(`${name}（`));
+    if (!b) return false;
+    b.click();
+    return true;
+  };
+  // ポケットにしまう・たたんでしまう：仮のウィンドウを出し、その × を代わりに押す
+  if (m.id === "motion-pocket" || m.id === "motion-fold") {
+    return (w) => {
+      if (!click(w)) return false;
+      const t = setTimeout(() => w.document.querySelector(".fake-tab button")?.click(), 900);
+      return () => { clearTimeout(t); w.document.querySelector(".fake-tab")?.remove(); };
+    };
+  }
+  return (w) => (click(w) ? undefined : false);
+}
+
+let stageWin = null;
+const stageReady = new Promise((resolve) => {
+  const frame = $("stage");
+  const check = () => {
+    const w = frame.contentWindow;
+    try {
+      if (w?.nemu && w.document.querySelector("#motion-demo button")) {
+        // デモのボタンは図鑑のカードで押すので隠す
+        const style = w.document.createElement("style");
+        style.textContent = "#motion-demo{display:none!important}";
+        w.document.head.append(style);
+        stageWin = w;
+        $("stage-loading").hidden = true;
+        resolve(w);
+        return;
+      }
+    } catch {}
+    setTimeout(check, 300);
+  };
+  frame.addEventListener("load", check);
+});
+
+async function loadMotions() {
+  const box = $("groups");
+  let data;
+  try {
+    const r = await fetch("data.json", { cache: "no-cache" });
+    if (!r.ok) throw new Error();
+    data = await r.json();
+  } catch {
+    box.replaceChildren(el("p", { class: "error" }, "動きの一覧（data.json）を読めませんでした。"));
+    return;
+  }
+  const since = data.registryAdded ? new Date(data.registryAdded) : null;
+  const isNew = (m) => m.added && since && new Date(m.added) > since && Date.now() - new Date(m.added) < CONFIG.newDays * DAY;
+  // 「なし」「待ち時間を飛ばす」「やめる」のような、動きではない項目は数えない
+  const notMotion = new Set(["state-idle", "idle-skip", "follow-off", "motion-say"]);
+  const counted = data.motions.filter((m) => !notMotion.has(m.id));
+  $("t-motions").textContent = counted.length;
+  const fresh = counted.filter(isNew).length;
+  if (fresh) $("t-motions-new").textContent = `+${fresh} NEW`;
+
+  let playing = null;
+  let cleanup = null;
+  const groups = Object.entries(CONFIG.groups).map(([key, title]) => {
+    const list = data.motions.filter((m) => m.group === key);
+    if (!list.length) return null;
+    // 新しいものを先に
+    list.sort((a, b) => Number(!!isNew(b)) - Number(!!isNew(a)));
+    return [
+      el("h3", {}, `${title}（${list.filter((m) => !notMotion.has(m.id)).length}）`),
+      el("div", { class: "cards" }, ...list.map((m) => {
+        const play = playerFor(m);
+        const card = el("button", { class: "card", type: "button" },
+          isNew(m) ? el("span", { class: "badge" }, "NEW") : null,
+          el("span", { class: "sym", "aria-hidden": "true" }, m.symbol || "・"),
+          el("span", { class: "name" }, m.label),
+          m.ani ? el("span", { class: "ani" }, m.ani) : null,
+          m.added && since && new Date(m.added) > since ? el("span", { class: "meta" }, `${md(m.added)}${m.pr ? ` · #${m.pr}` : ""} で追加`) : null,
+        );
+        if (!play) card.disabled = true;
+        card.addEventListener("click", async () => {
+          const w = await stageReady;
+          if (cleanup) { cleanup(); cleanup = null; await new Promise((r) => setTimeout(r, 250)); }
+          const done = play(w);
+          if (done === false) { card.disabled = true; return; }
+          if (typeof done === "function") cleanup = done;
+          playing?.classList.remove("playing");
+          (playing = card).classList.add("playing");
+          $("now").replaceChildren(m.label, m.ani ? el("small", {}, m.ani) : "");
+          if (matchMedia("(max-width: 860px)").matches) document.querySelector(".stage").scrollIntoView({ block: "nearest" });
+        });
+        return card;
+      })),
+    ];
+  }).flat().filter(Boolean);
+  box.replaceChildren(...groups);
+  renderAppFeatures(data);
+  $("foot").textContent = `動きの一覧は ${md(data.builtAt)} ${jst(data.builtAt).toISOString().slice(11, 16)} の main（${data.commit}）から作りました。Issue と PR は開いたときに読んでいます。`;
+}
+
+/** アプリの機能（ui.json から build.mjs が作る） */
+function renderAppFeatures(data) {
+  const list = data.features ?? [];
+  if (!list.length) return;
+  const since = data.uiAdded ? new Date(data.uiAdded) : null;
+  const isNewF = (f) => f.added && since && new Date(f.added) > since && Date.now() - new Date(f.added) < CONFIG.newDays * DAY;
+  const out = [el("h3", { class: "subhead" }, "アプリの機能", el("small", {}, `${list.length} こ`))];
+  for (const [where, title] of Object.entries(CONFIG.featureGroups)) {
+    const items = list.filter((f) => f.where === where).sort((a, b) => Number(!!isNewF(b)) - Number(!!isNewF(a)));
+    if (!items.length) continue;
+    out.push(el("p", { class: "lead", style: "margin:12px 0 8px;font-weight:700" }, title));
+    out.push(el("div", { class: "features" }, ...items.map((f) => el("div", { class: "feature small" },
+      isNewF(f) ? el("span", { class: "badge" }, "NEW") : null,
+      el("h3", {}, f.label),
+      CONFIG.featureNotes[f.id] ? el("p", {}, CONFIG.featureNotes[f.id]) : null,
+      f.added && since && new Date(f.added) > since ? el("div", { class: "meta" }, `${md(f.added)}${f.pr ? ` · #${f.pr}` : ""} で追加`) : null,
+    ))));
+  }
+  $("app-features").replaceChildren(...out);
+}
+
+/* ---------- 進み具合 ---------- */
+async function loadProgress() {
+  const fail = (e) => {
+    for (const id of ["areas", "open-prs", "free", "merged"]) $(id).replaceChildren(el("p", { class: "error" }, e.message));
+  };
+  let issues, closed, open, ready, doing;
+  try {
+    const r = await fetch("progress.json"), data = await r.json();
+    if (!r.ok) throw new Error(`GitHub から読めませんでした：${data.error}`);
+    ({ issues, closed, open, ready, doing } = data);
+  } catch (e) { fail(e); return; }
+
+  const work = issues.filter((x) => x.reason !== "not_planned" && !labelsOf(x).some((l) => CONFIG.hiddenLabels.includes(l)));
+  const done = work.filter((x) => x.state === "closed");
+  $("t-issues").replaceChildren(String(done.length), el("small", {}, ` / ${work.length}`));
+
+  // 領域ごと
+  const names = [...new Set(work.map(areaOf).filter(Boolean))].sort();
+  const rows = [...names, null].map((name) => {
+    const list = work.filter((x) => (areaOf(x) ?? null) === name);
+    if (!list.length) return null;
+    const d = list.filter((x) => x.state === "closed").length;
+    const w = list.filter((x) => doing.includes(x.number)).length;
+    const pct = (n) => `${(n / list.length) * 100}%`;
+    return el("div", { class: "area", title: `終わった ${d}・作業中 ${w}・まだ ${list.length - d - w}` },
+      el("span", { class: "label" }, name ? name.replace("領域:", "") : "領域なし"),
+      el("div", { class: "bar" }, d ? Object.assign(el("i", { class: "done" }), { style: `width:${pct(d)}` }) : null, w ? Object.assign(el("i", { class: "wip" }), { style: `width:${pct(w)}` }) : null),
+      el("span", { class: "num" }, `${d}/${list.length}`),
+    );
+  }).filter(Boolean);
+  $("areas").replaceChildren(...rows);
+
+  // 最近 main に入ったもの
+  const merged = closed.filter((p) => p.merged_at).sort((a, b) => new Date(b.merged_at) - new Date(a.merged_at));
+  $("t-merged").textContent = merged.filter((p) => Date.now() - new Date(p.merged_at) < 7 * DAY).length;
+  $("merged").replaceChildren(...merged.slice(0, CONFIG.mergedCount).map((p) => el("li", {},
+    el("span", { class: "day" }, md(p.merged_at)),
+    el("a", { href: p.url, target: "_blank", rel: "noopener" }, p.title),
+    el("span", { class: "sub" }, areaChip(p), `#${p.number} · ${ago(p.merged_at)}`),
+  )));
+  if (!merged.length) $("merged").replaceChildren(el("li", { class: "empty" }, "まだありません。"));
+
+  // きのう・きょう入った機能（「機能」ラベルの PR か、「機能」ラベルの Issue を閉じた PR）。多いときは新しい10件
+  const FRESH = 10;
+  const featureIssues = new Set(issues.filter((x) => labelsOf(x).includes("機能")).map((x) => x.number));
+  const isFeature = (p) => labelsOf(p).includes("機能") || [...(p.body ?? "").matchAll(/(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)/gi)].some((m) => featureIssues.has(Number(m[1])));
+  const fresh = merged.filter((p) => Date.now() - new Date(p.merged_at) < 2 * DAY && isFeature(p));
+  if (fresh.length) {
+    $("fresh-box").hidden = false;
+    if (fresh.length > FRESH) $("fresh-more").textContent = `新しい ${FRESH} 件（ほか ${fresh.length - FRESH} 件は「進み具合」に）`;
+    $("fresh").replaceChildren(...fresh.slice(0, FRESH).map((p) => el("li", {},
+      el("span", { class: "day" }, md(p.merged_at)),
+      el("a", { href: p.url, target: "_blank", rel: "noopener" }, p.title),
+      el("span", { class: "sub" }, areaChip(p), `#${p.number}`),
+    )));
+  }
+
+  // いま進めている PR
+  open.sort((a, b) => new Date(b.updated_at) - new Date(a.updated_at));
+  $("t-open").textContent = open.length;
+  $("open-count").textContent = `${open.length} 件`;
+  $("open-prs").replaceChildren(...open.map((p) => el("li", {},
+    el("span", { class: "day" }, ago(p.updated_at)),
+    el("a", { href: p.url, target: "_blank", rel: "noopener" }, p.title),
+    el("span", { class: "sub" }, p.draft ? el("span", { class: "chip draft" }, "下書き") : null, areaChip(p), `#${p.number}`),
+  )));
+  if (!open.length) $("open-prs").replaceChildren(el("li", { class: "empty" }, "いまはありません。"));
+
+  // 次に始められる Issue（順番は tools/dev の status と同じ）
+  const free = ready.map((n) => issues.find((x) => x.number === n)).filter(Boolean);
+  $("free").replaceChildren(...free.slice(0, 8).map((x) => el("li", {},
+    el("span", { class: "day" }, `#${x.number}`),
+    el("a", { href: x.url, target: "_blank", rel: "noopener" }, x.title),
+    el("span", { class: "sub" }, labelsOf(x).includes("優先:高") ? el("span", { class: "chip" }, "優先") : null, areaChip(x), ago(x.created_at)),
+  )));
+  if (!free.length) $("free").replaceChildren(el("li", { class: "empty" }, "いまはありません。"));
+}
+
+loadFeatures();
+loadMotions();
+loadProgress();
+</script>
+</body>
+</html>

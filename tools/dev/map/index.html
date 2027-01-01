@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Issue マップ</title>
+<link rel="stylesheet" href="/map.css">
+</head>
+<body>
+<header>
+  <div class="wrap top">
+    <h1>Issue マップ</h1>
+    <span class="src" id="src" role="status"><i></i><span>読み込み中</span></span>
+    <button type="button" class="plain" id="reload">読み直す</button>
+    <nav id="tabs" aria-label="見かた"></nav>
+  </div>
+  <div class="wrap filters">
+    <input type="search" id="q" placeholder="番号・題・本文を探す（/）" aria-label="検索">
+    <select id="kind" aria-label="種類"></select>
+    <select id="priority" aria-label="優先度"></select>
+    <select id="status" aria-label="状態"></select>
+    <select id="ai" aria-label="担当"></select>
+    <label class="check"><input type="checkbox" id="done"> 完了も出す</label>
+    <div class="areas" id="areas" role="group" aria-label="領域"></div>
+  </div>
+  <div class="wrap notice" id="notice" role="alert" hidden></div>
+</header>
+<main class="wrap" id="view" tabindex="-1"></main>
+<aside id="panel" hidden aria-label="Issue の詳細"></aside>
+<script type="module" src="/map.js"></script>
+</body>
+</html>

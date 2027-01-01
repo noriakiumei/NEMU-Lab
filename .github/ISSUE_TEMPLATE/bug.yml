@@ -1,0 +1,39 @@
+name: 不具合
+description: 動かない・おかしいところを書く。合わない欄は空けてよい
+labels: ["不具合"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: 起きていること
+      description: 本来どうなるべきかも書く
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 再現手順
+      value: |
+        1. 
+        2. 
+        3. 
+  - type: input
+    id: environment
+    attributes:
+      label: 起きた環境
+      description: OS、ブランチ・PR の番号やビルド。分からなければ空欄
+      placeholder: "Windows 11 / main の最新"
+  - type: textarea
+    id: evidence
+    attributes:
+      label: スクリーンショット・動画・ログ
+      description: 実際の会話・個人情報・認証情報が写っていないか確かめてから貼る
+  - type: textarea
+    id: checklist
+    attributes:
+      label: 完了条件
+      description: どうなったら終わりか。どう確かめるかも書く
+      value: |
+        - [ ] 再現手順で起きなくなり、戻らないためのテストがある
+    validations:
+      required: true

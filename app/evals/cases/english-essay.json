@@ -1,0 +1,34 @@
+{
+  "id": "english-essay",
+  "category": "英語",
+  "title": "英語のエッセイ200語",
+  "turns": [
+    {
+      "say": "英語の授業で「My Dream for the Future」ってエッセイを200語くらい書かなきゃいけない。CEFR B1 くらいの自然な英語で、ファイルにして"
+    }
+  ],
+  "checks": [
+    {
+      "kind": "file",
+      "ext": [
+        "md",
+        "txt",
+        "docx"
+      ]
+    },
+    {
+      "kind": "words",
+      "ext": [
+        "md",
+        "txt",
+        "docx"
+      ],
+      "min": 160,
+      "max": 260
+    }
+  ],
+  "rubric": [
+    "B1 くらいの英語で、文法のまちがいがほとんどない",
+    "はじめ・なか・おわりのまとまりがある"
+  ]
+}

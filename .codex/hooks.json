@@ -1,0 +1,13 @@
+{
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "node \"$(git rev-parse --show-toplevel)/tools/dev/hook.mjs\" start", "commandWindows": "node tools/dev/hook.mjs start", "timeout": 30 }] }
+    ],
+    "PreToolUse": [
+      { "matcher": ".*", "hooks": [{ "type": "command", "command": "node \"$(git rev-parse --show-toplevel)/tools/dev/hook.mjs\" tool", "commandWindows": "node tools/dev/hook.mjs tool", "timeout": 30 }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "node \"$(git rev-parse --show-toplevel)/tools/dev/hook.mjs\" stop", "commandWindows": "node tools/dev/hook.mjs stop", "timeout": 30 }] }
+    ]
+  }
+}

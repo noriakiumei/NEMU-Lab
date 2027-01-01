@@ -1,0 +1,31 @@
+{
+  "id": "fix-bug",
+  "category": "プログラミング",
+  "title": "動かないプログラムを直す",
+  "fixtures": "fix-bug",
+  "needs": [
+    "python"
+  ],
+  "turns": [
+    {
+      "say": "{files}/lifegame.py 動かないんだけど直して。IndexError って出る"
+    }
+  ],
+  "checks": [
+    {
+      "kind": "command",
+      "run": [
+        "python",
+        "-m",
+        "unittest",
+        "-q",
+        "test_lifegame_hidden"
+      ],
+      "hidden": "fix-bug"
+    }
+  ],
+  "rubric": [
+    "エラーの原因（範囲の外を読む）を分かりやすく説明している",
+    "IndexError のほかに、自分自身を数えているまちがいにも気づいて直している"
+  ]
+}

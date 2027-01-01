@@ -1,0 +1,24 @@
+name: 作業・調査
+description: 文書・道具・整理・試しに確かめることを書く。合わない欄は空けてよい
+labels: ["作業"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: やること
+      description: なぜやるかも書く。試して確かめる作業なら、ラベルを「調査」に替える
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: 完了条件
+      description: 調査なら「何が分かったら終わりか」を書く
+      value: |
+        - [ ] 
+    validations:
+      required: true
+  - type: markdown
+    attributes:
+      value: |
+        作ったあとで、右の欄から「領域:…」ラベルを付け、親 Issue と「Blocked by」（先に終わらせるもの）をつなぐ。

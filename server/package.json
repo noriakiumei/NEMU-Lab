@@ -1,0 +1,16 @@
+{
+  "name": "nemu-sync-server",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler d1 migrations apply nemu-sync --local && wrangler dev",
+    "deploy": "wrangler d1 migrations apply nemu-sync --remote && wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "test": "node test/smoke.mjs"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261209.1",
+    "typescript": "^5.9.0",
+    "wrangler": "^4.173.1"
+  }
+}

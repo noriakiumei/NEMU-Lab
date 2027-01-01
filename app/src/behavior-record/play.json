@@ -1,0 +1,766 @@
+{
+ "about": "アプリが読む、つなぎの数。読み方と書き方は、このフォルダの README.md。",
+ "settings": {
+  "switch": {
+   "time": 0.12,
+   "turn": 0.3,
+   "rise": 1.2,
+   "joint": 0.22,
+   "from": 0.5,
+   "max": 0.4,
+   "spin": 8,
+   "coast": 0.07
+  },
+  "links": {
+   "humanIn": 6,
+   "humanOut": 3,
+   "talkBody": 0.08,
+   "talkAfter": 1.5,
+   "waitBody": 0.8,
+   "eyesIn": 0.12,
+   "headIn": 0.35,
+   "noticeGap": 12
+  },
+  "idle": {
+   "claspLink": 0.6,
+   "claspLinks": 2,
+   "gazeOut": 0.6
+  }
+ },
+ "after": [6, 12],
+ "measured": {
+  "sims": 29572,
+  "quick": false
+ },
+ "rows": [
+  {
+   "id": "command 向き0-0.6 距離0-0.05",
+   "situation": "command",
+   "turn": [0, 0.6],
+   "distance": [0, 0.05],
+   "links": [
+    {
+     "id": "turn-reach",
+     "weight": 1,
+     "turn": 1,
+     "ai": null,
+     "human": null
+    }
+   ]
+  },
+  {
+   "id": "command 向き0-0.6 距離0.05-0.45",
+   "situation": "command",
+   "turn": [0, 0.6],
+   "distance": [0.05, 0.45],
+   "links": [
+    {
+     "id": "turn-walk",
+     "weight": 1,
+     "lead": 0,
+     "reach": 0.7,
+     "measured": {
+      "time": 0.82,
+      "slide": 6.6,
+      "jump": 0.4,
+      "sink": 3.1,
+      "head": 119
+     },
+     "ai": 0.35,
+     "human": null
+    },
+    {
+     "id": "side-step",
+     "lead": 0,
+     "reach": 0.6,
+     "weight": 0,
+     "measured": {
+      "time": 0.89,
+      "slide": 10.3,
+      "jump": 1.1,
+      "sink": 1.8,
+      "head": 151
+     },
+     "ai": 0.28,
+     "human": null
+    }
+   ]
+  },
+  {
+   "id": "command 向き0-0.6 距離0.45-1.5",
+   "situation": "command",
+   "turn": [0, 0.6],
+   "distance": [0.45, 1.5],
+   "links": [
+    {
+     "id": "turn-walk",
+     "weight": 1,
+     "lead": 0,
+     "reach": 0.7,
+     "measured": {
+      "time": 1.57,
+      "slide": 6.3,
+      "jump": 0.4,
+      "sink": 3.7,
+      "head": 84
+     },
+     "ai": 0.17,
+     "human": null
+    }
+   ]
+  },
+  {
+   "id": "command 向き0-0.6 距離1.5-",
+   "situation": "command",
+   "turn": [0, 0.6],
+   "distance": [1.5, null],
+   "links": [
+    {
+     "id": "turn-walk",
+     "weight": 1,
+     "lead": 0.05,
+     "reach": 0.7,
+     "measured": {
+      "time": 2.84,
+      "slide": 8.6,
+      "jump": 2.4,
+      "sink": 7.4,
+      "head": 83
+     },
+     "ai": 0.03,
+     "human": null
+    }
+   ]
+  },
+  {
+   "id": "command 向き0.6-1.8 距離0-0.05",
+   "situation": "command",
+   "turn": [0.6, 1.8],
+   "distance": [0, 0.05],
+   "links": [
+    {
+     "id": "turn-reach",
+     "weight": 1,
+     "turn": 1,
+     "ai": null,
+     "human": null
+    }
+   ]
+  },
+  {
+   "id": "command 向き0.6-1.8 距離0.05-0.45",
+   "situation": "command",
+   "turn": [0.6, 1.8],
+   "distance": [0.05, 0.45],
+   "links": [
+    {
+     "id": "turn-walk",
+     "weight": 0,
+     "lead": 0.05,
+     "reach": 0.7,
+     "measured": {
+      "time": 0.86,
+      "slide": 6.2,
+      "jump": 1.5,
+      "sink": 6.2,
+      "head": 123
+     },
+     "ai": 0.31,
+     "human": null
+    },
+    {
+     "id": "side-step",
+     "weight": 1,
+     "lead": 0,
+     "reach": 0.3,
+     "measured": {
+      "time": 1.17,
+      "slide": 7.4,
+      "jump": 1.1,
+      "sink": 2.3,
+      "head": 129
+     },
+     "ai": 0.23,
+     "human": null
+    }
+   ]
+  },
+  {
+   "id": "command 向き0.6-1.8 距離0.45-1.5",
+   "situation": "command",
+   "turn": [0.6, 1.8],
+   "distance": [0.45, 1.5],
+   "links": [
+    {
+     "id": "turn-walk",
+     "weight": 1,
+     "lead": 0.05,
+     "reach": 0.7,
+     "measured": {
+      "time": 1.62,
+      "slide": 6.4,
+      "jump": 1.3,
+      "sink": 5,
+      "head": 92
+     },
+     "ai": 0.15,
+     "human": null
+    }
+   ]
+  },
+  {
+   "id": "command 向き0.6-1.8 距離1.5-",
+   "situation": "command",
+   "turn": [0.6, 1.8],
+   "distance": [1.5, null],
+   "links": [
+    {
+     "id": "turn-walk",
+     "weight": 1,
+     "lead": 0.2,
+     "reach": 0.7,
+     "measured": {
+      "time": 2.99,
+      "slide": 8.8,
+      "jump": 1.1,
+      "sink": 5.2,
+      "head": 92
+     },
+     "ai": 0.04,
+     "human": null
+    }
+   ]
+  },
+  {
+   "id": "command 向き1.8-3.15 距離0-0.05",
+   "situation": "command",
+   "turn": [1.8, 3.15],
+   "distance": [0, 0.05],
+   "links": [
+    {
+     "id": "turn-reach",
+     "weight": 1,
+     "turn": 1.4,
+     "ai": null,
+     "human": null
+    }
+   ]
+  },
+  {
+   "id": "command 向き1.8-3.15 距離0.05-0.45",
+   "situation": "command",
+   "turn": [1.8, 3.15],
+   "distance": [0.05, 0.45],
+   "links": [
+    {
+     "id": "turn-walk",
+     "weight": 0,
+     "lead": 0.3,
+     "reach": 0.7,
+     "measured": {
+      "time": 1.07,
+      "slide": 7.3,
+      "jump": 1.7,
+      "sink": 7.1,
+      "head": 126
+     },
+     "ai": 0.23,
+     "human": null
+    },
+    {
+     "id": "side-step",
+     "weight": 1,
+     "lead": 0,
+     "reach": 0.2,
+     "measured": {
+      "time": 1.27,
+      "slide": 6.8,
+      "jump": 1.5,
+      "sink": 3.2,
+      "head": 137
+     },
+     "ai": 0.17,
+     "human": null
+    }
+   ]
+  },
+  {
+   "id": "command 向き1.8-3.15 距離0.45-1.5",
+   "situation": "command",
+   "turn": [1.8, 3.15],
+   "distance": [0.45, 1.5],
+   "links": [
+    {
+     "id": "turn-walk",
+     "weight": 1,
+     "lead": 0.3,
+     "reach": 0.7,
+     "measured": {
+      "time": 1.87,
+      "slide": 5.2,
+      "jump": 1.7,
+      "sink": 6.1,
+      "head": 125
+     },
+     "ai": 0.12,
+     "human": null
+    }
+   ]
+  },
+  {
+   "id": "command 向き1.8-3.15 距離1.5-",
+   "situation": "command",
+   "turn": [1.8, 3.15],
+   "distance": [1.5, null],
+   "links": [
+    {
+     "id": "turn-walk",
+     "weight": 1,
+     "lead": 0.3,
+     "reach": 0.7,
+     "measured": {
+      "time": 3.09,
+      "slide": 8.8,
+      "jump": 1.7,
+      "sink": 4.6,
+      "head": 125
+     },
+     "ai": 0.03,
+     "human": null
+    }
+   ]
+  },
+  {
+   "id": "purpose 向き0-0.6 距離0-0.6",
+   "situation": "purpose",
+   "turn": [0, 0.6],
+   "distance": [0, 0.6],
+   "links": [
+    {
+     "id": "look",
+     "weight": 1,
+     "head": 0.14,
+     "watch": 2.2,
+     "measured": {
+      "time": 0.22,
+      "slide": 0,
+      "jump": 0.1,
+      "sink": 1,
+      "head": 78
+     },
+     "ai": 0.79,
+     "human": null
+    }
+   ]
+  },
+  {
+   "id": "purpose 向き0-0.6 距離0.6-2.5",
+   "situation": "purpose",
+   "turn": [0, 0.6],
+   "distance": [0.6, 2.5],
+   "links": [
+    {
+     "id": "look",
+     "weight": 0.5,
+     "head": 0.14,
+     "watch": 2.4,
+     "measured": {
+      "time": 0.17,
+      "slide": 0,
+      "jump": 0.1,
+      "sink": 1,
+      "head": 78
+     },
+     "ai": 0.77,
+     "human": null
+    },
+    {
+     "id": "look-turn-walk",
+     "weight": 0.5,
+     "head": 0.14,
+     "body": 0.25,
+     "walk": 1.6,
+     "near": 0.5,
+     "watch": 2.5,
+     "measured": {
+      "time": 0.17,
+      "slide": 6.2,
+      "jump": 1.5,
+      "sink": 6.5,
+      "head": 78
+     },
+     "ai": 0.56,
+     "human": null
+    }
+   ]
+  },
+  {
+   "id": "purpose 向き0-0.6 距離2.5-",
+   "situation": "purpose",
+   "turn": [0, 0.6],
+   "distance": [2.5, null],
+   "links": [
+    {
+     "id": "look",
+     "weight": 0.7,
+     "head": 0.14,
+     "watch": 2.4,
+     "measured": {
+      "time": 0.17,
+      "slide": 0,
+      "jump": 0.1,
+      "sink": 1,
+      "head": 78
+     },
+     "ai": 0.77,
+     "human": null
+    },
+    {
+     "id": "look-turn-walk",
+     "weight": 0.3,
+     "head": 0.14,
+     "body": 0.25,
+     "walk": 1.3,
+     "near": 0.6,
+     "watch": 2.5,
+     "measured": {
+      "time": 0.17,
+      "slide": 6.4,
+      "jump": 1.2,
+      "sink": 7.3,
+      "head": 44
+     },
+     "ai": 0.56,
+     "human": null
+    }
+   ]
+  },
+  {
+   "id": "purpose 向き0.6-1.8 距離0-0.6",
+   "situation": "purpose",
+   "turn": [0.6, 1.8],
+   "distance": [0, 0.6],
+   "links": [
+    {
+     "id": "look-turn",
+     "weight": 1,
+     "head": 0.08,
+     "body": 0.35,
+     "watch": 2.6,
+     "measured": {
+      "time": 0.7,
+      "slide": 0.4,
+      "jump": 0.4,
+      "sink": 1,
+      "head": 79
+     },
+     "ai": 0.99,
+     "human": null
+    }
+   ]
+  },
+  {
+   "id": "purpose 向き0.6-1.8 距離0.6-2.5",
+   "situation": "purpose",
+   "turn": [0.6, 1.8],
+   "distance": [0.6, 2.5],
+   "links": [
+    {
+     "id": "look-turn",
+     "weight": 0.5,
+     "head": 0.06,
+     "body": 0.4,
+     "watch": 2.6,
+     "measured": {
+      "time": 0.7,
+      "slide": 0.4,
+      "jump": 0.4,
+      "sink": 1,
+      "head": 79
+     },
+     "ai": 0.99,
+     "human": null
+    },
+    {
+     "id": "look-turn-walk",
+     "weight": 0.5,
+     "head": 0.1,
+     "body": 0.35,
+     "walk": 1.3,
+     "near": 0.5,
+     "watch": 2.5,
+     "measured": {
+      "time": 0.7,
+      "slide": 5.8,
+      "jump": 0.6,
+      "sink": 5.3,
+      "head": 143
+     },
+     "ai": 0.8,
+     "human": null
+    }
+   ]
+  },
+  {
+   "id": "purpose 向き0.6-1.8 距離2.5-",
+   "situation": "purpose",
+   "turn": [0.6, 1.8],
+   "distance": [2.5, null],
+   "links": [
+    {
+     "id": "look-turn",
+     "weight": 0.7,
+     "head": 0.06,
+     "body": 0.4,
+     "watch": 2.8,
+     "measured": {
+      "time": 0.7,
+      "slide": 0.4,
+      "jump": 0.4,
+      "sink": 1,
+      "head": 78
+     },
+     "ai": 0.99,
+     "human": null
+    },
+    {
+     "id": "look-turn-walk",
+     "weight": 0.3,
+     "head": 0.1,
+     "body": 0.35,
+     "walk": 1.6,
+     "near": 0.6,
+     "watch": 2.5,
+     "measured": {
+      "time": 0.7,
+      "slide": 6.5,
+      "jump": 0.5,
+      "sink": 3.9,
+      "head": 109
+     },
+     "ai": 0.8,
+     "human": null
+    }
+   ]
+  },
+  {
+   "id": "purpose 向き1.8-3.15 距離0-0.6",
+   "situation": "purpose",
+   "turn": [1.8, 3.15],
+   "distance": [0, 0.6],
+   "links": [
+    {
+     "id": "look-turn",
+     "weight": 1,
+     "head": 0.06,
+     "body": 0.25,
+     "watch": 2.6,
+     "measured": {
+      "time": 1.37,
+      "slide": 0.8,
+      "jump": 0.5,
+      "sink": 1.2,
+      "head": 82
+     },
+     "ai": 0.94,
+     "human": null
+    }
+   ]
+  },
+  {
+   "id": "purpose 向き1.8-3.15 距離0.6-2.5",
+   "situation": "purpose",
+   "turn": [1.8, 3.15],
+   "distance": [0.6, 2.5],
+   "links": [
+    {
+     "id": "look-turn",
+     "weight": 0.5,
+     "head": 0.06,
+     "body": 0.25,
+     "watch": 2.6,
+     "measured": {
+      "time": 1.36,
+      "slide": 0.8,
+      "jump": 0.5,
+      "sink": 1.2,
+      "head": 82
+     },
+     "ai": 0.94,
+     "human": null
+    },
+    {
+     "id": "look-turn-walk",
+     "weight": 0.5,
+     "head": 0.06,
+     "body": 0.4,
+     "walk": 1.3,
+     "near": 0.5,
+     "watch": 2.5,
+     "measured": {
+      "time": 1.36,
+      "slide": 5.1,
+      "jump": 0.6,
+      "sink": 5,
+      "head": 227
+     },
+     "ai": 0.67,
+     "human": null
+    }
+   ]
+  },
+  {
+   "id": "purpose 向き1.8-3.15 距離2.5-",
+   "situation": "purpose",
+   "turn": [1.8, 3.15],
+   "distance": [2.5, null],
+   "links": [
+    {
+     "id": "look-turn",
+     "weight": 0.7,
+     "head": 0.06,
+     "body": 0.25,
+     "watch": 2.8,
+     "measured": {
+      "time": 1.36,
+      "slide": 0.8,
+      "jump": 0.5,
+      "sink": 1.2,
+      "head": 80
+     },
+     "ai": 0.94,
+     "human": null
+    },
+    {
+     "id": "look-turn-walk",
+     "weight": 0.3,
+     "head": 0.06,
+     "body": 0.4,
+     "walk": 1.3,
+     "near": 0.6,
+     "watch": 2.5,
+     "measured": {
+      "time": 1.35,
+      "slide": 7,
+      "jump": 0.7,
+      "sink": 4.7,
+      "head": 227
+     },
+     "ai": 0.64,
+     "human": null
+    }
+   ]
+  },
+  {
+   "id": "free 向き0-0.9 距離0-",
+   "situation": "free",
+   "turn": [0, 0.9],
+   "distance": [0, null],
+   "links": [
+    {
+     "id": "hold",
+     "weight": 3,
+     "for": [5, 9]
+    },
+    {
+     "id": "slow-turn",
+     "weight": 2,
+     "by": [0.35, 1.3],
+     "rate": 1.2,
+     "front": 0.5,
+     "for": [5, 9]
+    },
+    {
+     "id": "glance",
+     "weight": 1.5,
+     "watch": [1.2, 2.2],
+     "for": [4, 7]
+    },
+    {
+     "id": "stroll",
+     "weight": 1,
+     "far": [0.4, 1.4],
+     "lead": 0.35,
+     "for": [5, 9]
+    },
+    {
+     "id": "visit",
+     "weight": 0.6,
+     "for": [4, 8]
+    }
+   ]
+  },
+  {
+   "id": "free 向き0.9-2.2 距離0-",
+   "situation": "free",
+   "turn": [0.9, 2.2],
+   "distance": [0, null],
+   "links": [
+    {
+     "id": "hold",
+     "weight": 3,
+     "for": [5, 9]
+    },
+    {
+     "id": "slow-turn",
+     "weight": 2,
+     "by": [0.35, 1.3],
+     "rate": 1.2,
+     "front": 0.55,
+     "for": [5, 9]
+    },
+    {
+     "id": "glance",
+     "weight": 2,
+     "watch": [1, 2],
+     "for": [4, 7]
+    },
+    {
+     "id": "stroll",
+     "weight": 1,
+     "far": [0.4, 1.4],
+     "lead": 0.35,
+     "for": [5, 9]
+    },
+    {
+     "id": "visit",
+     "weight": 0.7,
+     "for": [4, 8]
+    }
+   ]
+  },
+  {
+   "id": "free 向き2.2-3.15 距離0-",
+   "situation": "free",
+   "turn": [2.2, 3.15],
+   "distance": [0, null],
+   "links": [
+    {
+     "id": "hold",
+     "weight": 3,
+     "for": [5, 9]
+    },
+    {
+     "id": "slow-turn",
+     "weight": 2.5,
+     "by": [0.5, 1.6],
+     "rate": 1.2,
+     "front": 0.65,
+     "for": [5, 9]
+    },
+    {
+     "id": "stroll",
+     "weight": 1,
+     "far": [0.4, 1.4],
+     "lead": 0.35,
+     "for": [5, 9]
+    },
+    {
+     "id": "visit",
+     "weight": 1,
+     "for": [4, 8]
+    }
+   ]
+  }
+ ]
+}

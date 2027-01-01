@@ -1,0 +1,414 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "行動記録ファイルの形",
+ "$defs": {
+  "log": {
+   "title": "log.jsonl の 1 行",
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "id",
+    "type",
+    "date",
+    "by",
+    "what",
+    "why",
+    "where",
+    "prs",
+    "replaces"
+   ],
+   "properties": {
+    "id": {
+     "type": "string",
+     "pattern": "^(design|fix)-[a-z0-9-]+$",
+     "description": "重ならない名前。design- か fix- で始める"
+    },
+    "type": {
+     "enum": [
+      "design",
+      "fix"
+     ],
+     "description": "design は、決めたこと。fix は、直したこと"
+    },
+    "date": {
+     "type": "string",
+     "pattern": "^\\d{4}-\\d\\d-\\d\\d$"
+    },
+    "by": {
+     "enum": [
+      "human",
+      "ai"
+     ],
+     "description": "決めたのは人か AI か"
+    },
+    "what": {
+     "type": "string",
+     "minLength": 1,
+     "description": "何を決めた・直したか"
+    },
+    "why": {
+     "type": "string",
+     "minLength": 1,
+     "description": "理由"
+    },
+    "where": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "関係するコードやファイル"
+    },
+    "prs": {
+     "type": "array",
+     "items": {
+      "type": "integer"
+     },
+     "description": "PR の番号（まだなければ空）"
+    },
+    "replaces": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "この行が置きかえた、前の行の id。なければ null"
+    },
+    "measured": {
+     "type": "array",
+     "description": "測った結果",
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "name",
+       "before",
+       "after",
+       "unit"
+      ],
+      "properties": {
+       "name": {
+        "type": "string"
+       },
+       "before": {
+        "type": [
+         "number",
+         "null"
+        ]
+       },
+       "after": {
+        "type": [
+         "number",
+         "null"
+        ]
+       },
+       "unit": {
+        "type": "string"
+       }
+      }
+     }
+    },
+    "settings": {
+     "type": "array",
+     "description": "変えた設定値（play.json の settings）",
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "key",
+       "before",
+       "after"
+      ],
+      "properties": {
+       "key": {
+        "type": "string"
+       },
+       "before": {
+        "type": [
+         "number",
+         "null"
+        ]
+       },
+       "after": {
+        "type": [
+         "number",
+         "null"
+        ]
+       }
+      }
+     }
+    }
+   }
+  },
+  "switch": {
+   "title": "switches.jsonl の 1 行",
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "from",
+    "to",
+    "ai",
+    "human"
+   ],
+   "properties": {
+    "from": {
+     "type": "string"
+    },
+    "to": {
+     "type": "string"
+    },
+    "ai": {
+     "type": [
+      "number",
+      "null"
+     ],
+     "minimum": 0,
+     "maximum": 1
+    },
+    "human": {
+     "type": [
+      "number",
+      "null"
+     ],
+     "minimum": 0,
+     "maximum": 1
+    }
+   }
+  },
+  "play": {
+   "title": "play.json",
+   "type": "object",
+   "additionalProperties": false,
+   "required": [
+    "about",
+    "settings",
+    "after",
+    "measured",
+    "rows"
+   ],
+   "properties": {
+    "about": {
+     "type": "string"
+    },
+    "settings": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "switch",
+      "links",
+      "idle"
+     ],
+     "properties": {
+      "switch": {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "time",
+        "turn",
+        "rise",
+        "joint",
+        "from",
+        "max",
+        "spin",
+        "coast"
+       ],
+       "properties": {
+        "time": {
+         "type": "number",
+         "minimum": 0
+        },
+        "turn": {
+         "type": "number",
+         "minimum": 0
+        },
+        "rise": {
+         "type": "number",
+         "minimum": 0
+        },
+        "joint": {
+         "type": "number",
+         "minimum": 0
+        },
+        "from": {
+         "type": "number",
+         "minimum": 0
+        },
+        "max": {
+         "type": "number",
+         "minimum": 0
+        },
+        "spin": {
+         "type": "number",
+         "minimum": 0
+        },
+        "coast": {
+         "type": "number",
+         "minimum": 0
+        }
+       }
+      },
+      "links": {
+       "type": "object",
+       "additionalProperties": false,
+       "required": [
+        "humanIn",
+        "humanOut",
+        "talkBody",
+        "talkAfter",
+        "waitBody",
+        "eyesIn",
+        "headIn",
+        "noticeGap"
+       ],
+       "properties": {
+        "humanIn": {
+         "type": "number",
+         "minimum": 0
+        },
+        "humanOut": {
+         "type": "number",
+         "minimum": 0
+        },
+        "talkBody": {
+         "type": "number",
+         "minimum": 0
+        },
+        "talkAfter": {
+         "type": "number",
+         "minimum": 0
+        },
+        "waitBody": {
+         "type": "number",
+         "minimum": 0
+        },
+        "eyesIn": {
+         "type": "number",
+         "minimum": 0
+        },
+        "headIn": {
+         "type": "number",
+         "minimum": 0
+        },
+        "noticeGap": {
+         "type": "number",
+         "minimum": 0
+        }
+       }
+      },
+      "idle": {
+       "type": "object",
+       "description": "待機の動きのつなぎ（src/idle.ts）",
+       "additionalProperties": false,
+       "required": [
+        "claspLink",
+        "claspLinks",
+        "gazeOut"
+       ],
+       "properties": {
+        "claspLink": {
+         "type": "number",
+         "description": "手を後ろで組んだまま、次の動きへつなぐ割合",
+         "minimum": 0,
+         "maximum": 1
+        },
+        "claspLinks": {
+         "type": "integer",
+         "description": "手を組んだままつなぐ回数の上限",
+         "minimum": 0
+        },
+        "gazeOut": {
+         "type": "number",
+         "description": "ほかの動きが来たとき、その場で眺める動きを消すまでの秒",
+         "minimum": 0
+        }
+       }
+      }
+     }
+    },
+    "after": {
+     "type": "array",
+     "items": {
+      "type": "number"
+     }
+    },
+    "measured": {
+     "type": "object"
+    },
+    "rows": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "id",
+       "situation",
+       "turn",
+       "distance",
+       "links"
+      ],
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "situation": {
+        "enum": [
+         "command",
+         "purpose",
+         "free"
+        ]
+       },
+       "turn": {
+        "type": "array",
+        "items": {
+         "type": "number"
+        }
+       },
+       "distance": {
+        "type": "array",
+        "items": {
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       },
+       "links": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "required": [
+          "id",
+          "weight"
+         ],
+         "properties": {
+          "id": {
+           "type": "string"
+          },
+          "weight": {
+           "type": "number",
+           "minimum": 0
+          },
+          "ai": {
+           "type": [
+            "number",
+            "null"
+           ],
+           "minimum": 0,
+           "maximum": 1
+          },
+          "human": {
+           "type": [
+            "number",
+            "null"
+           ],
+           "minimum": 0,
+           "maximum": 1
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ }
+}
