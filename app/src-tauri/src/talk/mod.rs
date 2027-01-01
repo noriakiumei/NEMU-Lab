@@ -13,6 +13,7 @@
 //!
 //! 鍵をかける順番：`tasks` の記録 → ここ。ここの鍵をかけたまま `tasks` は呼ばない。
 
+pub mod guess;
 pub mod judge;
 pub mod words;
 

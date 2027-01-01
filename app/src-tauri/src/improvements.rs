@@ -44,6 +44,9 @@ pub const LOCAL_REPLY: &str = "local-reply";
 /// 次の反応を予測して、返事を早く始める（`hear/predict.rs`。決定 103）
 pub const GUESS_REPLY: &str = "guess-reply";
 
+/// ネムが推測を残し、指摘されたら似た推測の自信も下げる（`talk/guess.rs`）
+pub const GUESS_LOOK_BACK: &str = "guess-look-back";
+
 static ON: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// その改善がオンか
@@ -185,7 +188,7 @@ mod tests {
     fn every_id_is_in_the_list() {
         let list: serde_json::Value = serde_json::from_str(include_str!("../../src/improvements.json")).unwrap();
         let ids: Vec<&str> = list["items"].as_array().unwrap().iter().filter_map(|x| x["id"].as_str()).collect();
-        for id in [MEMORY_FUZZY, SAFE_SAVE, WINDOW_PLACE, NIGHT_TOAST, VOICE_NOD, LOCAL_REPLY] {
+        for id in [MEMORY_FUZZY, SAFE_SAVE, WINDOW_PLACE, NIGHT_TOAST, VOICE_NOD, LOCAL_REPLY, GUESS_LOOK_BACK] {
             assert!(ids.contains(&id), "improvements.json に {id} がない");
             assert!(!on(id), "{id} が、はじめからオンになっている");
         }

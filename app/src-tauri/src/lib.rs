@@ -141,6 +141,9 @@ pub fn run() {
             persona::persona_backup,
             persona::persona_restore,
             talk::talk_debug,
+            talk::guess::guess_list,
+            talk::guess::guess_right,
+            talk::guess::guess_forget,
             routine::routine_list,
             routine::routine_save,
             routine::routine_try,
@@ -311,6 +314,7 @@ pub fn run() {
             persona::init(app.handle());
             // 会話の短期記憶（いまの話題・聞いたこと・言ったこと）を読む。ルーティンとチャットより前
             talk::init(app.handle());
+            talk::guess::init(app.handle());
             // ふだんの Chrome に入れた NEMU. の拡張を待つ（`extension.rs`）
             extension::start(app.handle().clone());
             tray::setup(app)?;

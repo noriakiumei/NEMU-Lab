@@ -440,7 +440,7 @@ nemu.send({ type: "setShadow", on: false }); // 影を消す（true でつける
 | `src-tauri/src/memory/` | NEMU. の記憶（OpenClaw と同じ形）。MCP サーバー（`memory_search`・`memory_get`・`memory_write`・`memory_edit`・`forget`・`use_pc`）、ファイル（`files.rs`）、検索（`search.rs`）、思い出した記録（`recall.rs`）、Dreaming（`dreaming.rs`） |
 | `src-tauri/src/will/` | ネムの意思。欲求から意思を 1 つ決めるところ（`core.rs`）、したいことの一覧（`kinds.rs`）、昔の話（`episodes.rs`）と記憶の浮かび方（`past.rs`）、気分（`mood.rs`）と人柄（`ways.rs`）、気づいていない動機と習慣（`hidden.rs`）、好みと成長（`grow.rs`）、記録（`log.rs`）、体・チャット・設定とつなぐところ（`mod.rs`） |
 | `src-tauri/src/persona/` | 記憶・人格（V2）。チャット・記憶・箱庭と中核をつなぐところ（`mod.rs`）と、使う人のことばから経験を読むところ（`signals.rs`） |
-| `src-tauri/src/talk/` | 会話の短期記憶（`mod.rs`）、雑談を言うかの判断（`judge.rs`）、日本語の読み取り（`words.rs`） |
+| `src-tauri/src/talk/` | 会話の短期記憶（`mod.rs`）、雑談を言うかの判断（`judge.rs`）、日本語の読み取り（`words.rs`） ／ネムの推測と振り返り（`guess.rs`。決定 104） |
 | `src-tauri/experience/` | 記憶・人格の中核（経験・感情・関係性・行動意図・バックアップ）。アプリとは別の crate |
 | `src-tauri/src/routine.rs` | ルーティン。時刻やきっかけで頭脳に話題を考えさせ、「！」を出す。クリックされたら話す |
 | `src-tauri/src/single.rs` | NEMU. を 1 つだけ動かす。2 つ目の起動は終わり、動いているほうの家のウィンドウを前に出す |

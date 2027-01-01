@@ -947,6 +947,10 @@ impl Voiced {
         }
         crate::persona::heard(app, room, &self.spoken, self.hush);
         crate::talk::heard(room, &self.spoken, &self.hint);
+        if room == Room::Nemu {
+            let laughing = *VOICE_FEEL.lock().unwrap_or_else(|e| e.into_inner()) == Some(Feel::Laughing);
+            crate::talk::guess::heard(&self.spoken, laughing, self.hush);
+        }
     }
 }
 
@@ -1744,6 +1748,7 @@ pub fn chat_forget(app: AppHandle) -> Result<(), String> {
         *forgot = None;
     }
     crate::talk::clear();
+    crate::talk::guess::clear();
     crate::see::told::clear();
     crate::see::signs::clear();
     crate::see::clear(&app);
@@ -1790,6 +1795,7 @@ pub fn forgot(app: &AppHandle, words: Vec<String>) {
     crate::life::forget(&own);
     crate::will::forget(&own);
     crate::talk::forget(&words);
+    crate::talk::guess::forget(&words);
     crate::see::told::forget(&words);
     crate::see::eyes::forget(&words);
     crate::music::forget(&words);
@@ -1899,6 +1905,8 @@ fn compose(app: &AppHandle, agent: &mut Agent, room: Room, prompt: &str, request
     let inner = if crate::see::signs::fits(room, agent.light, request.is_some()) { inner + &crate::see::signs::for_chat(app, agent.conversation) } else { inner };
     // ネムが自分からしたこと（意思）と、話に出てきた昔のこと。前に渡したのと同じなら空
     let inner = if owner == Owner::Nemu && !agent.light { inner + &crate::will::for_chat(room, agent.conversation, request, !matches!(when, When::Ahead(_))) + &crate::will::body::for_chat(agent.conversation, request) } else { inner };
+    // ネムの推測の書き方と、その記録（設定でオンのときの、ネムとの個チャだけ）
+    let inner = if owner == Owner::Nemu && room == Room::Nemu && !agent.light && request.is_some() { inner + &crate::talk::guess::for_chat(crate::talk::heavy_in(room)) } else { inner };
     let unheard = if std::mem::take(&mut agent.unheard) { UNHEARD } else { "" };
     let sent = match (agent.fresh, memory::startup_context(owner)) {
         (true, Some(context)) => format!("{context}{told}{note}{inner}{unheard}{prompt}"),
@@ -1961,6 +1969,16 @@ fn speak(app: &AppHandle, slot: &mut Option<Agent>, room: Room, prompt: &str, sa
         Some(opener) => result.map(|r| Reply { text: crate::hear::predict::joined(opener, &r.text), ..r }),
         None => result,
     };
+    // 返事の最後の推測の行は、本文から外す（`talk/guess.rs`）
+    let mut guessed = String::new();
+    let result = result.map(|mut r| {
+        let (body, tail) = crate::talk::guess::split(&r.text, r.stopped);
+        if body.len() < r.text.len() {
+            guessed = tail.to_string();
+            r.text = body.trim_end().to_string();
+        }
+        r
+    });
     memory::end_turn();
     let differs = sound::differs().is_some();
     let passed = result.as_ref().is_ok_and(|r| !r.stopped && r.reaction.is_none() && (r.text.trim().is_empty() || room::is_pass(&r.text)));
@@ -1971,6 +1989,12 @@ fn speak(app: &AppHandle, slot: &mut Option<Agent>, room: Room, prompt: &str, sa
     }
     if request.is_some() && !differs && !skip {
         crate::persona::replied(room, result.as_ref().ok().filter(|r| !r.stopped && !room::is_pass(&r.text)).map(|r| r.text.as_str()));
+    }
+    // 聞いたことを覚えたあとに、この返事の推測を残す（次の指摘は、この返事へのもの）
+    let spoke = result.as_ref().is_ok_and(|r| !r.stopped && !room::is_pass(&r.text) && !r.text.trim().is_empty());
+    if request.is_some() && spoke && !differs && !skip && !QUIET.load(Ordering::SeqCst) && room == Room::Nemu && agent.owner == Owner::Nemu {
+        let keep = !diary::secret(room, asked) && !request.is_some_and(crate::talk::asks_to_keep);
+        crate::talk::guess::replied(&guessed, keep);
     }
     if result.is_ok() {
         agent.told.clear();
