@@ -2,7 +2,7 @@
 
 - 日付：2027-01-02
 - 決めた人：タコ山田（話しているあいだも頭脳に渡す・相手の反応を予測して返事を早くする、を試しに作る）。渡し方・当て方・数値は AI が決めた
-- 関わる決定：[071](071-early-reply.md)・[079](079-wait-by-words.md)・[094](094-quick-brain-for-voice.md)
+- 関わる決定：[071](071-early-reply.md)・[079](079-wait-by-words.md)・[094](094-quick-voice-brain.md)
 
 ## 決めたこと
 
