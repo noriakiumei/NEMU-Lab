@@ -105,8 +105,9 @@ impl Agent {
                     if event["type"] == "content_block_delta" {
                         if let Some(delta) = event["delta"]["text"].as_str() {
                             streamed.push_str(delta);
-                            emit_delta(app, delta);
-                            emit_speech_delta(app, delta);
+                            let delta = crate::hear::predict::unrepeated(&mut self.echo, delta);
+                            emit_delta(app, &delta);
+                            emit_speech_delta(app, &delta);
                         }
                     }
                     // 道具を呼んだあと、次の文が来たら区切る

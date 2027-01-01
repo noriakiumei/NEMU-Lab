@@ -64,6 +64,8 @@ pub(super) struct Early {
     pub(super) fresh: bool,
     /// 付けた手がかり（`cues_for` の順）
     pub(super) told: [bool; 2],
+    /// 反応の予測を添えていれば Some。中は、当たったときの出だし（決定 103）
+    pub(super) guess: Option<Option<String>>,
 }
 
 /// いま先に用意していることば（部屋・ことば）と、その扱い。用意していなければ None
@@ -131,12 +133,19 @@ pub fn start(app: &AppHandle, text: &str, still: impl Fn() -> bool) {
     }
     let owner = memory::active();
     let room = Room::with(owner);
-    {
+    loop {
         let mut now = now();
-        if now.is_some() {
-            return;
+        match now.as_ref() {
+            None => {
+                *now = Some((room, text.to_string(), Step::Wait));
+                break;
+            }
+            // 捨てた用意が止まりきるのを待つ。待たずにやめると、最後の 1 回が抜ける
+            Some((.., Step::Drop)) if still() => {}
+            Some(_) => return,
         }
-        *now = Some((room, text.to_string(), Step::Wait));
+        drop(now);
+        std::thread::sleep(Duration::from_millis(30));
     }
     let _clear = Clear;
     // `chat_send` は BUSY を立ててから `decide` を呼ぶので、ここで見れば行き違わない
@@ -157,8 +166,9 @@ pub fn start(app: &AppHandle, text: &str, still: impl Fn() -> bool) {
     let result = agent.drop_early().and_then(|_| {
         crate::hear::pace::ahead();
         let (sent, told) = compose(app, agent, room, &voice_prompt(text, ""), Some(text), When::Ahead(text));
-        let early = Early { room, text: text.to_string(), fresh, told };
-        agent.ask_early(early, &sent, step)
+        let (note, guess) = crate::hear::predict::note(text).map_or((String::new(), None), |(note, opener)| (note, Some(opener)));
+        let early = Early { room, text: text.to_string(), fresh, told, guess };
+        agent.ask_early(early, &(sent + &note), step)
     });
     if result.is_err() {
         if let Some(agent) = slot.as_ref() {
@@ -232,7 +242,7 @@ impl Agent {
         if again || !self.cues.is_empty() {
             return self.drop_early();
         }
-        self.early = None;
+        self.guess = self.early.take().and_then(|early| early.guess);
         self.asked = true;
         Ok(())
     }

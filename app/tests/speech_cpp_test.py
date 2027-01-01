@@ -316,6 +316,20 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(reader.clips[0][0].key[0], "今日は何をしてたの？")
         self.assertEqual(len(self.started), 1)
 
+    def test_an_opener_made_ahead_is_not_made_again(self):
+        """Decision 103: nothing sounds while it is made, and the answer that starts with it finds it."""
+        reader = self.reader()
+        reader.handle({"type": "warm"})
+        self.assertTrue(wait_until(lambda: reader.engine is not None))
+        reader.handle({"type": "ahead", "lines": ["だよね。"], "sleepiness": 0})
+        self.assertTrue(wait_until(lambda: reader.cache and not reader.ahead and not reader.nod_making))
+        self.assertFalse(reader.clips or reader.jobs)
+        reader.handle({"type": "chatStart"})
+        reader.handle({"type": "chatNext", "sleepiness": 0})
+        reader.handle({"type": "chatDelta", "text": "だよね。"})
+        self.assertTrue(wait_until(lambda: reader.clips))
+        self.assertEqual((reader.clips[0][0].key[0], reader.clips[0][2]), ("だよね。", "memory"))
+
     def test_stop_while_a_line_is_made_drops_it_and_the_next_answer_is_read(self):
         reader = self.reader(step=0.3)
         reader.handle({"type": "chatStart"})

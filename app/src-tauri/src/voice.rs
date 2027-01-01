@@ -130,6 +130,13 @@ pub enum VoiceRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         answer: Option<u64>,
     },
+    /// 予測した反応への出だしを、先に作っておく（鳴らさない。決定 103）。バックエンドだけが送る
+    Ahead {
+        lines: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mood: Option<String>,
+        sleepiness: f32,
+    },
     ChatDelta { text: String },
     ChatFinish { text: String },
     ChatStop,

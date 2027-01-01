@@ -119,6 +119,8 @@ struct Turn {
     early: Early,
     drops: u32,
     cold: bool,
+    /// 反応の予測を添えていれば Some。当たって出だしから話したら true
+    guess: Option<bool>,
     with: String,
     /// 声のワーカーに渡した、返事の番号
     speech: Option<u64>,
@@ -161,6 +163,9 @@ struct Row {
     drops: u32,
     /// 頭脳の起動がふくまれる
     cold: bool,
+    /// 反応の予測を添えたか（決定 103）。当たって出だしから話したら true
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    guess: Option<bool>,
     /// 頭脳・モデル・エフォート
     with: String,
     /// 聞いたことばと返事の字数
@@ -194,6 +199,7 @@ impl Turn {
             early: Early::None,
             drops: 0,
             cold: false,
+            guess: None,
             with: String::new(),
             speech: None,
             sounded: None,
@@ -220,6 +226,7 @@ impl Turn {
             early: self.early,
             drops: self.drops,
             cold: self.cold,
+            guess: self.guess,
             with: self.with.clone(),
             letters: [self.heard.chars().count(), self.reply.chars().count()],
             end: self.end.unwrap_or(End::Failed),
@@ -319,6 +326,13 @@ pub fn asking(used: bool, with: String) {
     lock(&NOW).asking(used, with, Instant::now());
 }
 
+/// 反応の予測を添えた返事。`hit` なら、当たって出だしから話した
+pub fn guessed(hit: bool) {
+    if let Some(turn) = lock(&NOW).open() {
+        turn.guess = Some(hit);
+    }
+}
+
 /// 返事を読み上げる番号が決まった
 pub fn speech(number: u64) {
     if let Some(turn) = lock(&NOW).open().filter(|turn| turn.asked.is_some()) {
@@ -412,6 +426,7 @@ fn keep_in(path: &Path, turn: Turn) -> std::io::Result<()> {
 /// 使う人が何かを忘れさせた：ここに置いたことばは、全部忘れる
 pub fn forget_words(app: &AppHandle) {
     forget();
+    super::predict::forget();
     let _ = app.emit_to("settings", "hear-pace", ());
 }
 
@@ -472,6 +487,8 @@ pub struct State {
     held: usize,
     early: BTreeMap<Early, usize>,
     drops: u32,
+    /// 反応の予測を添えた返事の数と、そのうち当たった数
+    guesses: [usize; 2],
     causes: BTreeMap<Cause, usize>,
     /// 最後に使ったのが新しいものから
     brains: Vec<Group>,
@@ -528,6 +545,7 @@ fn summary(rows: &[Row], limit: usize, words: &VecDeque<(String, String, String)
         held: rows.iter().filter(|row| row.held >= HELD).count(),
         early: count(|row| Some(row.early)),
         drops: rows.iter().map(|row| row.drops).sum(),
+        guesses: [rows.iter().filter(|row| row.guess.is_some()).count(), rows.iter().filter(|row| row.guess == Some(true)).count()],
         causes,
         brains: by_brain(rows),
         recent: rows.iter().rev().take(limit).map(shown).collect(),
@@ -659,7 +677,7 @@ mod tests {
     }
 
     fn row(total: f32) -> Row {
-        Row { at: total.to_string(), wait: Some(1.0), text: 0.0, held: 0.0, think: Some(total - 1.5), voice: Some(0.5), stt: None, brain: None, making: None, early: Early::None, drops: 1, cold: false, with: String::new(), letters: [1, 2], end: End::Said, off: None }
+        Row { at: total.to_string(), wait: Some(1.0), text: 0.0, held: 0.0, think: Some(total - 1.5), voice: Some(0.5), stt: None, brain: None, making: None, early: Early::None, drops: 1, cold: false, guess: None, with: String::new(), letters: [1, 2], end: End::Said, off: None }
     }
 
     #[test]

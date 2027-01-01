@@ -966,6 +966,15 @@ pub(crate) fn ask_once(prompt: &str) -> Option<String> {
 
 /// `ask_once` を、頭脳を決めて呼ぶ
 pub(crate) fn ask_once_with(brain: crate::cli::Brain, exe: &std::path::Path, prompt: &str) -> Option<String> {
+    ask(brain, exe, &[], prompt)
+}
+
+/// `ask_once` を、Claude Code のモデルを決めて呼ぶ
+pub(crate) fn ask_once_model(exe: &std::path::Path, model: &str, prompt: &str) -> Option<String> {
+    ask(crate::cli::Brain::Claude, exe, &["--model", model], prompt)
+}
+
+fn ask(brain: crate::cli::Brain, exe: &std::path::Path, extra: &[&str], prompt: &str) -> Option<String> {
     use std::io::{Read, Write};
     use std::process::Stdio;
     // AI との接続に同意していなければ、起こさない
@@ -987,6 +996,7 @@ pub(crate) fn ask_once_with(brain: crate::cli::Brain, exe: &std::path::Path, pro
             command.args(["--input-format", "stream-json", "--output-format", "stream-json"]);
         }
     }
+    command.args(extra);
     let prompt = match brain {
         crate::cli::Brain::Antigravity => format!("{}\n", crate::chat::agy_user_line(prompt)),
         _ => prompt.to_string(),

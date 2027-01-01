@@ -47,6 +47,8 @@ pub struct Found {
 pub enum Event {
     /// 話しはじめた
     Began,
+    /// 0.3 秒ほど黙った（まだ話の途中かもしれない）。言い終えた形なら、ここまでのことばで用意を始める。中身は、ことばの終わりの位置
+    Lull(usize),
     /// 少し黙った。ここまでのことばで、用意を始める（前の用意は捨てる）
     Paused,
     /// 黙っていたが、また話しはじめた。用意を捨てる
@@ -75,6 +77,8 @@ pub struct Talk {
     since: usize,
     /// これより前は、使う人の声ではない（`start_at`）
     floor: usize,
+    /// `Lull` を出して、そのあと声がしていない
+    lulled: bool,
 }
 
 impl Talk {
@@ -86,6 +90,12 @@ impl Talk {
     /// 黙っているか（用意があるか）
     pub fn quiet(&self) -> bool {
         self.quiet
+    }
+
+    /// `Lull(to)` までのことばの範囲と、そのあいだの間
+    pub fn so_far(&self, to: usize) -> (Span, &[Span]) {
+        let start = self.said.map_or(self.began, |said| said.0);
+        ((start.max(self.floor), to), &self.gaps)
     }
 
     /// ここより前に聞いたものは、使う人の声ではなかった（NEMU. の声の消し残り）。まだ区切れていない声も、ここから数える
@@ -145,7 +155,7 @@ impl Talk {
         }
         // 間のあとの短いことば（「明日の……朝」）は、はっきりした声としては届かない。それだけでは話を始めない
         if (self.quiet || more) && !found.voiced {
-            for (from, to) in found.short {
+            for &(from, to) in &found.short {
                 let end = self.said.map_or(usize::MAX, |said| said.1);
                 if to > end.saturating_add(rate / 10) {
                     self.add((from.max(end), to));
@@ -154,8 +164,16 @@ impl Talk {
             }
         }
         if found.voiced {
-            if std::mem::take(&mut self.quiet) {
+            // `Lull` のあと、また声がした（用意を捨てる）
+            let resumed = found.near && std::mem::take(&mut self.lulled);
+            if std::mem::take(&mut self.quiet) || resumed {
                 events.push(Event::Resumed);
+            }
+            // 短い区切り（`short`）は 0.3 秒の黙りで届く。物音だけのこともあるので、話しはじめから短すぎるものは出さない
+            let end = found.short.iter().map(|short| short.1).filter(|&to| to > self.began.max(self.floor) + rate * STARTED / 10).max();
+            if let Some(end) = end.filter(|_| !found.near && self.talking) {
+                self.lulled = true;
+                events.push(Event::Lull(end));
             }
             return events;
         }
@@ -215,6 +233,22 @@ mod tests {
             assert_eq!(talk.step(at, RATE, quiet(), wait(ending)), [Over], "{ending:?}");
             assert_eq!(talk.step(at + 90, RATE, quiet(), WAIT), [], "次の話に持ち越さない");
         }
+    }
+
+    /// 0.3 秒の黙り（決定 103）。声がまたしたら用意を捨てる。0.9 秒の黙りは、いままでどおり
+    #[test]
+    fn a_short_silence_is_told_before_the_pause() {
+        let lull = |to: usize| Found { voiced: true, short: vec![(0, to)], ..quiet() };
+        let mut talk = Talk::default();
+        assert_eq!(talk.step(4, RATE, voiced(), WAIT), [Began]);
+        assert_eq!(talk.step(9, RATE, lull(5), WAIT), [], "話しはじめの短い物音は数えない");
+        assert_eq!(talk.step(15, RATE, lull(12), WAIT), [Lull(12)]);
+        assert_eq!(talk.so_far(12).0, (0, 12));
+        assert_eq!(talk.step(16, RATE, Found { voiced: true, ..quiet() }, WAIT), []);
+        assert_eq!(talk.step(17, RATE, voiced(), WAIT), [Resumed]);
+        assert_eq!(talk.step(18, RATE, voiced(), WAIT), [], "捨てるのは 1 回");
+        assert_eq!(talk.step(25, RATE, lull(22), WAIT), [Lull(22)]);
+        assert_eq!(talk.step(33, RATE, piece(0, 22), WAIT), [Paused]);
     }
 
     #[test]

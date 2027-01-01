@@ -763,6 +763,7 @@ class Reader:
         self.told = None  # the (pattern, state) last told to the app
         self.wanted = None  # the voice the engine is being loaded for
         self.nods = {}  # key -> the clip of a nod, or None when it could not be made
+        self.ahead = deque()  # openers to make before they are needed (decision 103), (line, mood, sleepiness)
         self.nods_wanted = False  # the app asked for a nod: the ones missing are made in the next quiet moment
         self.nod_making = False  # one is being made: whatever else the voice is asked for stops it
         self.nodded = None  # the key of the last one
@@ -937,6 +938,51 @@ class Reader:
     def nod_keys(self):
         return [self.key(text, "neutral") for text in NODS]
 
+    def ahead_due(self):
+        """The next piece of an opener to make, or None. Like a nod: only with speech.cpp already loaded, never
+        before a sentence that waits, and never for another voice than the one the answers are made in."""
+        if not self.speech or self.jobs or self.clips or self.read_elsewhere() or (self.chat and not self.finishing):
+            return None
+        engine = self.engine
+        if engine is None or getattr(engine, "gone", lambda: False)() or self.pattern.voice not in getattr(engine, "voices", (self.pattern.voice,)):
+            return None
+        while self.ahead:
+            text, mood, sleepiness = self.ahead[0]
+            # the same style and the same pieces as `add` gives the first sentence of an answer, so that it is found
+            style = self.pattern.choose(text, delivery.Context(mood, sleepiness, ()))
+            for piece in quick_start(text, style):
+                key = self.key(piece, style)
+                if not self.get_clip(key):
+                    return key
+            self.ahead.popleft()
+        return None
+
+    def make_ahead(self, engine, key):
+        """Whether the engine is still good afterwards. A line that fails is given up."""
+        good, shared = True, getattr(engine, "device", "") == "gpu"
+        if shared:
+            making(True)
+        try:
+            wave = engine.render(*key)
+            with self.changed:
+                self.remember(key, wave)
+            note("ahead_made", length=wave_seconds(wave))
+        except Cancelled:
+            pass
+        except Exception as error:  # an opener is never worth more than the voice itself
+            print(f"ahead error: {type(error).__name__}: {str(error)[:120]}", file=sys.stderr, flush=True)
+            good = isinstance(error, (wav.Error, EOFError))
+            with self.changed:
+                self.ahead.clear()
+            if not good:
+                self.gpu_failed(engine, error)
+        finally:
+            if shared:
+                making(False)
+        with self.changed:
+            self.nod_making = False
+        return good
+
     def nod_due(self):
         """The next nod to make, or None. Only with speech.cpp already loaded, and never beside an answer."""
         if not self.nods_wanted or not self.speech or self.chat or self.jobs or self.clips or self.playing or self.read_elsewhere():
@@ -1031,6 +1077,12 @@ class Reader:
                 if self.speech and (message.get("load") or chosen.id != patterns.DEFAULT):
                     self.prepare = True  # its voice joins the model now, not inside the next answer
                     self.preload = self.preload or not self.rested
+            elif kind == "ahead":
+                felt = not self.stands_in
+                mood = str(message.get("mood") or "") if felt else ""
+                sleepiness = float(message.get("sleepiness") or 0) if felt else 0.0
+                self.ahead = deque((part, mood, sleepiness) for line in message.get("lines", [])
+                                   for part in speech_parts(str(line), True))
             elif kind == "nod":
                 self.nod(float(message.get("within") or 0))
             elif kind == "hush":
@@ -1129,6 +1181,8 @@ class Reader:
                 note("kept", turn=self.turn, by=message.get("by"))
                 self.hushed_until = 0.0  # no "go on" follows a stop: do not leave the line resting
             elif kind in ("stop", "forget") or (kind == "chatStop" and self.chat):
+                if kind == "forget":
+                    self.ahead.clear()
                 self.reset(forget=kind == "forget", why=kind, by=message.get("by"))
             self.changed.notify_all()
 
@@ -1232,7 +1286,8 @@ class Reader:
             with self.changed:
                 # While a clip plays, allow one more to be generated and buffered.
                 available = self.changed.wait_for(
-                    lambda: self.rest_changed or self.preload or self.prepare or (self.jobs and not self.clips) or self.nod_due(),
+                    lambda: self.rest_changed or self.preload or self.prepare or (self.jobs and not self.clips)
+                    or self.ahead_due() or self.nod_due(),
                     (self.rest_seconds if self.speech else IDLE_SECONDS) if engine else None,  # None: kept
                 )
                 if self.rest_changed:  # the settings changed how long it is kept: wait again, from now
@@ -1246,8 +1301,9 @@ class Reader:
                     note("engine", state="unloaded", reason="idle")
                     self.rested = True
                     continue
-                nod = None if self.preload or self.prepare else self.nod_due()  # None too while a line waits
-                self.nod_making = nod is not None
+                ahead = None if self.preload or self.prepare else self.ahead_due()
+                nod = None if self.preload or self.prepare or ahead else self.nod_due()  # None too while a line waits
+                self.nod_making = nod is not None or ahead is not None  # either is stopped when the voice is wanted
                 # With ElevenLabs, load Irodori only when it is needed as the fallback.
                 preload, self.preload = self.preload and not self.cloud_ready(), False
                 prepare, self.prepare = self.prepare, False
@@ -1255,8 +1311,8 @@ class Reader:
                 self.rendering = job
                 clip = self.get_clip(job.key) if job else None
                 wanted = pattern_of(job.key) if job else self.pattern  # the voice the engine must know now
-            if nod:
-                if not self.make_nod(engine, nod):
+            if ahead or nod:
+                if not (self.make_ahead(engine, ahead) if ahead else self.make_nod(engine, nod)):
                     engine.close()
                     engine = self.engine = None
                 continue

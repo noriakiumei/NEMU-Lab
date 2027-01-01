@@ -12,7 +12,7 @@ type Row = {
 type Group = { with: string; count: number; brain: Spread | null; total: Spread | null; off: number };
 export type PaceState = {
   count: number; stages: (Spread | null)[]; work: (Spread | null)[]; held: number; drops: number;
-  early: Partial<Record<Early, number>>; causes: Partial<Record<Cause, number>>; brains: Group[]; recent: Row[];
+  early: Partial<Record<Early, number>>; guesses: [number, number]; causes: Partial<Record<Cause, number>>; brains: Group[]; recent: Row[];
 };
 
 const STAGES = ["話し終わりを待つ", "文字にする", "考える（最初の文字まで）", "声にする（音が出るまで）", "合計"];
@@ -42,8 +42,9 @@ export function heldNote(state: Pick<PaceState, "held">): string {
 }
 
 /** 先に考え始めた返事（決定 071）を、どうしたか */
-export function earlyNote({ early, drops }: Pick<PaceState, "early" | "drops">): string {
-  return `先に考え始めた返事：使った ${early.used ?? 0} 回・捨てて考え直した ${early.dropped ?? 0} 回・先に考え始めなかった ${early.none ?? 0} 回。話の途中もふくめて、捨てた用意は ${drops} 個です。`;
+export function earlyNote({ early, drops, guesses: [tried, hit] }: Pick<PaceState, "early" | "drops" | "guesses">): string {
+  const guessed = tried ? `反応を予測していた ${tried} 回のうち、当たって出だしから話したのは ${hit} 回です。` : "";
+  return `先に考え始めた返事：使った ${early.used ?? 0} 回・捨てて考え直した ${early.dropped ?? 0} 回・先に考え始めなかった ${early.none ?? 0} 回。話の途中もふくめて、捨てた用意は ${drops} 個です。${guessed}`;
 }
 
 export function causeNote({ causes, count }: Pick<PaceState, "causes" | "count">): string {
