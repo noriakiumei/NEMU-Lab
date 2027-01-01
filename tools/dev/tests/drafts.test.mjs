@@ -14,6 +14,9 @@ import { autoBlock, brief, fit, saveFacts, syncRecord } from "../lib/resume.mjs"
 import { git } from "../lib/sh.mjs";
 import "./tmp.mjs";
 
+// 記録の置き場所は、動かした日の年（JST。records.mjs と同じ）
+const YEAR = new Date(Date.now() + 9 * 36e5).getUTCFullYear();
+
 Object.assign(process.env, { GIT_AUTHOR_NAME: "test", GIT_AUTHOR_EMAIL: "test@example.invalid", GIT_COMMITTER_NAME: "test", GIT_COMMITTER_EMAIL: "test@example.invalid", GIT_CONFIG_NOSYSTEM: "1" });
 const DEV = join(dirname(fileURLToPath(import.meta.url)), "..", "dev.mjs");
 const at = new Date("2026-12-17T11:00:00Z");
@@ -265,12 +268,12 @@ test("同じ作業の記録を同時に作っても 1 つだけ。下書きの�
   const all = await Promise.all([cli("record", "same"), cli("record", "same"), cli("record", "other"), cli("record", "--save", "--next", "続き"),
     syncRecord({ cwd: w, session: "S", ai: "claude", deep: false })]);
   for (const x of all.slice(0, 4)) assert.equal(x.code, 0, x.text);
-  const made = readdirSync(join(w, "docs/records/2026"));
+  const made = readdirSync(join(w, `docs/records/${YEAR}`));
   assert.equal(made.length, 1, made.join("、"));
   const { draft } = readDraft(draftDir(w), "issue-1");
   assert.equal(draft.next, "続き");
   assert.deepEqual(draft.sessions.map((s) => s.ai).sort(), ["claude", "codex"]);
-  assert.equal(draft.record, `docs/records/2026/${made[0]}`);
+  assert.equal(draft.record, `docs/records/${YEAR}/${made[0]}`);
   assert.deepEqual(readdirSync(draftDir(w)).filter((f) => /lock|tmp/.test(f)), [], "ロックも一時ファイルも残らない");
 });
 
