@@ -6,6 +6,11 @@ const FIRST: usize = 4;
 /// 相づちのあいだを、これだけあける（秒）。人は話 1 分に 6 回ほど打つので、その半分までにする
 const EVERY: usize = 18;
 
+/// MaAI の予測で打つとき（#348）：この確率から打つ
+const LIKELY: f32 = 0.62;
+/// MaAI の予測で打つとき：相づちのあいだを、これだけあける（秒）
+const EVERY_PREDICTED: usize = 4;
+
 /// マイクの音の位置（サンプル）で数える
 #[derive(Default)]
 pub struct Breaths {
@@ -24,6 +29,17 @@ impl Breaths {
             self.last = Some(now);
         }
         breath
+    }
+
+    /// 息つぎのかわりに、MaAI の相づちの確率 `p` で決める。`began` は `step` と同じ
+    pub fn predicted(&mut self, now: usize, rate: usize, began: Option<usize>, p: f32) -> bool {
+        self.voiced = false;
+        let far = |from: usize, seconds: usize| now.saturating_sub(from) >= seconds * rate;
+        let nod = p >= LIKELY && began.is_some_and(|began| far(began, FIRST)) && self.last.is_none_or(|last| far(last, EVERY_PREDICTED));
+        if nod {
+            self.last = Some(now);
+        }
+        nod
     }
 }
 
@@ -46,6 +62,14 @@ mod tests {
     fn a_long_talk_gets_a_nod_at_its_first_breath_and_not_at_every_one() {
         // 5 秒ごとに 0.5 秒の息つぎ
         assert_eq!(nods(600, |_| Some(0), |t| t % 50 < 45), [45, 245, 445]);
+    }
+
+    #[test]
+    fn a_prediction_nods_only_in_a_long_talk_and_not_too_often() {
+        let mut breaths = Breaths::default();
+        let nods: Vec<usize> = (0..150).filter(|&t| breaths.predicted(t, 10, Some(0), if t % 10 == 0 { 0.7 } else { 0.3 })).collect();
+        assert_eq!(nods, [40, 80, 120]);
+        assert!(!Breaths::default().predicted(100, 10, None, 0.9));
     }
 
     #[test]
