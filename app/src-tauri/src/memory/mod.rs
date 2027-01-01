@@ -728,6 +728,8 @@ fn forget_with(owner: Owner, query: &str, known: bool) -> String {
     // 会話の流れを新しくし、忘れたものがあればチャットの記録からも消す（返事が終わってから。`chat::forgot`）。
     // 当てはまる記憶がなかったときは、関係ないやりとりを消さないように、チャットにはことばを渡さない。
     // 任せた作業の記録と「！」は、記憶になくても、頼まれたことばをふくむものを消す（`tasks::forget`）
+    // ネムの推測は、記憶に当てはまる行がなくても消す
+    crate::talk::guess::forget(&[query.to_string()]);
     if let Some(app) = APP.get() {
         let words = chat_words(query, &gone, known);
         if words.is_empty() {

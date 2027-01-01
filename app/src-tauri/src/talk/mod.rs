@@ -921,6 +921,9 @@ pub fn said(room: Room, who: Owner, text: &str, source: Source, secret: bool) {
         t.room_mut(room).said(who, text, source, secret, now());
         t.save();
     });
+    if room == Room::Nemu {
+        guess::said();
+    }
 }
 
 /// 見せる直前：言ってよければ、言ったこととして記録する

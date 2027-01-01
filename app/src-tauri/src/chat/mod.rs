@@ -1906,7 +1906,7 @@ fn compose(app: &AppHandle, agent: &mut Agent, room: Room, prompt: &str, request
     // ネムが自分からしたこと（意思）と、話に出てきた昔のこと。前に渡したのと同じなら空
     let inner = if owner == Owner::Nemu && !agent.light { inner + &crate::will::for_chat(room, agent.conversation, request, !matches!(when, When::Ahead(_))) + &crate::will::body::for_chat(agent.conversation, request) } else { inner };
     // ネムの推測の書き方と、その記録（設定でオンのときの、ネムとの個チャだけ）
-    let inner = if owner == Owner::Nemu && room == Room::Nemu && !agent.light && request.is_some() { inner + &crate::talk::guess::for_chat(crate::talk::heavy_in(room)) } else { inner };
+    let inner = if owner == Owner::Nemu && room == Room::Nemu && !agent.light && request.is_some() { inner + &crate::talk::guess::for_chat(crate::talk::heavy_in(room) || matches!(when, When::Ahead(text) if crate::talk::words::feeling(text).is_some_and(|(f, _)| f.heavy()))) } else { inner };
     let unheard = if std::mem::take(&mut agent.unheard) { UNHEARD } else { "" };
     let sent = match (agent.fresh, memory::startup_context(owner)) {
         (true, Some(context)) => format!("{context}{told}{note}{inner}{unheard}{prompt}"),
@@ -1972,7 +1972,7 @@ fn speak(app: &AppHandle, slot: &mut Option<Agent>, room: Room, prompt: &str, sa
     // 返事の最後の推測の行は、本文から外す（`talk/guess.rs`）
     let mut guessed = String::new();
     let result = result.map(|mut r| {
-        let (body, tail) = crate::talk::guess::split(&r.text, r.stopped);
+        let (body, tail) = crate::talk::guess::strip(&r.text, r.stopped);
         if body.len() < r.text.len() {
             guessed = tail.to_string();
             r.text = body.trim_end().to_string();
@@ -1991,10 +1991,10 @@ fn speak(app: &AppHandle, slot: &mut Option<Agent>, room: Room, prompt: &str, sa
         crate::persona::replied(room, result.as_ref().ok().filter(|r| !r.stopped && !room::is_pass(&r.text)).map(|r| r.text.as_str()));
     }
     // 聞いたことを覚えたあとに、この返事の推測を残す（次の指摘は、この返事へのもの）
-    let spoke = result.as_ref().is_ok_and(|r| !r.stopped && !room::is_pass(&r.text) && !r.text.trim().is_empty());
-    if request.is_some() && spoke && !differs && !skip && !QUIET.load(Ordering::SeqCst) && room == Room::Nemu && agent.owner == Owner::Nemu {
-        let keep = !diary::secret(room, asked) && !request.is_some_and(crate::talk::asks_to_keep);
-        crate::talk::guess::replied(&guessed, keep);
+    if request.is_some() && !differs && !skip && !QUIET.load(Ordering::SeqCst) && room == Room::Nemu && agent.owner == Owner::Nemu {
+        let body = result.as_ref().ok().filter(|r| !r.stopped && !room::is_pass(&r.text)).map_or("", |r| r.text.trim());
+        let keep = !body.is_empty() && !diary::secret(room, asked) && !request.is_some_and(crate::talk::asks_to_keep);
+        crate::talk::guess::replied(body, &guessed, keep, |text| diary::hidden(text, Some(Origin { conversation: origin.conversation, room, asked })));
     }
     if result.is_ok() {
         agent.told.clear();

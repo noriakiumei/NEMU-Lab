@@ -10,6 +10,7 @@
 //! - 相手の反応の予測の記録とは別。記録はこの PC の中だけ（暗号化して `guesses.bin`）
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use chrono::{Duration, Local, NaiveDate, NaiveDateTime};
@@ -17,8 +18,10 @@ use serde::{Deserialize, Serialize};
 
 use super::words;
 
-/// 返事の最後の行の始まり
-const OPENS: [&str; 2] = ["［推測", "[推測"];
+/// 返事の最後の行の始まり（行の頭にあるものだけ）
+const OPENS: [&str; 2] = ["［推測=", "[推測="];
+/// 起動してから書き方を渡したか。渡していなければ、返事には手を付けない（オフのときは、何も変わらない）
+static TAUGHT: AtomicBool = AtomicBool::new(false);
 /// 自信（%）：はじめの値（低・中・高）、重ねて育つ分と上限、下げる 1 段と下限
 const START: [u8; 3] = [35, 50, 65];
 const GROW: u8 = 5;
@@ -35,7 +38,7 @@ const SAME: f64 = 0.6;
 const ANSWERS: i64 = 30;
 /// 振り返りを口にしてよい長さ（日）と、「合ってた」で戻せる長さ（日）
 const MENTION_DAYS: i64 = 2;
-const RESTORE_DAYS: i64 = 30;
+const RESTORE_DAYS: i64 = 3;
 /// 「もと」に書かれた中身が、この近さなら、その推測をもとにしたとみなす
 const SOURCE: f64 = 0.5;
 /// 残す件数（越えたら、下げても外れてもいない古いものから消す）
@@ -96,9 +99,11 @@ struct Pointout {
     at: NaiveDateTime,
     /// 似たものを探したか
     searched: bool,
-    /// 振り返って口にする 1 件と、頭脳に渡して返事が出たとき
+    /// 振り返って口にする 1 件、頭脳に渡して返事が出たとき、返事で本当に聞いたか
     mention: Option<u64>,
     said: Option<NaiveDateTime>,
+    #[serde(default)]
+    asked: bool,
     restored: bool,
 }
 
@@ -125,23 +130,39 @@ pub struct Book {
     /// 頭脳に振り返りを渡している指摘（返事が出たら、言ったことにする）
     #[serde(skip)]
     offering: Option<u64>,
+    /// 直前の返事が、まだ会話の記録（`talk::said`）に届いていない
+    #[serde(skip)]
+    unsaid: bool,
+    /// この番の返事を作っているあいだに忘れたことば（その返事の推測を残さない）
+    #[serde(skip)]
+    forgotten: Vec<String>,
 }
 
 // ---- 返事の最後の行を外す ----
 
 /// 返事の本文と、そのうしろの推測の行。`partial`（届いている途中・止めた返事）なら、書きかけの始まりも本文に出さない
 pub fn split(text: &str, partial: bool) -> (&str, &str) {
-    if let Some(at) = OPENS.iter().filter_map(|o| text.find(o)).min() {
+    let line_head = |at: usize| text[..at].trim_end_matches([' ', '　']).ends_with('\n') || text[..at].trim().is_empty();
+    if let Some(at) = OPENS.iter().flat_map(|o| text.match_indices(o).map(|(at, _)| at)).filter(|&at| line_head(at)).min() {
         return (&text[..at], &text[at..]);
     }
     if partial {
-        for (at, _) in text.char_indices().rev().take(3) {
-            if !text[..at].trim().is_empty() && OPENS.iter().any(|o| o.starts_with(&text[at..])) {
+        for (at, _) in text.char_indices().rev().take(4) {
+            if !text[..at].trim().is_empty() && line_head(at) && OPENS.iter().any(|o| o.starts_with(&text[at..])) {
                 return (&text[..at], "");
             }
         }
     }
     (text, "")
+}
+
+/// 返事から外すところ。書き方を渡していなければ、外さない
+pub fn strip(text: &str, partial: bool) -> (&str, &str) {
+    if TAUGHT.load(Ordering::Relaxed) {
+        split(text, partial)
+    } else {
+        (text, "")
+    }
 }
 
 struct Written {
@@ -217,12 +238,23 @@ fn soft(text: &str) -> bool {
 
 /// はっきりした指摘か。迷ったら、指摘にしない
 fn points_out(text: &str) -> bool {
-    if soft(text) || has(text, &["違う話", "違う曲", "違う日", "違うの", "違いない", "間違いない"]) {
+    // 人から聞いた話の中の「違う」は、指摘ではない
+    if soft(text) || has(text, &["違う話", "違う曲", "違う日", "違いない", "間違いない", "って言", "って怒", "と言", "言われ"]) {
         return false;
     }
     let t = head(text);
-    starts(t, &["違う", "違います", "違くて", "ちがう", "ちがいます", "そうじゃな", "そういうんじゃな", "そんなことな", "そんなことありません", "そんなわけな", "勘違い", "全然違", "ぜんぜん違", "ぜんぜんちが"])
+    // 「違う学校に行く」のような、あとにことばが続くものは入れない
+    let alone = ["違う", "ちがう", "違います", "ちがいます"].iter().filter_map(|w| t.strip_prefix(w)).any(|rest| {
+        rest.is_empty() || starts(rest, &["よ", "って", "ね", "わ", "し", "、", "。", "！", "!", " ", "　", "から", "ん"])
+    });
+    alone
+        || starts(t, &["そうじゃな", "そういうんじゃな", "そんなことな", "そんなことありません", "そんなわけな", "勘違い", "全然違", "ぜんぜん違", "ぜんぜんちが", "違くて"])
         || has(t, &["それ違う", "それは違", "それちがう", "それはちが", "それ変だ", "それ、違", "勘違いしてる", "勘違いだよ"])
+}
+
+/// 文の終わりの記号と「よ」「ね」を外したもの
+fn bare(text: &str) -> &str {
+    text.trim().trim_end_matches(['。', '！', '!', '、', 'よ', 'ね', '〜', 'ー'])
 }
 
 /// その場に限った指摘か
@@ -230,18 +262,25 @@ fn only_now(text: &str) -> bool {
     has(text, &["今日は", "今は", "今回は", "このときは", "この時は", "さっきは"])
 }
 
+/// 当たりだと言っただけのことば（「そうそう、それでね」は話の切り出し）
 fn confirms(text: &str) -> bool {
-    !soft(text) && starts(text.trim(), &["そうそう", "当たり", "あたり！", "正解", "その通り", "そのとおり", "合ってる", "合ってるよ"])
+    !soft(text) && ["そうそう", "当たり", "大当たり", "正解", "その通り", "そのとおり", "合ってる"].contains(&bare(text))
 }
 
-/// 「あれは合ってた」
+/// 「あれは合ってた」（短い形だけ。「さっきのテスト合ってた」は別の話）
 fn takes_back(text: &str) -> bool {
-    if soft(text) || has(text, &["合ってな", "当たってな"]) {
+    if soft(text) {
         return false;
     }
-    let t = head(text);
+    let t = bare(head(text));
+    let what = ["あれは", "あれ", "それは", "それ", "さっきのは", "さっきの", "この前のは", "この前の", "こないだのは", "こないだの", "やっぱり", "やっぱ", ""];
     let right = ["合ってた", "あってた", "当たってた"];
-    starts(t, &right) || (has(t, &["あれ", "それ", "さっき", "この前", "こないだ"]) && has(t, &right))
+    what.iter().any(|w| t.strip_prefix(w).is_some_and(|rest| right.contains(&rest)))
+}
+
+/// 打ち消しや好き嫌いがそろっていなければ、反対の意味かもしれないので、まとめない
+fn same_side(a: &str, b: &str) -> bool {
+    ["ない", "なそう", "なさ", "嫌", "苦手", "じゃな"].iter().all(|w| a.contains(w) == b.contains(w))
 }
 
 // ---- 記録 ----
@@ -326,7 +365,7 @@ impl Book {
             g.lowered.push(Lowered { by: id, from: g.confidence });
             g.confidence = g.confidence.saturating_sub(STEP).max(FLOOR);
             self.recheck(target, id);
-            self.pointouts.push(Pointout { id, target, was, at: now, searched: only_now(text), mention: None, said: None, restored: false });
+            self.pointouts.push(Pointout { id, target, was, at: now, searched: only_now(text), mention: None, said: None, asked: false, restored: false });
             self.counts.pointed += 1;
             self.last.clear();
         } else if confirms(text) {
@@ -344,13 +383,13 @@ impl Book {
 
     /// 「あれは合ってた」：振り返って口にした直後ならその 1 件、そうでなければ、いちばん新しい指摘を丸ごと戻す
     fn restore_latest(&mut self, now: NaiveDateTime) -> bool {
-        let fresh = |p: &&Pointout| !p.restored && now - p.at < Duration::days(RESTORE_DAYS);
+        let fresh = |p: &&Pointout| !p.restored && (now - p.at < Duration::days(RESTORE_DAYS) || p.said.is_some_and(|at| now - at < Duration::minutes(ANSWERS)));
         let mentioned = self
             .pointouts
             .iter()
             .rev()
             .filter(fresh)
-            .find(|p| p.said.is_some_and(|at| now - at < Duration::minutes(ANSWERS)))
+            .find(|p| p.asked && p.said.is_some_and(|at| now - at < Duration::minutes(ANSWERS)))
             .and_then(|p| p.mention);
         if let Some(id) = mentioned {
             if self.right(id) {
@@ -370,8 +409,15 @@ impl Book {
             for g in &mut self.guesses {
                 let Some(at) = g.lowered.iter().position(|l| l.by == by) else { continue };
                 let from = g.lowered.remove(at).from;
-                g.confidence = g.confidence.max(from);
-                if g.state == State::Recheck {
+                // ほかの指摘で下げた分は残す
+                match g.lowered.iter().map(|l| l.from).max() {
+                    Some(other) if g.state != State::Recheck => {
+                        let steps = STEP.saturating_mul(g.lowered.len() as u8);
+                        g.confidence = other.max(from).saturating_sub(steps).max(FLOOR);
+                    }
+                    _ => g.confidence = g.confidence.max(from),
+                }
+                if g.state == State::Recheck && g.lowered.is_empty() {
                     g.state = State::Open;
                 }
                 if g.id == id {
@@ -395,18 +441,27 @@ impl Book {
         true
     }
 
-    /// 返事が出た。`tail` は推測の行。内緒の話などで残さないときは空
-    fn replied(&mut self, tail: &str, now: NaiveDateTime) {
+    /// ネムの返事が出た（黙った・止めたなら `body` は空）。`tail` は推測の行。`hidden` に当たる推測は残さない
+    fn replied(&mut self, body: &str, tail: &str, hidden: impl Fn(&str) -> bool, now: NaiveDateTime) {
         self.settle(now);
-        if let Some(id) = self.offering.take() {
+        if let Some(id) = self.offering.take().filter(|_| !body.is_empty()) {
             if let Some(p) = self.pointouts.iter_mut().find(|p| p.id == id) {
                 p.said = Some(now);
+                p.asked = body.contains("違っ");
             }
         }
         self.last.clear();
         self.last_at = Some(now);
-        for w in parse(tail).into_iter().filter(|w| !words::secret(&w.what)) {
-            let same = self.guesses.iter_mut().find(|g| g.who == w.who && g.kind == w.kind && g.basis == w.basis && words::likeness(&g.what, &w.what) >= SAME);
+        self.unsaid = !body.is_empty();
+        let forgotten = std::mem::take(&mut self.forgotten);
+        let secret = |w: &Written| {
+            [&w.what, &w.scene, &w.who].into_iter().any(|t| words::secret(t) || hidden(t)) || forgotten.iter().any(|f| [&w.what, &w.scene, &w.who].into_iter().any(|t| t.contains(f.as_str())))
+        };
+        for w in parse(tail).into_iter().filter(|w| !secret(w)) {
+            // 外れた・合っていたものにはまとめない（もう一度言えば、また指摘できる）
+            let same = self.guesses.iter_mut().find(|g| {
+                matches!(g.state, State::Open | State::Recheck) && g.who == w.who && g.kind == w.kind && g.basis == w.basis && words::likeness(&g.what, &w.what) >= SAME && same_side(&g.what, &w.what)
+            });
             let id = match same {
                 Some(g) => {
                     if g.state == State::Open {
@@ -435,6 +490,24 @@ impl Book {
             let Some(old) = self.guesses.iter().position(|g| g.state == State::Open && g.lowered.is_empty()) else { break };
             self.guesses.remove(old);
         }
+    }
+
+    /// ネムが何か言った。返事として受け取ったものでなければ（ルーティンや知らせ）、次の「違う」はその推測へのものではない
+    fn said(&mut self) {
+        if !std::mem::take(&mut self.unsaid) {
+            self.last.clear();
+        }
+    }
+
+    /// 「〜は忘れて」。文で渡されたときは、その中の話題のことばでも消す
+    fn forget(&mut self, gone: &[String]) {
+        let mut all: Vec<String> = Vec::new();
+        for text in gone.iter().filter(|t| !t.trim().is_empty()) {
+            all.push(text.trim().to_string());
+            all.extend(words::keys(text));
+        }
+        self.remove(|g| all.iter().any(|w| [&g.what, &g.who, &g.scene].into_iter().any(|t| t.contains(w.as_str()))));
+        self.forgotten.extend(all);
     }
 
     /// 返事の前に頭脳に渡す文。`heavy`（使う人の気持ちが重そう）なら、渡さない
@@ -552,10 +625,17 @@ pub fn heard(text: &str, laughing: bool, hush: super::Hush) {
     });
 }
 
-/// 返事が出た。`keep` が false（内緒の話など）なら、推測は残さない
-pub fn replied(tail: &str, keep: bool) {
+/// ネムとの個チャの返事が出た（黙った・止めたなら `body` は空）。`keep` が false（内緒の話など）なら、推測は残さない
+pub fn replied(body: &str, tail: &str, keep: bool, hidden: impl Fn(&str) -> bool) {
     if on() {
-        with(|b| b.replied(if keep { tail } else { "" }, now()));
+        with(|b| b.replied(body, if keep { tail } else { "" }, hidden, now()));
+    }
+}
+
+/// ネムの部屋で、ネムが何か言った（`talk::said`）
+pub fn said() {
+    if on() {
+        with(Book::said);
     }
 }
 
@@ -564,17 +644,29 @@ pub fn for_chat(heavy: bool) -> String {
     if !on() {
         return String::new();
     }
+    TAUGHT.store(true, Ordering::Relaxed);
     format!("{}{GUIDE}", with(|b| b.cue(heavy, now())))
 }
 
 /// 「〜は忘れて」
-pub fn forget(words: &[String]) {
-    with(|b| b.remove(|g| words.iter().any(|w| !w.trim().is_empty() && (g.what.contains(w.as_str()) || g.who.contains(w.as_str())))));
+pub fn forget(gone: &[String]) {
+    with(|b| b.forget(gone));
 }
 
-/// 設定の「チャットの記録を消す」
+/// 設定の「チャットの記録を消す」。ファイルと、読めずに退避したものも消す
 pub fn clear() {
-    with(|b| *b = Book::default());
+    let mut held = BOOK.lock().unwrap_or_else(|e| e.into_inner());
+    let (book, file) = held.get_or_insert_with(Default::default);
+    *book = Book::default();
+    if let Some(path) = file {
+        for path in [path.clone(), path.with_extension("broken")] {
+            if let Err(e) = std::fs::remove_file(&path) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    eprintln!("ネムの推測の記録を消せなかった: {e}");
+                }
+            }
+        }
+    }
 }
 
 /// 設定の画面の一覧（新しい順）と、数
@@ -624,6 +716,10 @@ mod tests {
         format!("［推測={what}｜根拠={basis}｜種類={kind}｜相手={who}｜自信=中］")
     }
 
+    fn say(b: &mut Book, tail: &str, at: NaiveDateTime) {
+        b.replied("うん", tail, |_| false, at);
+    }
+
     fn guess<'a>(b: &'a Book, what: &str) -> &'a Guess {
         b.guesses.iter().find(|g| g.what == what).unwrap()
     }
@@ -638,9 +734,9 @@ mod tests {
             ("冗談がうけた", "声", "言い方", "使う人"),
             ("先生は忙しい", "声", "気持ち", "先生"),
         ] {
-            b.replied(&line(what, basis, kind, who), at(1, 20, 0));
+            say(&mut b, &line(what, basis, kind, who), at(1, 20, 0));
         }
-        b.replied(&line("疲れていそう", "声", "気持ち", "使う人"), at(1, 21, 0));
+        say(&mut b, &line("疲れていそう", "声", "気持ち", "使う人"), at(1, 21, 0));
         b
     }
 
@@ -648,7 +744,7 @@ mod tests {
     fn stays_open_without_a_pointout_and_grows_only_to_a_cap() {
         let mut b = Book::default();
         for i in 0..20 {
-            b.replied(&line("疲れていそう", "声", "気持ち", "使う人"), at(1, 12, i));
+            say(&mut b, &line("疲れていそう", "声", "気持ち", "使う人"), at(1, 12, i));
             b.heard("うん、それでね", false, at(1, 12, i));
         }
         assert_eq!(b.guesses.len(), 1);
@@ -679,7 +775,7 @@ mod tests {
 
     #[test]
     fn laughing_or_unsure_words_change_nothing() {
-        for (text, laughing) in [("違うよ（笑）", false), ("違うってww", false), ("違うかも", false), ("違うかな？", false), ("違う話なんだけど", false), ("違うよ", true), ("それでさ", false)] {
+        for (text, laughing) in [("違うよ（笑）", false), ("違うってww", false), ("違うかも", false), ("違うかな？", false), ("違う話なんだけど", false), ("違う学校に行くんだ", false), ("違うゲームやろ", false), ("先生がそれは違うって言ってた", false), ("違うよ", true), ("それでさ", false)] {
             let mut b = book();
             b.heard(text, laughing, at(1, 21, 1));
             assert_eq!(b.counts.pointed, 0, "{text}");
@@ -691,7 +787,7 @@ mod tests {
         }
         // 直前の返事に推測がないとき・時間がたったときは、何も変えない
         let mut b = book();
-        b.replied("", at(1, 21, 1));
+        b.replied("うん", "", |_| false, at(1, 21, 1));
         b.heard("違うよ", false, at(1, 21, 2));
         let mut late = book();
         late.heard("違うよ", false, at(1, 22, 0));
@@ -704,7 +800,7 @@ mod tests {
         b.heard("違うよ", false, at(1, 21, 1));
         assert!(!b.cue(false, at(1, 21, 2)).contains("この前の"), "その日は口にしない");
         assert!(b.cue(false, at(2, 9, 0)).contains("この前のあれも違った？"));
-        b.replied("", at(2, 9, 0));
+        b.replied("もしかして、この前のあれも違った？", "", |_| false, at(2, 9, 0));
         assert!(!b.cue(false, at(2, 9, 5)).contains("この前の"), "指摘 1 回につき 1 回まで");
         // 口にした直後の「合ってた」は、その 1 件だけ戻す
         let mentioned = b.pointouts[0].mention.unwrap();
@@ -725,12 +821,12 @@ mod tests {
     #[test]
     fn a_guess_made_from_a_wrong_one_is_rechecked_at_once() {
         let mut b = Book::default();
-        b.replied(&line("疲れていそう", "声", "気持ち", "使う人"), at(1, 20, 0));
-        b.replied(&derived("今日は早く寝たいはず", "疲れていそう", "様子"), at(1, 20, 1));
-        b.replied(&derived("話を短くしてほしい", "今日は早く寝たいはず", "様子"), at(1, 20, 2));
+        say(&mut b, &line("疲れていそう", "声", "気持ち", "使う人"), at(1, 20, 0));
+        say(&mut b, &derived("今日は早く寝たいはず", "疲れていそう", "様子"), at(1, 20, 1));
+        say(&mut b, &derived("話を短くしてほしい", "今日は早く寝たいはず", "様子"), at(1, 20, 2));
         // 文は似ていても、もとにしていない・根拠も場面もちがうもの
-        b.replied(&line("朝は疲れていそうだった", "時間", "事実", "使う人"), at(1, 20, 3));
-        b.replied(&line("疲れていそう", "声", "気持ち", "使う人"), at(1, 20, 4));
+        say(&mut b, &line("朝は疲れていそうだった", "時間", "事実", "使う人"), at(1, 20, 3));
+        say(&mut b, &line("疲れていそう", "声", "気持ち", "使う人"), at(1, 20, 4));
         b.heard("違うよ", false, at(1, 20, 5));
         for what in ["今日は早く寝たいはず", "話を短くしてほしい"] {
             assert_eq!((guess(&b, what).state, guess(&b, what).confidence), (State::Recheck, 50), "{what}");
@@ -739,7 +835,7 @@ mod tests {
         b.settle(at(2, 5, 0));
         assert_eq!((guess(&b, "朝は疲れていそうだった").state, guess(&b, "朝は疲れていそうだった").confidence), (State::Open, 50));
         // 聞いてみて合っていたら戻す
-        b.replied(&derived("今日は早く寝たいはず", "", "様子"), at(2, 20, 0));
+        say(&mut b, &derived("今日は早く寝たいはず", "", "様子"), at(2, 20, 0));
         b.heard("そうそう", false, at(2, 20, 1));
         assert_eq!(guess(&b, "今日は早く寝たいはず").state, State::Right);
         assert_eq!((b.counts.rechecked, b.counts.proved), (2, 1));
@@ -774,9 +870,64 @@ mod tests {
     fn forgets_and_skips_secrets() {
         let mut b = book();
         b.heard("違うよ", false, at(1, 21, 1));
-        b.remove(|g| g.what.contains("疲れ"));
+        b.forget(&["疲れていそうは忘れて".to_string(), "疲れていそう".to_string()]);
         assert!(b.pointouts.is_empty() && b.guesses.len() == 5);
-        b.replied(&line("内緒の話をしたい", "様子", "事実", "使う人"), at(1, 22, 0));
+        say(&mut b, &line("内緒の話をしたい", "様子", "事実", "使う人"), at(1, 22, 0));
         assert_eq!(b.guesses.len(), 5);
+        // 前の内緒の話題にふれた推測と、返事を作るあいだに忘れたことの推測は残さない
+        b.replied("うん", &line("引っ越しが不安そう", "様子", "気持ち", "使う人"), |t| t.contains("引っ越し"), at(1, 22, 1));
+        b.forget(&["猫".to_string()]);
+        say(&mut b, &line("猫の話がつらそう", "様子", "気持ち", "使う人"), at(1, 22, 2));
+        assert_eq!(b.guesses.len(), 5);
+    }
+
+    #[test]
+    fn only_the_reply_just_before_can_be_pointed_out() {
+        // 返事のあとに、ルーティンや知らせで何か言ったら、その前の推測は対象にしない
+        let mut b = book();
+        b.said();
+        b.said();
+        b.heard("違うよ", false, at(1, 21, 1));
+        assert_eq!(b.counts.pointed, 0);
+        // 黙った番のあとも同じ
+        let mut b = book();
+        b.replied("", "", |_| false, at(1, 21, 1));
+        b.heard("違うよ", false, at(1, 21, 2));
+        assert_eq!(b.counts.pointed, 0);
+        // 話の切り出しの相づちは、当たりにしない。別の話の「合ってた」は、取り消しにしない
+        let mut b = book();
+        b.heard("そうそう、それでね", false, at(1, 21, 1));
+        assert_eq!(guess(&b, "疲れていそう").state, State::Open);
+        b.heard("違うよ", false, at(1, 21, 2));
+        b.heard("さっきのテストの答え合ってた", false, at(1, 21, 3));
+        assert_eq!(b.counts.restored, 0);
+    }
+
+    #[test]
+    fn opposite_guesses_are_not_merged_and_one_of_two_pointouts_can_be_taken_back() {
+        let mut b = Book::default();
+        for what in ["コーヒーが好き", "コーヒーが嫌い", "疲れていそう", "疲れていなそう"] {
+            say(&mut b, &line(what, "声", "気持ち", "使う人"), at(1, 12, 0));
+        }
+        assert_eq!(b.guesses.len(), 4);
+        let mut b = book();
+        b.heard("違うよ", false, at(1, 21, 1));
+        say(&mut b, &line("退屈そう", "声", "気持ち", "使う人"), at(2, 20, 0));
+        b.heard("違うよ", false, at(2, 20, 1));
+        b.settle(at(3, 5, 0));
+        assert_eq!(guess(&b, "眠たそう").confidence, 20);
+        assert!(b.right(guess(&b, "疲れていそう").id));
+        assert_eq!((guess(&b, "眠たそう").confidence, guess(&b, "眠たそう").lowered.len()), (30, 1));
+    }
+
+    #[test]
+    fn leaves_the_reply_alone_unless_the_line_starts_it() {
+        for text in ["書き方は［推測=中身］だよ", "配列は a[推測=1]"] {
+            assert_eq!(split(text, false).0, text);
+        }
+        // 書き方を渡していなければ、行の頭でも外さない
+        if !TAUGHT.load(Ordering::Relaxed) {
+            assert_eq!(strip("うん\n［推測=x］", false).0, "うん\n［推測=x］");
+        }
     }
 }
