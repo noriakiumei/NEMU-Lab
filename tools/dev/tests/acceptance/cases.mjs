@@ -4,6 +4,9 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, w
 import { join } from "node:path";
 import { advanceMain, bare, bash, box, change, claim, cli, cliAsync, comments, commit, fillRecord, git, hook, issue, judge, mergeOnGitHub, node, on, pull, push, read, recordPath, refs, sameAsMap, setIssues, sh, top, tree, write } from "./run.mjs";
 
+// 記録の置き場所は、動かした日の年（JST。records.mjs と同じ）
+const YEAR = new Date(Date.now() + 9 * 36e5).getUTCFullYear();
+
 const DAY = 864e5, OLD_TOOL = "83ee931"; // 予約に世代と所有者（#35）が入る前の版
 const DONE = { state: "CLOSED", stateReason: "COMPLETED" }, REOPENED = { state: "OPEN", stateReason: "REOPENED" };
 const MESSAGES = "app/src-tauri/src/messages.rs", PERSONA = "app/src-tauri/src/chat/nemu-character.md";
@@ -159,7 +162,7 @@ export const cases = {
     t("ほかの PC からは「作業中」に見え、始められない", /#160[^\n]*作業中/.test(cli(B, ["status"]).text) && cli(B, ["start", "160", "--ai", "codex"]).code === 1);
     const b = hook(w, "start", { session_id: "new" }).text;
     t("新しいセッションに、区切りなしで終わったことと、途中の差分が渡る", /区切り（pause・finish）なしで終わった/.test(b) && /コミットしていない/.test(b), b);
-    const recs = readdirSync(join(w, "docs/records/2026")).filter((f) => /-160(-|\.md)/.test(f));
+    const recs = readdirSync(join(w, `docs/records/${YEAR}`)).filter((f) => /-160(-|\.md)/.test(f));
     t("途中の記録も残っている", recs.length === 1, recs.join("、"));
     const r = cli(w, ["resume", "160", "--ai", "claude"]);
     t("同じ作業場所なら、引き取りなしで続けられ、差分は残る", r.code === 0 && kept(), r.text);
@@ -312,14 +315,14 @@ export const cases = {
   }],
 
   X03: ["記録ファイルの同時の生成", async (t, { A }) => {
-    const records = (w) => readdirSync(join(w, "docs/records/2026"));
+    const records = (w) => readdirSync(join(w, `docs/records/${YEAR}`));
     for (const s of ["par-a", "par-b", "par-c"]) cli(A, ["start", "--slug", s]);
     const [a, b, c] = ["par-a", "par-b", "par-c"].map((s) => tree(A, `chore/${s}`));
     const r = (await Promise.all([a, b].map((w) => cliAsync(w, ["record", "same-name"])))).map(recordPath);
     t("別の作業が同じ時刻・同じ名前で作っても、ファイル名がぶつからない", r[0] && r[1] && r[0] !== r[1], r.join(" / "));
     const before = new Set(records(c)), m = await Promise.all([1, 2, 3, 4].map(() => cliAsync(c, ["record", "same-work"])));
     const made = records(c).filter((f) => !before.has(f)), log = `${made.join("、")}\n${m.map((x) => `[${x.code}] ${x.text}`).join("\n")}`;
-    t("同じ作業場所で同時に 4 つ打っても、壊れた記録・一時ファイルが残らない", made.length && made.every((f) => f.endsWith(".md") && /## 次の再開地点/.test(read(c, `docs/records/2026/${f}`))), log);
+    t("同じ作業場所で同時に 4 つ打っても、壊れた記録・一時ファイルが残らない", made.length && made.every((f) => f.endsWith(".md") && /## 次の再開地点/.test(read(c, `docs/records/${YEAR}/${f}`))), log);
     t("同じ作業の記録は 1 つだけになる", made.length === 1, log);
   }],
 
