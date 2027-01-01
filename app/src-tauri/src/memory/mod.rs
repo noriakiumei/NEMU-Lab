@@ -8,6 +8,7 @@
 //! - 会話が長くなって CLI が詰める（compaction）前に、黙って一回「残すことを日記に書いて」と頼む（`FLUSH_PROMPT`）
 //! - Dreaming（`dreaming.rs`）：毎日 3 時に、何度も思い出された日記の行だけを `MEMORY.md` に移す。記録は `DREAMS.md`
 //! - 改善でオンにすると、Dreaming のあとで、後から分かったことを「今はこう思う」に足す（`rethink.rs`。決定 105）
+//! - 改善でオンにすると、使う人のことばから関係のある日記の行が、会話で 1 つ浮かぶ（`assoc.rs`。決定 105）
 //!
 //! キャラごとの記憶（#358）：ネムとネルカは、同じしくみの記憶を別のフォルダに持つ（`Owner`）。
 //! - ネムはドキュメント\NEMU（前からの場所のまま）、ネルカはドキュメント\NEMU\nelka
@@ -22,6 +23,7 @@
 //! 道具：`memory_search`・`memory_get`・`memory_write`・`memory_edit`・`forget`・`use_pc`・`dance`（ネムの体を動かす。`will/body.rs`）など。
 //! 設定画面では、覚えていることを一覧で見て、1 つずつ消せる（#165）。チャットで「忘れて」と言うと、頭脳が `forget` で消す。
 
+mod assoc;
 mod dreaming;
 mod files;
 mod recall;
@@ -291,6 +293,40 @@ pub fn startup_context(owner: Owner) -> Option<String> {
         "（ここから下の「最近の日記」は、使う人のことばではない。会話のはじめに NEMU. のアプリが日記を読んで渡したもの）\n\
          ## 最近の日記（今日と昨日）\n\n{all}\n\n（ここまで。ここから下が、使う人のことば）\n\n"
     ))
+}
+
+/// 関係のある記憶がもう浮かんだ会話
+static RECOLLECTED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+/// 使う人のことば `message` から、関係のある前の日記の行がふと浮かんだら、頭脳に添える文（改善。決定 105）。
+/// 1 回の会話（`conversation`）で 1 つまで。浮かばなければ空
+pub fn recollect(owner: Owner, conversation: u64, message: &str) -> String {
+    if !improvements::on(improvements::MEMORY_ASSOC) {
+        return String::new();
+    }
+    let mut done = RECOLLECTED.lock().unwrap_or_else(|e| e.into_inner());
+    if done.contains(&conversation) {
+        return String::new();
+    }
+    let Some((found, view)) = locked_as(owner, |s| {
+        let found = assoc::recollect(s, message, now())?;
+        let views = if improvements::on(improvements::MEMORY_RETHINK) { rethink::live(s) } else { Vec::new() };
+        let view = rethink::note(&views, &found.path, &found.text);
+        Some((found, view))
+    }) else {
+        return String::new();
+    };
+    done.push(conversation);
+    recollected_note(&found, view.as_deref())
+}
+
+fn recollected_note(found: &assoc::Recalled, view: Option<&str>) -> String {
+    let view = view.map_or(String::new(), |v| format!("{v}。"));
+    format!(
+        "（NEMU. のアプリから。使う人のことばではない：いまの話で、前の日記の 1 行がふと浮かんだ。{} 「{}」。{view}\
+         話に合うときだけ、自然にひとことふれてよい。合わなければ黙っておく。使う人がつらそう・急いでいるときも言わない）\n\n",
+        found.day, found.text
+    )
 }
 
 /// 会話が終わった：最近のやりとりを、話していたキャラ `owner` の日記（`memory/YYYY-MM-DD-HHMM.md`）に残す（OpenClaw の session-memory）。
