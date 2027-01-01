@@ -27,6 +27,10 @@ def read():
         came.set()
 
 
+# 10 回の版の部品は、ないとライブラリが外から取りに行く（HF_HUB_OFFLINE では止まらない）ので、なければやめる
+if rate != 12.5 and not os.path.isfile(os.path.expanduser("~/.cache/cpc/60k_epoch4-d0f474de.pt")):
+    sys.exit("10 回の版の部品がない。tools/maai-bench/README.md のとおりに --rate 10 を一度実行する")
+
 threading.Thread(target=read, daemon=True).start()
 torch.set_num_threads(threads)
 model = Maai(
