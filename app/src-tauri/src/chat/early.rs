@@ -141,7 +141,7 @@ pub fn start(app: &AppHandle, text: &str, still: impl Fn() -> bool) {
                 break;
             }
             // 捨てた用意が止まりきるのを待つ。待たずにやめると、最後の 1 回が抜ける
-            Some((.., Step::Drop)) if still() => {}
+            Some((.., Step::Drop)) if still() && crate::hear::predict::on() => {}
             Some(_) => return,
         }
         drop(now);
@@ -166,7 +166,8 @@ pub fn start(app: &AppHandle, text: &str, still: impl Fn() -> bool) {
     let result = agent.drop_early().and_then(|_| {
         crate::hear::pace::ahead();
         let (sent, told) = compose(app, agent, room, &voice_prompt(text, ""), Some(text), When::Ahead(text));
-        let (note, guess) = crate::hear::predict::note(text).map_or((String::new(), None), |(note, opener)| (note, Some(opener)));
+        // 予測はネムとの会話から作る。ほかの子の部屋には渡さない
+        let (note, guess) = crate::hear::predict::note(text).filter(|_| room == Room::Nemu).map_or((String::new(), None), |(note, opener)| (note, Some(opener)));
         let early = Early { room, text: text.to_string(), fresh, told, guess };
         agent.ask_early(early, &(sent + &note), step)
     });

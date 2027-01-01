@@ -50,8 +50,17 @@ pub fn clear() {
     *lock(&READY) = None;
 }
 
+/// 忘れさせた回数
+static FORGOTTEN: AtomicU64 = AtomicU64::new(0);
+
+/// 返事を始めるときに読む。`after_reply` までに忘れさせていれば、そのやりとりは使わない
+pub fn forgotten() -> u64 {
+    FORGOTTEN.load(Ordering::SeqCst)
+}
+
 /// 忘れさせた：直近のやりとりも捨てる
 pub fn forget() {
+    FORGOTTEN.fetch_add(1, Ordering::SeqCst);
     lock(&SAID).clear();
     clear();
 }
@@ -74,7 +83,7 @@ pub fn hits(text: &str) -> bool {
 fn noted(guesses: &[Guess], text: &str) -> (String, Option<String>) {
     if let Some(guess) = matched(guesses, text) {
         let note = format!(
-            "\n\n（NEMU. のアプリから：この反応は予測していた（{}）。あなたはもう声で「{}」と言いはじめた。その続きになる文だけを書く。同じ出だしをくり返さず、リアクションも PASS も付けない。向き：{}。予測が本人のことばと合わなければ、ことばのほうに合わせて言い直してよい）",
+            "\n\n（NEMU. のアプリから：この反応は予測していた（{}）。この返事は、アプリが先に声で「{}」と言ってから読む（話が続けば、返事ごと捨てて何も言わない）。その続きになる文だけを書く。同じ出だしをくり返さず、リアクションも PASS も付けない。向き：{}。予測が本人のことばと合わなければ、ことばのほうに合わせて言い直してよい）",
             guess.reaction, guess.opener, guess.direction
         );
         return (note, Some(guess.opener.clone()));
@@ -91,9 +100,10 @@ fn matched<'a>(guesses: &'a [Guess], text: &str) -> Option<&'a Guess> {
     }
     let hit = |guess: &&Guess| {
         guess.cues.iter().filter(|cue| cue.chars().count() >= 2).any(|cue| {
+            // 手がかりのあとに打ち消しや「けど」があれば、当てない（迷うときは、出だしを決め打ちしない）
             text.match_indices(cue.as_str()).any(|(at, _)| {
                 let after = &text[at + cue.len()..];
-                !["ない", "なく", "じゃな", "くな", "わけじゃ", "とは思わ", "けど", "でも"].iter().any(|no| after.starts_with(no))
+                !["ない", "なく", "なか", "ません", "わな", "じゃ", "けど", "でも"].iter().any(|no| after.contains(no))
             })
         })
     };
@@ -131,9 +141,9 @@ fn prompt(talks: &VecDeque<(String, String)>) -> String {
 }
 
 /// 声の返事が終わった。次の反応を、裏で予測する。できた出だしは `ready` に渡す
-pub fn after_reply(exe: PathBuf, user: &str, reply: &str, ready: impl FnOnce(Vec<String>) + Send + 'static) {
+pub fn after_reply(exe: PathBuf, since: u64, user: &str, reply: &str, ready: impl FnOnce(Vec<String>) + Send + 'static) {
     clear();
-    if !on() || user.trim().is_empty() || reply.trim().is_empty() {
+    if !on() || since != forgotten() || user.trim().is_empty() || reply.trim().is_empty() {
         return;
     }
     let prompt = {
@@ -156,21 +166,40 @@ pub fn after_reply(exe: PathBuf, user: &str, reply: &str, ready: impl FnOnce(Vec
     });
 }
 
-/// 言いはじめた出だしを、頭脳がもう一度書いたら落とす。`left` は、まだ落とせる出だしの残り
-pub fn unrepeated(left: &mut String, delta: &str) -> String {
-    let mut rest = delta;
-    while let (Some(want), Some(got)) = (left.chars().next(), rest.chars().next()) {
-        // 頭の改行などは、読み飛ばして比べる
-        if got.is_whitespace() {
-            rest = &rest[got.len_utf8()..];
-        } else if want == got {
-            left.remove(0);
-            rest = &rest[got.len_utf8()..];
-        } else {
-            left.clear();
-        }
+/// 言いはじめた出だしと、そのうち頭脳がくり返して、まだためている字数
+#[derive(Default)]
+pub struct Echo {
+    opener: String,
+    held: usize,
+}
+
+impl Echo {
+    pub fn of(opener: &str) -> Self {
+        Self { opener: opener.into(), held: 0 }
     }
-    rest.into()
+
+    /// 届いた文から、出だしのくり返しを落とす。途中まで同じで違った字は、戻して出す
+    pub fn unrepeated(&mut self, delta: &str) -> String {
+        let mut rest = delta;
+        while let (Some(want), Some(got)) = (self.opener.chars().nth(self.held), rest.chars().next()) {
+            // 頭の改行などは、読み飛ばして比べる
+            if self.held == 0 && got.is_whitespace() {
+                rest = &rest[got.len_utf8()..];
+            } else if want == got {
+                self.held += 1;
+                rest = &rest[got.len_utf8()..];
+            } else {
+                let back: String = self.opener.chars().take(self.held).collect();
+                *self = Self::default();
+                return back + rest;
+            }
+        }
+        if self.held == self.opener.chars().count() {
+            // 全部くり返した
+            *self = Self::default();
+        }
+        rest.into()
+    }
 }
 
 /// 言いはじめた出だしと、頭脳が書いた続きを、1 つの返事にする
@@ -187,7 +216,7 @@ mod tests {
 
     fn guesses() -> Vec<Guess> {
         parse(r#"考えました。[
-            {"reaction":"賛成","cues":["いいね","そうだね"],"direction":"一緒に喜ぶ","opener":"だよね"},
+            {"reaction":"賛成","cues":["いいね","そうだね","好き","嬉し","いいと"],"direction":"一緒に喜ぶ","opener":"だよね"},
             {"reaction":"反対","cues":["いやだ","ちがう"],"direction":"理由を聞く","opener":"そっか。"},
             {"reaction":"長すぎる","cues":["べつ"],"direction":"x","opener":"これは二十字を超えるとても長い出だしの一言です。"}
         ]"#)
@@ -205,7 +234,7 @@ mod tests {
         let opener = |text: &str| noted(&guesses(), text).1;
         assert_eq!(opener("うん、いいね！").as_deref(), Some("だよね。"));
         assert_eq!(opener("ちがうと思う").as_deref(), Some("そっか。"));
-        for text in ["いいねとは思わない", "そうだねでも", "いいね、ちがうかも", "今日は寒いね", &"いいね".repeat(20)] {
+        for text in ["好きではない", "いいと思わない", "嬉しくはない", "いいねとは思わない", "そうだねでも", "いいね、ちがうかも", "今日は寒いね", &"いいね".repeat(20)] {
             assert_eq!(opener(text), None, "{text}");
         }
     }
@@ -213,9 +242,10 @@ mod tests {
     #[test]
     fn a_repeated_opener_is_dropped() {
         let stream = |parts: &[&str]| {
-            let mut left = "だよね。".to_string();
-            parts.iter().map(|part| unrepeated(&mut left, part)).collect::<String>()
+            let mut echo = Echo::of("だよね。");
+            parts.iter().map(|part| echo.unrepeated(part)).collect::<String>()
         };
+        assert_eq!(stream(&["だ", "から楽しみ。"]), "だから楽しみ。", "途中まで同じ字は消さない");
         assert_eq!(stream(&["\nだよ", "ね。", "楽しみ。"]), "楽しみ。");
         assert_eq!(stream(&["楽しみ。", "だよね。"]), "楽しみ。だよね。");
         assert_eq!(joined("だよね。", "だよね。楽しみ。"), "だよね。楽しみ。");

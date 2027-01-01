@@ -49,6 +49,8 @@ fn local_pattern(pattern: &str) -> bool {
 fn for_voice(request: VoiceRequest, pattern: &str) -> VoiceRequest {
     match request {
         VoiceRequest::ChatNext { nelka, answer, .. } if !local_pattern(pattern) => VoiceRequest::ChatNext { nelka, mood: None, sleepiness: None, answer },
+        // 先に作る出だしも、返事と同じ話し方にする（違うと、作った声が使われない）
+        VoiceRequest::Ahead { lines, .. } if !local_pattern(pattern) => VoiceRequest::Ahead { lines, mood: None, sleepiness: 0.0 },
         other => other,
     }
 }

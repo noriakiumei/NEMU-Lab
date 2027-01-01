@@ -92,6 +92,11 @@ impl Talk {
         self.quiet
     }
 
+    /// `Lull` で用意を始めうる。このあと声がしたら `Resumed` を出す。呼ばなければ、`Lull` のほかは何も変わらない
+    pub fn lulled(&mut self) {
+        self.lulled = true;
+    }
+
     /// `Lull(to)` までのことばの範囲と、そのあいだの間
     pub fn so_far(&self, to: usize) -> (Span, &[Span]) {
         let start = self.said.map_or(self.began, |said| said.0);
@@ -172,7 +177,6 @@ impl Talk {
             // 短い区切り（`short`）は 0.3 秒の黙りで届く。物音だけのこともあるので、話しはじめから短すぎるものは出さない
             let end = found.short.iter().map(|short| short.1).filter(|&to| to > self.began.max(self.floor) + rate * STARTED / 10).max();
             if let Some(end) = end.filter(|_| !found.near && self.talking) {
-                self.lulled = true;
                 events.push(Event::Lull(end));
             }
             return events;
@@ -243,11 +247,14 @@ mod tests {
         assert_eq!(talk.step(4, RATE, voiced(), WAIT), [Began]);
         assert_eq!(talk.step(9, RATE, lull(5), WAIT), [], "話しはじめの短い物音は数えない");
         assert_eq!(talk.step(15, RATE, lull(12), WAIT), [Lull(12)]);
+        assert_eq!(talk.step(15, RATE, voiced(), WAIT), [], "用意を始めていなければ、捨てるものもない");
+        talk.lulled();
         assert_eq!(talk.so_far(12).0, (0, 12));
         assert_eq!(talk.step(16, RATE, Found { voiced: true, ..quiet() }, WAIT), []);
         assert_eq!(talk.step(17, RATE, voiced(), WAIT), [Resumed]);
         assert_eq!(talk.step(18, RATE, voiced(), WAIT), [], "捨てるのは 1 回");
         assert_eq!(talk.step(25, RATE, lull(22), WAIT), [Lull(22)]);
+        talk.lulled();
         assert_eq!(talk.step(33, RATE, piece(0, 22), WAIT), [Paused]);
     }
 

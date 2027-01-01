@@ -2013,7 +2013,9 @@ mod engine {
                     Event::Resumed => on_pause(None),
                     Event::Lull(to) => {
                         if !unsure && super::predict::on() {
-                            if let Some((audio, clip)) = words(&tape, Some(talk.so_far(to)), cuts.cut_in) {
+                            let said = words(&tape, Some(talk.so_far(to)), cuts.cut_in);
+                            if let Some((audio, clip)) = said {
+                                talk.lulled();
                                 on_lull(audio, clip);
                             }
                         }

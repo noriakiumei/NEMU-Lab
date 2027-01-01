@@ -18,6 +18,7 @@ test("the notes count the answers prepared ahead and the marks", () => {
   assert.equal(heldNote({ held: 0 }), "");
   assert.match(heldNote({ held: 2 }), /2 回は、合計に入れていません/);
   assert.match(earlyNote({ early: { used: 5, none: 1 }, drops: 3, guesses: [4, 2] }), /使った 5 回・捨てて考え直した 0 回・先に考え始めなかった 1 回。.*3 個/);
+  assert.match(earlyNote({ early: {}, drops: 0, guesses: [4, 2] }), /4 回のうち、当たって出だしから話したのは 2 回/);
   assert.match(causeNote({ causes: {}, count: 4 }), /まだありません/);
   assert.equal(causeNote({ causes: { brain: 1, misheard: 2 }, count: 9 }), "会話と合わない返事：9 回のうち 3 回。聞き間違い 2・頭脳そのもの 1。");
 });

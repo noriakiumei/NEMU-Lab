@@ -105,7 +105,7 @@ impl Agent {
                     if event["type"] == "content_block_delta" {
                         if let Some(delta) = event["delta"]["text"].as_str() {
                             streamed.push_str(delta);
-                            let delta = crate::hear::predict::unrepeated(&mut self.echo, delta);
+                            let delta = self.echo.unrepeated(delta);
                             emit_delta(app, &delta);
                             emit_speech_delta(app, &delta);
                         }

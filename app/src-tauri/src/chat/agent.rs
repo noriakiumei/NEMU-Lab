@@ -141,7 +141,7 @@ impl Agent {
             acp: false,
             early: None,
             guess: None,
-            echo: String::new(),
+            echo: Default::default(),
             cues: String::new(),
             asked: false,
             unheard: false,
