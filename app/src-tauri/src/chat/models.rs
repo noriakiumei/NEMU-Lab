@@ -430,7 +430,7 @@ mod tests {
     }
 
     fn early(text: &str) -> Early {
-        Early { room: Room::Nemu, text: text.into(), fresh: false, told: [false; 2] }
+        Early { room: Room::Nemu, text: text.into(), fresh: false, told: [false; 2], guess: None }
     }
 
     /// 先に渡したことばで話し終わったら、同じ返事を受け取る（もう一度は渡さない）

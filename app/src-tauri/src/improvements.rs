@@ -41,6 +41,9 @@ pub const MAAI_NOD: &str = "maai-nod";
 /// 相づち・あいさつ・お礼などの短い声かけに、AI に送らず返す（`hear/local.rs`）
 pub const LOCAL_REPLY: &str = "local-reply";
 
+/// 次の反応を予測して、返事を早く始める（`hear/predict.rs`。決定 103）
+pub const GUESS_REPLY: &str = "guess-reply";
+
 static ON: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// その改善がオンか

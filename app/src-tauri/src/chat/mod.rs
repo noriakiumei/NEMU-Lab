@@ -68,6 +68,7 @@ mod room;
 pub mod sound;
 
 pub use room::{Origin, Room};
+pub(crate) use room::is_pass;
 pub use quick::wake as wake_quick_voice;
 use quick::Mind;
 use room::{speaker_id, Speaker, GROUP_CONTEXT, GROUP_LINES};
@@ -654,6 +655,10 @@ async fn send(
     // 声で話しかけられて、同じことばで先に用意していれば続きを使う。ほかは捨てる（`early.rs`）
     // `BUSY` を取ってから書く（同時に来た文字と声を取り違えない）
     VOICE_TURN.store(voiced.is_some(), Ordering::SeqCst);
+    // 文字で話しかけたら、声の会話の予測は古い
+    if voiced.is_none() {
+        crate::hear::predict::clear();
+    }
     let feel = voiced.and_then(|said| said.feel);
     let feel_turn = FeelTurn::begin(feel, voiced.and_then(|said| said.told));
     early::decide(voiced.map(|_| (room, text.as_str())));
@@ -692,6 +697,7 @@ async fn send(
     let setup = Setup { model, effort };
     // 声の会話では、言うことがなければ黙っていてよい（決定 086）。文字で送られたことばには、必ず答える
     let may_pass = voiced.is_some();
+    let forgotten = crate::hear::predict::forgotten();
     let result = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<(Owner, Reply)>, (Owner, String)> {
         let first = room.partner().unwrap_or(Owner::Nemu);
         let (brain, exe) = pick(brain).map_err(|e| (first, e))?;
@@ -717,6 +723,17 @@ async fn send(
         if let Some(lines) = result.as_ref().ok().filter(|_| !(heard.defer && passed && waiting_line()) && room != Room::Group && mind.told_apart() && heard.sound.is_none()) {
             let reply = lines.last().map(|(_, reply)| outline(&reply.text)).unwrap_or_default();
             tell_other(first, mind.apart(), &quick::exchange_note(mind.apart(), &heard.spoken, &reply));
+        }
+        // 予測は、その次の 1 回だけのもの。次の反応を予測して、出だしの声を先に作る（決定 103）
+        crate::hear::predict::clear();
+        if let Some(lines) = result.as_ref().ok().filter(|_| room == Room::Nemu && may_pass && mind.brain == Brain::Claude) {
+            if let Some((_, reply)) = lines.last().filter(|(_, reply)| !reply.stopped) {
+                let app = worker.clone();
+                crate::hear::predict::after_reply(mind.exe.clone(), forgotten, &heard.spoken, &outline(&reply.text), move |lines| {
+                    let (mood, sleepiness) = speech_mood(&app, Owner::Nemu, Room::Nemu);
+                    voice::send(&app, VoiceRequest::Ahead { lines, mood, sleepiness });
+                });
+            }
         }
         // 声を渡す前に失敗したときも、話したことは覚える（食い違ったときは、`answer` が覚えないと決めている）
         if !(passed && waiting_line()) {
@@ -977,11 +994,14 @@ fn answer(
     let mut tone = "";
     // 声を渡せなかったときに、文字だけで頼み直す文
     let mut without_voice = [String::new(), String::new()];
+    // 声で話しかけられた返事か（予測を添える。決定 103）
+    let mut by_voice = false;
     let (mut prompt, said, request) = match ask {
         Ask::Direct { text, kept, request, heard } => {
             held = heard;
             voice = heard.filter(|heard| heard.sound.is_some());
-            let prompt = if request.is_some() && VOICE_TURN.swap(false, Ordering::SeqCst) {
+            by_voice = request.is_some() && VOICE_TURN.swap(false, Ordering::SeqCst);
+            let prompt = if by_voice {
                 tone = *VOICE_TOLD.lock().unwrap_or_else(|e| e.into_inner());
                 // 「見せるもの」でオンにしたときだけ、ネムにだけ伝える（決定 095・096）
                 if !crate::see::signs::fits(room, light, true) || !crate::see::may(app, crate::see::Kind::Voice) {
@@ -1034,13 +1054,13 @@ fn answer(
         prompt = with_tone(app, tone, &without_voice);
     }
     let turn = voice.map(|_| sound::Turn::begin());
-    let mut result = speak(app, slot, room, &prompt, &said, request, voice.or(held), voice.and_then(|heard| heard.sound.as_deref()), asked);
+    let mut result = speak(app, slot, room, &prompt, &said, request, voice.or(held), voice.and_then(|heard| heard.sound.as_deref()), asked, by_voice && !light);
     // 声を渡したら CLI が落ちた：何も言わないうちなら、文字だけで頼み直す
     if result.is_err() && voice.is_some() && !STOP.load(Ordering::SeqCst) && sound::may_retry() && SPEECH.lock().is_ok_and(|speech| speech.0.is_empty()) {
         sound::refuse(true);
         sound::text_only();
         prompt = with_tone(app, tone, &without_voice);
-        result = prepare(slot, owner, mind, light, crate::confirm::full_access(app)).and_then(|_| speak(app, slot, room, &prompt, &said, request, held.filter(|heard| heard.defer), None, asked));
+        result = prepare(slot, owner, mind, light, crate::confirm::full_access(app)).and_then(|_| speak(app, slot, room, &prompt, &said, request, held.filter(|heard| heard.defer), None, asked, by_voice && !light));
         // 文字でもだめなら、声のせいではない
         if result.is_err() {
             sound::refuse(false);
@@ -1392,7 +1412,7 @@ pub fn follow_up(app: &AppHandle, origin: Origin, brain: Brain, setup: Setup, (i
             agent.back_to_chat();
         }
         let apart = agents[index].as_ref().is_some_and(Agent::apart);
-        let answer = speak(&app, &mut agents[index], origin.room, &text, &said, None, None, None, origin.asked);
+        let answer = speak(&app, &mut agents[index], origin.room, &text, &said, None, None, None, origin.asked, false);
         *SPEAKING.lock().unwrap_or_else(|e| e.into_inner()) = None;
         drop(agents);
         end_speech(&app, owner, &answer);
@@ -1894,7 +1914,7 @@ fn compose(app: &AppHandle, agent: &mut Agent, room: Room, prompt: &str, request
 /// `asked` は、どの話しかけへの返事か（内緒の話なら、日記に残さず、記憶に書く道具も使わせない。`diary::secret`）
 /// `voice` は添える声。文字と食い違わなければ、返事のあとに、聞いたこととして覚える。食い違えば、日記にも残さない
 #[allow(clippy::too_many_arguments)]
-fn speak(app: &AppHandle, slot: &mut Option<Agent>, room: Room, prompt: &str, said: &diary::Said, request: Option<&str>, heard: Option<&Voiced>, sound: Option<&str>, asked: u64) -> Result<Reply, String> {
+fn speak(app: &AppHandle, slot: &mut Option<Agent>, room: Room, prompt: &str, said: &diary::Said, request: Option<&str>, heard: Option<&Voiced>, sound: Option<&str>, asked: u64, by_voice: bool) -> Result<Reply, String> {
     let agent = slot.as_mut().ok_or("依頼元の会話が終了した")?;
     let origin = Origin { conversation: agent.conversation, room, asked };
     let (brain, setup) = agent.chosen();
@@ -1909,7 +1929,24 @@ fn speak(app: &AppHandle, slot: &mut Option<Agent>, room: Room, prompt: &str, sa
         *slot = None;
         return Err(e);
     }
-    let sent = if agent.asked { String::new() } else { compose(app, agent, room, prompt, request, heard.map_or(When::Now, |heard| When::Ahead(&heard.spoken))).0 };
+    let mut sent = if agent.asked { String::new() } else { compose(app, agent, room, prompt, request, heard.map_or(When::Now, |heard| When::Ahead(&heard.spoken))).0 };
+    // 声の会話で予測を用意していれば、添える（先に渡した分は、もう添えてある。決定 103）
+    let mut guess = agent.guess.take().filter(|_| agent.asked);
+    let spoken = request.filter(|_| !agent.asked && by_voice && agent.brain == Brain::Claude && sound.is_none() && room == Room::Nemu);
+    if let Some((note, opener)) = spoken.and_then(crate::hear::predict::note) {
+        sent.push_str(&note);
+        guess = Some(opener);
+    }
+    if let Some(opener) = &guess {
+        crate::hear::pace::guessed(opener.is_some());
+    }
+    // 当たった出だしは、頭脳を待たずに出して読む
+    let opener = guess.flatten();
+    if let Some(opener) = &opener {
+        emit_delta(Some(app), opener);
+        emit_speech_delta(Some(app), opener);
+        agent.echo = crate::hear::predict::Echo::of(opener);
+    }
     // 返事の頭のリアクション（［👍］）は、本文から外して別に持つ
     let result = match sound {
         Some(sound) => agent.acp_turn(Some(app), &sent, Some(sound)),
@@ -1919,6 +1956,11 @@ fn speak(app: &AppHandle, slot: &mut Option<Agent>, room: Room, prompt: &str, sa
         (Some(emoji), rest) => Reply { text: rest.to_string(), reaction: Some(emoji), ..r },
         (None, _) => r,
     });
+    agent.echo = Default::default();
+    let result = match &opener {
+        Some(opener) => result.map(|r| Reply { text: crate::hear::predict::joined(opener, &r.text), ..r }),
+        None => result,
+    };
     memory::end_turn();
     let differs = sound::differs().is_some();
     let passed = result.as_ref().is_ok_and(|r| !r.stopped && r.reaction.is_none() && (r.text.trim().is_empty() || room::is_pass(&r.text)));
@@ -2045,6 +2087,10 @@ struct Agent {
     acp: bool,
     /// 先に渡して、返事を用意させていることば（`early.rs`）
     early: Option<early::Early>,
+    /// これから受け取る返事に添えた予測（`early::Early::guess`）
+    guess: Option<Option<String>>,
+    /// 言いはじめた出だしのうち、頭脳がくり返したら落とす残り
+    echo: crate::hear::predict::Echo,
     /// 先の用意に入っていなかった手がかり。頼み直すときに渡す
     cues: String,
     /// 次の `turn` のことばは、もう渡してある
@@ -2107,15 +2153,19 @@ fn begin_speech(app: &AppHandle, owner: Owner, room: Room) -> u64 {
     let number = NEXT_SPEECH.fetch_add(1, Ordering::SeqCst);
     pace::speech(number);
     *SPEECH.lock().unwrap_or_else(|e| e.into_inner()) = (String::new(), 0);
-    // NEMU. のいまの気分と眠さを、声に渡す（声のパターンによっては、話し方に出る。docs/voice.md）
+    let (mood, sleepiness) = speech_mood(app, owner, room);
+    voice::chat(app, owner, VoiceRequest::ChatNext { nelka: false, mood, sleepiness: Some(sleepiness), answer: Some(number) });
+    number
+}
+
+/// NEMU. のいまの気分と眠さ。声に渡す（声のパターンによっては、話し方に出る。docs/voice.md）
+fn speech_mood(app: &AppHandle, owner: Owner, room: Room) -> (Option<String>, f32) {
     let (mood, activation) = crate::persona::feeling(room).unwrap_or(("平常", 0.0));
     // テンションのつまみ（設定）を、高ぶりに足す（ネムだけ）
     let activation = if owner == Owner::Nemu { crate::dials::lift(activation, crate::dials::tension(app)) } else { activation };
     let sleepiness = voice::sleepiness_at(chrono::Timelike::hour(&chrono::Local::now()), activation);
     let feel = *VOICE_FEEL.lock().unwrap_or_else(|e| e.into_inner());
-    let mood = answer_mood(mood, feel).map(String::from);
-    voice::chat(app, owner, VoiceRequest::ChatNext { nelka: false, mood, sleepiness: Some(sleepiness), answer: Some(number) });
-    number
+    (answer_mood(mood, feel).map(String::from), sleepiness)
 }
 
 /// 返事の本文を渡して、残りを読み上げる。止めた・失敗したときは、読み上げもやめる

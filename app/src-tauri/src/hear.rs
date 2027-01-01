@@ -37,6 +37,7 @@ mod maai;
 mod local;
 /// 声の会話の、返事までの時間を測る（決定 088）
 pub mod pace;
+pub mod predict;
 /// 文字起こしのモデルの一覧と、どれを使うか
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) mod model;
@@ -399,9 +400,17 @@ fn start_listening(app: &AppHandle) {
         let on_pause = {
             let app = app.clone();
             move |paused: Option<(engine::Audio, Option<who::Clip>)>| match paused {
-                Some((audio, clip)) if ALWAYS.load(Ordering::SeqCst) && !crate::voice::speaking() => prepare_early(&app, audio, clip),
+                Some((audio, clip)) if ALWAYS.load(Ordering::SeqCst) && !crate::voice::speaking() => prepare_early(&app, audio, clip, false),
                 // 前の用意を、足したことばの代わりに使わない
                 Some(_) | None => forget_early(),
+            }
+        };
+        let on_lull = {
+            let app = app.clone();
+            move |audio: engine::Audio, clip: Option<who::Clip>| {
+                if ALWAYS.load(Ordering::SeqCst) && !crate::voice::speaking() {
+                    prepare_early(&app, audio, clip, true);
+                }
             }
         };
         let on_words = {
@@ -549,7 +558,7 @@ fn start_listening(app: &AppHandle) {
             let app = app.clone();
             move |spoken: f32, audio: engine::Audio, clip: Option<who::Clip>| nod_aloud(&app, spoken, audio, clip)
         };
-        let on = Listened { voice: on_voice, words: on_words, pause: on_pause, segment: on_segment, nothing: on_nothing, patience, over: on_over, answer: || ANSWER.lock().unwrap_or_else(|e| e.into_inner()).take(), mic: on_mic, breath: on_breath };
+        let on = Listened { voice: on_voice, words: on_words, pause: on_pause, segment: on_segment, nothing: on_nothing, patience, lull: on_lull, over: on_over, answer: || ANSWER.lock().unwrap_or_else(|e| e.into_inner()).take(), mic: on_mic, breath: on_breath };
         forget_cut_in();
         let listened = engine::listen(&app, |from| crate::voice::sounded_since(from, ECHO_TAIL), on);
         forget_early();
@@ -564,13 +573,15 @@ fn start_listening(app: &AppHandle) {
 
 /// 待ち受けで起きたことを受け取るところ（`engine::listen`）
 #[cfg_attr(not(windows), allow(dead_code))]
-struct Listened<V, W, P, S, N, T, O, D, M, B> {
+struct Listened<V, W, P, S, N, T, O, D, M, B, L> {
     voice: V,
     words: W,
     pause: P,
     segment: S,
     nothing: N,
     patience: T,
+    /// 話している途中の 0.3 秒の黙り。ここまでの声（改善 `guess-reply` がオンのときだけ）
+    lull: L,
     /// NEMU. が話しているあいだに、声らしい音が重なったとき
     over: O,
     /// 前に比べたことば（`Overlap::Compare`）が、NEMU. のことばと違ったか。1 回だけ答える
@@ -792,12 +803,21 @@ static PATIENCE: Mutex<(u64, f32)> = Mutex::new((0, pause::WAIT));
 /// 先の文字起こしが終わるのを、話し終わってから待つ長さ。過ぎたら、ふつうに文字にする
 const EARLY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// 少し黙ったとき：ここまでの声を文字にし、返事の用意を始める。使う人には何も見せない
-fn prepare_early(app: &AppHandle, audio: engine::Audio, clip: Option<who::Clip>) {
+/// 0.3 秒の黙りで頭脳に渡した用意の番号（`EARLY`）。そのあと声がなければ、0.9 秒の黙りでは作り直さない
+static LULLED: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// 少し黙ったとき：ここまでの声を文字にし、返事の用意を始める。使う人には何も見せない。
+/// `lull` は 0.3 秒の黙り（決定 103）。言い終えた形か、予測に当たったときだけ頭脳に渡す
+fn prepare_early(app: &AppHandle, audio: engine::Audio, clip: Option<who::Clip>, lull: bool) {
+    if !lull && LULLED.load(Ordering::SeqCst) == EARLY.load(Ordering::SeqCst) {
+        return;
+    }
     forget_early();
     let number = EARLY.load(Ordering::SeqCst);
-    // 文字にし終わるまでは、終わり方が分からないので、いちばん長く待つ
-    be_patient(number, pause::wait(words::Ending::Open));
+    // 文字にし終わるまでは、終わり方が分からないので、いちばん長く待つ。0.3 秒の黙りは、まだ話の途中かもしれないので決めない
+    if !lull {
+        be_patient(number, pause::wait(words::Ending::Open));
+    }
     let (tx, rx) = channel();
     *EARLY_TEXT.lock().unwrap_or_else(|e| e.into_inner()) = Some(rx);
     // 考えはじめる前の、会話のようすで決める
@@ -827,10 +847,14 @@ fn prepare_early(app: &AppHandle, audio: engine::Audio, clip: Option<who::Clip>)
         }
         let text = text.trim().to_string();
         let ending = words::ending(&text);
-        be_patient(number, pause::wait(ending));
+        // 0.3 秒の黙りで渡さないなら、ここまで。0.9 秒の黙りで、あらためて用意する
+        let hand = !lull || ending == words::Ending::Done || ending == words::Ending::Either && predict::hits(&text);
+        if hand {
+            be_patient(number, pause::wait(ending));
+        }
         let score = score.recv().ok().flatten();
         let _ = tx.send((text.clone(), score, measured.recv().ok().flatten()));
-        if text.is_empty() || !still() {
+        if text.is_empty() || !hand || !still() {
             return;
         }
         // NEMU. への話しかけでなければ、頭脳に送らない・うなずかない
@@ -841,12 +865,15 @@ fn prepare_early(app: &AppHandle, audio: engine::Audio, clip: Option<who::Clip>)
             return;
         }
         // 話が続きそうなら、声を出さずにうなずいて、聞いていることを見せる（決定 086）
-        if ending != words::Ending::Done && !nodded_just_now() {
+        if !lull && ending != words::Ending::Done && !nodded_just_now() {
             use tauri::Emitter;
             let _ = app.emit_to("main", "hear-nod", ());
         }
         // まだ続く形なら、頭脳には渡さない（ほとんどが捨てる返事になる）。この PC の中で返すことば・言い直しも、先に渡さない
         if ending != words::Ending::Open && !(local_on() && local::peek(&text, scene(around.busy)) != local::Route::Ai) {
+            if lull {
+                LULLED.store(number, Ordering::SeqCst);
+            }
             crate::chat::early::start(&app, &text, still);
         }
     });
@@ -981,7 +1008,8 @@ fn forget_early() {
 
 /// 話し終わったとき：先に文字にしたことば
 fn early_text() -> Option<Early> {
-    // この話で決めた長さを、次の話に使わない
+    // この話で決めた長さ・0.3 秒の黙りの用意を、次の話に使わない
+    LULLED.store(u64::MAX, Ordering::SeqCst);
     *PATIENCE.lock().unwrap_or_else(|e| e.into_inner()) = (u64::MAX, pause::WAIT);
     let text = EARLY_TEXT.lock().unwrap_or_else(|e| e.into_inner()).take().and_then(|rx| rx.recv_timeout(EARLY_WAIT).ok());
     if text.as_ref().is_none_or(|(text, ..)| text.is_empty()) {
@@ -1696,8 +1724,8 @@ mod engine {
     /// on_pause は、話し終わりと決まる前に少し黙ったとき（ここまでの声）と、そこからまた話しはじめた・忘れたとき（None）。
     /// on_segment は、話し終わったとき。渡すのは、最後の on_pause と同じ声。patience は、黙ってから話し終わりとみるまでの長さ（秒）。
     /// on_words は、話している途中の、ここまでの声。on_nothing は、声とみなしたところが、PC の音の消し残りだけだったとき
-    pub fn listen(app: &AppHandle, own_voice: impl Fn(std::time::Instant) -> bool, on: super::Listened<impl Fn(bool), impl Fn(Audio), impl Fn(Option<(Audio, Option<super::who::Clip>)>), impl Fn(Audio, Option<super::who::Clip>), impl Fn(), impl Fn() -> f32, impl Fn(super::Overlap), impl Fn() -> Option<super::over::Answer>, impl Fn(bool), impl Fn(f32, Audio, Option<super::who::Clip>)>) -> Result<(), String> {
-        let super::Listened { voice: on_voice, words: on_words, pause: on_pause, segment: on_segment, nothing: on_nothing, patience, over: on_over, answer, mic: on_mic, breath: on_breath } = on;
+    pub fn listen(app: &AppHandle, own_voice: impl Fn(std::time::Instant) -> bool, on: super::Listened<impl Fn(bool), impl Fn(Audio), impl Fn(Option<(Audio, Option<super::who::Clip>)>), impl Fn(Audio, Option<super::who::Clip>), impl Fn(), impl Fn() -> f32, impl Fn(super::Overlap), impl Fn() -> Option<super::over::Answer>, impl Fn(bool), impl Fn(f32, Audio, Option<super::who::Clip>), impl Fn(Audio, Option<super::who::Clip>)>) -> Result<(), String> {
+        let super::Listened { voice: on_voice, words: on_words, pause: on_pause, segment: on_segment, nothing: on_nothing, patience, over: on_over, answer, mic: on_mic, breath: on_breath, lull: on_lull } = on;
         use sherpa_onnx::{SileroVadModelConfig, VadModelConfig, VoiceActivityDetector};
         prepare_runtime(app)?;
         let stop = Arc::new(AtomicBool::new(false));
@@ -1773,8 +1801,8 @@ mod engine {
         // `Speakers::gaps` を最後に見たときの数
         let mut gaps_seen = 0;
         // ここまでのことばの音
-        let words = |tape: &echo::Tape, talk: &Talk, cut_in: bool| {
-            talk.said().map(|((from, to), gaps)| {
+        let words = |tape: &echo::Tape, said: Option<(Span, &[Span])>, cut_in: bool| {
+            said.map(|((from, to), gaps)| {
                 let mut audio = cut(tape, from, to);
                 // 間に PC の音の消し残りだけがあれば、文字にしない
                 for &(a, b) in gaps.iter().filter(|gap| tape.only_played(gap.0, gap.1)) {
@@ -1915,7 +1943,7 @@ mod engine {
                 Some(Act::GoOn) => on_over(super::Overlap::Hush(false)),
                 Some(Act::Taken(from)) => {
                     talk.start_at(from);
-                    last = words(&tape, &talk, cuts.cut_in);
+                    last = words(&tape, talk.said(), cuts.cut_in);
                     next_words = now;
                     // 鳴り終わりで決めたのは、声がまだ続いているというだけ。次の文の声を作っている途中のこともある
                     on_over(super::Overlap::Taken { stop: own || resting || !who::wary() });
@@ -1971,7 +1999,7 @@ mod engine {
                     // NEMU. の声かもしれないあいだは、聞いていることを出さず、用意も始めない
                     Event::Began if unsure => next_words = talk.began() + WORDS_FIRST,
                     Event::Paused if unsure => {
-                        last = words(&tape, &talk, cuts.cut_in);
+                        last = words(&tape, talk.said(), cuts.cut_in);
                         on_pause(None);
                         if let Some((from, to)) = over.said(talk.said().map_or(now, |said| said.0.1)) {
                             on_segment(cut(&tape, from, to), clip(&tape, from, to, &[], true));
@@ -1990,8 +2018,17 @@ mod engine {
                         next_words = talk.began() + WORDS_FIRST;
                     }
                     Event::Resumed => on_pause(None),
+                    Event::Lull(to) => {
+                        if !unsure && super::predict::on() {
+                            let said = words(&tape, Some(talk.so_far(to)), cuts.cut_in);
+                            if let Some((audio, clip)) = said {
+                                talk.lulled();
+                                on_lull(audio, clip);
+                            }
+                        }
+                    }
                     Event::Paused => {
-                        last = words(&tape, &talk, cuts.cut_in);
+                        last = words(&tape, talk.said(), cuts.cut_in);
                         on_pause(last.clone());
                         // 札を付けるとき（決定 097）に使う。返事の用意を始めてから調べる
                         if let (Some((_, Some(clip))), Some(((from, to), _))) = (&mut last, talk.said()) {
@@ -2308,7 +2345,7 @@ mod engine {
     pub fn recording() -> bool {
         false
     }
-    pub fn listen(_: &AppHandle, _own_voice: impl Fn(std::time::Instant) -> bool, _on: super::Listened<impl Fn(bool), impl Fn(Audio), impl Fn(Option<(Audio, Option<super::who::Clip>)>), impl Fn(Audio, Option<super::who::Clip>), impl Fn(), impl Fn() -> f32, impl Fn(super::Overlap), impl Fn() -> Option<super::over::Answer>, impl Fn(bool), impl Fn(f32, Audio, Option<super::who::Clip>)>) -> Result<(), String> {
+    pub fn listen(_: &AppHandle, _own_voice: impl Fn(std::time::Instant) -> bool, _on: super::Listened<impl Fn(bool), impl Fn(Audio), impl Fn(Option<(Audio, Option<super::who::Clip>)>), impl Fn(Audio, Option<super::who::Clip>), impl Fn(), impl Fn() -> f32, impl Fn(super::Overlap), impl Fn() -> Option<super::over::Answer>, impl Fn(bool), impl Fn(f32, Audio, Option<super::who::Clip>), impl Fn(Audio, Option<super::who::Clip>)>) -> Result<(), String> {
         Err("声で話しかけるのは Windows だけ".into())
     }
     pub fn download(_: &AppHandle) -> Result<(), String> {

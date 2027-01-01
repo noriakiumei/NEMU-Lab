@@ -140,6 +140,8 @@ impl Agent {
             agy_step: None,
             acp: false,
             early: None,
+            guess: None,
+            echo: Default::default(),
             cues: String::new(),
             asked: false,
             unheard: false,
