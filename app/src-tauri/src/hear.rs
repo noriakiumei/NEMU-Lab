@@ -32,6 +32,8 @@ mod over;
 mod mic;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod nod;
+#[cfg(windows)]
+mod maai;
 mod local;
 /// 声の会話の、返事までの時間を測る（決定 088）
 pub mod pace;
@@ -928,7 +930,8 @@ fn nodded_just_now() -> bool {
 /// 話している途中の息つぎで、短い声の相づちを打つ（決定 087）。文字にするのを待たずに決める
 fn nod_aloud(app: &AppHandle, spoken: f32, audio: engine::Audio, clip: Option<who::Clip>) {
     let quiet = || !crate::chat::is_answering() && !crate::voice::speaking();
-    if !crate::improvements::on(crate::improvements::VOICE_NOD) || !ALWAYS.load(Ordering::SeqCst) || !quiet() {
+    let on = crate::improvements::on(crate::improvements::VOICE_NOD) || crate::improvements::on(crate::improvements::MAAI_NOD);
+    if !on || !ALWAYS.load(Ordering::SeqCst) || !quiet() {
         return;
     }
     let known = *FOR_NEMU.lock().unwrap_or_else(|e| e.into_inner());
@@ -1755,6 +1758,9 @@ mod engine {
         let mut ears = super::Ears::default();
         let mut over = Over::default();
         let mut breaths = super::nod::Breaths::default();
+        // MaAI の予測（設定の「デバッグ」でオンのときだけ）。始められなければ、オンにし直すまで試さない
+        let mut maai: Option<super::maai::Maai> = None;
+        let mut maai_tried = false;
         // NEMU. の声が鳴りはじめた時刻
         let mut own_began: Option<std::time::Instant> = None;
         // PC から出ている音を、最後に読めた時刻
@@ -1789,6 +1795,11 @@ mod engine {
                     }
                     forget = true;
                 }
+            }
+            if !crate::improvements::on(crate::improvements::MAAI_NOD) {
+                (maai, maai_tried) = (None, false);
+            } else if !maai_tried {
+                (maai, maai_tried) = (super::maai::Maai::start(app), true);
             }
             let mut fresh = Vec::new();
             mic.read(|cleaned| fresh.push(cleaned));
@@ -1839,6 +1850,10 @@ mod engine {
                 follow.apply(window);
                 vad.accept_waveform(window);
                 near.accept_waveform(window);
+                // CPU を使い続けないように、話しているあいだだけ渡す
+                if let Some(maai) = maai.as_mut().filter(|_| talk.talking()) {
+                    maai.push(window);
+                }
             }
             pending.drain(..whole);
             let now = tape.end();
@@ -1924,7 +1939,19 @@ mod engine {
             let unsure = over.unsure();
             // PC の音を読めないと、相づちが使う人の声に混ざるので、打たない
             let aloud = read_at.is_some() && mic.speakers.steady.load(Ordering::SeqCst) && !own && !unsure;
-            if breaths.step(now, VAD_RATE as usize, (aloud && talk.talking() && !talk.quiet()).then(|| talk.began()), found.near) {
+            let began = (aloud && talk.talking() && !talk.quiet()).then(|| talk.began());
+            // MaAI の確率が来ているあいだは MaAI が、ほかは息つぎの決まりが、相づちを打つところを決める
+            let nod = match maai.as_ref().and_then(|maai| maai.probability().map(|p| (maai, p))) {
+                Some((maai, p)) => {
+                    let nod = breaths.predicted(now, VAD_RATE as usize, began, p);
+                    if nod {
+                        maai.note(p);
+                    }
+                    nod
+                }
+                None => breaths.step(now, VAD_RATE as usize, began, found.near),
+            };
+            if nod {
                 let from = talk.began().max(now.saturating_sub(NOD_VOICE));
                 on_breath((now - talk.began()) as f32 / VAD_RATE as f32, cut(&tape, from, now), clip(&tape, from, now, &[], false));
             }

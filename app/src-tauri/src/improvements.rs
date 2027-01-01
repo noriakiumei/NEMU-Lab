@@ -35,6 +35,9 @@ pub const SYNC_SKIP: &str = "sync-skip";
 /// 使う人が話している途中で、短い声の相づちを打つ（`hear/nod.rs`）
 pub const VOICE_NOD: &str = "voice-nod";
 
+/// 相づちを打つところを、MaAI の予測で決める（`hear/maai.rs`）
+pub const MAAI_NOD: &str = "maai-nod";
+
 /// 相づち・あいさつ・お礼などの短い声かけに、AI に送らず返す（`hear/local.rs`）
 pub const LOCAL_REPLY: &str = "local-reply";
 
