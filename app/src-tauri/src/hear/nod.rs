@@ -1,9 +1,10 @@
 //! 使う人が話している途中の息つぎを見つけ、声で相づちを打つところを決める（決定 087）。
 //! 0.9 秒黙ってからのうなずき（決定 086）では、人の相づち（途切れてから中央値で 0.32 秒）に間に合わない
 
-/// これだけ話してから、はじめの相づちを打つ（秒）。短い質問や頼みには打たない
-const FIRST: usize = 4;
-/// 相づちのあいだを、これだけあける（秒）。人は話 1 分に 6 回ほど打つので、その半分までにする
+/// これだけ話してから、はじめの相づちを打つ（ミリ秒）。短い話にも打つ（本人の指示 2027-01-01）。
+/// これより短い声は、本人でも声の聞き分けの点数が下がる（gate.rs の `SHORT`）
+const FIRST_MS: usize = 1500;
+/// ひとつの話のなかで、相づちのあいだを、これだけあける（秒）。人は話 1 分に 6 回ほど打つので、その半分までにする
 const EVERY: usize = 18;
 
 /// MaAI の予測で打つとき（#348）：この確率から打つ
@@ -24,7 +25,8 @@ impl Breaths {
     pub fn step(&mut self, now: usize, rate: usize, began: Option<usize>, near: bool) -> bool {
         let voiced = std::mem::replace(&mut self.voiced, near && began.is_some());
         let far = |from: usize, seconds: usize| now.saturating_sub(from) >= seconds * rate;
-        let breath = voiced && !near && began.is_some_and(|began| far(began, FIRST)) && self.last.is_none_or(|last| far(last, EVERY));
+        // 間をあけるのは、同じ話のなかだけ。前の相づちのあとに始まった話には、すぐ打てる
+        let breath = voiced && !near && began.is_some_and(|began| long_enough(now, rate, began) && self.last.is_none_or(|last| began > last || far(last, EVERY)));
         if breath {
             self.last = Some(now);
         }
@@ -35,12 +37,17 @@ impl Breaths {
     pub fn predicted(&mut self, now: usize, rate: usize, began: Option<usize>, p: f32) -> bool {
         self.voiced = false;
         let far = |from: usize, seconds: usize| now.saturating_sub(from) >= seconds * rate;
-        let nod = p >= LIKELY && began.is_some_and(|began| far(began, FIRST)) && self.last.is_none_or(|last| far(last, EVERY_PREDICTED));
+        let nod = p >= LIKELY && began.is_some_and(|began| long_enough(now, rate, began) && self.last.is_none_or(|last| began > last || far(last, EVERY_PREDICTED)));
         if nod {
             self.last = Some(now);
         }
         nod
     }
+}
+
+/// `began` に始まった話が、相づちを打てる長さになったか
+fn long_enough(now: usize, rate: usize, began: usize) -> bool {
+    now.saturating_sub(began) * 1000 >= FIRST_MS * rate
 }
 
 #[cfg(test)]
@@ -54,21 +61,33 @@ mod tests {
     }
 
     #[test]
-    fn a_short_request_gets_no_nod() {
-        assert!(nods(60, |t| (t < 30).then_some(0), |t| t < 25).is_empty());
+    fn a_short_talk_gets_a_nod_but_a_single_word_does_not() {
+        assert_eq!(nods(60, |t| (t < 30).then_some(0), |t| t < 20), [20]);
+        assert!(nods(60, |t| (t < 20).then_some(0), |t| t < 10).is_empty());
     }
 
     #[test]
-    fn a_long_talk_gets_a_nod_at_its_first_breath_and_not_at_every_one() {
+    fn the_next_talk_gets_its_own_nod_without_waiting() {
+        // 2 秒の話を 2 回。あいだは 3 秒
+        let began = |t| match t {
+            0..30 => Some(0),
+            50..80 => Some(50),
+            _ => None,
+        };
+        assert_eq!(nods(100, began, |t| t < 20 || (50..70).contains(&t)), [20, 70]);
+    }
+
+    #[test]
+    fn a_long_talk_gets_a_nod_at_a_breath_and_not_at_every_one() {
         // 5 秒ごとに 0.5 秒の息つぎ
         assert_eq!(nods(600, |_| Some(0), |t| t % 50 < 45), [45, 245, 445]);
     }
 
     #[test]
-    fn a_prediction_nods_only_in_a_long_talk_and_not_too_often() {
+    fn a_prediction_nods_early_in_a_talk_and_not_too_often() {
         let mut breaths = Breaths::default();
         let nods: Vec<usize> = (0..150).filter(|&t| breaths.predicted(t, 10, Some(0), if t % 10 == 0 { 0.7 } else { 0.3 })).collect();
-        assert_eq!(nods, [40, 80, 120]);
+        assert_eq!(nods, [20, 60, 100, 140]);
         assert!(!Breaths::default().predicted(100, 10, None, 0.9));
     }
 
