@@ -29,6 +29,10 @@ fn a_half_written_last_line_is_dropped_and_other_damage_stops() {
     fs::write(&log, format!("{whole}{{\"順\":2,\"何\"")).unwrap();
     assert_eq!(Brain::open(&temp.0, "a").unwrap().log().len(), 1);
     assert_eq!(fs::read_to_string(&log).unwrap(), whole);
+    let mut cut = whole.clone().into_bytes();
+    cut.extend([0xe3, 0x81]);
+    fs::write(&log, cut).unwrap();
+    assert_eq!(Brain::open(&temp.0, "a").unwrap().log().len(), 1);
     fs::write(&log, format!("こわれた行\n{whole}")).unwrap();
     assert!(Brain::open(&temp.0, "a").is_err());
 }
@@ -119,4 +123,17 @@ fn print_example_files_and_load_time() {
     let started = std::time::Instant::now();
     Graph::replay(&log);
     println!("点 3 万の脳を組み立てる時間：{:?}", started.elapsed());
+}
+
+#[test]
+fn forgetting_looks_only_at_what_was_written_and_stays_after_restoring() {
+    let temp = Temp::default();
+    let mut brain = Brain::create(&temp.0, "a", "試し").unwrap();
+    brain.remember(vec![event("e1", "かさ"), event("e2", "本")]).unwrap();
+    assert!(brain.forget("見た", 2).unwrap().is_empty());
+    brain.save_point("かさの前").unwrap();
+    assert_eq!(brain.forget("かさ", 2).unwrap(), ["e1"]);
+    assert!(trial::files(&temp.0).unwrap().keys().all(|p| !p.to_string_lossy().contains("かさ")));
+    brain.restore("保存-1", 2).unwrap();
+    assert!(brain.remember(vec![event("e1", "紙")]).is_err());
 }

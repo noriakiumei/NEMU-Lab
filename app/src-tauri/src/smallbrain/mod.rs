@@ -84,11 +84,12 @@ impl Brain {
 
     pub fn open(dir: &Path, owner: &str) -> Result<Brain, String> {
         check_mark(dir, owner)?;
-        let text = fs::read_to_string(dir.join(LOG)).map_err(|e| format!("記録を読めない: {e}"))?;
-        // 書いている途中で落ちると、最後の行だけが途中で切れる。その行は捨てる
-        let whole = &text[..text.rfind('\n').map_or(0, |i| i + 1)];
+        let bytes = fs::read(dir.join(LOG)).map_err(|e| format!("記録を読めない: {e}"))?;
+        // 書いている途中で落ちると、最後の行だけが途中（文字の途中も）で切れる。その行は捨てる
+        let end = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+        let whole = std::str::from_utf8(&bytes[..end]).map_err(|e| format!("記録が壊れている: {e}"))?;
         let log = whole.lines().map(|l| serde_json::from_str::<Entry>(l).map_err(|e| format!("記録が壊れている: {e}"))).collect::<Result<Vec<_>, _>>()?;
-        if whole.len() != text.len() {
+        if end != bytes.len() {
             write(&dir.join(LOG), whole.as_bytes())?;
         }
         Ok(Brain { dir: dir.to_path_buf(), owner: owner.into(), graph: Graph::replay(&log), log })
@@ -114,7 +115,12 @@ impl Brain {
             added.push(entry);
         }
         let mut file = fs::OpenOptions::new().append(true).open(self.dir.join(LOG)).map_err(io)?;
-        file.write_all(text.as_bytes()).and_then(|_| file.sync_data()).map_err(io)?;
+        let length = file.metadata().map_err(io)?.len();
+        if let Err(e) = file.write_all(text.as_bytes()).and_then(|_| file.sync_data()) {
+            // 半端な行を残すと、次に足した行とつながって開けなくなる
+            let _ = file.set_len(length);
+            return Err(io(e));
+        }
         self.log.extend(added);
         self.graph = Graph::replay(&self.log);
         Ok(())
@@ -240,7 +246,15 @@ impl Brain {
         }
         let before = format!("戻す前-{n}");
         self.save_point(&before)?;
-        self.replace_log(snapshot.log)?;
+        // 忘れた番号は、戻しても使えないままにする
+        let mut log = snapshot.log;
+        let known: std::collections::HashSet<String> = log.iter().filter(|e| matches!(e.op, Op::Forgot { .. })).flat_map(|e| ids_of(&e.op)).map(String::from).collect();
+        let ids: Vec<String> = self.log.iter().filter(|e| matches!(e.op, Op::Forgot { .. })).flat_map(|e| ids_of(&e.op)).filter(|id| !known.contains(*id)).map(String::from).collect();
+        if !ids.is_empty() {
+            let seq = log.last().map_or(0, |e| e.seq) + 1;
+            log.push(Entry { seq, op: Op::Forgot { ids } });
+        }
+        self.replace_log(log)?;
         self.write_graph(today)?;
         Ok(before)
     }
@@ -276,6 +290,14 @@ impl Brain {
             snapshot.log = log;
             removed.extend(ids);
             write_json(&file, &snapshot)?;
+            // 保存点の名前にも、ことばを残さない
+            if file.file_stem().is_some_and(|n| n.to_string_lossy().contains(word)) {
+                let mut n = 1;
+                while self.save_path(&format!("保存-{n}"))?.exists() {
+                    n += 1;
+                }
+                fs::rename(&file, self.save_path(&format!("保存-{n}"))?).map_err(io)?;
+            }
         }
         for name in [MARK, LOG, GRAPH] {
             let tmp = self.dir.join(format!("{name}.tmp"));
@@ -307,24 +329,16 @@ fn ids_of(op: &Op) -> Vec<&str> {
     }
 }
 
-/// 値のどこかに `word` があるか（項目の名前は見ない）
-fn mentions<T: Serialize>(value: &T, word: &str) -> bool {
-    fn walk(v: &serde_json::Value, word: &str) -> bool {
-        match v {
-            serde_json::Value::String(s) => s.contains(word),
-            serde_json::Value::Array(a) => a.iter().any(|v| walk(v, word)),
-            serde_json::Value::Object(o) => o.values().any(|v| walk(v, word)),
-            _ => false,
-        }
-    }
-    serde_json::to_value(value).map_or(true, |v| walk(&v, word))
+/// 人が書いた中身（文・点の名前・判例の文）に `word` があるか。番号や「見た」などの決まった値は見ない
+fn mentions(texts: &[&str], tags: Option<&Tags>, word: &str) -> bool {
+    texts.iter().any(|t| t.contains(word)) || tags.is_some_and(|t| t.points().any(|(_, name)| name.contains(word)))
 }
 
 /// 記録から `word` のことを抜く。残りの記録と、消えた出来事・判例の番号を返す
 fn purge(log: &[Entry], word: &str) -> (Vec<Entry>, Vec<String>) {
     use std::collections::{BTreeMap, BTreeSet};
     let mut gone: BTreeSet<String> = log.iter().filter_map(|e| match &e.op {
-        Op::Event(ev) if mentions(ev, word) => Some(ev.id.clone()),
+        Op::Event(ev) if mentions(&[&ev.text], Some(&ev.tags), word) => Some(ev.id.clone()),
         _ => None,
     }).collect();
     // 判例の根拠（もとの出来事と、あとから足した根拠）が全部消えるなら、判例も消す
@@ -341,7 +355,7 @@ fn purge(log: &[Entry], word: &str) -> (Vec<Entry>, Vec<String>) {
     let cases: Vec<String> = log.iter().filter_map(|e| match &e.op {
         Op::Case(c) => {
             let all = grounds.get(c.id.as_str()).map(Vec::as_slice).unwrap_or_default();
-            (mentions(c, word) || (!all.is_empty() && all.iter().all(|id| gone.contains(*id)))).then(|| c.id.clone())
+            (mentions(&[&c.scene, &c.options[0], &c.options[1], &c.chosen, &c.reason, &c.when], Some(&c.tags), word) || (!all.is_empty() && all.iter().all(|id| gone.contains(*id)))).then(|| c.id.clone())
         }
         _ => None,
     }).collect();
@@ -355,7 +369,7 @@ fn purge(log: &[Entry], word: &str) -> (Vec<Entry>, Vec<String>) {
                 Op::Case(c) => (!gone.contains(&c.id)).then(|| Op::Case(Case { sources: keep(&c.sources), ..c.clone() }))?,
                 Op::Fix { day, fix } => {
                     let fix = Fix { evidence: keep(&fix.evidence), ..fix.clone() };
-                    (!gone.contains(&fix.case) && !fix.evidence.is_empty() && !mentions(&fix, word)).then_some(Op::Fix { day: *day, fix })?
+                    (!gone.contains(&fix.case) && !fix.evidence.is_empty() && !mentions(&[&fix.chosen, &fix.reason, &fix.when], None, word)).then_some(Op::Fix { day: *day, fix })?
                 }
                 Op::Evidence { day, case, evidence } => {
                     let evidence = keep(evidence);
@@ -393,7 +407,10 @@ fn write(path: &Path, contents: &[u8]) -> Result<(), String> {
     let mut temp = path.as_os_str().to_owned();
     temp.push(".tmp");
     let temp = PathBuf::from(temp);
-    fs::write(&temp, contents).and_then(|_| fs::rename(&temp, path)).map_err(io)
+    fs::File::create(&temp)
+        .and_then(|mut f| f.write_all(contents).and_then(|_| f.sync_all()))
+        .and_then(|_| fs::rename(&temp, path))
+        .map_err(io)
 }
 
 fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
