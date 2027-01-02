@@ -1314,19 +1314,22 @@ fn choose_option(labels: &[&str], ok: bool) -> Option<String> {
 /// 声が鳴る前に言い足された：考えている返事をやめる（決定 112）。やめてよいかは `pace::take_back` が決める。
 /// 読み上げをオフにしているときは、返事の文が画面に出ていくので、やめない
 pub fn take_back(app: &AppHandle) {
-    if !is_answering() || !voice::enabled(app) || !KEEPS_WORDS.load(Ordering::SeqCst) || !pace::take_back() {
+    let Some((owner, apart)) = *TAKEABLE.lock().unwrap_or_else(|e| e.into_inner()) else { return };
+    if !is_answering() || !voice::enabled(app) || !pace::take_back() {
         return;
     }
     STOP.store(true, Ordering::SeqCst);
     uncuttable();
     voice::send(app, VoiceRequest::ChatStop);
-    note(memory::active(), TAKEN_BACK);
+    // 答え直す頭脳にだけ伝える（`tell_other` は、言った側でないほうに渡す）
+    tell_other(owner, !apart, TAKEN_BACK);
 }
 
-/// 返事をしている頭脳が、止めても聞いたことばを覚えている（Antigravity は、止めると CLI ごと終わることがある）
-static KEEPS_WORDS: AtomicBool = AtomicBool::new(false);
+/// 返事をやめてもよい頭脳（持ち主と、声の会話だけの頭脳か）。止めても聞いたことばを覚えているものだけ
+/// （Antigravity は、止めると CLI ごと終わることがある）
+static TAKEABLE: Mutex<Option<(Owner, bool)>> = Mutex::new(None);
 
-const TAKEN_BACK: &str = "（NEMU. のアプリから：使う人が言い足したので、直前の返事は声にする前にやめた。使う人には届いていない。直前のことばと次のことばを合わせて、PASS にせず答える）\n\n";
+const TAKEN_BACK: &str = "（NEMU. のアプリから：使う人が言い足したので、直前の返事は声にする前にやめた。使う人には届いていない。直前のことばには答える。次のことばが自分あてでなさそうなら、直前のことばにだけ答える）\n\n";
 
 /// チャットの返事か、ルーティンのひとことを考えているあいだ true
 pub fn is_busy() -> bool {
@@ -2104,7 +2107,7 @@ fn speak(app: &AppHandle, slot: &mut Option<Agent>, room: Room, prompt: &str, sa
     let agent = slot.as_mut().ok_or("依頼元の会話が終了した")?;
     let origin = Origin { conversation: agent.conversation, room, asked };
     let (brain, setup) = agent.chosen();
-    KEEPS_WORDS.store(brain != Brain::Antigravity, Ordering::SeqCst);
+    *TAKEABLE.lock().unwrap_or_else(|e| e.into_inner()) = (brain != Brain::Antigravity).then_some((agent.owner, agent.apart()));
     memory::set_chat(app, brain, setup.clone(), origin, request);
     // 頼みを登録したので、引き継いだ返事に、何かを変える道具を使わせる
     if agent.asked {
@@ -2139,6 +2142,9 @@ fn speak(app: &AppHandle, slot: &mut Option<Agent>, room: Room, prompt: &str, sa
         Some(sound) => agent.acp_turn(Some(app), &sent, Some(sound)),
         None => agent.turn(Some(app), &sent),
     };
+    // 返し終える前にやめていれば、書き終わっていても、言っていないことにする
+    let taken = pace::settle();
+    let result = result.map(|r| Reply { stopped: r.stopped || taken, ..r });
     let result = result.map(|r| match room::split_reaction(&r.text) {
         (Some(emoji), rest) => Reply { text: rest.to_string(), reaction: Some(emoji), ..r },
         (None, _) => r,

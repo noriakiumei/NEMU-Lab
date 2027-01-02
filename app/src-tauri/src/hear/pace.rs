@@ -155,6 +155,8 @@ struct Turn {
     tooled: bool,
     /// 言い足されて、やめた
     taken_back: bool,
+    /// 頭脳が返事を返し終えた。このあとは、やめない
+    settled: bool,
     /// 直前の返事をやめて、合わせて答え直している
     again: bool,
     /// 待たせた返事の字数
@@ -253,6 +255,7 @@ impl Turn {
             end: None,
             tooled: false,
             taken_back: false,
+            settled: false,
             again: false,
             behind: None,
             heard: heard.into(),
@@ -324,12 +327,19 @@ impl Now {
     /// 考えている返事を、言い足しのためにやめてよければ、印を付けて true。
     /// 声がまだ鳴っていない声の返事だけ。道具を使ったあとと、答え直しの途中は、やめない
     fn take_back(&mut self) -> bool {
-        let Some(turn) = self.open().filter(|turn| turn.asked.is_some() && turn.sounded.is_none() && !turn.tooled && !turn.again && !turn.taken_back) else {
+        let Some(turn) = self.open().filter(|turn| turn.asked.is_some() && turn.sounded.is_none() && !turn.tooled && !turn.again && !turn.taken_back && !turn.settled) else {
             return false;
         };
         turn.taken_back = true;
         self.again = true;
         true
+    }
+
+    /// 頭脳が返事を返した。もうやめられない。その前にやめていれば true
+    fn settle(&mut self) -> bool {
+        let Some(turn) = self.open() else { return false };
+        turn.settled = true;
+        turn.taken_back
     }
 
     fn asking(&mut self, used: bool, with: String, now: Instant) {
@@ -414,6 +424,10 @@ pub fn tool() {
 
 pub fn why(answering: bool) -> Why {
     lock(&NOW).why(answering)
+}
+
+pub fn settle() -> bool {
+    lock(&NOW).settle()
 }
 
 pub fn take_back() -> bool {
@@ -819,8 +833,12 @@ mod tests {
         sounded.turn.as_mut().unwrap().speech = Some(1);
         sounded.sounded(1, 0.1, start);
         assert!(!sounded.take_back());
+        let mut finished = asked();
+        assert!(!finished.settle());
+        assert!(!finished.take_back(), "頭脳が返し終えたあと");
         let mut now = asked();
         assert!(now.take_back() && !now.take_back());
+        assert!(now.settle(), "やめた返事は、返し終えたあとも、やめたまま");
         assert!(now.turn.as_ref().unwrap().row().taken_back);
         now.letters = 12;
         let said = Said { waited: Some(Why::Think), queued: 2, ..now.turn.as_ref().unwrap().said };
