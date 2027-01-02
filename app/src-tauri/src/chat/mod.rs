@@ -193,9 +193,21 @@ impl Drop for FeelTurn {
 }
 
 /// 声で話しかけられたときに、頭脳への頼みに添える（チャットの記録には残さない）
-const VOICE_HINT: &str = "（声で話しかけられた。上のことばは音声を文字にしたもので、似た音のことばや英語の名前を取り違えていることがある。変なことばは、これまでの話から本来のことばを読み取って答え、文字のまちがいは話題にしない。読み取れないときと、送る・消す・買うなど取り消せないことの相手や中身があやしいときだけ、短く聞き返す。返事は声で読み上げるので、話し言葉で短く答えて。最初の一文はとくに短く。表・コード・箇条書きは使わない。図がないと分かりにくい解説のときだけ、黒板は使ってよい。\
+macro_rules! voice_hint {
+    ($heard:expr) => {
+        concat!(
+            "（声で話しかけられた。上のことばは音声を文字にしたもので、似た音のことばや英語の名前を取り違えていることがある。",
+            $heard,
+            "返事は声で読み上げるので、話し言葉で短く答えて。最初の一文はとくに短く。表・コード・箇条書きは使わない。図がないと分かりにくい解説のときだけ、黒板は使ってよい。\
 話が長くなるときは、いちばん言いたい 1 つだけ言って区切り、相手の番にする。質問で終えるのは、答えがないと進めないときか、本当に知りたいときだけ。\
-ネムではなくほかの人に向けたことばだと分かるとき、黙っていてほしいと言われたとき、相づちだけで返すことがないときは、PASS とだけ答える（何も言わずに黙っていられる）。質問・頼み・名前を呼ばれたとき・つらそうなときは、PASS にしない。迷ったら短く答える）";
+ネムではなくほかの人に向けたことばだと分かるとき、黙っていてほしいと言われたとき、相づちだけで返すことがないときは、PASS とだけ答える（何も言わずに黙っていられる）。質問・頼み・名前を呼ばれたとき・つらそうなときは、PASS にしない。迷ったら短く答える）"
+        )
+    };
+}
+/// 聞き取れない所を補って返すとき（設定の「聞き取れない所を補って返す」。はじめはオン）
+const VOICE_HINT: &str = voice_hint!("聞き取りがおかしい所は、これまでの話と似た音から本来のことばを補って答え、文字のまちがいは話題にしない。補った中身は言い切らない（「〜って話？」のように）。名前・数字・日時・予定があやしいときは、そこだけを聞き返す（「3時って言った？」のように）。大事でない所は聞き流して、話題に沿った返事か短い質問で進める。「もう一回言って」は、ほかに手がないときだけ。質問や頼みを、分かったふりの相づちで済ませない。「違う」と言われたら、取り違えた所だけを直して返し直す。送る・消す・買うなど取り消せないことの相手や中身があやしいときは、短く聞き返す。");
+/// 補わない設定のとき（前からの頼み方）
+const PLAIN_VOICE_HINT: &str = voice_hint!("変なことばは、これまでの話から本来のことばを読み取って答え、文字のまちがいは話題にしない。読み取れないときと、送る・消す・買うなど取り消せないことの相手や中身があやしいときだけ、短く聞き返す。");
 
 /// 任せた作業の結果を頭脳に渡す前に、チャットの返事が終わるのを待つ長さ（`follow_up`）
 const FOLLOW_UP_WAIT: Duration = Duration::from_secs(600);
@@ -1005,9 +1017,14 @@ impl Voiced {
     }
 }
 
+/// 聞き取れない所を補うかで、添える文を選ぶ
+fn voice_hint(fill: bool) -> &'static str {
+    if fill { VOICE_HINT } else { PLAIN_VOICE_HINT }
+}
+
 /// 声で話しかけられたことばを、頭脳に渡す形にする
 fn voice_prompt(text: &str, tone: &str) -> String {
-    format!("{text}\n\n{tone}{VOICE_HINT}")
+    format!("{text}\n\n{tone}{}", voice_hint(crate::hear::who::limits().fill_on))
 }
 
 /// 声の調子を添えた文と、添えない文から選ぶ。添えるのは、渡したことを記録に残せたときだけ（決定 095）
@@ -2481,6 +2498,11 @@ mod follow_up_tests {
         assert!(prompt.starts_with("ねえ\n\n（") && prompt.contains(super::room::PASS), "{prompt}");
         let laughing = super::voice_prompt("ねえ", Feel::Laughing.told().unwrap());
         assert!(laughing.starts_with("ねえ\n\n（NEMU. のアプリから：") && laughing.ends_with(VOICE_HINT), "{laughing}");
+        // 補う設定を切ると、前からの頼み方に戻る。取り消せないことの聞き返しは、どちらにも残る
+        assert!(super::voice_hint(true).contains("3時って言った") && !super::voice_hint(false).contains("3時って言った"));
+        for hint in [super::voice_hint(true), super::voice_hint(false)] {
+            assert!(hint.contains("取り消せないこと") && hint.contains(super::room::PASS) && hint.starts_with('（') && hint.ends_with('）'), "{hint}");
+        }
         assert!(Feel::Singing.told().unwrap().contains("歌って") && Feel::Quiet.told().is_none() && Feel::Lively.told().is_none(), "わけの分からない調子は伝えない");
     }
 

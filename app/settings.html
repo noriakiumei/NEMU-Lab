@@ -479,7 +479,7 @@
               <label class="row">
                 <span class="row-text">
                   <span class="row-title">聞き取ったセリフを記録に残す</span>
-                  <span class="row-note">合っていたかを、あとで見て確かめるためです。返事をした声のセリフを、この PC の中だけに置きます。オフにしても、もう残したセリフは消えません。</span>
+                  <span class="row-note">合っていたかを、あとで見て確かめるためです。返事をした声のセリフと、少し遅くした音をもう 1 回文字にしたもの（10 秒までの声）を、この PC の中だけに置きます。オフにしても、もう残したセリフは消えません。</span>
                 </span>
                 <input id="hear-who-keep-words" class="switch" type="checkbox" role="switch" />
               </label>
@@ -489,6 +489,13 @@
                   <span class="row-note">返事をしなかった声のセリフも、上の記録に残します。まわりの人のことばも入ります。上がオフなら残しません。</span>
                 </span>
                 <input id="hear-who-keep-dropped" class="switch" type="checkbox" role="switch" />
+              </label>
+              <label class="row">
+                <span class="row-text">
+                  <span class="row-title">聞き取れない所を補って返す</span>
+                  <span class="row-note">聞き取りがおかしい所は、話の流れと似た音から補って返します。補ったことは言い切らず、名前・数字・日時・予定があやしいときは、そこだけを聞き返します。オフにすると、前の返し方に戻ります。</span>
+                </span>
+                <input id="hear-who-fill-on" class="switch" type="checkbox" role="switch" />
               </label>
               <label class="row">
                 <span class="row-text">
@@ -545,6 +552,7 @@
                     <thead><tr><th>だれの声か</th><th>どこの声か</th><th>答えた数</th><th>合っていた数</th><th>聞き取りの誤り</th><th>声の点数</th></tr></thead>
                     <tbody></tbody>
                   </table>
+                  <p id="hear-who-againsts" class="card-note"></p>
                   <p id="hear-who-speed" class="card-note"></p>
                   <p class="card-note">あなたの声と分かった記録では、声の調子（大きさ・高さ・抑揚・速さ）も測ります。ふだんとの差は、最近のあなたの声の記録 50 件の、真ん中の値と比べたものです。どの記録も、どの印も、同じ値と比べます。新しい記録がたまると、ふだんの値も前の記録の差も変わります。マイクから離れるだけでも、大きさは小さくなります。いまは記録するだけで、NEMU. の返事には使いません。下の「新しい記録」で調子の印を付けると、印ごとの真ん中の値が、ここに並びます。上がふだんとの差（真ん中の半分が入る範囲。5 件から出ます）、下が測ったままの値と、差を出せた件数です。調子が途中で変わったら、2 つ以上選べます。数は 1 件の全体のものなので、2 つ以上選んだ記録は、分けて並べます。</p>
                   <p id="hear-who-usual" class="card-note"></p>

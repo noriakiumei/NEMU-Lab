@@ -543,7 +543,7 @@ fn start_listening(app: &AppHandle) {
                 }
                 let said = pace::Said::now(Some(audio.ended()), heard_at).feeling(felt, who::told(clip.as_ref(), felt)).differing(who::differs(clip.as_ref(), felt, &text));
                 // 記録は、返事が決まってから。PASS なら、流したことばとして残す（文字は残さない）
-                let record: crate::chat::Record = Box::new(who::held(&app, clip, score, Some(judged), text.clone(), felt));
+                let record: crate::chat::Record = Box::new(who::held(&app, clip, score, Some(judged), text.clone(), felt, (audio.samples(), audio.rate())));
                 heard_text(&app, text, false, said, Some(record));
             }
         };
@@ -1207,6 +1207,10 @@ impl Ears {
         }
     }
 }
+
+/// もう 1 回文字にするときの、声の速さ（1 が元のまま）
+#[cfg(windows)]
+const SLOWED: f32 = 0.9;
 
 /// これより短い押し方は、話しかけずにチャットの入力欄を開く（秒）
 const SHORTEST: f32 = 0.3;
@@ -2315,6 +2319,13 @@ mod engine {
         Ok(recognizer)
     }
 
+    /// 少し遅くした音を、もう 1 回文字にする（`who.rs` が、はじめの文字と比べる）。モデルは 1 秒の数を見て合わせるので、小さく伝えると遅くなる
+    pub fn again(app: &AppHandle, samples: &[f32], rate: u32) -> Option<String> {
+        let (model, recognizer) = recognizer(app).ok()?;
+        let slow = Audio { samples: samples.to_vec(), rate: (rate as f32 * super::SLOWED) as u32, played: None, ended: Instant::now() };
+        transcribe_with(model, &recognizer, &slow).ok().map(|text| text.trim().to_string())
+    }
+
     pub fn transcribe(app: &AppHandle, audio: &Audio) -> Result<String, String> {
         let (model, recognizer) = recognizer(app)?;
         let text = transcribe_with(model, &recognizer, audio)?;
@@ -2530,6 +2541,9 @@ mod engine {
     }
     pub fn compare(_: &AppHandle, _: &Audio) -> Result<(Option<super::over::Answer>, String), String> {
         Err("Windows でだけ使える".into())
+    }
+    pub fn again(_: &AppHandle, _: &[f32], _: u32) -> Option<String> {
+        None
     }
     pub fn transcribe(_: &AppHandle, _: &Audio) -> Result<String, String> {
         Err("声で話しかけるのは Windows だけ".into())
