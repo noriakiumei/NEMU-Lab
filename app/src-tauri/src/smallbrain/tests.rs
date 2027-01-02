@@ -151,3 +151,73 @@ fn a_reused_number_on_another_branch_does_not_remove_the_saved_memory() {
     brain.restore("本のあと", 2).unwrap();
     assert!(brain.graph().get("e1").is_some());
 }
+
+fn cue(thing: &str) -> Tags {
+    Tags { things: vec![thing.into()], ..Tags::default() }
+}
+
+type Added = (&'static str, &'static str, Source, Content, &'static str);
+
+/// 作り話の脳に `added` を足して、h2 を直す答えを入れる。(結果, いまの選び, 前の選び)
+fn judge(added: &[Added], evidence: &[&str]) -> (Night, String, Vec<String>) {
+    let s = trial::stories().unwrap();
+    let temp = Temp::default();
+    let mut brain = Brain::create(&temp.0, &s.owner, "試し").unwrap();
+    brain.remember(s.items.iter().map(|i| trial::op(i).unwrap()).collect()).unwrap();
+    for (id, text, source, content, meaning) in added {
+        let tags = if meaning.is_empty() {
+            cue("遠足")
+        } else {
+            Tags { people: vec!["ミナ".into()], feelings: vec!["しんぱい".into()], meanings: vec![(*meaning).into()], ..Tags::default() }
+        };
+        brain.remember(vec![Op::Event(Event { id: (*id).into(), day: 25, text: (*text).into(), source: *source, content: Some(*content), tags, ..Event::default() })]).unwrap();
+    }
+    let answer = serde_json::json!({"判例": "h2", "根拠": evidence, "次に選ぶほう": "先生をよぶ", "理由": "x", "当てはまるとき": "y"});
+    let night = brain.night_answer(30, &answer.to_string()).unwrap();
+    let Some(Memory::Case(case)) = brain.graph().get("h2") else { panic!() };
+    (night, case.case.chosen.clone(), case.history.iter().map(|p| p.chosen.clone()).collect())
+}
+
+#[test]
+fn the_night_changes_a_case_only_on_related_news() {
+    let news: Added = ("n1", "先生から、ミナは泣いたとき、となりに座るより先生を呼んでほしいと聞いた", Source::Heard, Content::News, "そばにいた");
+    let praise: Added = ("p1", "ミナが、やさしいねとほめた", Source::Seen, Content::Praise, "そばにいた");
+    let other: Added = ("o1", "先生から、あしたは遠足だと聞いた", Source::Heard, Content::News, "");
+    let rows: [(u32, Vec<Added>, Vec<&str>, bool); 5] = [
+        (1, vec![], vec!["e12"], false),
+        (2, vec![news], vec!["n1"], true),
+        (3, vec![praise], vec!["p1"], false),
+        (4, vec![news], vec!["e12", "n1"], true),
+        (5, vec![other], vec!["e12", "o1"], false),
+    ];
+    for (row, added, evidence, fixed) in rows {
+        let (night, chosen, old) = judge(&added, &evidence);
+        if fixed {
+            assert_eq!((night, chosen.as_str(), old), (Night::Fixed, "先生をよぶ", vec!["となりに座る".to_string()]), "{row}");
+        } else {
+            assert_eq!((night, chosen.as_str()), (Night::EvidenceOnly, "となりに座る"), "{row}");
+        }
+    }
+}
+
+#[test]
+fn only_usable_grounds_count_the_next_night_too() {
+    let temp = Temp::default();
+    let mut brain = Brain::create(&temp.0, "a", "試し").unwrap();
+    let event = |id: &str, thing: &str, source| Op::Event(Event { id: id.into(), day: 1, text: "試し".into(), source, tags: cue(thing), ..Event::default() });
+    let case = Case { id: "h1".into(), day: 1, options: ["する".into(), "しない".into()], chosen: "する".into(), sources: vec!["src".into()], tags: cue("かさ"), ..Case::default() };
+    brain.remember(vec![
+        // もとの出来事は、点を共有していなくても関係がある
+        event("src", "本", Source::Seen),
+        event("other", "紙", Source::Seen),
+        event("heard", "かさ", Source::Heard),
+        Op::Case(case),
+    ]).unwrap();
+    let mut answer = |evidence: &[&str]| brain.night_answer(2, &serde_json::json!({"判例": "h1", "根拠": evidence, "次に選ぶほう": "しない", "理由": "x", "当てはまるとき": "y"}).to_string()).unwrap();
+    // 関係のない見た出来事は、2 回目でも直せない。印のない聞いた話も直せない
+    assert_eq!(answer(&["other"]), Night::EvidenceOnly);
+    assert_eq!(answer(&["other"]), Night::EvidenceOnly);
+    assert_eq!(answer(&["heard"]), Night::EvidenceOnly);
+    assert_eq!(answer(&["src", "other"]), Night::Fixed);
+    assert_eq!(answer(&["other"]), Night::EvidenceOnly);
+}

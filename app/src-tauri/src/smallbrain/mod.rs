@@ -19,7 +19,7 @@ mod model;
 pub mod trial;
 
 pub use graph::{Graph, Hit, Memory};
-pub use model::{Case, Entry, Event, Fix, Op, Source, Tags};
+pub use model::{Case, Content, Entry, Event, Fix, Op, Source, Tags};
 
 const MARK: &str = "印.json";
 const LOG: &str = "記録.jsonl";
@@ -187,26 +187,35 @@ impl Brain {
     }
 
     /// 夜のふり返りの答えを入れる。読めない答え、無い番号、空の根拠、迷いにない選び方は捨てる。
-    /// 根拠が「聞いた」（人のことば）だけのときは、判例を変えずに根拠だけを足す
+    /// 直せる根拠（印が「知らせ」か、印がなくて見たもので、その判例と関係がある出来事）が 1 つもなければ、
+    /// 判例は変えずに根拠だけを足す
     pub fn night_answer(&mut self, today: u32, answer: &str) -> Result<Night, String> {
         check_mark(&self.dir, &self.owner)?;
         let Ok(fix) = serde_json::from_str::<Fix>(answer.trim()) else { return Ok(Night::Rejected) };
         let Some(Memory::Case(case)) = self.graph.get(&fix.case) else { return Ok(Night::Rejected) };
-        let mut sources = Vec::new();
+        // 直した根拠になるのは直せる根拠だけ。ほかは足すだけにする（次の晩に、関係があるとみなさないように）
+        let (mut usable, mut others) = (Vec::new(), Vec::new());
         for id in &fix.evidence {
-            match self.graph.get(id) {
-                Some(Memory::Event(e)) if e.day <= today => sources.push(e.source),
-                _ => return Ok(Night::Rejected),
-            }
+            let Some(Memory::Event(e)) = self.graph.get(id).filter(|m| m.day() <= today) else { return Ok(Night::Rejected) };
+            let told = match e.content {
+                Some(content) => content == Content::News,
+                None => e.source == Source::Seen,
+            };
+            if told && self.graph.related(id, &fix.case, today) { usable.push(id.clone()) } else { others.push(id.clone()) }
         }
-        if sources.is_empty() || !case.case.options.contains(&fix.chosen) || fix.reason.is_empty() || fix.when.is_empty() {
+        if fix.evidence.is_empty() || !case.case.options.contains(&fix.chosen) || fix.reason.is_empty() || fix.when.is_empty() {
             return Ok(Night::Rejected);
         }
-        if sources.iter().all(|s| *s == Source::Heard) {
+        if usable.is_empty() {
             self.append(vec![Op::Evidence { day: today, case: fix.case, evidence: fix.evidence }])?;
             return Ok(Night::EvidenceOnly);
         }
-        self.append(vec![Op::Fix { day: today, fix }])?;
+        let mut ops = Vec::new();
+        if !others.is_empty() {
+            ops.push(Op::Evidence { day: today, case: fix.case.clone(), evidence: others });
+        }
+        ops.push(Op::Fix { day: today, fix: Fix { evidence: usable, ..fix } });
+        self.append(ops)?;
         Ok(Night::Fixed)
     }
 

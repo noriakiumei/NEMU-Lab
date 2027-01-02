@@ -234,10 +234,14 @@ impl Graph {
         (base - (fan.max(1) as f64).ln()).max(0.0)
     }
 
-    /// 出来事が判例と関係するか：もとの出来事・根拠か、それだけで思い出せるくらい珍しい点を共有する
+    /// 出来事が判例と関係するか：もとの出来事か、判例を直した根拠か、共有する点が珍しい（強さの合計が、思い出せる点数以上）。
+    /// 根拠として足しただけの出来事は、それだけでは関係があるとしない
     pub fn related(&self, event: &str, case: &str, today: u32) -> bool {
         let (Some(&i), Some(&j)) = (self.index.get(event), self.index.get(case)) else { return false };
-        self.links[i].contains(&j) || self.points[i].iter().any(|&p| self.points[j].contains(&p) && self.weight(p, today) >= BAR)
+        let Memory::Case(c) = &self.memories[j] else { return false };
+        let mut grounds = c.case.sources.iter().chain(c.history.iter().flat_map(|p| &p.evidence));
+        let shared: f64 = self.points[i].iter().filter(|p| self.points[j].contains(p)).map(|&p| self.weight(p, today)).sum();
+        grounds.any(|id| id == event) || shared >= BAR
     }
 
     fn label(&self, point: usize) -> String {
@@ -354,7 +358,7 @@ impl Graph {
         for (i, m) in self.memories.iter().enumerate() {
             let (last, times) = self.used[i];
             let mut node = match m {
-                Memory::Event(e) => json!({"点": e.id, "種類": "出来事", "日": e.day, "大事": e.important, "知り方": e.source}),
+                Memory::Event(e) => json!({"点": e.id, "種類": "出来事", "日": e.day, "大事": e.important, "知り方": e.source, "中身": e.content}),
                 Memory::Case(c) => json!({"点": c.case.id, "種類": "判例", "日": c.case.day, "場面": c.case.scene, "迷い": c.case.options, "選んだほう": c.case.chosen, "理由": c.case.reason, "当てはまるとき": c.case.when, "もとの出来事": c.case.sources, "直した記録": c.history}),
             };
             if let Memory::Event(e) = m {

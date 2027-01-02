@@ -343,7 +343,7 @@ pub fn big_log() -> Vec<Entry> {
                 feelings: vec![name("気持ち", 50), name("気持ち", 50)],
                 meanings: vec![name("意味", 200)],
             };
-            let event = Event { id: format!("e{i:05}"), day: 1 + i / 4, text: format!("作り話{i}"), important: i % 3 == 0, source: Source::Seen, tags };
+            let event = Event { id: format!("e{i:05}"), day: 1 + i / 4, text: format!("作り話{i}"), important: i % 3 == 0, source: Source::Seen, content: None, tags };
             Entry { seq: u64::from(i) + 1, op: Op::Event(event) }
         })
         .collect()
