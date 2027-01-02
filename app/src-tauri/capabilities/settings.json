@@ -17,6 +17,8 @@
     "allow-chat-models",
     "allow-chat-send",
     "allow-chat-look",
+    "allow-chat-camera",
+    "allow-see-camera",
     "allow-chat-brain",
     "allow-chat-refuse",
     "allow-chat-status",
@@ -170,6 +172,8 @@
     "allow-see-told",
     "core:event:allow-listen",
     "core:event:allow-unlisten",
-    "core:window:allow-set-theme"
+    "core:window:allow-set-theme",
+    "core:window:allow-is-visible",
+    "core:window:allow-is-minimized"
   ]
 }

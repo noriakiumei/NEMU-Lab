@@ -96,14 +96,16 @@ pub enum Wish {
     Talk,
     /// チャットの「見せる」が押された。オンのもの全部
     Show,
+    /// カメラで撮った 1 枚。画面や声は一緒にしない
+    Camera,
 }
 
 impl Wish {
     /// この頼みで、集めてよい種類か（オンかは、別に見る）
     fn takes(self, kind: Kind) -> bool {
         match kind {
-            Kind::Titles | Kind::Screen => !matches!(self, Wish::Listen | Wish::Talk),
-            Kind::Video => self != Wish::Talk,
+            Kind::Titles | Kind::Screen => !matches!(self, Wish::Listen | Wish::Talk | Wish::Camera),
+            Kind::Video => !matches!(self, Wish::Talk | Wish::Camera),
             Kind::Others => matches!(self, Wish::Talk | Wish::Show),
             _ => false,
         }
@@ -123,7 +125,29 @@ pub fn on(app: &AppHandle, ask: Wish) -> bool {
         Wish::Listen => may(app, Kind::Video),
         Wish::Talk => may(app, Kind::Others),
         Wish::Show => true,
+        Wish::Camera => may(app, Kind::Camera),
     }
+}
+
+/// カメラで撮った 1 枚を、見せるものにする
+pub fn photo(jpeg: Vec<u8>) -> Taken {
+    let what = ("画像は何か", "使う人が、自分の映りを確かめてから、PC のカメラで撮った写真".to_string());
+    Taken { shown: Shown { words: vec![what], picture: Some(("image/jpeg", jpeg)) }, kinds: vec![Kind::Camera] }
+}
+
+/// 「カメラで見て」の形か。画面も題名もオフのとき（`sight` が false）は、「これ見て」もカメラのこととみる
+pub fn asks_camera(text: &str, sight: bool) -> bool {
+    let all: String = parts(text).into_iter().filter(|part| !CALLS.contains(&part.as_str())).collect();
+    let all = called(&all).unwrap_or(&all);
+    let all = all.strip_prefix("ちょっと").unwrap_or(all);
+    CAMERA.contains(&all) || (!sight && ["これ見て", "これ見てみて", "これ見てよ", "これみて"].contains(&all))
+}
+
+const CAMERA: &[&str] = &["カメラ見て", "カメラ見てみて", "カメラで見て", "カメラで見てみて", "これカメラで見て", "カメラで見せるね", "カメラで見せたい", "カメラで見せてもいい"];
+
+/// 題名か画面を、見せてよいか
+pub fn sights(app: &AppHandle) -> bool {
+    sight(app)
 }
 
 /// 覚えていたウィンドウと、見た話を捨てる（オフにした・「ちょっと見ないで」・チャットの記録を消した）
@@ -457,6 +481,17 @@ mod tests {
     }
 
     #[test]
+    fn the_camera_is_asked_for_by_name() {
+        for text in ["カメラで見て", "ねえ、これカメラで見て！", "ネムちょっとカメラ見て"] {
+            assert!(asks_camera(text, true), "{text}");
+        }
+        assert!(asks_camera("これ見て", false) && !asks_camera("これ見て", true), "画面を見せているあいだの「これ見て」は、画面");
+        for text in ["", "カメラ買いたい", "カメラで見てるの？", "このカメラどう思う", "画面見て"] {
+            assert!(!asks_camera(text, false), "{text}");
+        }
+    }
+
+    #[test]
     fn only_a_clear_no_stops_everything() {
         for text in ["見ないで", "いまは見ないで", "見ないでね", "ネム、見ないで！", "画面は見ないで", "見るな"] {
             assert!(refuses(text), "{text}");
@@ -493,6 +528,11 @@ mod tests {
         }
         assert!(Wish::Talk.takes(Kind::Others) && !Wish::Talk.takes(Kind::Screen) && !Wish::Talk.takes(Kind::Video));
         assert!([Kind::Screen, Kind::Titles, Kind::Video, Kind::Others].into_iter().all(|kind| Wish::Show.takes(kind)));
+        // カメラは、撮って見せたときだけ。画面などと一緒にはしない
+        for ask in [Wish::Look, Wish::Watch, Wish::Listen, Wish::Talk, Wish::Show, Wish::Camera] {
+            assert!(!ask.takes(Kind::Camera), "{ask:?}");
+        }
+        assert!([Kind::Screen, Kind::Titles, Kind::Video, Kind::Others].into_iter().all(|kind| !Wish::Camera.takes(kind)));
     }
 
     #[test]

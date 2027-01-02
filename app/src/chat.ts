@@ -10,8 +10,10 @@
 // ほかの PC の発言が同期で届き（chat-history）、こちらの記録と混ぜて出す。localStorage は、すぐ出すための写し。
 
 import { watchHeardWords } from "./heard-words";
+import { setupCamera } from "./camera";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { addFiles, sortPicked, type FileCard } from "./chat-files";
 import { rebase, same } from "./chat-history";
 import { addCopyButtons } from "./chat-copy";
@@ -307,6 +309,22 @@ function adopt(r: Room, sent: Turn[], merged: Turn[]): boolean {
   return true;
 }
 
+/** カメラの映りを出して、撮った 1 枚を、書いてあることばと一緒に見せる（決定 108） */
+const camera = setupCamera({
+  ready: () => (desktop ? invoke<void>("see_camera") : Promise.resolve()),
+  visible: async () => !desktop || ((await getCurrentWindow().isVisible()) && !(await getCurrentWindow().isMinimized())),
+  shot: (jpeg) => {
+    if (waiting || composing || submitting || room !== "nemu") return false;
+    const text = input.value.trim() || "これ見て";
+    input.value = "";
+    drafts.set("nemu", "");
+    fitInput();
+    void send("nemu", text, null, [], false, true, jpeg);
+    return true;
+  },
+});
+camera.room(room === "nemu");
+if (desktop) void listen("camera", () => camera.open());
 /** 部屋を切り替える（上のタブ） */
 function openRoom(next: Room) {
   closeReactionCard();
@@ -327,6 +345,7 @@ function openRoom(next: Room) {
   drawn = null;
   room = next;
   seeNow.classList.toggle("is-elsewhere", room !== "nemu");
+  camera.room(room === "nemu");
   unread.delete(next);
   localStorage.setItem(ROOM_KEY, next);
   save();
@@ -1039,7 +1058,7 @@ function showWaiting(on: boolean) {
 }
 
 /** again は、もう一度頼むとき（使う人の発言は、もう記録に出ている）。look は、いま使っているウィンドウを見せて聞くとき */
-async function send(to: Room, text: string, photo: string | null = null, files: FileCard[] = [], again = false, look = false) {
+async function send(to: Room, text: string, photo: string | null = null, files: FileCard[] = [], again = false, look = false, picture: string | null = null) {
   retryable = null;
   lastSent = { to, text, photo, files, filed: again, look };
   // 写真は先に写真のフォルダに置いて、名前で記録する（ブラウザのダミーでは data: の URL のまま）
@@ -1060,7 +1079,8 @@ async function send(to: Room, text: string, photo: string | null = null, files: 
     if (text) push(to, { from: "user", text });
   }
   const sent: Sent = { to, text, photo: name, files, filed: true, look };
-  lastSent = sent;
+  // カメラの写真は残さないので、失敗しても、やり直し（画面を見せる形になる）は出さない
+  lastSent = picture ? null : sent;
   // 送ったら、読み返していても、いちばん下を見せる
   drawn = null;
   save();
@@ -1073,7 +1093,8 @@ async function send(to: Room, text: string, photo: string | null = null, files: 
     if (desktop) {
       // 返事は chat-done のあとに chat_status で受け取る（画面を閉じても届くように）
       const brain = chosenBrain();
-      if (look) await invoke("chat_look", { brain: brain?.id ?? null, ...chosenSetup(brain), text });
+      if (picture) await invoke("chat_camera", { brain: brain?.id ?? null, ...chosenSetup(brain), text, picture });
+      else if (look) await invoke("chat_look", { brain: brain?.id ?? null, ...chosenSetup(brain), text });
       else await invoke("chat_send", { room: to, brain: brain?.id ?? null, ...chosenSetup(brain), text, photo: name, files: files.map((file) => file.name) });
     } else {
       // ブラウザのダミー：グループでは、ネムとネルカが 1 回ずつ答える
