@@ -102,6 +102,9 @@ impl Agent {
                 }
                 Some("stream_event") => {
                     let event = &j["event"];
+                    if event["type"] == "content_block_start" && event["content_block"]["type"] == "tool_use" {
+                        crate::hear::pace::tool();
+                    }
                     if event["type"] == "content_block_delta" {
                         if let Some(delta) = event["delta"]["text"].as_str() {
                             streamed.push_str(delta);

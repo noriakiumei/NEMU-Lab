@@ -211,6 +211,7 @@ impl Agent {
             }
             let p = &j["params"];
             match j["method"].as_str().unwrap_or("") {
+                "item/started" if !matches!(p["item"]["type"].as_str(), Some("agentMessage" | "userMessage" | "reasoning")) => crate::hear::pace::tool(),
                 "turn/started" => turn_id = p["turn"]["id"].as_str().map(str::to_string),
                 "item/started" if p["item"]["type"] == "agentMessage" => {
                     let last = p["item"]["phase"] == "final_answer" || p["item"]["phase"] == "finalAnswer";
