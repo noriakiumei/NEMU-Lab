@@ -348,6 +348,12 @@ mod tests {
     use std::sync::mpsc::channel;
 
     #[test]
+    fn an_old_settings_file_tells_the_talk_state() {
+        let (settings, unread) = super::parse(Some(Ok(br#"{"quickVoice":false}"#.to_vec())));
+        assert!(settings.talk_state && !settings.quick_voice && !unread);
+    }
+
+    #[test]
     fn a_settings_file_that_cannot_be_read_is_not_taken_as_empty() {
         use std::io::{Error, ErrorKind};
         let (settings, unread) = parse(Some(Ok(br#"{"blockedApps":["secret-notes.exe"]}"#.to_vec())));

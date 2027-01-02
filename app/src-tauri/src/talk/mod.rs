@@ -216,8 +216,6 @@ struct Refused {
 struct Condition {
     text: String,
     at: NaiveDateTime,
-    #[serde(default)]
-    secret: bool,
 }
 
 /// 消した・直した記憶。これをもとにした候補は言わない
@@ -362,14 +360,19 @@ impl Talk {
 
     /// 外してほしい条件を覚える。「条件はなしで」「条件は忘れて」なら、全部やめる
     fn limit(&mut self, text: &str, secret: bool, now: NaiveDateTime) {
+        // 「忘れて」は、何を指すか分からなくても、条件を全部やめる（忘れたはずのことを添え続けない）
         if words::lifts_conditions(text) {
             self.conditions.clear();
+            return;
+        }
+        // 内緒の話は、文を残さない
+        if secret {
             return;
         }
         for said in words::conditions(text) {
             let said = clip(said, LINE_CHARS);
             self.conditions.retain(|c| c.text != said);
-            self.conditions.push(Condition { text: said, at: now, secret });
+            self.conditions.push(Condition { text: said, at: now });
         }
         trim(&mut self.conditions, CONDITIONS);
     }
@@ -414,10 +417,7 @@ impl Talk {
         for refused in self.refusals.iter_mut().filter(|r| r.at >= since) {
             refused.secret = true;
         }
-        for condition in self.conditions.iter_mut().filter(|c| c.at >= since) {
-            condition.secret = true;
-            condition.text.clear();
-        }
+        self.conditions.retain(|c| c.at < since);
     }
 
     fn feel(&mut self, text: &str, now: NaiveDateTime) {
@@ -699,7 +699,7 @@ impl Talk {
     /// 新しい会話のはじめ（`fresh`）は、終わった話が `recent` に入るので、重ねない
     fn state(&self, fresh: bool, now: NaiveDateTime) -> Vec<String> {
         let mut out = Vec::new();
-        let conditions: Vec<String> = self.conditions.iter().filter(|c| !c.secret && now - c.at < Duration::hours(CONDITION_KEEP)).map(|c| format!("「{}」", c.text)).collect();
+        let conditions: Vec<String> = self.conditions.iter().filter(|c| now - c.at < Duration::hours(CONDITION_KEEP)).map(|c| format!("「{}」", c.text)).collect();
         if !conditions.is_empty() {
             out.push(format!("- 使う人が外してほしいと言った条件（同じ頼みが続くあいだは守り、外したものをまた出さない）：{}", conditions.join("／")));
         }
@@ -721,8 +721,10 @@ impl Talk {
                 out.push(format!("- もう答えてもらった質問（聞き直さない）：{}", answered[answered.len().saturating_sub(CLOSED)..].join("／")));
             }
         }
-        if let Some(line) = last {
-            if line.text.contains("箱庭") {
+        // 箱庭か現実かは、いちばん新しい発言が、いまの話のときだけ
+        let current = self.lines.iter().rev().find(|l| l.user).filter(|l| !l.secret && now - l.at < Duration::minutes(CURRENT));
+        if let Some(line) = current {
+            if words::in_garden(&line.text) {
                 out.push("- いまの話は、箱庭の中のこと".to_string());
             } else if ["開発", "仕事", "作業", "制作"].iter().any(|w| line.text.contains(w)) {
                 out.push("- いま使う人が言った開発や仕事は、現実のこと。あなたの箱庭の出来事とは別".to_string());

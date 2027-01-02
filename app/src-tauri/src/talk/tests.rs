@@ -739,3 +739,27 @@ fn a_secret_condition_is_not_told() {
     desk.user("内緒なんだけど、青空商店街以外で探したい");
     assert!(!desk.talks.room(Room::Nemu).state(false, desk.now).join("\n").contains("青空商店街"));
 }
+
+#[test]
+fn secrets_and_forgetting_leave_no_condition_text() {
+    let mut desk = Desk::new();
+    desk.user("内緒なんだけど、青空商店街以外で探したい");
+    desk.user("川ぞいのカフェ以外がいい");
+    desk.user("今の内緒ね");
+    assert!(desk.talks.room(Room::Nemu).conditions.is_empty(), "内緒の条件は、文を残さない");
+    desk.user("喫茶ミナトはもう行った。");
+    desk.user("喫茶ミナトはもう行ったのは忘れて");
+    assert!(desk.talks.room(Room::Nemu).conditions.is_empty());
+    desk.user("条件は禁煙で、チェーン店はなしで");
+    assert_eq!(desk.talks.room(Room::Nemu).conditions.len(), 1, "条件を言っただけでは、解除にしない");
+}
+
+#[test]
+fn old_or_negated_garden_words_do_not_count() {
+    let mut desk = Desk::new();
+    let state = |desk: &Desk| desk.talks.room(Room::Nemu).state(false, desk.now).join("\n");
+    desk.user("箱庭じゃなくて仕事の話ね");
+    assert!(state(&desk).contains("現実のこと") && !state(&desk).contains("箱庭の中"));
+    desk.pass(3 * 24 * 60);
+    assert!(state(&desk).is_empty(), "何日も前の発言は、いまの話にしない");
+}
