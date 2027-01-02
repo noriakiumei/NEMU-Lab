@@ -23,6 +23,8 @@ const NOD_GAP = 0.75;
 const NOD = { down: 0.13, up: 0.34, angle: 0.075 };
 /** 相手の話を聞いていて、うなずく大きさ（話しているときのうなずきの何倍か） */
 const AGREE = 1.5;
+/** 名前を呼ばれて耳を傾けるときの、首のかしげと体の前への傾き（ラジアン） */
+const LEND = { tilt: 0.16, lean: 0.06 };
 /** 区切りごとに替える、首のかしげ・顔の向き・体の傾き（ラジアン）と、追いかける時間（秒。頭より体が遅い） */
 const POSE = { tilt: 0.1, turn: 0.09, lean: 0.03, head: 0.22, body: 0.42 };
 /** 手を出す区切りの割合と、手の追いかける時間（秒） */
@@ -45,6 +47,7 @@ export class TalkBody {
   private readonly turn = new Spring();
   private readonly lean = new Spring();
   private readonly hand = new Spring();
+  private readonly ear = new Spring();
   private phrase = 0;
   private side: "left" | "right" = "right";
   private want = { tilt: 0, turn: 0, lean: 0, hand: 0 };
@@ -73,6 +76,11 @@ export class TalkBody {
     if (yes > 0) {
       addRotation(pose, "head", yes, 0, 0);
       addRotation(pose, "spine", 0.18 * yes, 0, 0);
+    }
+    const ear = this.ear.update(m.attending && !talking && !occupied({ ...m, idle: null }) ? 1 : 0, 0.15, 10, dt);
+    if (ear > 0.002) {
+      addRotation(pose, "head", 0, 0, LEND.tilt * ear);
+      addRotation(pose, "spine", LEND.lean * ear, 0, 0);
     }
     const on = this.on.update(talking ? 1 : 0, 0.18, 20, dt);
     if (!talking && on < 0.002) {

@@ -63,6 +63,32 @@ pub fn on(id: &str) -> bool {
     ON.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|x| x == id)
 }
 
+/// 画面と同じ一覧
+const LIST: &str = include_str!("../../src/improvements.json");
+
+/// 頭脳に教える、機能の一覧とオン・オフ（道具 `my_features`）。`query` に合うものは、中身も書く
+pub fn describe(query: &str, on: impl Fn(&str) -> bool) -> String {
+    let list: serde_json::Value = serde_json::from_str(LIST).unwrap_or_default();
+    let items: Vec<[&str; 4]> = list["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|x| ["id", "label", "now", "look"].map(|k| x[k].as_str().unwrap_or_default()))
+        .collect();
+    let state = |id: &str| if on(id) { "オン" } else { "オフ" };
+    let hits: Vec<String> = items
+        .iter()
+        .filter(|[_, label, now, look]| !query.is_empty() && [label, now, look].iter().any(|t| t.contains(query)))
+        .map(|[id, label, now, look]| format!("- {label}：いまは{}\n  オフのとき：{now}\n  オンにするには設定の「デバッグ」。{look}", state(id)))
+        .collect();
+    let body = if hits.is_empty() {
+        items.iter().map(|[id, label, ..]| format!("- {label}：{}", state(id))).collect::<Vec<_>>().join("\n")
+    } else {
+        hits.join("\n")
+    };
+    format!("設定の「デバッグ」で切り替えられる機能（くわしくは、名前の中のことばを query に入れて調べる）。ここにない機能もあるので、載っていないだけで「できない」と言わない。\n{body}")
+}
+
 /// オンの改善を、丸ごと入れ替える
 #[tauri::command]
 pub fn improvements_set(app: tauri::AppHandle, ids: Vec<String>) {
@@ -190,6 +216,16 @@ mod tests {
         assert!(replace(&dir.join("b.json"), "x").is_err());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn tells_what_can_be_switched_and_how_it_is_now() {
+        let found = describe("相づち", |id| id == VOICE_NOD);
+        assert!(found.contains("話している途中で、短く相づちを打つ：いまはオン"), "{found}");
+        assert!(found.contains("MaAI の予測で決める（試し）：いまはオフ"), "{found}");
+        // 見つからないことばなら、全部の名前とオン・オフ
+        let all = describe("そんな機能はない", |_| false);
+        assert!(all.contains("話している途中で、短く相づちを打つ：オフ") && !all.contains("オフのとき"), "{all}");
     }
 
     /// Rust で使う id が、画面の一覧にもある（ないと、オンにできない）

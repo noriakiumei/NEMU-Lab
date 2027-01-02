@@ -81,7 +81,7 @@ const LIMIT: Duration = Duration::from_secs(10);
 /// 止めてから、頭脳が止まるまで待つ長さ。過ぎたら起動し直す
 const SETTLE_LIMIT: Duration = Duration::from_secs(8);
 /// 決まる前でも使ってよい道具（読むだけ）
-const READS: [&str; 2] = ["mcp__nemu_memory__memory_search", "mcp__nemu_memory__memory_get"];
+const READS: [&str; 3] = ["mcp__nemu_memory__memory_search", "mcp__nemu_memory__memory_get", "mcp__nemu_memory__my_features"];
 
 fn now() -> std::sync::MutexGuard<'static, Option<(Room, String, Step)>> {
     NOW.lock().unwrap_or_else(|e| e.into_inner())

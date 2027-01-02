@@ -127,6 +127,7 @@ fn main() {
             "hear_who_relabel",
             "hear_who_limits",
             "hear_who_kinds",
+            "hear_hail_last",
             "hear_nods",
             "notices",
             "hear_pace",
