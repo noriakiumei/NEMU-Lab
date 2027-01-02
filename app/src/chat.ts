@@ -309,7 +309,7 @@ function adopt(r: Room, sent: Turn[], merged: Turn[]): boolean {
   return true;
 }
 
-/** カメラの映りを出して、撮った 1 枚を、書いてあることばと一緒に見せる（決定 108） */
+/** カメラの映りを出して、撮った 1 枚を、書いてあることばと一緒に見せる（決定 109） */
 const camera = setupCamera({
   ready: () => (desktop ? invoke<void>("see_camera") : Promise.resolve()),
   visible: async () => !desktop || ((await getCurrentWindow().isVisible()) && !(await getCurrentWindow().isMinimized())),
