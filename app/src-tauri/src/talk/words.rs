@@ -539,6 +539,42 @@ pub fn bound_to_now(text: &str) -> bool {
     has(text, &["さっき", "たった今", "いまさっき", "ちょうど今"])
 }
 
+/// NEMU. のことばの中の、「〜しようか？」の申し出（最後のもの）
+pub fn offer(text: &str) -> Option<&str> {
+    const ENDS: &[&str] = &["ようか", "こうか", "ろうか", "そうか", "もうか", "ぼうか", "おうか", "とうか", "のうか", "とくか"];
+    let mut found = None;
+    let mut from = 0;
+    for (at, c) in text.char_indices().chain(std::iter::once((text.len(), '\n'))) {
+        if !"。！？!?\n".contains(c) {
+            continue;
+        }
+        let part = text[from..at].trim();
+        from = at + c.len_utf8().min(text.len() - at);
+        // 「そうか。」はあいづち。聞いているときと、言い切りでも「ようか」で終わるときだけ申し出にする
+        let asks = matches!(c, '？' | '?') && ENDS.iter().any(|e| part.ends_with(e));
+        if (asks || part.ends_with("ようか")) && !part.ends_with("だろうか") {
+            found = Some(part);
+        }
+    }
+    found
+}
+
+/// 申し出を受けたと読める、短い返事（「頼む」「うん、お願い」）。断りは入れない
+pub fn accepts(text: &str) -> bool {
+    const NO: &[&str] = &["いらない", "要らない", "やめ", "いや", "大丈夫", "結構", "しなくて", "いいや", "まだ", "あとで", "後で", "？", "?"];
+    const YES: &[&str] = &["頼む", "頼んだ", "頼み", "たのむ", "たのんだ", "お願い", "おねがい", "よろしく", "やって", "そうして", "うん", "はい", "いいよ", "いいね", "ぜひ"];
+    text.trim().chars().count() <= 20 && YES.iter().any(|w| text.contains(w)) && !NO.iter().any(|w| text.contains(w))
+}
+
+/// 任せた作業が終わったか・どこまで進んだかを聞いている
+pub fn asks_progress(text: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "終わった", "終わって", "おわった", "おわって", "終わりそう", "できた？", "できた?", "できてる", "出来た？", "出来てる", "どうなった",
+        "どうなって", "進み", "進んで", "進捗", "状況", "届いた", "届いて", "まだ？", "まだ?", "まだかな", "まだなの", "完了した",
+    ];
+    WORDS.iter().any(|w| text.contains(w))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

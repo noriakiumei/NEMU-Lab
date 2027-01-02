@@ -257,6 +257,9 @@ pub struct Talk {
     mood: Option<(Feeling, f64, NaiveDateTime)>,
     pub alone_until: Option<NaiveDateTime>,
     next_fact: u64,
+    /// NEMU. のいちばん新しい発言にあった申し出と、その発言の時刻（長い返事は、記録の文では後ろが切れる）
+    #[serde(default)]
+    offer: Option<(String, NaiveDateTime)>,
 }
 
 /// 文の中の質問。`fallback` は、質問の文だけでは何のことか分からないときの話題
@@ -418,6 +421,7 @@ impl Talk {
             refused.secret = true;
         }
         self.conditions.retain(|c| c.at < since);
+        self.offer = self.offer.take().filter(|(_, at)| *at < since);
     }
 
     fn feel(&mut self, text: &str, now: NaiveDateTime) {
@@ -576,6 +580,7 @@ impl Talk {
         // 内緒の話への返事も、内緒にする
         let after_secret = source == Source::Chat && self.lines.iter().rev().find(|l| l.user).is_some_and(|l| l.secret);
         let secret = secret || after_secret || words::secret(text);
+        self.offer = words::offer(text).filter(|_| !secret).map(|o| (clip(o, LINE_CHARS), now));
         self.push(Line { user: false, who: Some(who), text: if secret { String::new() } else { clip(text, LINE_CHARS) }, at: now, source, secret, opens: false });
         if source == Source::Chat {
             self.active = Some(now);
@@ -632,6 +637,7 @@ impl Talk {
         self.questions.retain(|q| !hit(&q.ask.text, &q.ask.keys));
         self.topics.retain(|t| !hit("", &t.keys));
         self.conditions.retain(|c| !hit(&c.text, &words::keys(&c.text)));
+        self.offer = self.offer.take().filter(|(text, _)| !hit(text, &words::keys(text)));
     }
 
     /// 長期記憶の行を直した。直す前にしかないことばをもとにした候補は言わない
@@ -719,6 +725,13 @@ impl Talk {
                 .collect();
             if !answered.is_empty() {
                 out.push(format!("- もう答えてもらった質問（聞き直さない）：{}", answered[answered.len().saturating_sub(CLOSED)..].join("／")));
+            }
+        }
+        // 直前の申し出への返事。聞き返さないように、何への返事かを添える
+        let mut back = self.lines.iter().rev();
+        if let (Some(reply), Some(before), Some((offer, at))) = (back.next(), back.next(), &self.offer) {
+            if reply.user && !reply.secret && !before.user && before.at == *at && reply.at - *at < Duration::minutes(REPLY) && words::accepts(&reply.text) {
+                out.push(format!("- いまの使う人のことばは、あなたのすぐ前の申し出「{offer}」への返事。何のことか聞き返さず、申し出たことを進める"));
             }
         }
         // 箱庭か現実かは、いちばん新しい発言が、いまの話のときだけ
