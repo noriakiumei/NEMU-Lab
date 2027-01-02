@@ -40,6 +40,9 @@
 ## 確かめたこと
 
 - Linux から `x86_64-pc-windows-gnu` を対象に `cargo clippy --tests -- -D warnings` が通った（実行はしていない）
+- 独立レビュー：lab-reviewer、指摘 3 件（低）。配線の試験と読み戻しの試験を足し、使えなかった用意の待ちを `lost` に残すように直した
+- 手元の `dev.mjs test` は、Windows 向けの検査が落ちる（Linux に gdk がない・モデルが LFS のポインターのまま）。Windows の検査は CI で見る
+- 受け入れ条件：0/2（記録が残ることは Windows の CI で、内訳が分かることは本人の PC の記録で確かめる）
 
 
 ## 未検証・未解決
