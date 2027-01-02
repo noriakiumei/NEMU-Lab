@@ -358,6 +358,8 @@ fn after_being_called_my_voice_needs_no_clue_unless_others_are_there() {
     let around = Around { attending: true, ..Around::default() };
     assert!(judge(&limits, Voice::Mine, "明日の天気", &around).pass);
     assert!(!judge(&limits, Voice::Mine, "明日の天気", &Around::default()).pass);
+    assert!(!judge(&limits, Voice::Mine, "やばい", &around).pass);
+    assert!(!judge(&limits, Voice::Any, "田中さん", &around).pass);
     assert!(!judge(&limits, Voice::Other, "明日の天気", &around).pass);
     assert!(!judge(&limits, Voice::Unsure, "明日の天気", &around).pass);
     assert!(!judge(&limits, Voice::Mine, "明日の天気", &Around { call: true, ..around.clone() }).pass);

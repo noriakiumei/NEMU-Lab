@@ -1,7 +1,7 @@
 //! 名前を呼んだだけのとき（「ネムー」「ねえネム」）、頭脳を待たずに短い声を返し、聞く体勢になる（決定 108）。
 //! 呼んだあと少しのあいだは、名前がなくても本人の声を話しかけとみる
 
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -34,16 +34,17 @@ pub fn bare(text: &str) -> bool {
     named
 }
 
-/// いまの話の番号と、その話で返事をしたことば
+/// いまの話の番号と、返事をした話の番号
 static TALK: AtomicU64 = AtomicU64::new(0);
-static REPLIED: Mutex<Option<(u64, &'static str)>> = Mutex::new(None);
+static REPLIED: Mutex<Option<u64>> = Mutex::new(None);
 /// 声らしい音がした回数。呼んだあとに話が続いたかを見る
 static VOICED: AtomicU64 = AtomicU64::new(0);
+/// 確かめはじめた（話と、声の続き具合）。同じ黙りを 2 回確かめない
+static CHECKED: Mutex<Option<(u64, u64)>> = Mutex::new(None);
 /// 最後に返事をした時刻
 static ATTENDING: Mutex<Option<Instant>> = Mutex::new(None);
-/// 前に返したことばの次を使う（同じものが続かないように。声は、ワーカーが選ぶ）
-static NEXT: AtomicUsize = AtomicUsize::new(0);
-const LINES: [&str; 3] = ["ん？", "なに？", "はーい"];
+/// PC の音を読めていて、鳴らした声をマイクの音から消せる
+static CLEAN: AtomicBool = AtomicBool::new(false);
 
 /// 話しはじめた
 pub fn began() {
@@ -60,22 +61,44 @@ pub fn now() -> (u64, u64) {
     (TALK.load(Ordering::SeqCst), VOICED.load(Ordering::SeqCst))
 }
 
-/// いまの話で、まだ返事をしていなければ、返すことばを決める
-pub fn claim(talk: u64) -> Option<&'static str> {
-    let mut replied = REPLIED.lock().unwrap_or_else(|e| e.into_inner());
-    if replied.is_some_and(|(at, _)| at == talk) {
-        return None;
-    }
-    let line = LINES[NEXT.fetch_add(1, Ordering::SeqCst) % LINES.len()];
-    *replied = Some((talk, line));
-    *ATTENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
-    Some(line)
+/// この黙りを、まだ確かめていなければ true
+pub fn check(at: (u64, u64)) -> bool {
+    CHECKED.lock().unwrap_or_else(|e| e.into_inner()).replace(at) != Some(at)
 }
 
-/// いまの話で返したことば
-pub fn replied() -> Option<&'static str> {
-    let replied = *REPLIED.lock().unwrap_or_else(|e| e.into_inner());
-    replied.filter(|(at, _)| *at == TALK.load(Ordering::SeqCst)).map(|(_, line)| line)
+pub fn set_clean(clean: bool) {
+    CLEAN.store(clean, Ordering::SeqCst);
+}
+
+/// 声を鳴らしてよいか。消せないときは、体の動きだけにする
+pub fn clean() -> bool {
+    CLEAN.load(Ordering::SeqCst)
+}
+
+/// いまの話で、まだ返事をしていなければ、返事をしたことにする
+pub fn claim(talk: u64) -> bool {
+    let mut replied = REPLIED.lock().unwrap_or_else(|e| e.into_inner());
+    if *replied == Some(talk) {
+        return false;
+    }
+    *replied = Some(talk);
+    *ATTENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    true
+}
+
+/// いまの話で返事をしたか
+pub fn replied() -> bool {
+    *REPLIED.lock().unwrap_or_else(|e| e.into_inner()) == Some(TALK.load(Ordering::SeqCst))
+}
+
+/// 呼んだあとの用件を聞いた。ここからは、ふだんの決まり
+pub fn done() {
+    *ATTENDING.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// ことばの全部が呼び方で、一緒に渡すもの（流したばかりのことば）もない：頭脳を呼ばない
+pub fn only_call(called: bool, recall: bool, text: &str) -> bool {
+    called && !recall && bare(text)
 }
 
 /// `began` に話しはじめたことばは、呼ばれて聞いているあいだのものか
@@ -122,15 +145,27 @@ mod tests {
     }
 
     #[test]
-    fn one_talk_gets_one_reply_and_the_same_line_does_not_repeat() {
+    fn one_talk_gets_one_reply_and_one_check_for_a_silence() {
         began();
-        let first = claim(now().0).unwrap();
-        assert_eq!(replied(), Some(first));
-        assert_eq!(claim(now().0), None);
-        began();
-        assert_eq!(replied(), None);
-        assert_ne!(claim(now().0).unwrap(), first);
+        assert!(!replied());
+        assert!(claim(now().0));
+        assert!(replied() && !claim(now().0));
+        assert!(check(now()) && !check(now()));
+        voiced();
+        assert!(check(now()), "話が続いたあとの黙りは、確かめ直す");
         assert!(attending(Instant::now()));
         assert!(!attending(Instant::now() + ATTEND + Duration::from_secs(1)));
+        done();
+        assert!(!attending(Instant::now()));
+        began();
+        assert!(!replied());
+    }
+
+    #[test]
+    fn only_a_bare_call_leaves_the_brain_alone() {
+        assert!(only_call(true, false, "ねえネム"));
+        assert!(!only_call(false, false, "ネム"), "ほかの人の声・設定で通らなかった");
+        assert!(!only_call(true, true, "ネム"), "流したばかりのことばがあれば、頭脳が答える");
+        assert!(!only_call(true, false, "ネム、明日の天気は？"));
     }
 }

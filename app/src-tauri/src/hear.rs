@@ -506,19 +506,21 @@ fn start_listening(app: &AppHandle) {
                 }
                 if hailing() {
                     // 名前を呼んだだけ：頭脳は呼ばず、呼ばれて返事したことだけ、次の会話に添える
-                    if decision.verdict.why == gate::Why::Called && decision.recall.is_none() && hail::bare(&text) {
+                    if hail::only_call(decision.verdict.why == gate::Why::Called, decision.recall.is_some(), &text) {
                         hail_now(&app);
                         forget_early();
                         crate::chat::sound::forget();
-                        let said = hail::replied().filter(|_| crate::voice::enabled(&app));
-                        crate::chat::note_local(text.trim(), said.unwrap_or("（こちらを向いて聞いた）"));
+                        crate::chat::note_local(text.trim(), HAILED);
                         show_words(&app, text.trim());
                         waiting(&app);
                         return who::note(&app, clip, who::Part::Talk, who::Did::Local, score, Some(judged), Some(&text));
                     }
                     // 呼んで返事をしたあとに、用件が続いた
-                    if let Some(line) = hail::replied().filter(|_| crate::voice::enabled(&app)) {
-                        crate::chat::note_local("ネム", line);
+                    if hail::replied() {
+                        crate::chat::note_local("ネム", HAILED);
+                    } else if around.attending && decision.verdict.why != gate::Why::Called {
+                        // 呼んだあとの用件は 1 つまで。そのあとは、ふだんの決まり
+                        hail::done();
                     }
                 }
                 // 返事を考えている・声を作っているあいだの言い足しでは、返事を止めない。ことばは取っておく（heard_text）
@@ -705,24 +707,31 @@ fn waiting(app: &AppHandle) {
     }
 }
 
+/// 呼ばれて返事したことを、次の会話に添える言い方。鳴らした声は、声のワーカーが選ぶので、ことばは言わない
+const HAILED: &str = "（呼ばれて、こちらを向いて聞いた）";
+
 /// 名前を呼んだだけのときに、すぐ返事をするか。ネムがいるときだけ（声がネムのもの）
 fn hailing() -> bool {
     who::limits().hail_on && crate::memory::active() == crate::memory::Owner::Nemu
 }
 
-/// 聞く体勢になって、短い声を返す。同じ話で 2 回は返さない
-fn hail_now(app: &AppHandle) {
+/// 聞く体勢になって、短い声を返す。同じ話で 2 回は返さない。返事をしたら true
+fn hail_now(app: &AppHandle) -> bool {
     use tauri::Emitter;
     let _ = app.emit_to("main", "hear-call", ());
     // NEMU. の声が鳴っているあいだは重ねない
-    if !crate::voice::speaking() && hail::claim(hail::now().0).is_some() {
+    if crate::voice::speaking() || !hail::claim(hail::now().0) {
+        return false;
+    }
+    if hail::clean() {
         crate::voice::send(app, crate::voice::VoiceRequest::Hail { within: 1.5 });
     }
+    true
 }
 
 /// 短い黙りのところで、名前を呼んだだけかを確かめる。そうなら、文字起こしの終わりと話し終わりを待たずに返事をする
 fn hail_check(app: &AppHandle, audio: &engine::Audio, clip: Option<&who::Clip>) {
-    if !hailing() || audio.seconds() >= hail::SHORT || hail::replied().is_some() || !engine::model_ready(app) {
+    if !hailing() || audio.seconds() >= hail::SHORT || hail::replied() || !engine::model_ready(app) || !hail::check(hail::now()) {
         return;
     }
     let (talk, voiced) = hail::now();
@@ -751,8 +760,9 @@ fn hail_check(app: &AppHandle, audio: &engine::Audio, clip: Option<&who::Clip>) 
         if !still() {
             return;
         }
-        hail_now(&app);
-        hail::note(hail::Timing { quiet, words, voice, total: audio.ended().elapsed().as_secs_f32() });
+        if hail_now(&app) {
+            hail::note(hail::Timing { quiet, words, voice, total: audio.ended().elapsed().as_secs_f32() });
+        }
     });
 }
 
@@ -1984,6 +1994,7 @@ mod engine {
             let now = tape.end();
             // 見ていないあいだに、読めなくなって戻ったことも数で分かる
             let gaps = mic.speakers.gaps.load(Ordering::SeqCst);
+            super::hail::set_clean(gaps % 2 == 0);
             if gaps % 2 == 1 || gaps != gaps_seen {
                 gaps_seen = gaps;
                 tape.unread();

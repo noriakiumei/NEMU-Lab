@@ -162,7 +162,7 @@ pub fn judge(limits: &Limits, voice: Voice, text: &str, around: &Around) -> Verd
     let answering = around.asked && around.since.is_some_and(|since| since <= ASKED);
     let why = match () {
         _ if called => Why::Called,
-        _ if around.attending && matches!(voice, Voice::Mine | Voice::Any) && !around.call && !around.crowd && !text.trim().is_empty() => Why::GoingOn,
+        _ if around.attending && matches!(voice, Voice::Mine | Voice::Any) && !around.call && !around.crowd && !text.trim().is_empty() && !elsewhere(text) => Why::GoingOn,
         _ if !(clue || answering) || points < limits.words - 1e-4 => Why::NotForNemu,
         _ if around.call || around.crowd => Why::Crowd,
         _ if going_on => Why::GoingOn,
@@ -276,6 +276,12 @@ fn is_request(sentence: &str) -> bool {
     ];
     let sentence = ["よ", "ね", "くれる", "くれない", "ください", "ほしい", "もらえる", "くれ"].iter().fold(sentence, |s, end| s.strip_suffix(end).unwrap_or(s));
     ends_any(sentence, &ASKED_FOR)
+}
+
+/// ほかの人を呼んでいる・ひとりごと（呼ばれて聞いているあいだでも、手がかりがなければ受け取らない）
+fn elsewhere(text: &str) -> bool {
+    let first = text.split(['。', '？', '！', '、']).map(str::trim).find(|s| !s.is_empty()).unwrap_or_default();
+    is_someone(first) || starts_any(first, &CRIES)
 }
 
 /// ほかの人の名前を呼んだか（「田中さん、」）
