@@ -290,6 +290,11 @@ def sounding(on, hum=False):
     print(json.dumps({"sounding": on, **({"hum": True} if hum else {})}), flush=True)
 
 
+def tell_nodded(answer):
+    """What became of a nod the app asked for (hear.rs counts them)."""
+    print(json.dumps({"nodded": answer}), flush=True)
+
+
 def tell_started(answer, waited):
     """Tell the app that a sentence of its answer number `answer` now sounds, `waited` seconds after it was handed
     over. The app measures how long an answer takes (hear/pace.rs)."""
@@ -938,18 +943,21 @@ class Reader:
     def nod(self, within):
         """A short "うん" while the user is still talking. It is only said into the quiet, never waits, and is never
         reported as her voice: the app goes on listening (its echo is taken out like any other sound of this PC).
-        The first time there is none yet, and nothing is said."""
-        if self.chat or self.jobs or self.clips or self.rendering or self.output or self.playing or self.read_elsewhere():
-            return
+        The first time there is none yet, and nothing is said. The app is told which of these happened."""
+        if self.read_elsewhere():
+            return tell_nodded("cloud")
+        if self.chat or self.jobs or self.clips or self.rendering or self.output or self.playing:
+            return tell_nodded("busy")
         self.nods_wanted = True
         ready = [key for key in self.nod_keys() if self.nods.get(key)]
         key = random.choice([key for key in ready if key != self.nodded] or ready or [None])
         if key is None:
-            return
+            return tell_nodded("no_clip")
         self.nodded = key
         self.numbered += 1
         now = time.monotonic()
         self.clips.append((Job(self.turn, key, now, now + within, f"{self.turn}.{self.numbered}", False, nod=True), self.nods[key], "memory"))
+        tell_nodded("sent")
 
     def read_elsewhere(self):
         """ElevenLabs reads the answers (or did a moment ago): a nod made here would be another voice."""
