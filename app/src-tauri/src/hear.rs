@@ -2156,6 +2156,8 @@ mod engine {
                 && ending == Some((super::words::Ending::Open, true))
                 && !crate::hear::call::on()
                 && !super::crowded()
+                // 全部の文字起こしから、宛てでないと分かっていれば止めない
+                && *super::FOR_NEMU.lock().unwrap_or_else(|e| e.into_inner()) != Some(false)
                 && talk.said().is_some_and(|((_, to), _)| tape.played(talk.began(), to).is_none());
             let finished = fresh_own && !waiting_ending && !open;
             if open {
