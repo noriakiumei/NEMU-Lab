@@ -21,6 +21,8 @@ pub async fn see_face(app: AppHandle) -> Result<(), String> {
         return Err("いまは、カメラで見ないことになっています".into());
     }
     if calling {
+        // 通話の前に読んだ分も、渡さない
+        signs::drop(Kind::Face);
         return Err("ほかのアプリがマイクを使っているので（通話中かもしれない）、カメラを閉じています".into());
     }
     Ok(())

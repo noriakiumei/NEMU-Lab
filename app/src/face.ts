@@ -25,6 +25,10 @@ const AGAIN = 5000;
 /** うなずき・首ふりを見る長さ（ミリ秒）と、動いたとみる角度 */
 const SWING_FOR = 1600;
 const SWING = 8;
+/** うなずきで、ふだんの向きから外れている回数の上限。長く下を向いて戻ったものは、数えない */
+const NOD_SAMPLES = 4;
+/** 読み取りがこれより空いたら、続きとみない（ミリ秒） */
+const GAP = 1000;
 
 const median = (values: number[]) => [...values].sort((a, b) => a - b)[values.length >> 1];
 
@@ -72,17 +76,21 @@ export function faceWatcher() {
   let gone = false;
   let facing: Face = "facingScreen";
   const last = new Map<Face, number>();
-  const smile = held(600);
-  const mouth = held(1000);
-  const eyes = held(1500);
-  const aside = held(1000);
-  const down = held(1000);
-  const front = held(1000);
+  const holds = () => ({ smile: held(600), mouth: held(1000), eyes: held(1500), aside: held(1000), down: held(1000), front: held(1000) });
+  let hold = holds();
+  let readAt = 0;
+  /** 顔が見えない・読み取りが空いた：続けて当てはまった長さを、数え直す */
+  const breakOff = () => {
+    hold = holds();
+    recent = [];
+  };
 
   return {
     read(now: Reading): Face[] {
+      if (now.at - readAt > GAP) breakOff();
+      readAt = now.at;
       if (now.faces === 0) {
-        recent = [];
+        breakOff();
         if (!base || gone || seenAt === null || now.at - seenAt < GONE_AFTER) return [];
         gone = true;
         return ["gone"];
@@ -109,14 +117,14 @@ export function faceWatcher() {
       }
       const yaw = now.yaw - base.yaw;
       const pitch = now.pitch - base.pitch;
-      if (smile(now.smile - base.smile > 0.25, now.at)) tell("smile");
-      if (mouth(now.jaw - base.jaw > 0.3, now.at)) tell("mouthOpen");
-      if (eyes(now.blink > 0.6 && base.blink < 0.5, now.at)) tell("eyesClosed");
+      if (hold.smile(now.smile - base.smile > 0.25, now.at)) tell("smile");
+      if (hold.mouth(now.jaw - base.jaw > 0.3, now.at)) tell("mouthOpen");
+      if (hold.eyes(now.blink > 0.6 && base.blink < 0.5, now.at)) tell("eyesClosed");
       // 向きは、替わったときだけ
       const turned: [Face, boolean][] = [
-        ["facingAside", aside(Math.abs(yaw) > 25, now.at)],
-        ["facingDown", down(pitch > 18 && Math.abs(yaw) <= 25, now.at)],
-        ["facingScreen", front(Math.abs(yaw) < 15 && Math.abs(pitch) < 12, now.at)],
+        ["facingAside", hold.aside(Math.abs(yaw) > 25, now.at)],
+        ["facingDown", hold.down(pitch > 18 && Math.abs(yaw) <= 25, now.at)],
+        ["facingScreen", hold.front(Math.abs(yaw) < 15 && Math.abs(pitch) < 12, now.at)],
       ];
       for (const [face, on] of turned) {
         if (on && facing !== face) {
@@ -131,7 +139,7 @@ export function faceWatcher() {
       if (shakes >= 2 && nods === 0) {
         tell("shake");
         recent = [];
-      } else if (nods >= 1 && shakes === 0 && Math.abs(pitch) < SWING) {
+      } else if (nods >= 1 && shakes === 0 && Math.abs(pitch) < SWING && recent.filter((r) => Math.abs(r.pitch - base!.pitch) >= SWING).length <= NOD_SAMPLES) {
         tell("nod");
         recent = [];
       }

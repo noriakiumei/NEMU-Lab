@@ -38,6 +38,15 @@ test("a nod and a shake are told apart", () => {
   assert.deepEqual(shake.feed({ yaw: 12 }, { yaw: -12 }, { yaw: 12 }, { yaw: 0 }), ["shake"]);
 });
 
+test("a long look down and back is not a nod, and a lost face starts the count again", () => {
+  const look = run();
+  look.hold({}, 3);
+  assert.ok(!look.feed(...Array(6).fill({ pitch: 22 }), {}, {}).includes("nod"));
+  const blink = run();
+  assert.deepEqual(blink.feed({ blink: 0.9 }, ...Array(20).fill({ faces: 0 })).filter((f) => f === "eyesClosed"), []);
+  assert.deepEqual(blink.feed({ blink: 0.9 }).filter((f) => f === "eyesClosed"), []);
+});
+
 test("turning away and coming back, leaving and returning", () => {
   const { hold } = run();
   assert.deepEqual(hold({ yaw: 40 }, 20), ["facingAside"]);

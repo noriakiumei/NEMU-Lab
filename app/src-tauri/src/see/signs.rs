@@ -412,6 +412,10 @@ pub fn fits(room: Room, light: bool, asked: bool) -> bool {
 /// 話しかけられたとき、ネムの頭脳に添える文。オンの種類で、前と変わったものがなければ空
 pub fn for_chat(app: &AppHandle, conversation: u64) -> String {
     let now = Local::now();
+    // 通話中は、顔の動きを渡さない（画面が 5 秒ごとに閉じるまでの分も）
+    if may(app, Kind::Face) && crate::hear::call::now() {
+        drop(Kind::Face);
+    }
     let noticed = if may(app, Kind::Own) { crate::will::noticed().join("。") } else { String::new() };
     let around = may(app, Kind::Around).then(|| (crate::hear::call::now(), crate::hear::crowded()));
     let lines = with(|s| {

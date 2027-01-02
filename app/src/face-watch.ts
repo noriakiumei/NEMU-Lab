@@ -8,6 +8,19 @@ import { angles, faceWatcher, type Reading } from "./face";
 const EVERY = 150;
 /** 開いてよいかを聞き直す間隔（ミリ秒） */
 const CHECK = 5000;
+/** 開けなかったとき、もう一度試すまで（ミリ秒） */
+const RETRY = 30_000;
+
+/** 間隔を刻む。画面のタイマーは、ウィンドウを小さくすると間引かれる（通話で閉じるのが遅れる）ので、別のスレッドで刻む */
+function ticker(every: number, tick: () => void): () => void {
+  const source = URL.createObjectURL(new Blob([`setInterval(() => postMessage(0), ${every})`], { type: "text/javascript" }));
+  const worker = new Worker(source);
+  worker.onmessage = tick;
+  return () => {
+    worker.terminate();
+    URL.revokeObjectURL(source);
+  };
+}
 
 export async function openFaceLandmarker(model: Uint8Array) {
   const [{ FaceLandmarker }, loader, binary] = await Promise.all([
@@ -43,36 +56,50 @@ export function setupFaceWatch(options: { status: (text: string) => void; open: 
   const video = Object.assign(document.createElement("video"), { muted: true, playsInline: true });
   let wanted = false;
   let turn = 0;
-  let timer = 0;
+  let stopTicking: (() => void) | null = null;
   let landmarker: Landmarker | null = null;
+  let stream: MediaStream | null = null;
+  /** 「撮って見せる」の映りを出しているあいだは、カメラを譲る（同じカメラを開くと、写真が小さくなることがある） */
+  let lent = false;
 
-  const close = () => {
-    turn++;
+  const release = () => {
     session.stop();
+    stream = null;
     video.srcObject = null;
-    window.clearTimeout(timer);
     options.open(false);
   };
+  const close = () => {
+    turn++;
+    stopTicking?.();
+    stopTicking = null;
+    release();
+  };
+  document.addEventListener("camera-preview", (event) => {
+    lent = (event as CustomEvent<boolean>).detail;
+    if (lent) release();
+  });
 
-  const run = async (mine: number) => {
+  const run = (mine: number) => {
     let watcher = faceWatcher();
     let checked = -CHECK;
-    let stream: MediaStream | null = null;
+    let waitUntil = 0;
+    let working = false;
     let many = false;
     const step = async () => {
-      if (mine !== turn) return;
+      const now = performance.now();
+      if (mine !== turn || working || lent || now < waitUntil) return;
+      working = true;
       try {
-        if (performance.now() - checked >= CHECK) {
-          checked = performance.now();
+        if (now - checked >= CHECK) {
+          checked = now;
           // 通話中・オフ・止めているあいだは、Rust が断る。カメラを閉じて、あとで聞き直す
           const why = await invoke("see_face").then(() => "", String);
           if (mine !== turn) return;
           if (why) {
-            session.stop();
-            stream = null;
-            options.open(false);
+            release();
             options.status(why);
-            timer = window.setTimeout(step, CHECK);
+            waitUntil = performance.now() + CHECK;
+            checked = -CHECK;
             return;
           }
         }
@@ -82,11 +109,15 @@ export function setupFaceWatch(options: { status: (text: string) => void; open: 
           if (mine !== turn) return;
           landmarker = await openFaceLandmarker(new Uint8Array(model));
         }
+        // 抜けた・止まったカメラは、開き直す
+        if (stream?.getVideoTracks().some((track) => track.readyState === "ended")) release();
         if (!stream) {
-          stream = await session.start();
-          if (!stream || mine !== turn) return;
+          const opened = await session.start();
+          if (!opened || mine !== turn || lent) return void (opened && release());
+          stream = opened;
           video.srcObject = stream;
           await video.play();
+          if (mine !== turn || lent) return;
           watcher = faceWatcher();
           options.open(true);
           options.status("カメラで見ています。はじめの数秒は、あなたのふだんの顔を覚えます");
@@ -104,14 +135,17 @@ export function setupFaceWatch(options: { status: (text: string) => void; open: 
             if (faces.length > 0) void invoke("see_faces", { faces, others: false });
           }
         }
-        timer = window.setTimeout(step, EVERY);
       } catch (error) {
-        if (mine !== turn) return;
-        close();
+        if (mine !== turn || lent) return;
+        release();
         options.status(problemText(error));
+        waitUntil = performance.now() + RETRY;
+      } finally {
+        working = false;
       }
     };
-    await step();
+    stopTicking = ticker(EVERY, () => void step());
+    void step();
   };
 
   return (on: boolean) => {
@@ -119,6 +153,6 @@ export function setupFaceWatch(options: { status: (text: string) => void; open: 
     wanted = on;
     close();
     options.status("");
-    if (on) void run(turn);
+    if (on) run(turn);
   };
 }
