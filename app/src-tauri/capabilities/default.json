@@ -33,6 +33,7 @@
     "allow-desktop-character",
     "allow-voice-request",
     "allow-improvements-set",
+    "allow-face-address-answer",
     "allow-dances-list",
     "allow-dance-cloth",
     "allow-dance-practice-read",

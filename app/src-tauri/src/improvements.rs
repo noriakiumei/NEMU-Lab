@@ -53,6 +53,9 @@ pub const LOCAL_REPLY: &str = "local-reply";
 /// 次の反応を予測して、返事を早く始める（`hear/predict.rs`。決定 103）
 pub const GUESS_REPLY: &str = "guess-reply";
 
+/// 顔の向きで、NEMU. に話しているかを見分ける（`hear/facing.rs`。決定 111）。いまは記録だけ
+pub const FACE_ADDRESS: &str = "face-address";
+
 /// ネムが推測を残し、指摘されたら似た推測の自信も下げる（`talk/guess.rs`）
 pub const GUESS_LOOK_BACK: &str = "guess-look-back";
 

@@ -1052,7 +1052,7 @@ fn save(path: &Path, text: &str) -> std::io::Result<()> {
 }
 
 /// 記録のファイルに、1 行足す。同じファイルを、ほかから触らないようにしてから呼ぶ
-pub(super) fn append(path: &Path, row: &impl Serialize) -> std::io::Result<()> {
+pub(crate) fn append(path: &Path, row: &impl Serialize) -> std::io::Result<()> {
     std::fs::create_dir_all(path.parent().unwrap_or(path))?;
     if std::fs::metadata(path).is_ok_and(|file| file.len() > LOG_LIMIT) {
         let text = std::fs::read_to_string(path)?;

@@ -2,6 +2,7 @@
 // この PC の中で顔の目印を読んで、決まった出来事だけを Rust に渡す。画像は残さず、送らない。
 import { invoke } from "@tauri-apps/api/core";
 import { cameraSession, problemText } from "./camera";
+import { improved } from "./improvements";
 import { angles, faceWatcher, type Reading } from "./face";
 
 /** 読む間隔（ミリ秒）。1 秒に約 7 回 */
@@ -49,6 +50,18 @@ export function readingOf(found: ReturnType<Landmarker["detectForVideo"]>, at: n
   const both = (name: string) => ((scores.get(`${name}Left`) ?? 0) + (scores.get(`${name}Right`) ?? 0)) / 2;
   const matrix = found.facialTransformationMatrixes?.[0]?.data;
   return { at, faces: found.faceLandmarks.length, smile: both("mouthSmile"), jaw: scores.get("jawOpen") ?? 0, blink: both("eyeBlink"), ...(matrix ? angles(matrix) : { yaw: 0, pitch: 0 }) };
+}
+
+/** 映りの明るさ（0〜255）。黒い映りで見失ったのかを、あとで見分ける */
+function brightness(video: HTMLVideoElement): number | null {
+  const canvas = Object.assign(document.createElement("canvas"), { width: 32, height: 24 });
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  if (!context) return null;
+  context.drawImage(video, 0, 0, 32, 24);
+  const data = context.getImageData(0, 0, 32, 24).data;
+  let sum = 0;
+  for (let i = 0; i < data.length; i += 4) sum += (data[i] + data[i + 1] + data[i + 2]) / 3;
+  return Math.round(sum / (data.length / 4));
 }
 
 export function setupFaceWatch(options: { status: (text: string) => void; open: (open: boolean) => void }) {
@@ -127,12 +140,18 @@ export function setupFaceWatch(options: { status: (text: string) => void; open: 
           if (reading.faces > 1) {
             // ほかの人が映った：読んだ分を捨てる
             if (!many) void invoke("see_faces", { faces: [], others: true });
+            if (improved("face-address")) void invoke("see_facing", { aside: null });
             many = true;
             watcher = faceWatcher();
           } else {
             many = false;
             const faces = watcher.read(reading);
-            if (faces.length > 0) void invoke("see_faces", { faces, others: false });
+            if (improved("face-address")) void invoke("see_facing", { aside: watcher.aside(reading) });
+            if (faces.length > 0) {
+              // 「見えなくなった」が多いわけを調べる：そのときの画面の出し方と、映りの明るさ（数だけ）
+              const seen = faces.includes("gone") || faces.includes("back") ? { hidden: document.hidden, light: brightness(video) } : null;
+              void invoke("see_faces", { faces, others: false, seen });
+            }
           }
         }
       } catch (error) {

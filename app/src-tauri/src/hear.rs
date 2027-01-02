@@ -57,6 +57,9 @@ pub(crate) mod who;
 /// 聞いたことばに答えるかを決める（決定 083）
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) mod gate;
+/// 顔の向きで、NEMU. に話しているかを見分ける試し（決定 111）
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod facing;
 /// 聞こえた声が全部通る入口（決定 100）
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) mod entry;
@@ -488,6 +491,10 @@ fn start_listening(app: &AppHandle) {
                 let said_again = local_on() && !call::on() && matches!(local::peek(&text, scene(false)), local::Route::Again { .. });
                 let spoken = entry::Spoken { voice, text: &text, seconds: audio.seconds(), around: around.clone(), cut_in, said_again, at: heard_at };
                 let decision = entry::door().take(&who::limits(), &spoken);
+                // 向きの試し：記録だけで、ことばは流さない。別の人の声は、向きを見るまでもなく流している
+                if crate::improvements::on(crate::improvements::FACE_ADDRESS) && matches!(voice, gate::Voice::Mine | gate::Voice::Any) {
+                    facing::note(&app, audio.ended(), audio.seconds(), decision.verdict.why, &around, cut_in.is_some(), decision.answer == entry::Answer::Talk);
+                }
                 let judged = who::Judgement { verdict: decision.verdict, letters: text.chars().count() };
                 // 「宛てではないが気にする」は、体に知らせるだけ（ことばは渡さない）。どうするかは heed.rs が選ぶ（黙った反応だけ）
                 if entry::tells_body(decision.answer, crate::chat::is_answering(), crate::voice::speaking()) {
@@ -934,6 +941,7 @@ fn prepare_early(app: &AppHandle, audio: engine::Audio, clip: Option<who::Clip>,
         let since = std::time::Instant::now();
         let Some(text) = engine::model_ready(&app).then(|| engine::transcribe(&app, &audio).ok()).flatten() else {
             be_patient(number, pause::WAIT);
+            know_ending(number, words::Ending::Either, false);
             return;
         };
         if still() {
@@ -945,6 +953,8 @@ fn prepare_early(app: &AppHandle, audio: engine::Audio, clip: Option<who::Clip>,
             if !lull {
                 be_patient(number, pause::wait(words::Ending::Open));
             }
+            // 呼んだだけなら、返事の声を止めない
+            know_ending(number, words::Ending::Done, false);
             let score = score.recv().ok().flatten();
             let _ = tx.send((text, score, measured.recv().ok().flatten()));
             return;
@@ -957,6 +967,9 @@ fn prepare_early(app: &AppHandle, audio: engine::Audio, clip: Option<who::Clip>,
         }
         let score = score.recv().ok().flatten();
         let _ = tx.send((text.clone(), score, measured.recv().ok().flatten()));
+        if text.is_empty() {
+            know_ending(number, ending, false);
+        }
         if text.is_empty() || !hand || !still() {
             return;
         }
@@ -964,6 +977,7 @@ fn prepare_early(app: &AppHandle, audio: engine::Audio, clip: Option<who::Clip>,
         let spoken = entry::Spoken { voice: whose(score, clip.as_ref(), &audio), text: &text, seconds: audio.seconds(), around: around.clone(), cut_in: None, said_again: false, at: audio.ended() };
         let pass = entry::door().look(&who::limits(), &spoken).answer == entry::Answer::Talk;
         *FOR_NEMU.lock().unwrap_or_else(|e| e.into_inner()) = Some(pass);
+        know_ending(number, ending, pass);
         if !pass {
             return;
         }
@@ -1134,6 +1148,42 @@ fn nod_aloud(app: &AppHandle, spoken: f32, audio: engine::Audio, clip: Option<wh
         crate::voice::send(&app, crate::voice::VoiceRequest::Nod { within: left.as_secs_f32() });
         use tauri::Emitter;
         let _ = app.emit_to("main", "hear-nod", ());
+    });
+}
+
+/// いまの用意（番号）で分かった、ことばの終わり方と、NEMU. への話しかけらしいか（決定 111）
+static ENDING: Mutex<Option<(u64, words::Ending, bool)>> = Mutex::new(None);
+
+fn know_ending(number: u64, ending: words::Ending, for_nemu: bool) {
+    let mut known = ENDING.lock().unwrap_or_else(|e| e.into_inner());
+    if EARLY.load(Ordering::SeqCst) == number {
+        *known = Some((number, ending, for_nemu));
+    }
+}
+
+/// いまの用意の終わり方。まだ分からなければ None
+fn ending_now() -> Option<(words::Ending, bool)> {
+    let known = *ENDING.lock().unwrap_or_else(|e| e.into_inner());
+    known.filter(|known| known.0 == EARLY.load(Ordering::SeqCst)).map(|known| (known.1, known.2))
+}
+
+/// 区切ったわけを、この PC の中の `hear/cuts.jsonl` に残す（ことばは入れない）
+fn note_cut(app: &AppHandle, road: &'static str, ending: Option<words::Ending>, seconds: f32, silence: f32) {
+    let Some(file) = home(app).map(|home| home.join("cuts.jsonl")) else { return };
+    let ending = match ending {
+        Some(words::Ending::Done) => "done",
+        Some(words::Ending::Open) => "open",
+        Some(words::Ending::Either) => "either",
+        None => "unknown",
+    };
+    let round = |x: f32| (x * 10.0).round() / 10.0;
+    let row = serde_json::json!({"at": chrono::Local::now().to_rfc3339(), "road": road, "ending": ending, "seconds": round(seconds), "silence": round(silence)});
+    std::thread::spawn(move || {
+        static ONE: Mutex<()> = Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(e) = who::append(&file, &row) {
+            eprintln!("区切りの記録を残せなかった: {e}");
+        }
     });
 }
 
@@ -1846,6 +1896,8 @@ mod engine {
 
     /// NEMU. の声が鳴りはじめてから、PC の音として読めるまで待つ長さと、読めているとみなし続ける長さ
     const UNREAD: Duration = Duration::from_millis(600);
+    /// NEMU. の声が鳴りはじめたときに、終わり方が分かるのを待つ長さ
+    const ENDING_WAIT: Duration = Duration::from_millis(1500);
     const READ: Duration = Duration::from_secs(2);
     /// 重なった声と比べる、PC の音の長さ（サンプル数。6 秒）
     const COMPARED: usize = VAD_RATE as usize * 6;
@@ -1854,7 +1906,7 @@ mod engine {
     const NOD_VOICE: usize = VAD_RATE as usize * 4;
 
     /// 直近の音を残す長さ（サンプル数。60 秒）。ひとつの話は、声が 20 秒を過ぎて次に黙るまで（pause.rs）。間が入っても収まる
-    const TAPE: usize = VAD_RATE as usize * 60;
+    const TAPE: usize = VAD_RATE as usize * 90;
 
     static LISTENING: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
 
@@ -2063,8 +2115,22 @@ mod engine {
             let going = talk.talking() && !talk.quiet();
             let found = Found { voiced: vad.detected() && (going || mine(STARTED)), pieces: spans(&vad, &tape), near: near.detected() && mine(STARTED / 2), short: spans(&near, &tape) };
             let own = own && !unread;
-            let finished = own && !over.own() && talk.quiet();
+            // 黙っているところで NEMU. の声が鳴りはじめた。文字起こしがまだなら、少しだけ終わり方を待つ
+            let fresh_own = own && !over.own() && talk.quiet();
+            let ending = super::ending_now();
+            let waiting_ending = fresh_own && ending.is_none() && own_began.is_some_and(|began| began.elapsed() < ENDING_WAIT);
+            let own = own && !waiting_ending;
+            // 続きそうな形で黙っているなら、渡さずに、NEMU. の声を止めて聞き続ける（決定 111）
+            let open = fresh_own && !waiting_ending && ending == Some((super::words::Ending::Open, true)) && !who::wary() && tape.played(talk.began(), now).is_none();
+            let finished = fresh_own && !waiting_ending && !open;
+            if open {
+                let seconds = talk.said().map_or(0.0, |((from, to), _)| to.saturating_sub(from) as f32 / VAD_RATE as f32);
+                super::note_cut(app, "held-open", ending.map(|e| e.0), seconds, 0.0);
+            }
             if finished {
+                if let Some(((from, to), _)) = talk.said() {
+                    super::note_cut(app, "nemu-voice", ending.map(|e| e.0), to.saturating_sub(from) as f32 / VAD_RATE as f32, now.saturating_sub(to) as f32 / VAD_RATE as f32);
+                }
                 // 言い終えて黙っているところで鳴りはじめた。待つのをやめ、そこまでを渡す
                 talk = Talk::default();
                 on_voice(false);
@@ -2083,6 +2149,7 @@ mod engine {
                     loud: tape.left_over(now.saturating_sub(VAD_RATE as usize), now),
                     answer: answer(),
                     talking: talk.talking().then(|| (talk.began(), tape.played(talk.began(), now).is_none())),
+                    open,
                     wary: who::wary(),
                 },
                 VAD_RATE as usize,
@@ -2094,6 +2161,10 @@ mod engine {
             if let Some(judged) = cuts.step(act, now, own, VAD_RATE as usize) {
                 let clip = |(from, to): Span| clip(&tape, from, to, &[], true);
                 on_over(super::Overlap::Judged { before: clip(judged.before), after: judged.after.and_then(clip), stopped: judged.stopped });
+            }
+            // 話していたのは使う人が先なので、割り込みとは数えない
+            if open {
+                cuts.cut_in = false;
             }
             match act {
                 // 比べる相手は、少し前から。NEMU. の声と、消し残りの切れ目は、そろわない
@@ -2207,6 +2278,9 @@ mod engine {
                         }
                     }
                     Event::Over => {
+                        if let Some(cut) = talk.cut() {
+                            super::note_cut(app, cut.road, super::ending_now().map(|e| e.0), cut.seconds, cut.silence);
+                        }
                         on_voice(false);
                         cuts.cut_in = false;
                         if let Some((audio, clip)) = last.take() {
@@ -2382,17 +2456,35 @@ mod engine {
     }
 
     fn transcribe_with(model: &Model, recognizer: &OfflineRecognizer, audio: &Audio) -> Result<String, String> {
-        let stream = recognizer.create_stream();
         // モデルは 16 kHz。ほかの速さは sherpa-onnx が変換する
         let samples = prepared(audio);
-        stream.accept_waveform(audio.rate as i32, &samples);
-        recognizer.decode(&stream);
-        let Some(result) = stream.get_result() else { return Ok(String::new()) };
+        let decode = |sound: &[f32]| {
+            let stream = recognizer.create_stream();
+            stream.accept_waveform(audio.rate as i32, sound);
+            recognizer.decode(&stream);
+            stream.get_result()
+        };
         if model.nemo {
-            return Ok(super::words::tidy(result.text.trim()));
+            return Ok(decode(&samples).map_or(String::new(), |result| super::words::tidy(result.text.trim())));
+        }
+        // 長い音は、分けて文字にする（まとめて渡すと、ことばが抜ける。決定 111）
+        let rate = audio.rate as usize;
+        let parts = super::pause::chunks(&samples, rate);
+        let (mut text, mut tokens, mut times) = (String::new(), Vec::new(), Vec::new());
+        let whole = parts.len() == 1;
+        for part in parts {
+            let (lead, start) = if whole { (0, 0) } else { (rate / 4, part.start) };
+            let mut sound = vec![0.0; lead];
+            sound.extend_from_slice(&samples[part]);
+            sound.resize(sound.len() + if whole { 0 } else { rate / 2 }, 0.0);
+            let Some(result) = decode(&sound) else { continue };
+            text.push_str(result.text.trim());
+            tokens.extend(result.tokens);
+            let shift = (start as f32 - lead as f32) / rate as f32;
+            times.extend(result.timestamps.unwrap_or_default().into_iter().map(|at| (at + shift).max(0.0)));
         }
         // モデルは句読点を出さず、名前を「眠」「ねむ」と書くことがあるので、ここで直す
-        Ok(super::words::write(result.text.trim(), &result.tokens, &result.timestamps.unwrap_or_default(), &samples, audio.rate))
+        Ok(super::words::write(&text, &tokens, &times, &samples, audio.rate))
     }
 
     /// TUF などの Windows で、ネットとマイクを使って確かめる（ふだんのテストでは動かさない）：

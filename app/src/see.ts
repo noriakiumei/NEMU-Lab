@@ -74,6 +74,12 @@ export async function setupSee() {
       markButton.title = shown.title;
     }
   };
+  /** 顔の向きの試しの数（改善 face-address がオンか、記録があるときだけ出す。決定 111） */
+  const showFaceAddress = async () => {
+    const s = await call<{ heard: number; unknown: number; dropped: number; nemu: number; other: number }>("face_address_summary").catch(() => null);
+    $("face-address").hidden = !s || s.heard === 0;
+    if (s) $("face-address").textContent = `向きの試し（流さず記録だけ）：聞いたことば ${s.heard} 件、顔が読めない ${s.unknown} 件。向きでは流すのに返事をしたもの ${s.dropped} 件（ネム宛て ${s.nemu}・違う ${s.other}・答えなし ${s.dropped - s.nemu - s.other}）`;
+  };
   const watchFace = setupFaceWatch({
     status: (text) => ($("face-status").textContent = text),
     open: (open) => {
@@ -97,6 +103,7 @@ export async function setupSee() {
     pauseButton.textContent = view.pausedUntil === null ? "ちょっと見ないで（1 時間）" : "また見せる";
     drawMark();
     if (isTauri()) watchFace(view.pausedUntil === null && view.on.includes("face"));
+    if (isTauri()) void showFaceAddress();
     $<HTMLButtonElement>("now").hidden = !canShow(view);
     // カメラのボタンと映りは camera.ts。オフ・「ちょっと見ないで」になったら、そこで閉じる
     document.dispatchEvent(new CustomEvent("see-camera", { detail: canCamera(view) }));

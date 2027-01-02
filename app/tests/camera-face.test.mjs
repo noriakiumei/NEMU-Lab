@@ -67,3 +67,21 @@ test("the names match what Rust accepts", () => {
   const ts = readFileSync(new URL("../src/face.ts", import.meta.url), "utf8").split("export type Face = ")[1].split(";")[0];
   assert.deepEqual(names, [...ts.matchAll(/"(\w+)"/g)].map((m) => m[1]));
 });
+
+test("a miss right after a gap in reading is not told as gone", () => {
+  const watcher = faceWatcher();
+  let at = 0;
+  const read = (faces, wait = 150) => watcher.read({ ...still, faces, at: (at += wait) });
+  for (let i = 0; i < BASE_SAMPLES; i++) read(1);
+  assert.deepEqual(read(0, 10_000), []);
+  for (let i = 0; i < 12; i++) assert.deepEqual(read(0), []);
+  assert.deepEqual([read(0), read(0), read(0)].flat(), ["gone"]);
+});
+
+test("looking aside is read only with one known face", () => {
+  const watcher = faceWatcher();
+  const now = (yaw, faces = 1) => ({ ...still, faces, yaw, at: 0 });
+  assert.equal(watcher.aside(now(40)), null);
+  for (let i = 0; i < BASE_SAMPLES; i++) watcher.read({ ...still, at: i * 150 });
+  assert.deepEqual([watcher.aside(now(40)), watcher.aside(now(5)), watcher.aside(now(40, 0))], [true, false, null]);
+});

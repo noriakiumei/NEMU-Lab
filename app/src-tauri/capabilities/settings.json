@@ -22,6 +22,8 @@
     "allow-see-face",
     "allow-see-face-model",
     "allow-see-faces",
+    "allow-see-facing",
+    "allow-face-address-summary",
     "allow-see-camera-wanted",
     "allow-chat-brain",
     "allow-chat-refuse",

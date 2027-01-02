@@ -52,6 +52,8 @@ pub struct Now {
     /// 話を聞いている途中なら、その話しはじめと、たしかに使う人の声か（PC の音が混ざっていない）。
     /// NEMU. の声が鳴りはじめたときにだけ見る
     pub talking: Option<(usize, bool)>,
+    /// その話が、まだ続きそうな形で黙っているところ。短くても、NEMU. のほうが黙って聞き続ける（決定 111）
+    pub open: bool,
     /// 使う人が話している途中でも、NEMU. に話しかけているとは限らない（友達と通話しているなど。決定 083）。比べてから黙る
     pub wary: bool,
 }
@@ -162,7 +164,7 @@ impl Over {
             *self = Self { unsure: true, own: true, next: now.at, heard: std::mem::take(&mut self.heard), sounded: self.sounded, ..Self::default() };
             // 話している途中に鳴りはじめたのなら、いまの声は使う人のもの。NEMU. のほうが黙る
             match now.talking {
-                Some((from, true)) if !now.wary && self.sounded >= from + long(SURE) => {
+                Some((from, true)) if !now.wary && (now.open || self.sounded >= from + long(SURE)) => {
                     self.unsure = false;
                     return Some(Act::Taken(from));
                 }
@@ -234,7 +236,7 @@ mod tests {
     }
 
     fn quiet(at: usize) -> Now {
-        Now { at, own: true, near: false, voice: None, loud: false, answer: None, talking: None, wary: false }
+        Now { at, own: true, near: false, voice: None, loud: false, answer: None, talking: None, open: false, wary: false }
     }
     fn voice(at: usize, from: usize) -> Now {
         Now { near: true, voice: Some(from), loud: true, ..quiet(at) }
@@ -356,6 +358,13 @@ mod tests {
         assert_eq!(over.step(Now { talking: Some((20, false)), ..voice(500, 20) }, RATE, yes), Some(Ask(280)));
         over.step(Now { answer: Some(Answer::Differs), ..voice(520, 20) }, RATE, yes);
         assert_eq!(steps(&mut over, 525..=620, |at| voice(at, 20)), [Taken(20)]);
+    }
+
+    #[test]
+    fn nemu_gives_way_to_a_sentence_that_is_not_finished() {
+        let mut over = Over::default();
+        over.step(Now { own: false, ..voice(430, 340) }, RATE, yes);
+        assert_eq!(over.step(Now { talking: Some((340, true)), open: true, near: false, ..voice(500, 340) }, RATE, yes), Some(Taken(340)));
     }
 
     /// 友達と話している途中に返事が鳴りはじめても、返事を止めない。NEMU. に話していたと分かれば、はじめから聞く
