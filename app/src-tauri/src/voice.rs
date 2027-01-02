@@ -540,8 +540,8 @@ fn start_worker(app: &AppHandle, runtime: &Runtime, engine: Engine) -> std::io::
                     continue;
                 }
                 // 返事を言い終える前に止められた：次の話しかけで、どこまで話したかを頭脳に伝える（ログには書かない）
-                if let Some(said) = value.as_ref().and_then(cut_report) {
-                    crate::chat::cut_off(said);
+                if let Some((answer, said)) = value.as_ref().and_then(cut_report) {
+                    crate::chat::cut_off(answer, said);
                     continue;
                 }
                 // 返事の声が鳴りはじめた（返事までの時間を測る。hear/pace.rs）
@@ -551,6 +551,8 @@ fn start_worker(app: &AppHandle, runtime: &Runtime, engine: Engine) -> std::io::
                 }
                 match value.and_then(|v| v.get("stage")?.as_str().map(String::from)) {
                     Some(name) => stage(&app, &name),
+                    // 読めなかった行でも、返事のことばが入るかもしれないものは、ログに残さない
+                    None if line.contains("\"cut\"") => {}
                     None => {
                         let _ = writeln!(log, "{line}");
                     }
@@ -598,9 +600,10 @@ struct Skipped {
     reason: &'static str,
 }
 
-/// ワーカーの {"cut": {"said": 鳴りはじめた文}}
-fn cut_report(value: &serde_json::Value) -> Option<&str> {
-    value.get("cut")?.get("said")?.as_str()
+/// ワーカーの {"cut": {"answer": 番号, "said": 鳴りはじめた文}}
+fn cut_report(value: &serde_json::Value) -> Option<(u64, &str)> {
+    let report = value.get("cut")?;
+    Some((report.get("answer")?.as_u64()?, report.get("said")?.as_str()?))
 }
 
 /// ワーカーの {"skipped": {"answer": 番号, "reason": "busy" か "failed"}}。ほかの値は受け取らない
@@ -1238,7 +1241,7 @@ mod tests {
 
     #[test]
     fn worker_reports_an_answer_stopped_halfway() {
-        assert_eq!(cut_report(&json!({"cut": {"said": "今日は晴れ。"}})), Some("今日は晴れ。"));
+        assert_eq!(cut_report(&json!({"cut": {"answer": 2, "said": "今日は晴れ。"}})), Some((2, "今日は晴れ。")));
         assert_eq!(cut_report(&json!({"stage": "読み上げ中"})), None);
     }
 

@@ -39,9 +39,9 @@ class SpeechTests(unittest.TestCase):
         with mock.patch.object(voice, "cut_report") as told:
             for kind, fields in (("chatStart", {}), ("chatNext", {"answer": 1}), ("chatDelta", {"text": "今日は晴れ。あしたは雨。"})):
                 self.send(kind, **fields)
-            self.reader.sounded = ["今日は晴れ。"]  # what the play loop notes as it starts
+            self.reader.sounded = [(0, "前の返事。"), (1, "今日は晴れ。")]  # what the play loop notes as it starts
             self.send("stop", by="talked_over")
-            told.assert_called_once_with("今日は晴れ。")
+            told.assert_called_once_with(1, "今日は晴れ。")
             told.reset_mock()
             self.send("stop", by="key")  # nothing is being read any more
             told.assert_not_called()

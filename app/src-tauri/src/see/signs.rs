@@ -350,7 +350,7 @@ pub fn fits(room: Room, light: bool, asked: bool) -> bool {
 pub fn for_chat(app: &AppHandle, conversation: u64) -> String {
     let now = Local::now();
     let noticed = if may(app, Kind::Own) { crate::will::noticed().join("。") } else { String::new() };
-    let around = may(app, Kind::Around).then(|| (crate::hear::call::on(), crate::hear::crowded()));
+    let around = may(app, Kind::Around).then(|| (crate::hear::call::now(), crate::hear::crowded()));
     let lines = with(|s| {
         // 変わりやすいものを先に。オフの種類は、たまっていないので出ない
         let mut lines: Vec<Line> = [s.touch_line(now), s.work_line(now), s.pc.line()].into_iter().flatten().collect();

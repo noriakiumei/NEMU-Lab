@@ -679,6 +679,7 @@ async fn send(
     diary::asked(room, &spoken, hush);
     STOP.store(false, Ordering::SeqCst);
     *LAST_CHOICE.lock().unwrap_or_else(|e| e.into_inner()) = Some((brain, Setup { model: model.clone(), effort: effort.clone() }));
+    let interrupts = voiced.is_none() && announces_answer(room) && voice::speaking() && CUTTABLE.load(Ordering::SeqCst) != 0;
     if announces_answer(room) {
         voice::send(&app, VoiceRequest::ChatStart);
         // ヘッドホンで曲を聞いている途中なら、外して聞き返す（体が決める。聞いていなければ何もしない）
@@ -703,6 +704,13 @@ async fn send(
     let may_pass = voiced.is_some();
     let forgotten = crate::hear::predict::forgotten();
     let result = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<(Owner, Reply)>, (Owner, String)> {
+        // 打った文字で読み上げを止めたときは、どこまで話したかが届くのを少し待つ
+        for _ in 0..20 {
+            if !interrupts || CUT.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let first = room.partner().unwrap_or(Owner::Nemu);
         let (brain, exe) = pick(brain).map_err(|e| (first, e))?;
         let mind = Mind::new(brain, exe, setup);
@@ -760,6 +768,7 @@ async fn send(
     // そのままだと、声のワーカーが「返事の途中」のまま残り、あとの「聞く」を鳴らさない（NEMU-Lab #74）。
     // 読みはじめたあとの失敗は `end_speech` がもう止めているので、重ねて送っても何も起きない
     if result.is_err() && announces_answer(room) {
+        uncuttable();
         voice::send(&app, VoiceRequest::ChatStop);
     }
     // 何も言わなかった（PASS）。聞き返していたら、曲に戻る
@@ -1654,9 +1663,18 @@ const CUT_KEEP: Duration = Duration::from_secs(180);
 const CUT_CHARS: usize = 60;
 static CUT: Mutex<Option<(String, Instant)>> = Mutex::new(None);
 
+/// いちばん新しい読み上げが、ネムとの個チャの返事なら、その番号（ほかの読み上げ・失敗・忘れたあとは 0）
+static CUTTABLE: AtomicU64 = AtomicU64::new(0);
+
+/// この先に届く「止められた」は、伝えない
+fn uncuttable() {
+    CUTTABLE.store(0, Ordering::SeqCst);
+    CUT.lock().unwrap_or_else(|e| e.into_inner()).take();
+}
+
 /// 読み上げが、言い終える前に止められた（声のワーカーから）。`said` は、鳴りはじめた文
-pub fn cut_off(said: &str) {
-    if crate::confirm::tell_cut() {
+pub fn cut_off(answer: u64, said: &str) {
+    if crate::confirm::tell_cut() && answer != 0 && answer == CUTTABLE.load(Ordering::SeqCst) {
         *CUT.lock().unwrap_or_else(|e| e.into_inner()) = Some((said.to_string(), Instant::now()));
     }
 }
@@ -1676,7 +1694,7 @@ fn cut_note(said: &str) -> String {
 
 /// 添えるものがあれば、1 回だけ取り出す
 fn take_cut() -> String {
-    CUT.lock().unwrap_or_else(|e| e.into_inner()).take().filter(|(_, at)| at.elapsed() < CUT_KEEP).map(|(said, _)| cut_note(&said)).unwrap_or_default()
+    CUT.lock().unwrap_or_else(|e| e.into_inner()).take().filter(|(_, at)| crate::confirm::tell_cut() && at.elapsed() < CUT_KEEP).map(|(said, _)| cut_note(&said)).unwrap_or_default()
 }
 
 /// 流したばかりの本人のことばを、名前を呼ばれたので一緒に渡す（決定 100）
@@ -1788,7 +1806,7 @@ pub fn chat_forget(app: AppHandle) -> Result<(), String> {
     if let Ok(mut forgot) = FORGOT.lock() {
         *forgot = None;
     }
-    take_cut();
+    uncuttable();
     crate::talk::clear();
     crate::talk::guess::clear();
     crate::see::told::clear();
@@ -1858,7 +1876,7 @@ fn settle_forgotten(app: &AppHandle) {
         return;
     };
     early::cancel();
-    take_cut();
+    uncuttable();
     let has = |text: &str| words.iter().any(|w| text.contains(w.as_str()));
     // 会話を日記に残すときに、忘れたことばの入ったやりとりは残さない
     for table in [&AGENTS, &ROUTINE_AGENTS, &VOICE_AGENTS] {
@@ -2227,6 +2245,7 @@ static NEXT_SPEECH: AtomicU64 = AtomicU64::new(1);
 fn begin_speech(app: &AppHandle, owner: Owner, room: Room) -> u64 {
     let number = NEXT_SPEECH.fetch_add(1, Ordering::SeqCst);
     pace::speech(number);
+    CUTTABLE.store(if owner == Owner::Nemu && room == Room::Nemu { number } else { 0 }, Ordering::SeqCst);
     *SPEECH.lock().unwrap_or_else(|e| e.into_inner()) = (String::new(), 0);
     let (mood, sleepiness) = speech_mood(app, owner, room);
     voice::chat(app, owner, VoiceRequest::ChatNext { nelka: false, mood, sleepiness: Some(sleepiness), answer: Some(number) });
@@ -2252,6 +2271,10 @@ fn end_speech(app: &AppHandle, owner: Owner, result: &Result<Reply, String>) {
         }
         _ => VoiceRequest::ChatStop,
     };
+    // 頭脳の失敗で読み上げをやめるのは、使う人が止めたのではない
+    if result.is_err() {
+        uncuttable();
+    }
     voice::chat(app, owner, request);
 }
 
@@ -2310,14 +2333,20 @@ mod answer_tests {
 
     #[test]
     fn a_stopped_answer_is_told_once_with_its_end() {
-        cut_off("今日は晴れ。洗たくにいい日だよ。");
+        CUTTABLE.store(7, Ordering::SeqCst);
+        cut_off(6, "前の返事。");
+        assert_eq!(take_cut(), "", "古い返事の知らせは使わない");
+        cut_off(7, "今日は晴れ。洗たくにいい日だよ。");
         let told = take_cut();
         assert!(told.contains("「今日は晴れ。洗たくにいい日だよ。」まで話したところで止められた"), "{told}");
         assert_eq!(take_cut(), "");
-        cut_off(&"あ".repeat(200));
+        cut_off(7, &"あ".repeat(200));
         assert!(take_cut().chars().count() < 150);
-        cut_off("");
+        cut_off(7, "");
         assert!(take_cut().contains("声になる前に止められた"));
+        uncuttable();
+        cut_off(7, "忘れたことば。");
+        assert_eq!(take_cut(), "", "忘れたあとに届いた知らせは使わない");
     }
 
     #[test]

@@ -310,10 +310,12 @@ def making(on):
     print(json.dumps({"making": on}), flush=True)
 
 
-def cut_report(said):
+def cut_report(answer, said):
     """Tell the app that NEMU.'s answer was stopped before all of it was said. `said` is the part that began to sound.
     It goes only to the app (for the next thing it tells the AI), never to a log."""
-    print(json.dumps({"cut": {"said": said}}), flush=True)
+    # one write, so that a report of another thread does not come between the words and the end of the line
+    sys.stdout.write(json.dumps({"cut": {"answer": answer, "said": said}}) + "\n")
+    sys.stdout.flush()
 
 
 def skipped(answer, busy):
@@ -808,9 +810,10 @@ class Reader:
         if waiting:
             note("dropped", turn=self.turn, lines=waiting, reason=why, by=by)
         # self.chat: something of the answer was still to come
-        if self.chat and self.submitted and why in CUT_BY_USER and by not in NOT_CUT:
-            cut_report("".join(self.sounded))
-        self.sounded = []
+        if self.chat and self.submitted and self.answer is not None and why in CUT_BY_USER and by not in NOT_CUT:
+            cut_report(self.answer, "".join(text for answer, text in self.sounded if answer == self.answer))
+        if why != "answer_revised":  # what was heard stays heard when the CLI rewrites the rest
+            self.sounded = []
         self.turn += 1
         self.jobs.clear()
         self.clips.clear()
@@ -1130,7 +1133,6 @@ class Reader:
                 self.deltas = 0
                 self.chat = self.preload = True
             elif kind == "chatNext":
-                self.sounded = []
                 # Another answer in the same chat waits for the previous one to finish playing.
                 if not self.chat:
                     self.reset(why="chatNext")
@@ -1595,7 +1597,7 @@ class Reader:
                     if job.counted:
                         self.played += 1
                     if job.answer is not None and not job.aside:
-                        self.sounded.append(job.key[0])
+                        self.sounded.append((job.answer, job.key[0]))
                     timing("play_start", source=source, queued=round(time.monotonic() - job.queued, 3), size=len(wave),
                            stream=bool(stream))
                     self.note_play(job, source, facts, stream)
