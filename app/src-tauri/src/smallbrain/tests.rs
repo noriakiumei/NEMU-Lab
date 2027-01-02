@@ -1,0 +1,122 @@
+//! `cargo test smallbrain -- --nocapture` で、確かめた表が出る
+
+use super::trial::{self, Temp};
+use super::*;
+
+/// 表の全部。速さは PC によるので、ここでは合否にせず、値を出すだけ（設定の「デバッグ」で見る）
+#[test]
+fn the_thirty_stories_pass() {
+    let checks = trial::run();
+    for c in &checks {
+        println!("{} {}：{}", if c.ok { "○" } else { "×" }, c.name, c.detail);
+    }
+    assert_eq!(checks.len(), 10);
+    let failed: Vec<&str> = checks.iter().filter(|c| !c.ok && !c.name.starts_with("大きくなったとき")).map(|c| c.name.as_str()).collect();
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
+fn event(id: &str, thing: &str) -> Op {
+    Op::Event(Event { id: id.into(), day: 1, text: format!("{thing}の日"), tags: Tags { things: vec![thing.into()], ..Tags::default() }, ..Event::default() })
+}
+
+#[test]
+fn a_half_written_last_line_is_dropped_and_other_damage_stops() {
+    let temp = Temp::default();
+    let mut brain = Brain::create(&temp.0, "a", "試し").unwrap();
+    brain.remember(vec![event("e1", "かさ")]).unwrap();
+    let log = temp.0.join(LOG);
+    let whole = fs::read_to_string(&log).unwrap();
+    fs::write(&log, format!("{whole}{{\"順\":2,\"何\"")).unwrap();
+    assert_eq!(Brain::open(&temp.0, "a").unwrap().log().len(), 1);
+    assert_eq!(fs::read_to_string(&log).unwrap(), whole);
+    fs::write(&log, format!("こわれた行\n{whole}")).unwrap();
+    assert!(Brain::open(&temp.0, "a").is_err());
+}
+
+#[test]
+fn a_missing_or_broken_mark_stops() {
+    let temp = Temp::default();
+    assert!(Brain::open(&temp.0, "a").is_err());
+    Brain::create(&temp.0, "a", "試し").unwrap();
+    assert!(Brain::create(&temp.0, "a", "試し").is_err());
+    fs::write(temp.0.join(MARK), "{").unwrap();
+    assert!(Brain::open(&temp.0, "a").is_err());
+}
+
+#[test]
+fn the_same_number_is_not_kept_twice_even_after_forgetting() {
+    let temp = Temp::default();
+    let mut brain = Brain::create(&temp.0, "a", "試し").unwrap();
+    brain.remember(vec![event("e1", "かさ")]).unwrap();
+    assert!(brain.remember(vec![event("e1", "かさ")]).is_err());
+    assert_eq!(brain.forget("かさ", 2).unwrap(), ["e1"]);
+    assert!(brain.remember(vec![event("e1", "本")]).is_err());
+    assert!(brain.forget("  ", 2).is_err());
+}
+
+#[test]
+fn a_used_memory_fades_later_and_can_rest() {
+    let temp = Temp::default();
+    let mut brain = Brain::create(&temp.0, "a", "試し").unwrap();
+    brain.remember(vec![event("e1", "かさ")]).unwrap();
+    let cue = Tags { things: vec!["かさ".into()], ..Tags::default() };
+    assert!(brain.recall(&cue, 31, false).is_empty());
+    let hits = brain.recall(&cue, 20, false);
+    brain.used(&hits, 20).unwrap();
+    assert_eq!(brain.recall(&cue, 31, false).len(), 1);
+    assert!(brain.recall(&cue, 21, true).is_empty());
+    assert_eq!(brain.recall(&cue, 27, true).len(), 1);
+}
+
+#[test]
+fn the_night_question_holds_the_day_and_related_cases() {
+    let s = trial::stories().unwrap();
+    let temp = Temp::default();
+    let mut brain = Brain::create(&temp.0, &s.owner, "試し").unwrap();
+    trial::advance(&mut brain, &s, 1, 16).unwrap();
+    let question = brain.night_question(16).unwrap();
+    assert!(question.contains("e17") && question.contains("h3"), "{question}");
+    assert_eq!(brain.night_question(6), None);
+}
+
+/// 30 個の表の数字を決めたあとで作った、別の聞き方の 10 問。数字はこれに合わせて直さない
+#[test]
+fn ten_other_ways_of_asking() {
+    let list = serde_json::json!([
+        {"id": "x1", "手がかり": {"人": ["ミナ"], "気持ち": ["くやしい"]}, "どれかが出ればよい": ["e03", "h1"]},
+        {"id": "x2", "手がかり": {"物": ["絵の具"]}, "どれかが出ればよい": ["e09"]},
+        {"id": "x3", "手がかり": {"場所": "びょういん"}, "どれかが出ればよい": ["e23"]},
+        {"id": "x4", "手がかり": {"気持ち": ["わくわく"]}, "どれかが出ればよい": ["e24"]},
+        {"id": "x5", "手がかり": {"物": ["花火"]}, "どれかが出ればよい": ["e14"]},
+        {"id": "x6", "手がかり": {"意味": ["かくした"]}, "どれかが出ればよい": ["e16", "h3"]},
+        {"id": "x7", "手がかり": {"意味": ["ひみつ"]}, "どれかが出ればよい": ["e25"]},
+        {"id": "x8", "手がかり": {"人": ["ハル"], "気持ち": ["こわい"]}, "どれかが出ればよい": ["e08", "h4"]},
+        {"id": "x9", "手がかり": {"物": ["どんぐり"]}, "どれかが出ればよい": ["e20", "h5"]},
+        {"id": "x10", "手がかり": {"意味": ["正直に言った"]}, "どれかが出ればよい": ["e16", "h3"]},
+    ]);
+    let list: Vec<trial::Question> = serde_json::from_value(list).unwrap();
+    let s = trial::stories().unwrap();
+    let temp = Temp::default();
+    let mut brain = Brain::create(&temp.0, &s.owner, "試し").unwrap();
+    trial::advance(&mut brain, &s, 1, 30).unwrap();
+    let (right, wrong) = trial::ask(&brain, &list);
+    println!("別の聞き方 {right}/{}問。{}", list.len(), wrong.join("、"));
+    assert!(right >= 8, "{wrong:?}");
+}
+
+/// 点と線のファイルの例を見る。`--ignored --nocapture` で読む
+#[test]
+#[ignore]
+fn print_example_files_and_load_time() {
+    let s = trial::stories().unwrap();
+    let temp = Temp::default();
+    let mut brain = Brain::create(&temp.0, &s.owner, "作り話のネム").unwrap();
+    trial::advance(&mut brain, &s, 1, 30).unwrap();
+    for (path, body) in trial::files(&temp.0).unwrap() {
+        println!("== {}\n{}", path.file_name().unwrap().to_string_lossy(), String::from_utf8_lossy(&body));
+    }
+    let log = trial::big_log();
+    let started = std::time::Instant::now();
+    Graph::replay(&log);
+    println!("点 3 万の脳を組み立てる時間：{:?}", started.elapsed());
+}

@@ -675,6 +675,32 @@ for (const [selector, command, done] of [
     }
   });
 }
+// 小さな脳を試す（デバッグ用）：作り話で確かめた結果を ○× で並べる（src-tauri/src/smallbrain/trial.rs）
+{
+  const button = document.querySelector<HTMLButtonElement>("#small-brain-run")!;
+  const list = document.querySelector<HTMLUListElement>("#small-brain-result")!;
+  button.disabled = !desktop;
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    list.replaceChildren();
+    debugStatus.textContent = "小さな脳を確かめています…";
+    try {
+      const checks = await invoke<{ name: string; ok: boolean; detail: string }[]>("smallbrain_trial");
+      for (const check of checks) {
+        const item = document.createElement("li");
+        item.textContent = `${check.ok ? "○" : "×"} ${check.name}：${check.detail}`;
+        list.append(item);
+      }
+      const failed = checks.filter((c) => !c.ok).length;
+      debugStatus.textContent = failed ? `×が ${failed} 個あります` : "全部 ○ です";
+    } catch (error) {
+      debugStatus.textContent = String(error);
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
 for (const [selector, group] of MOTION_PANELS) {
   showActions(document.querySelector<HTMLElement>(selector)!, MOTIONS.filter((m) => (m.set ?? m.group) === group));
 }
