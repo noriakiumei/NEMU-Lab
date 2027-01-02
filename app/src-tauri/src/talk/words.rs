@@ -386,6 +386,24 @@ pub fn refusal(text: &str) -> Option<Refusal> {
     Some(if has(text, &["今は", "いまは", "今日は", "また今度", "あとで", "後で"]) { Refusal::Later } else { Refusal::Topic })
 }
 
+/// 提案から外してほしいと言っている文
+pub fn conditions(text: &str) -> Vec<&str> {
+    clauses(text)
+        .iter()
+        .filter(|c| {
+            has(c.text, &["以外", "除いて", "除く", "抜きで", "なしで", "外して", "はずして", "行き尽く", "飽きた", "いらない", "じゃないところ", "じゃないとこ", "じゃないやつ", "ではないもの"])
+                // 「行ったことある？」は、条件ではなく質問
+                || !c.question && has(c.text, &["もう行った", "行ったことある", "行ったことがある"])
+        })
+        .map(|c| c.text)
+        .collect()
+}
+
+/// 前に言った条件を、やめると言っているか
+pub fn lifts_conditions(text: &str) -> bool {
+    has(text, &["条件"]) && has(text, &["なしで", "忘れて", "気にしないで", "やめて", "リセット", "いったん全部"])
+}
+
 /// 前に言ったことを直しているか
 pub fn corrects(text: &str) -> bool {
     has(text, &["正しくは", "正確には", "訂正", "間違えた", "まちがえた", "間違ってた", "言い間違", "じゃなくて", "ではなくて", "勘違いしてた"])

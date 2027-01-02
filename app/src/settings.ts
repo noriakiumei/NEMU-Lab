@@ -514,6 +514,25 @@ quickVoice.addEventListener("change", async () => {
   }
 });
 
+// ---- 終わった話と外してほしい条件を、頭脳に伝える ----
+const talkState = document.querySelector<HTMLInputElement>("#talk-state")!;
+talkState.disabled = !desktop;
+if (desktop) {
+  void invoke<{ talkState: boolean }>("ai_settings")
+    .then((s) => (talkState.checked = s.talkState))
+    .catch(console.error);
+}
+talkState.addEventListener("change", async () => {
+  const on = talkState.checked;
+  try {
+    await invoke("set_talk_state", { on });
+    status.textContent = on ? "終わった話と条件を、頭脳に伝えます" : "終わった話と条件は、まとめて伝えません";
+  } catch (error) {
+    talkState.checked = !on;
+    status.textContent = String(error);
+  }
+});
+
 // ---- 裏操作モード（#187）。タスクトレイのメニューで変えたときも合わせる ----
 const backgroundMode = document.querySelector<HTMLInputElement>("#background-mode")!;
 backgroundMode.disabled = !desktop;
