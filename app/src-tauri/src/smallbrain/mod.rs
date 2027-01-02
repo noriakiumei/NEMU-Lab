@@ -118,7 +118,9 @@ impl Brain {
         let length = file.metadata().map_err(io)?.len();
         if let Err(e) = file.write_all(text.as_bytes()).and_then(|_| file.sync_data()) {
             // 半端な行を残すと、次に足した行とつながって開けなくなる
-            let _ = file.set_len(length);
+            // 足すために開いたファイルは Windows では切り詰められないので、開き直す
+            drop(file);
+            let _ = fs::OpenOptions::new().write(true).open(self.dir.join(LOG)).and_then(|f| f.set_len(length));
             return Err(io(e));
         }
         self.log.extend(added);
@@ -248,7 +250,8 @@ impl Brain {
         self.save_point(&before)?;
         // 忘れた番号は、戻しても使えないままにする
         let mut log = snapshot.log;
-        let known: std::collections::HashSet<String> = log.iter().filter(|e| matches!(e.op, Op::Forgot { .. })).flat_map(|e| ids_of(&e.op)).map(String::from).collect();
+        // 保存点にその番号の記憶が残っていれば、忘れたものとは別（忘れると保存点からも消える）なので、消さない
+        let known: std::collections::HashSet<String> = log.iter().flat_map(|e| ids_of(&e.op)).map(String::from).collect();
         let ids: Vec<String> = self.log.iter().filter(|e| matches!(e.op, Op::Forgot { .. })).flat_map(|e| ids_of(&e.op)).filter(|id| !known.contains(*id)).map(String::from).collect();
         if !ids.is_empty() {
             let seq = log.last().map_or(0, |e| e.seq) + 1;

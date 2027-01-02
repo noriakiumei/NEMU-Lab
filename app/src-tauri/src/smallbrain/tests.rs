@@ -137,3 +137,17 @@ fn forgetting_looks_only_at_what_was_written_and_stays_after_restoring() {
     brain.restore("保存-1", 2).unwrap();
     assert!(brain.remember(vec![event("e1", "紙")]).is_err());
 }
+
+#[test]
+fn a_reused_number_on_another_branch_does_not_remove_the_saved_memory() {
+    let temp = Temp::default();
+    let mut brain = Brain::create(&temp.0, "a", "試し").unwrap();
+    brain.save_point("はじめ").unwrap();
+    brain.remember(vec![event("e1", "本")]).unwrap();
+    brain.save_point("本のあと").unwrap();
+    brain.restore("はじめ", 2).unwrap();
+    brain.remember(vec![event("e1", "かさ")]).unwrap();
+    brain.forget("かさ", 2).unwrap();
+    brain.restore("本のあと", 2).unwrap();
+    assert!(brain.graph().get("e1").is_some());
+}
