@@ -470,7 +470,10 @@ fn start_listening(app: &AppHandle) {
                 let cut_in = CUT_IN.lock().unwrap_or_else(|e| e.into_inner()).take();
                 forget_cut_in();
                 // 黙ってから先に文字にしてあれば、それを使う
-                let (text, score, mut spent) = match early_text() {
+                let since = std::time::Instant::now();
+                let ahead = early_text();
+                let lost = if ahead.is_none() { since.elapsed().as_secs_f32() } else { 0.0 };
+                let (text, score, mut spent) = match ahead {
                     Some((text, score, measured, spent)) => {
                         if let Some(clip) = clip.as_mut() {
                             clip.measured = measured;
@@ -478,7 +481,7 @@ fn start_listening(app: &AppHandle) {
                         (text, score, pace::Spent { early: true, ..spent })
                     }
                     None => match both(&app, &audio, clip.as_mut()) {
-                        Some(both) => both,
+                        Some((text, score, spent)) => (text, score, pace::Spent { lost, ..spent }),
                         None => return who::note(&app, clip, who::Part::Talk, who::Did::Dropped, None, Some(who::Judgement::NO_WORDS), None),
                     },
                 };
@@ -2721,6 +2724,25 @@ mod engine {
     }
     pub fn transcribe(_: &AppHandle, _: &Audio) -> Result<String, String> {
         Err("声で話しかけるのは Windows だけ".into())
+    }
+}
+
+#[cfg(test)]
+mod steps_tests {
+    use super::*;
+
+    /// 並べた仕事の時刻と点数の時間が、それぞれの欄に入る
+    #[test]
+    fn the_results_keep_each_job_in_its_own_place() {
+        let start = std::time::Instant::now();
+        let span = |ms| (start, start + std::time::Duration::from_millis(ms));
+        let (scored, score) = channel();
+        let (measures, measured) = channel();
+        scored.send((Some(who::Score { value: Some(0.5), ms: 40 }), span(200))).unwrap();
+        measures.send((None, span(300))).unwrap();
+        let (score, measured, spent) = results(span(100), &score, &measured);
+        assert!(score.is_some() && measured.is_none());
+        assert_eq!((spent.stt, spent.score, spent.score_ms, spent.tone), (Some(span(100)), Some(span(200)), Some(40), Some(span(300))));
     }
 }
 

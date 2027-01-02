@@ -41,6 +41,8 @@ pub fn timed<T>(work: impl FnOnce() -> T) -> (T, Span) {
 pub struct Spent {
     /// 黙ったところで先に始めた用意を使った
     pub early: bool,
+    /// 先の用意を待ったが使えなかった秒（失敗した・待ちきれなかった）
+    pub lost: f32,
     /// 文字起こし
     pub stt: Option<Span>,
     /// 声が本人かの判定と、そのうち点数を計算していた時間（ミリ秒）。残りは順番待ちと準備
@@ -70,6 +72,9 @@ struct Job {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Steps {
     early: bool,
+    /// 使えなかった先の用意を待った
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lost: Option<f32>,
     /// 話し終わりと決まってから、文字・点数・調子がそろうまで
     got: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -86,7 +91,9 @@ impl Spent {
     fn steps(&self, closed: Instant) -> Option<Steps> {
         let job = |span: Option<Span>| span.map(|(began, done)| Job { took: seconds(began, done), after: seconds(closed, done), queued: None });
         let score = job(self.score).map(|job| Job { queued: self.score_ms.map(|ms| ((job.took - ms as f32 / 1000.0).max(0.0) * 1000.0).round() / 1000.0), ..job });
-        Some(Steps { early: self.early, got: seconds(closed, self.got?), stt: job(self.stt), score, tone: job(self.tone), check: (self.check * 1000.0).round() / 1000.0 })
+        let round = |value: f32| (value * 1000.0).round() / 1000.0;
+        let lost = Some(round(self.lost)).filter(|lost| *lost > 0.0);
+        Some(Steps { early: self.early, lost, got: seconds(closed, self.got?), stt: job(self.stt), score, tone: job(self.tone), check: round(self.check) })
     }
 }
 
@@ -833,6 +840,7 @@ mod tests {
         let mut now = now(start, Ahead::default());
         now.turn.as_mut().unwrap().said.spent = Spent {
             early: true,
+            lost: 0.0,
             stt: Some((at(start, 900), at(start, 1100))),
             score: Some((at(start, 900), at(start, 4400))),
             score_ms: Some(500),
@@ -988,6 +996,11 @@ mod tests {
         let path = dir.join("log.jsonl");
         let mut turn = now(Instant::now(), Ahead::default()).turn.unwrap();
         (turn.end, turn.reply) = (Some(End::Said), "ひみつの返事".into());
+        // 内訳の入った行も、書いて読み戻せる
+        let closed = turn.said.closed;
+        let job = Some((closed, closed + Duration::from_millis(400)));
+        turn.said.spent = Spent { lost: 0.1, stt: job, score: job, score_ms: Some(100), tone: job, got: job.map(|job| job.1), ..Spent::default() };
+        assert!(turn.row().steps.is_some());
         append(&path, &turn.row()).unwrap();
         append(&path, &row(4.0)).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
