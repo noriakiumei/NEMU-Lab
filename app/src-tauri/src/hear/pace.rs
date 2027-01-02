@@ -26,6 +26,77 @@ const HELD: f32 = 0.5;
 /// メモリーに置くことばの数
 const WORDS: usize = 200;
 
+/// 並べて動かした仕事の、始めた時刻と終えた時刻
+pub type Span = (Instant, Instant);
+
+/// 仕事をして、かかった時刻と一緒に返す
+pub fn timed<T>(work: impl FnOnce() -> T) -> (T, Span) {
+    let began = Instant::now();
+    let done = work();
+    (done, (began, Instant::now()))
+}
+
+/// 話し終わりと決まってから、文字を先へ送るまでに何をしていたか（NEMU-Lab #373）。時刻と数だけで、中身は持たない
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Spent {
+    /// 黙ったところで先に始めた用意を使った
+    pub early: bool,
+    /// 先の用意を待ったが使えなかった秒（失敗した・待ちきれなかった）
+    pub lost: f32,
+    /// 文字起こし
+    pub stt: Option<Span>,
+    /// 声が本人かの判定と、そのうち点数を計算していた時間（ミリ秒）。残りは順番待ちと準備
+    pub score: Option<Span>,
+    pub score_ms: Option<u64>,
+    /// 声の調子の判定
+    pub tone: Option<Span>,
+    /// 文字・点数・調子がそろった時刻
+    pub got: Option<Instant>,
+    /// 声のまま渡してよいかの確かめ（長い声は、前の部分の点数も出す）にかかった秒
+    pub check: f32,
+}
+
+/// 記録に残す、仕事 1 つ分の秒
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+struct Job {
+    /// その仕事にかかった
+    took: f32,
+    /// 話し終わりと決まってから、終わるまで（先に済んでいれば 0）
+    after: f32,
+    /// かかった時間のうち、順番待ちと準備（本人かの判定だけ）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    queued: Option<f32>,
+}
+
+/// 文字を先へ送るまで（`text`）の内訳
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Steps {
+    early: bool,
+    /// 使えなかった先の用意を待った
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lost: Option<f32>,
+    /// 話し終わりと決まってから、文字・点数・調子がそろうまで
+    got: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stt: Option<Job>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    score: Option<Job>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tone: Option<Job>,
+    check: f32,
+}
+
+impl Spent {
+    /// `closed` は、話し終わりと決まった時刻。声で聞いたものでなければ None
+    fn steps(&self, closed: Instant) -> Option<Steps> {
+        let job = |span: Option<Span>| span.map(|(began, done)| Job { took: seconds(began, done), after: seconds(closed, done), queued: None });
+        let score = job(self.score).map(|job| Job { queued: self.score_ms.map(|ms| ((job.took - ms as f32 / 1000.0).max(0.0) * 1000.0).round() / 1000.0), ..job });
+        let round = |value: f32| (value * 1000.0).round() / 1000.0;
+        let lost = Some(round(self.lost)).filter(|lost| *lost > 0.0);
+        Some(Steps { early: self.early, lost, got: seconds(closed, self.got?), stt: job(self.stt), score, tone: job(self.tone), check: round(self.check) })
+    }
+}
+
 /// 声を文字にし終えるまでの時刻
 #[derive(Debug, Clone, Copy)]
 pub struct Said {
@@ -47,6 +118,8 @@ pub struct Said {
     pub waited: Option<Why>,
     /// そのとき、まとめて送ったことばの数
     pub queued: u32,
+    /// ことばが決まるまでに何をしていたか
+    pub spent: Spent,
 }
 
 /// ことばを取っておいた理由：聞いた時点で、前の返事が何をしていたか
@@ -66,7 +139,11 @@ pub enum Why {
 impl Said {
     /// いま、ことばが決まった
     pub fn now(ended: Option<Instant>, closed: Instant) -> Self {
-        Self { ended, closed, texted: Instant::now(), stt: lock(&NOW).ahead.stt, feel: None, told: None, ways: None, waited: None, queued: 0 }
+        Self { ended, closed, texted: Instant::now(), stt: lock(&NOW).ahead.stt, feel: None, told: None, ways: None, waited: None, queued: 0, spent: Spent::default() }
+    }
+
+    pub fn after(self, spent: Spent) -> Self {
+        Self { spent, ..self }
     }
 
     pub fn feeling(self, feel: Option<Feel>, told: Option<Feel>) -> Self {
@@ -218,6 +295,9 @@ struct Row {
     /// 声が鳴る前に言い足されて、この返事をやめた
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     taken_back: bool,
+    /// 文字にする（`text`）の内訳。待ち受けで聞いたものだけ
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    steps: Option<Steps>,
     end: End,
     /// 会話と食い違った返事の印
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -286,6 +366,7 @@ impl Turn {
             behind: self.behind,
             queued: self.said.waited.map(|_| self.said.queued),
             taken_back: self.taken_back,
+            steps: self.said.spent.steps(self.said.closed),
             end: self.end.unwrap_or(End::Failed),
             off: None,
         }
@@ -722,7 +803,7 @@ mod tests {
 
     /// 話し終えて 1.2 秒で決まり、0.1 秒で文字になって、すぐ送った
     fn now(start: Instant, ahead: Ahead) -> Now {
-        let said = Said { ended: Some(start), closed: at(start, 1200), texted: at(start, 1300), stt: Some(0.4), feel: None, told: None, ways: None, waited: None, queued: 0 };
+        let said = Said { ended: Some(start), closed: at(start, 1200), texted: at(start, 1300), stt: Some(0.4), feel: None, told: None, ways: None, waited: None, queued: 0, spent: Spent::default() };
         Now { ahead, turn: Some(Turn::new(said, "おはよう", at(start, 1300))), letters: 0, again: false }
     }
 
@@ -750,6 +831,27 @@ mod tests {
         assert!((row.total().unwrap() - 4.1).abs() < 1e-4);
         assert_eq!((row.early, row.stt, row.brain, row.making), (Early::None, Some(0.4), Some(1.9), Some(0.6)));
         assert_eq!(row.letters, [4, 0]);
+    }
+
+    /// 並べた仕事は、かかった時間と、話し終わりと決まってから待たせた時間を分けて残す
+    #[test]
+    fn the_steps_show_what_the_words_waited_for() {
+        let start = Instant::now();
+        let mut now = now(start, Ahead::default());
+        now.turn.as_mut().unwrap().said.spent = Spent {
+            early: true,
+            lost: 0.0,
+            stt: Some((at(start, 900), at(start, 1100))),
+            score: Some((at(start, 900), at(start, 4400))),
+            score_ms: Some(500),
+            tone: None,
+            got: Some(at(start, 4400)),
+            check: 0.25,
+        };
+        let steps = now.turn.unwrap().row().steps.unwrap();
+        assert_eq!(steps.stt, Some(Job { took: 0.2, after: 0.0, queued: None }));
+        assert_eq!(steps.score, Some(Job { took: 3.5, after: 3.2, queued: Some(3.0) }));
+        assert_eq!((steps.early, steps.got, steps.tone, steps.check), (true, 3.2, None, 0.25));
     }
 
     /// 先に考え始めた分は、待つ時間と重なる。段階には足さず、仕事の時間にだけ入れる
@@ -850,7 +952,7 @@ mod tests {
     }
 
     fn row(total: f32) -> Row {
-        Row { at: total.to_string(), wait: Some(1.0), text: 0.0, held: 0.0, think: Some(total - 1.5), voice: Some(0.5), stt: None, brain: None, making: None, early: Early::None, drops: 1, cold: false, guess: None, with: String::new(), letters: [1, 2], why: None, behind: None, queued: None, taken_back: false, end: End::Said, off: None }
+        Row { at: total.to_string(), wait: Some(1.0), text: 0.0, held: 0.0, think: Some(total - 1.5), voice: Some(0.5), stt: None, brain: None, making: None, early: Early::None, drops: 1, cold: false, guess: None, with: String::new(), letters: [1, 2], why: None, behind: None, queued: None, taken_back: false, steps: None, end: End::Said, off: None }
     }
 
     #[test]
@@ -894,6 +996,11 @@ mod tests {
         let path = dir.join("log.jsonl");
         let mut turn = now(Instant::now(), Ahead::default()).turn.unwrap();
         (turn.end, turn.reply) = (Some(End::Said), "ひみつの返事".into());
+        // 内訳の入った行も、書いて読み戻せる
+        let closed = turn.said.closed;
+        let job = Some((closed, closed + Duration::from_millis(400)));
+        turn.said.spent = Spent { lost: 0.1, stt: job, score: job, score_ms: Some(100), tone: job, got: job.map(|job| job.1), ..Spent::default() };
+        assert!(turn.row().steps.is_some());
         append(&path, &turn.row()).unwrap();
         append(&path, &row(4.0)).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();

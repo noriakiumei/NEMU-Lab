@@ -172,7 +172,8 @@ impl Clip {
 pub struct Score {
     /// 短すぎて出せなければ None
     pub value: Option<f32>,
-    ms: u64,
+    /// 計算にかかった時間（順番待ちは含まない）
+    pub(super) ms: u64,
 }
 
 /// from から to までの、間（gaps）を除いたところ
