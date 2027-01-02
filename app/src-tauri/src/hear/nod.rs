@@ -12,6 +12,27 @@ const LIKELY: f32 = 0.62;
 /// MaAI の予測で打つとき：相づちのあいだを、これだけあける（秒）
 const EVERY_PREDICTED: usize = 4;
 
+/// 「相づちをもっと多くする」（`nod-more`）のときの `EVERY`・`EVERY_PREDICTED`・`LIKELY`。
+/// 2 秒あけは当たりが減り、しきい値 0.5 はアプリの版では測っていない
+const EVERY_MORE: usize = 6;
+const EVERY_PREDICTED_MORE: usize = 2;
+const LIKELY_MORE: f32 = 0.5;
+
+/// 起動してからの、相づちの回数と打たなかった理由。話した中身は持たない
+static TALLY: std::sync::Mutex<Vec<(&str, u32)>> = std::sync::Mutex::new(Vec::new());
+
+pub fn count(what: &'static str) {
+    let mut tally = TALLY.lock().unwrap_or_else(|e| e.into_inner());
+    match tally.iter_mut().find(|(name, _)| *name == what) {
+        Some((_, times)) => *times += 1,
+        None => tally.push((what, 1)),
+    }
+}
+
+pub fn tally() -> Vec<(&'static str, u32)> {
+    TALLY.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 /// マイクの音の位置（サンプル）で数える
 #[derive(Default)]
 pub struct Breaths {
@@ -19,6 +40,8 @@ pub struct Breaths {
     last: Option<usize>,
     /// 前に決めた相づちが、鳴らずに終わった
     missed: bool,
+    /// 相づちを多くする
+    pub more: bool,
 }
 
 impl Breaths {
@@ -33,7 +56,8 @@ impl Breaths {
         let voiced = std::mem::replace(&mut self.voiced, near && began.is_some());
         let far = |from: usize, seconds: usize| now.saturating_sub(from) >= seconds * rate;
         // 間をあけるのは、同じ話のなかだけ。前の相づちのあとに始まった話には、すぐ打てる
-        let breath = voiced && !near && began.is_some_and(|began| long_enough(now, rate, began) && self.last.is_none_or(|last| began > last || self.missed || far(last, EVERY)));
+        let every = if self.more { EVERY_MORE } else { EVERY };
+        let breath = voiced && !near && began.is_some_and(|began| long_enough(now, rate, began) && self.last.is_none_or(|last| began > last || self.missed || far(last, every)));
         if breath {
             (self.last, self.missed) = (Some(now), false);
         }
@@ -44,7 +68,8 @@ impl Breaths {
     pub fn predicted(&mut self, now: usize, rate: usize, began: Option<usize>, p: f32) -> bool {
         self.voiced = false;
         let far = |from: usize, seconds: usize| now.saturating_sub(from) >= seconds * rate;
-        let nod = p >= LIKELY && began.is_some_and(|began| long_enough(now, rate, began) && self.last.is_none_or(|last| began > last || far(last, EVERY_PREDICTED)));
+        let (likely, every) = if self.more { (LIKELY_MORE, EVERY_PREDICTED_MORE) } else { (LIKELY, EVERY_PREDICTED) };
+        let nod = p >= likely && began.is_some_and(|began| long_enough(now, rate, began) && self.last.is_none_or(|last| began > last || far(last, every)));
         if nod {
             self.last = Some(now);
         }
@@ -96,6 +121,14 @@ mod tests {
         let nods: Vec<usize> = (0..150).filter(|&t| breaths.predicted(t, 10, Some(0), if t % 10 == 0 { 0.7 } else { 0.3 })).collect();
         assert_eq!(nods, [20, 60, 100, 140]);
         assert!(!Breaths::default().predicted(100, 10, None, 0.9));
+    }
+
+    #[test]
+    fn more_nods_come_closer_together() {
+        let mut breaths = Breaths { more: true, ..Breaths::default() };
+        assert_eq!((0..200).filter(|&t| breaths.step(t, 10, Some(0), t % 50 < 45)).collect::<Vec<_>>(), [45, 145]);
+        let mut breaths = Breaths { more: true, ..Breaths::default() };
+        assert_eq!((0..70).filter(|&t| breaths.predicted(t, 10, Some(0), if t % 10 == 0 { 0.55 } else { 0.3 })).collect::<Vec<_>>(), [20, 40, 60]);
     }
 
     #[test]
