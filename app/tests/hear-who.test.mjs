@@ -5,7 +5,7 @@ import { createServer } from "vite";
 
 const vite = await createServer({ root: fileURLToPath(new URL("../", import.meta.url)), configFile: false, server: { middlewareMode: true, ws: false }, appType: "custom" });
 after(() => vite.close());
-const { canMood, checkNote, didText, groupRows, kindModelNote, kindNote, kindRows, labelNote, limitsNote, mineNote, moodRows, needsKinds, pressed, rowNote, slipNote, toneNote, usualNote, whoNote } = await vite.ssrLoadModule("/src/hear-who.ts");
+const { canMood, checkNote, didText, groupRows, kindModelNote, kindNote, kindRows, labelNote, limitsNote, mineNote, moodRows, needsKinds, pressed, rowNote, slipNote, againstNote, toneNote, usualNote, whoNote } = await vite.ssrLoadModule("/src/hear-who.ts");
 
 const MB = 1024 ** 2;
 const state = (over = {}) => ({ ready: true, size: 25 * MB, got: 0, phase: "idle", seconds: null, registered: null, error: null, label: "none", label_left: null, total: 0, kept: false, groups: [], recent: [], ms: null, ...over });
@@ -64,7 +64,7 @@ test("only a mixed record takes two labels", () => {
 });
 
 test("the note says how voices are told apart now", () => {
-  const limits = { voice_on: true, hail_on: true, words_on: true, voice: 0.36, words: 0.5, keep_words: true, keep_dropped: false, feel_on: true, send_voice: false };
+  const limits = { voice_on: true, hail_on: true, words_on: true, voice: 0.36, words: 0.5, keep_words: true, keep_dropped: false, feel_on: true, send_voice: false, fill_on: true };
   assert.match(limitsNote({ limits, registered: null, call: true }), /声を登録するまでは.*通話中とみています/);
   assert.equal(limitsNote({ limits, registered: "2026-12-27T18:00:00+09:00", call: false }), "いまは、通話していないとみています。");
   assert.equal(limitsNote({ limits: { ...limits, voice_on: false, words_on: false }, registered: null, call: true }), "");
@@ -113,4 +113,9 @@ test("a mood can be put on anyone's voice, even one that scored low", () => {
 test("a mood on a voice nobody claimed says how to compare its numbers", () => {
   assert.match(mineNote({ mood: "singing", label: "none", heard: null }), /「ほかに話した」も押すと/);
   for (const row of [{ label: "none", heard: null }, { mood: "singing", label: "game", heard: null }, { mood: "singing", label: "none", heard: {} }]) assert.equal(mineNote(row), "");
+});
+
+test("the two transcriptions are compared only where the right words are known", () => {
+  assert.equal(againstNote([[0, 0], [0, 0]]), "");
+  assert.equal(againstNote([[4, 2], [0, 0]]), "もう 1 回の聞き取りと食い違った記録：4 件のうち聞き違い 2 件（50%）。同じだった記録：0 件。");
 });
