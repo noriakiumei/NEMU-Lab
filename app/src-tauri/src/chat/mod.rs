@@ -468,7 +468,27 @@ pub fn chat_refuse(app: AppHandle, room: Room, text: String) -> bool {
 /// チャットの「見せる」が押された：書いてあることばと一緒に、いま使っているウィンドウを見る係に見せる
 #[tauri::command]
 pub async fn chat_look(app: AppHandle, brain: Option<Brain>, model: Option<String>, effort: Option<String>, text: String) -> Result<(), String> {
-    look(app, brain, Setup { model, effort }, Some(text.trim().to_string()), Wish::Show).await
+    look(app, brain, Setup { model, effort }, Some(text.trim().to_string()), Wish::Show, None).await
+}
+
+/// カメラの写真の大きさの上限（バイト）。画面は長いほうの辺を 1280 までにして送る
+const CAMERA_BYTES: usize = 3_000_000;
+
+/// チャットの「撮って見せる」が押された：撮った 1 枚（JPEG の base64）を見る係に見せる。ファイルには置かない
+#[tauri::command]
+pub async fn chat_camera(app: AppHandle, brain: Option<Brain>, model: Option<String>, effort: Option<String>, text: String, picture: String) -> Result<(), String> {
+    let jpeg = camera_jpeg(&picture)?;
+    look(app, brain, Setup { model, effort }, Some(text.trim().to_string()), Wish::Camera, Some(jpeg)).await
+}
+
+fn camera_jpeg(picture: &str) -> Result<Vec<u8>, &'static str> {
+    use base64::Engine;
+    let broken = "写真をうまく受け取れなかった。もう一回撮って。";
+    if picture.len() > CAMERA_BYTES / 3 * 4 + 4 {
+        return Err(broken);
+    }
+    let bytes = base64::engine::general_purpose::STANDARD.decode(picture).map_err(|_| broken)?;
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) { Ok(bytes) } else { Err(broken) }
 }
 
 /// ネムが見たくなった。いまの話を止めないように、返事を考えているあいだは見ない
@@ -477,7 +497,7 @@ pub fn wants_to_look(app: &AppHandle) {
     let Some(brain) = chosen_brain().filter(|brain| crate::see::look::usable(*brain).is_ok()) else { return };
     let last = LAST_CHOICE.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let setup = last.filter(|(last, _)| *last == Some(brain)).map(|(_, setup)| setup).unwrap_or_default();
-    tauri::async_runtime::spawn(look(app.clone(), Some(brain), setup, None, Wish::Look));
+    tauri::async_runtime::spawn(look(app.clone(), Some(brain), setup, None, Wish::Look, None));
 }
 
 /// チャットの画面で選んでいる頭脳。画面が開いてから知らせてくるまでは None
@@ -512,7 +532,7 @@ async fn wait_for_quiet() -> Result<(), String> {
 }
 
 /// 見る係に見せて、返事を出す。使う人のことばも、見たものも、いつもの頭脳・日記・短期記憶には渡さない
-async fn look(app: AppHandle, brain: Option<Brain>, setup: Setup, asked: Option<String>, ask: Wish) -> Result<(), String> {
+async fn look(app: AppHandle, brain: Option<Brain>, setup: Setup, asked: Option<String>, ask: Wish, photo: Option<Vec<u8>>) -> Result<(), String> {
     let wanted = asked.is_none();
     if !wanted {
         crate::talk::arrive(Room::Nemu);
@@ -547,7 +567,7 @@ async fn look(app: AppHandle, brain: Option<Brain>, setup: Setup, asked: Option<
             let short = if matches!(ask, Wish::Listen | Wish::Talk) { "聞くね。" } else { "見るね。" }.to_string();
             send_to_body(&worker, BodyCommand::ChatReply { text: short.clone(), said: short, mood: None, felt: false, seen: true });
         }
-        crate::see::show_and_ask(&worker, ticket, brain, &exe, &setup, asked.as_deref(), ask)
+        crate::see::show_and_ask(&worker, ticket, brain, &exe, &setup, asked.as_deref(), ask, photo)
     })
     .await
     .unwrap_or_else(|e| Err(e.to_string()));
@@ -642,13 +662,31 @@ async fn send(
         }
         return Ok(());
     }
+    // 「カメラで見て」は、チャットを開いてカメラの映りを出す。撮るのは、使う人が映りを見て押してから
+    if room == Room::Nemu && text == spoken && crate::see::may(&app, crate::see::Kind::Camera) && crate::see::eyes::asks_camera(&spoken, crate::see::eyes::sights(&app)) {
+        line.as_mut().map(Pending::show);
+        // 通話中かもしれないときは、開くと言わない
+        if tauri::async_runtime::spawn_blocking(crate::hear::call::now).await.map_err(|e| e.to_string())? {
+            say_plainly(&app, room, "通話中かもしれないから、カメラは開かないでおくね。");
+        } else {
+            crate::shortcut::open_chat(&app);
+            crate::see::want_camera(&app);
+            say_plainly(&app, room, "カメラを開くね。映りを確かめて、「撮って見せる」を押して。");
+        }
+        let _ = app.emit_to("settings", "chat-done", ());
+        if voiced.is_some() && !is_answering() {
+            early::decide(None);
+            voice::stage(&app, "終わり");
+        }
+        return Ok(());
+    }
     if room == Room::Nemu && text == spoken {
         if let Some(ask) = crate::see::eyes::asks(&spoken).filter(|ask| crate::see::eyes::on(&app, *ask)) {
             if voiced.is_some() {
                 early::decide(None);
             }
             line.as_mut().map(Pending::show);
-            return look(app, brain, Setup { model, effort }, Some(spoken), ask).await;
+            return look(app, brain, Setup { model, effort }, Some(spoken), ask, None).await;
         }
     }
     // 日記に残すのは、使う人が言ったことだけ（このあとに付ける前置きは入れない）

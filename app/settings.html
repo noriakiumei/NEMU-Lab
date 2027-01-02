@@ -57,6 +57,14 @@
             <button id="login-cancel" class="button is-text" type="button">やめる</button>
           </div>
         </div>
+        <div id="camera" class="confirm card camera" role="group" aria-labelledby="camera-note" hidden>
+          <p id="camera-note" role="status"></p>
+          <video id="camera-video" class="camera-video" autoplay playsinline muted></video>
+          <div class="confirm-buttons">
+            <button id="camera-shoot" class="button is-tonal" type="button">撮って見せる</button>
+            <button id="camera-cancel" class="button is-text" type="button">やめる</button>
+          </div>
+        </div>
         <p id="chat-heard" class="chat-heard" role="status" hidden></p>
         <form id="composer" class="composer">
           <div id="attachment" class="attachment" hidden></div>
@@ -71,6 +79,7 @@
             <button id="attach" class="icon-button attach" type="button" title="写真・ファイルを渡す" aria-label="写真・ファイルを渡す"><span data-icon="clip"></span></button>
             <input id="attach-file" type="file" multiple hidden />
             <button id="see-now" class="icon-button attach" type="button" title="いま使っているウィンドウや動画を、ネムに見せる" aria-label="いま使っているウィンドウや動画を、ネムに見せる" hidden><span data-icon="look"></span></button>
+            <button id="camera-now" class="icon-button attach" type="button" title="カメラで、ネムに見せる" aria-label="カメラで、ネムに見せる" hidden><span data-icon="camera"></span></button>
             <button id="send" class="icon-button is-primary send" type="submit" aria-label="送る"><span data-icon="send"></span></button>
           </div>
         </form>
@@ -904,7 +913,7 @@
             <section class="card" data-ui="see-contents" aria-labelledby="see-contents-title">
               <h3 id="see-contents-title" class="card-title">中身まで見せるもの</h3>
               <p class="card-note">PC の操作も記憶もできない AI を、そのときだけ呼んで見せます。いつもの会話には、中身を残しません。</p>
-              <p class="card-note">見せるのは、チャットの「見せる」ボタンを押したとき、「画面見て」「この動画なんて言ってた？」のように頼んだとき、ネムが見たくなったとき（1 日 10 回まで。通話の相手のことばは除く）です。返事には、作った絵での試しで 3〜6 秒かかりました。返事は声に出しません。</p>
+              <p class="card-note">見せるのは、チャットの「見せる」ボタンや「撮って見せる」を押したとき、「画面見て」「この動画なんて言ってた？」のように頼んだとき、ネムが見たくなったとき（1 日 10 回まで。通話の相手のことばは除く）です。返事には、作った絵での試しで 3〜6 秒かかりました。返事は声に出しません。</p>
               <p id="see-brain" class="card-note" role="status" hidden></p>
               <div id="see-contents"></div>
               <details class="more">

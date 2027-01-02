@@ -61,11 +61,13 @@ pub enum Kind {
     Around,
     /// 本人の声が、ふだんより高い・低い・速い・ゆっくりなど（試し）
     Tone,
+    /// PC のカメラの写真。使う人が映りを見て撮った 1 枚だけ（決定 109）
+    Camera,
 }
 
 /// 渡すところまで作った種類。ここにない種類は、オンにできず、ファイルにオンと書いてあってもオフとみる。
 /// 作る前にオンにしておくと、アプリを新しくしたときに、知らないうちに渡りはじめるため
-const READY: &[Kind] = &[Kind::Video, Kind::Others, Kind::Titles, Kind::Screen, Kind::Voice, Kind::Work, Kind::Touch, Kind::Pc, Kind::Own, Kind::Song, Kind::Around, Kind::Tone];
+const READY: &[Kind] = &[Kind::Video, Kind::Others, Kind::Titles, Kind::Screen, Kind::Voice, Kind::Work, Kind::Touch, Kind::Pc, Kind::Own, Kind::Song, Kind::Around, Kind::Tone, Kind::Camera];
 
 /// なぜ渡したか
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -284,10 +286,14 @@ fn wanted_left(app: &AppHandle) -> u32 {
 
 /// 中身を見せる。`asked` は使う人のことば（ネムが自分から見るときは None）。
 /// 見せられないときは Err にわけ（NEMU. が言う文。中身は入らない）。途中で止められたときは、わけも空。
-/// `ticket` は、頼まれたときの `look::ticket`
-pub fn show_and_ask(app: &AppHandle, ticket: u64, brain: Brain, exe: &std::path::Path, setup: &Setup, asked: Option<&str>, ask: eyes::Wish) -> Result<String, String> {
+/// `ticket` は、頼まれたときの `look::ticket`。`photo` は、カメラで撮った 1 枚（あれば、これだけを見せる）
+#[allow(clippy::too_many_arguments)]
+pub fn show_and_ask(app: &AppHandle, ticket: u64, brain: Brain, exe: &std::path::Path, setup: &Setup, asked: Option<&str>, ask: eyes::Wish, photo: Option<Vec<u8>>) -> Result<String, String> {
     look::usable(brain).map_err(|_| format!("いまの頭脳（{}）では、見せてもらえないんだ。Claude Code にすると見られるよ。", brain.label()))?;
-    let mut taken = eyes::take_in_time(app, ticket, ask)?;
+    let mut taken = match photo {
+        Some(photo) => eyes::photo(photo),
+        None => eyes::take_in_time(app, ticket, ask)?,
+    };
     if asked.is_some() {
         if let Some((others, story)) = eyes::earlier(ask) {
             taken.shown.words.push(story);
@@ -449,6 +455,36 @@ fn remember_unknown(list: &mut Vec<String>, app: &str) {
 
 // ---- 設定の画面から呼ぶコマンド ----
 
+/// 「カメラで見て」と頼まれて、まだ画面が受け取っていないとき（頼まれた時刻）
+static WANTS_CAMERA: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+/// これより前の頼みは、画面を開いても、カメラを開かない
+const CAMERA_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// 声やことばで頼まれた：チャットの画面に、映りを出してもらう
+pub fn want_camera(app: &AppHandle) {
+    *WANTS_CAMERA.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+    let _ = app.emit_to("settings", "camera", ());
+}
+
+/// チャットの画面が、頼みを 1 回だけ受け取る
+#[tauri::command]
+pub fn see_camera_wanted() -> bool {
+    WANTS_CAMERA.lock().unwrap_or_else(|e| e.into_inner()).take().is_some_and(|at| at.elapsed() < CAMERA_WAIT)
+}
+
+/// チャットの画面が、カメラを開く前に聞く。通話中は、カメラを取り合わないように開かない
+#[tauri::command]
+pub async fn see_camera(app: AppHandle) -> Result<(), String> {
+    if !may(&app, Kind::Camera) {
+        return Err("カメラは、いま見せないことになってる。".into());
+    }
+    let calling = tauri::async_runtime::spawn_blocking(crate::hear::call::now).await.map_err(|e| e.to_string())?;
+    if calling {
+        return Err("ほかのアプリがマイクを使っていて通話中かもしれないから、カメラは開かないでおくね。".into());
+    }
+    Ok(())
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct View {
@@ -521,7 +557,7 @@ fn turn(app: &AppHandle, kind: Kind, on: bool) -> Result<(), String> {
     let saved = change(app, !on, |s| s.switch(kind, on, READY));
     if !on {
         signs::drop(kind);
-        if matches!(kind, Kind::Titles | Kind::Screen | Kind::Video | Kind::Others) {
+        if matches!(kind, Kind::Titles | Kind::Screen | Kind::Video | Kind::Others | Kind::Camera) {
             look::stop();
             eyes::clear();
         }
@@ -592,7 +628,7 @@ pub async fn see_look(app: AppHandle) -> Result<Look, String> {
 mod tests {
     use super::*;
 
-    const ALL: &[Kind] = &[Kind::Video, Kind::Others, Kind::Titles, Kind::Screen, Kind::Voice, Kind::Work, Kind::Touch, Kind::Pc, Kind::Own, Kind::Song, Kind::Around, Kind::Tone];
+    const ALL: &[Kind] = &[Kind::Video, Kind::Others, Kind::Titles, Kind::Screen, Kind::Voice, Kind::Work, Kind::Touch, Kind::Pc, Kind::Own, Kind::Song, Kind::Around, Kind::Tone, Kind::Camera];
 
     #[test]
     fn everything_starts_off() {

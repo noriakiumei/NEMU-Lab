@@ -5,7 +5,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { DOUBLE_MS, onDelete } from "./ask-twice";
 import { foldList } from "./fold";
-import { AGREE, CONTENTS, SIGNS, callersText, canShow, lookText, mark, sentText, stateText, type Caller, type Kind, type Seen, type View } from "./see-view";
+import { AGREE, CONTENTS, SIGNS, callersText, canCamera, canShow, lookText, mark, sentText, stateText, type Caller, type Kind, type Seen, type View } from "./see-view";
 
 /** 見分けを試すとき、ウィンドウを替えるのを待つ秒数 */
 const TRY_SECONDS = 5;
@@ -81,6 +81,8 @@ export async function setupSee() {
       markButton.title = shown.title;
     }
     $<HTMLButtonElement>("now").hidden = !canShow(view);
+    // カメラのボタンと映りは camera.ts。オフ・「ちょっと見ないで」になったら、そこで閉じる
+    document.dispatchEvent(new CustomEvent("see-camera", { detail: canCamera(view) }));
     $("brain").hidden = view.brain === null;
     $("brain").textContent = view.brain === null ? "" : `いまの頭脳：${view.brain}`;
     $("sent").replaceChildren(...view.sent.map((sent) => Object.assign(document.createElement("li"), { className: "row-note", textContent: sentText(sent) })));

@@ -1,5 +1,5 @@
 // 設定の「見せるもの」（see.ts）の、名前と文だけの部分。中身は src-tauri/src/see/
-export type Kind = "video" | "others" | "titles" | "screen" | "voice" | "work" | "touch" | "pc" | "own" | "song" | "around" | "tone";
+export type Kind = "video" | "others" | "titles" | "screen" | "voice" | "work" | "touch" | "pc" | "own" | "song" | "around" | "tone" | "camera";
 export type Why = "asked" | "wanted" | "talked";
 export type Seen = { seen: "show" | "talking" | "hidden"; why?: string };
 export type View = {
@@ -40,6 +40,7 @@ export const CONTENTS: [Kind, Text][] = [
   ["video", { label: "動画の話し声", note: "直近 2 分を、この PC の中で文字にしたことば。拡張をつないだ Chrome で YouTube などの動画のサイトを再生していて、通話中でなく、シークレットウィンドウもないと分かるときだけ、Chrome の音だけを聞きます。音はメモリにだけ置き、送りません。", leaks: "動画の中で話している人のことばは、名前や番号もそのまま渡ります。" }],
   ["others", { label: "ほかの人の声・通話", note: "直近 2 分を、この PC の中で文字にした、通話の相手のことば。Discord や LINE などのアプリか、Chrome で開いた会議のページの音だけを聞きます。通話が終わるか、「ちょっと見ないで」で止めると、オフに戻ります。渡すのは、「通話の相手なんて言ってた？」とたずねたときと、「見せる」を押したときだけです。音はメモリにだけ置き、送りません。そばにいる人の声は聞きません。", leaks: "通話アプリで流れたほかの音声や、相手の後ろにいる人の声も、文字になることがあります。同じアプリですぐ次の通話を始めると、続きとみて聞きます。" }],
 ];
+CONTENTS.push(["camera", { label: "カメラ", note: "チャットの「カメラで見せる」を押すか、「カメラで見て」と頼むと、この PC のカメラの映りを出します。「撮って見せる」を押した 1 枚だけを、外の AI の会社へ送ります。写真はファイルに残さず、チャットの記録にも残しません。カメラは、映りを出しているあいだだけ開きます。", leaks: "後ろにいる人や、部屋の中の物も、そのまま写ります。撮る前に、映りを確かめてください。" }]);
 /** 決まった形の短い情報。いつもの頭脳に渡す */
 export const SIGNS: [Kind, Text][] = [
   ["voice", { label: "あなたの笑い・歌", note: "登録した声が、笑っている・歌っているとはっきり分かったときだけ、短い文で伝えます。声は送りません。気持ちの名前は付けません。「声の聞き分け」で「声の調子に、表情と話し方を合わせる」をオンにし、見分けるモデルを用意すると使えます。返事が少し遅くなることがあります。" }],
@@ -88,6 +89,11 @@ export function sentText({ at, kind, why, took }: View["sent"][number]): string 
 /** 中身を見せる種類が 1 つでもオンで、止めていなければ、チャットに「見せる」を出す */
 export function canShow(view: Pick<View, "on" | "pausedUntil">): boolean {
   return view.pausedUntil === null && (["screen", "titles", "video", "others"] as const).some((kind) => view.on.includes(kind));
+}
+
+/** カメラがオンで、止めていなければ、チャットに「カメラで見せる」を出す */
+export function canCamera(view: Pick<View, "on" | "pausedUntil">): boolean {
+  return view.pausedUntil === null && view.on.includes("camera");
 }
 
 /** チャットの上の印。何もオンでなければ出さない。押すと、止める・やめるが 1 回で替わる */
