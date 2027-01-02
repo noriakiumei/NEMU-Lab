@@ -541,7 +541,9 @@ pub fn bound_to_now(text: &str) -> bool {
 
 /// NEMU. のことばの中の、「〜しようか？」の申し出（最後のもの）
 pub fn offer(text: &str) -> Option<&str> {
-    const ENDS: &[&str] = &["ようか", "こうか", "ろうか", "そうか", "もうか", "ぼうか", "おうか", "とうか", "のうか", "とくか"];
+    const ENDS: &[&str] = &["ようか", "ょうか", "こうか", "ろうか", "そうか", "もうか", "ぼうか", "おうか", "とうか", "のうか", "とくか"];
+    // 「何をしようか？」は相談、「そうか？」はあいづち、「でしょうか」はただの質問
+    const ASKING: &[&str] = &["何", "なに", "どう", "どっち", "どれ", "どこ", "いつ", "だろうか", "でしょうか"];
     let mut found = None;
     let mut from = 0;
     for (at, c) in text.char_indices().chain(std::iter::once((text.len(), '\n'))) {
@@ -552,7 +554,7 @@ pub fn offer(text: &str) -> Option<&str> {
         from = at + c.len_utf8().min(text.len() - at);
         // 「そうか。」はあいづち。聞いているときと、言い切りでも「ようか」で終わるときだけ申し出にする
         let asks = matches!(c, '？' | '?') && ENDS.iter().any(|e| part.ends_with(e));
-        if (asks || part.ends_with("ようか")) && !part.ends_with("だろうか") {
+        if (asks || part.ends_with("ようか")) && part != "そうか" && !ASKING.iter().any(|a| part.contains(a)) {
             found = Some(part);
         }
     }
@@ -561,8 +563,8 @@ pub fn offer(text: &str) -> Option<&str> {
 
 /// 申し出を受けたと読める、短い返事（「頼む」「うん、お願い」）。断りは入れない
 pub fn accepts(text: &str) -> bool {
-    const NO: &[&str] = &["いらない", "要らない", "やめ", "いや", "大丈夫", "結構", "しなくて", "いいや", "まだ", "あとで", "後で", "？", "?"];
-    const YES: &[&str] = &["頼む", "頼んだ", "頼み", "たのむ", "たのんだ", "お願い", "おねがい", "よろしく", "やって", "そうして", "うん", "はい", "いいよ", "いいね", "ぜひ"];
+    const NO: &[&str] = &["いらない", "要らない", "やめ", "いや", "大丈夫", "結構", "いいや", "ううん", "もういい", "別に", "それは", "ない", "しなくて", "自分", "無理", "まだ", "あとで", "後で", "？", "?"];
+    const YES: &[&str] = &["頼む", "頼んだ", "頼み", "たのむ", "たのんだ", "お願い", "おねがい", "よろしく", "やって", "そうして", "うん", "はい", "いいね", "ぜひ"];
     text.trim().chars().count() <= 20 && YES.iter().any(|w| text.contains(w)) && !NO.iter().any(|w| text.contains(w))
 }
 

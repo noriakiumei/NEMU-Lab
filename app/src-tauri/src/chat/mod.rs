@@ -1393,7 +1393,7 @@ pub fn follow_up(app: &AppHandle, origin: Origin, brain: Brain, setup: Setup, (i
         while BUSY.swap(true, Ordering::SeqCst) {
             if since.elapsed() > FOLLOW_UP_WAIT {
                 let line = follow_up_failed(outcome, &result, "チャットがずっと考え中だった");
-                tell_finished(origin.room, Some(origin.conversation), &line);
+                tell_finished(origin.room, Some(origin), &line);
                 crate::tasks::notify_in_chat(&app, &line);
                 crate::notify::important(&app, origin.room, None, "任せた作業", false, false, &line);
                 return;
@@ -1418,7 +1418,7 @@ pub fn follow_up(app: &AppHandle, origin: Origin, brain: Brain, setup: Setup, (i
         let Some((light, mut agents, index)) = found else {
             BUSY.store(false, Ordering::SeqCst);
             let line = follow_up_failed(outcome, &result, "依頼元の会話が終了または変更された");
-            tell_finished(origin.room, Some(origin.conversation), &line);
+            tell_finished(origin.room, Some(origin), &line);
             crate::tasks::notify_in_chat(&app, &line);
             crate::notify::important(&app, origin.room, None, "任せた作業", false, false, &line);
             return;
@@ -1458,7 +1458,7 @@ pub fn follow_up(app: &AppHandle, origin: Origin, brain: Brain, setup: Setup, (i
             GROUP.lock().unwrap_or_else(|e| e.into_inner()).push(GroupLine::reply(Some(owner), outline(&line), origin.asked));
         }
         if failed {
-            tell_finished(origin.room, Some(origin.conversation), &line);
+            tell_finished(origin.room, Some(origin), &line);
         }
         // ルーティンの頭脳が答えたことは、チャットの頭脳は知らないので、次に話しかけるときに渡す
         if !failed {
@@ -1499,25 +1499,32 @@ const FINISHED_CHARS: usize = 600;
 /// チャットの記録を消したときの、次の会話の番号。これより前の会話で任せた作業の結果は、頭脳に伝えない
 static CLEARED: AtomicU64 = AtomicU64::new(0);
 
-/// 頭脳が自分で受け取らなかった作業の結果を、次に話しかけるときに伝える（伝えないと、終わった作業を「まだ」と言う）
-pub fn tell_finished(room: Room, conversation: Option<u64>, line: &str) {
-    if conversation.is_some_and(|c| c < CLEARED.load(Ordering::SeqCst)) {
+/// 頭脳が自分で受け取らなかった作業の結果を、次に話しかけるときに伝える（伝えないと、終わった作業を「まだ」と言う）。
+/// 内緒の話で頼まれた作業と、チャットの記録を消す前の会話で頼まれた作業は、伝えない
+pub fn tell_finished(room: Room, origin: Option<Origin>, line: &str) {
+    if origin.is_some_and(|o| o.conversation < CLEARED.load(Ordering::SeqCst) || diary::secret(o.room, o.asked)) {
         return;
     }
-    note(room.partner().unwrap_or_else(memory::active), &finished_note(line));
+    // 頼んだ子の会話が残っていれば、その子に（グループで頼んだのが、いま出ていない子のことがある）
+    let asker = origin.and_then(|o| live_owner(o.conversation));
+    note(asker.or_else(|| room.partner()).unwrap_or_else(memory::active), &finished_note(line));
+}
+
+fn live_owner(conversation: u64) -> Option<Owner> {
+    Owner::ALL.into_iter().find(|o| LIVE.iter().any(|live| live[*o as usize].load(Ordering::SeqCst) == conversation))
 }
 
 fn finished_note(line: &str) -> String {
     format!(
-        "（NEMU. のアプリから：任せた作業が終わり、使う人にはもう知らせた。進み具合を聞かれたら、終わったものとして答える。これは使う人のことばではない）\n{}\n\n",
+        "（NEMU. のアプリから：任せた作業の知らせ。使う人にはもう伝えた。この作業は、もう動いていない。できたか・確認待ちかは、中身のとおりに答える。これは使う人のことばではない）\n{}\n\n",
         clip(line.trim(), FINISHED_CHARS)
     )
 }
 
 /// 独立した作業の結果を通知し、依頼元の会話が残っていれば、頼んだ部屋にも届ける。
 pub fn report_session(app: &AppHandle, origin: Origin, line: &str) {
-    tell_finished(origin.room, Some(origin.conversation), line);
-    let owner = Owner::ALL.into_iter().find(|o| LIVE.iter().any(|live| live[*o as usize].load(Ordering::SeqCst) == origin.conversation));
+    tell_finished(origin.room, Some(origin), line);
+    let owner = live_owner(origin.conversation);
     if let Some(owner) = owner {
         crate::talk::said(origin.room, owner, line, crate::talk::Source::Notice, diary::secret(origin.room, origin.asked));
         crate::hear::gate::told(line);
@@ -2006,7 +2013,7 @@ fn compose(app: &AppHandle, agent: &mut Agent, room: Room, prompt: &str, request
     let cut = if crate::see::signs::fits(room, agent.light, request.is_some()) { take_cut() } else { String::new() };
     let inner = inner + &cut;
     // 作業が終わったかを聞かれたら、答える前に、いまの状態を渡す
-    let inner = if agent.light { inner } else { inner + &crate::tasks::for_chat(request) };
+    let inner = if agent.light || room == Room::Group { inner } else { inner + &crate::tasks::for_chat(request) };
     let sent = match (agent.fresh, memory::startup_context(owner)) {
         (true, Some(context)) => format!("{context}{told}{note}{inner}{unheard}{prompt}"),
         _ => format!("{news}{told}{note}{inner}{unheard}{prompt}"),
@@ -2111,7 +2118,7 @@ fn speak(app: &AppHandle, slot: &mut Option<Agent>, room: Room, prompt: &str, sa
 }
 
 /// 自分のことと作業の状態は、思い込みで答えない
-const CHECK_FIRST: &str = "\n自分にできること・機能・設定（相づち、声、通知、記憶など）を聞かれたり頼まれたりしたら、答える前に my_features で調べる。調べずに「できない」「今の仕組みでは無理」と言わない。任せた作業が終わったか・どこまで進んだかを聞かれたら、答える前に manage_task の status で確かめる（前に自分が言った状態をくり返さない）。";
+const CHECK_FIRST: &str = "\n自分にできること・機能（相づち、通知など）を聞かれたり頼まれたりしたら、答える前に my_features で調べる。調べずに「できない」「今の仕組みでは無理」と言わない。任せた作業が終わったか・どこまで進んだかを聞かれたら、答える前に manage_task の status で確かめる（前に自分が言った状態をくり返さない）。";
 
 /// 頭脳への指示：`owner` の性格・口調と、記憶の使い方と長期記憶の中身（会話を始めるときに 1 回読む）
 fn instructions(owner: Owner, desktop: bool) -> String {
@@ -2451,7 +2458,7 @@ mod follow_up_tests {
     #[test]
     fn a_result_the_brain_did_not_get_is_told_next_time() {
         let text = finished_note("作業 #7（完了）\n資料をまとめた");
-        assert!(text.contains("#7（完了）") && text.contains("終わったものとして") && text.ends_with("\n\n"), "{text}");
+        assert!(text.contains("#7（完了）") && text.contains("もう動いていない") && text.ends_with("\n\n"), "{text}");
     }
 
     #[test]

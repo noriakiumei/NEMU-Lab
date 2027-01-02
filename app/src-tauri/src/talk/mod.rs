@@ -727,13 +727,6 @@ impl Talk {
                 out.push(format!("- もう答えてもらった質問（聞き直さない）：{}", answered[answered.len().saturating_sub(CLOSED)..].join("／")));
             }
         }
-        // 直前の申し出への返事。聞き返さないように、何への返事かを添える
-        let mut back = self.lines.iter().rev();
-        if let (Some(reply), Some(before), Some((offer, at))) = (back.next(), back.next(), &self.offer) {
-            if reply.user && !reply.secret && !before.user && before.at == *at && reply.at - *at < Duration::minutes(REPLY) && words::accepts(&reply.text) {
-                out.push(format!("- いまの使う人のことばは、あなたのすぐ前の申し出「{offer}」への返事。何のことか聞き返さず、申し出たことを進める"));
-            }
-        }
         // 箱庭か現実かは、いちばん新しい発言が、いまの話のときだけ
         let current = self.lines.iter().rev().find(|l| l.user).filter(|l| !l.secret && now - l.at < Duration::minutes(CURRENT));
         if let Some(line) = current {
@@ -744,6 +737,15 @@ impl Talk {
             }
         }
         out
+    }
+
+    /// 直前の申し出への返事なら、聞き返さないように、何への返事かを添える。`me` は返事をする子（ほかの子の申し出には付けない）
+    fn offered(&self, me: Owner) -> Option<String> {
+        let mut back = self.lines.iter().rev();
+        let (reply, before, (offer, at)) = (back.next()?, back.next()?, self.offer.as_ref()?);
+        let mine = !before.user && before.who == Some(me) && before.at == *at;
+        (reply.user && !reply.secret && mine && reply.at - *at < Duration::minutes(REPLY) && words::accepts(&reply.text))
+            .then(|| format!("- いまの使う人のことばは、あなたのすぐ前の申し出「{offer}」への返事。何のことか聞き返さず、申し出たことを進める"))
     }
 
     /// 頭脳に渡す、気をつけること（気持ちの推測・言い直し・話したくない話題）
@@ -1115,6 +1117,7 @@ pub fn for_chat(owner: Owner, room: Room, conversation: u64, fresh: bool, toast:
         let mut lines = talk.care(now);
         if crate::confirm::talk_state() {
             lines.extend(talk.state(fresh, now));
+            lines.extend(talk.offered(owner));
         }
         if fresh {
             // いま話しかけられたことばは、頼みの文にある

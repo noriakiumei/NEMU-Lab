@@ -593,7 +593,7 @@ fn clip(text: &str, max: usize) -> String {
 }
 
 /// 作業の状態を、頭脳に伝えることばで
-fn state_word(state: &TaskState) -> &'static str {
+pub fn state_word(state: &TaskState) -> &'static str {
     match state {
         TaskState::Working => "作業中",
         TaskState::Done => "できた",
@@ -623,7 +623,8 @@ pub fn for_chat(request: Option<&str>) -> String {
     if !request.is_some_and(crate::talk::words::asks_progress) {
         return String::new();
     }
-    states_note(&recent_states(5))
+    let open: Vec<String> = tasks_list().iter().map(|t| format!("#{} {}：{}", t.id, state_word(&t.state), clip(&t.ask, 40))).collect();
+    states_note(&open)
 }
 
 fn states_note(states: &[String]) -> String {
@@ -631,7 +632,7 @@ fn states_note(states: &[String]) -> String {
         return String::new();
     }
     format!(
-        "（NEMU. のアプリの記録：任せた作業のいまの状態。新しい順。前に自分が言った状態ではなく、これで答える。使う人のことばではない）\n{}\n\n",
+        "（NEMU. のアプリの記録：任せた作業のいまの状態。新しい順。作業のことを聞かれていれば、前に自分が言った状態ではなく、これで答える。ほかの話なら触れない。使う人のことばではない）\n{}\n\n",
         states.join("\n")
     )
 }

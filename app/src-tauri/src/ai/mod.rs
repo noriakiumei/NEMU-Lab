@@ -300,7 +300,7 @@ pub fn start_work(app: &AppHandle, brain: Brain, setup: Setup, task: &str, title
             Report::Notice => {
                 crate::tasks::notify(&app, &line);
                 let room = crate::chat::Room::with(crate::memory::active());
-                crate::chat::tell_finished(room, None, &format!("作業 #{id}\n{line}"));
+                crate::chat::tell_finished(room, None, &format!("作業 #{id}（{}）\n{line}", crate::tasks::state_word(&state)));
                 crate::notify::important(&app, room, None, "任せた作業", false, outcome == Outcome::Ask, &line);
             }
             Report::Bubble => {
