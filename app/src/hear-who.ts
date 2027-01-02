@@ -11,7 +11,7 @@ type Spread = [number, number, number];
 type Group = { labels: WhoLabel[]; part: WhoPart; count: number; voice: Spread | null; reacted: number; right: number; missed: number; wrong: number; slips: number; letters: number };
 type Why = "off" | "called" | "going-on" | "asking" | "other-voice" | "unsure-voice" | "not-for-nemu" | "no-words" | "crowd";
 /** 答えるかを決める境（hear/gate.rs の Limits） */
-export type WhoLimits = { voice_on: boolean; words_on: boolean; voice: number; words: number; keep_words: boolean; keep_dropped: boolean; feel_on: boolean; send_voice: boolean; fill_on: boolean };
+export type WhoLimits = { voice_on: boolean; hail_on: boolean; words_on: boolean; voice: number; words: number; keep_words: boolean; keep_dropped: boolean; feel_on: boolean; send_voice: boolean; fill_on: boolean };
 type Check = "right" | "missed" | "wrong";
 /** 声の調子の印 */
 export type WhoMood = "usual" | "lively" | "tired" | "irritated" | "laugh-only" | "laugh-talk" | "singing" | "laughing";
@@ -372,6 +372,8 @@ export async function setupHearWho() {
   const left = find("-label-left");
   const voiceOn = find<HTMLInputElement>("-voice-on");
   const wordsOn = find<HTMLInputElement>("-words-on");
+  const hailOn = find<HTMLInputElement>("-hail-on");
+  const hailLast = find("-hail-last");
   const keepWords = find<HTMLInputElement>("-keep-words");
   const keepDropped = find<HTMLInputElement>("-keep-dropped");
   const fillOn = find<HTMLInputElement>("-fill-on");
@@ -439,6 +441,12 @@ export async function setupHearWho() {
     forget.hidden = !idle || !state.registered;
     voiceOn.checked = state.limits.voice_on;
     wordsOn.checked = state.limits.words_on;
+    hailOn.checked = state.limits.hail_on;
+    void invoke<{ quiet: number; words: number; voice: number; total: number } | null>("hear_hail_last").then((last) => {
+      hailLast.textContent = last
+        ? `前の呼びかけは、呼び終わりから声を頼むまで ${last.total.toFixed(1)} 秒（間を見つける ${last.quiet.toFixed(1)}・文字にする ${last.words.toFixed(1)}・声の確認 ${last.voice.toFixed(1)}）`
+        : "";
+    });
     keepWords.checked = state.limits.keep_words;
     keepDropped.checked = state.limits.keep_dropped;
     feelOn.checked = state.limits.feel_on;
@@ -510,8 +518,8 @@ export async function setupHearWho() {
     void look();
   });
   label.addEventListener("change", () => void ask("hear_who_label", { label: label.value }));
-  const setLimits = () => void ask("hear_who_limits", { limits: { voice_on: voiceOn.checked, words_on: wordsOn.checked, voice: Number(voice.value), words: Number(words.value), keep_words: keepWords.checked, keep_dropped: keepDropped.checked, feel_on: feelOn.checked, send_voice: sendVoice.checked, fill_on: fillOn.checked } });
-  for (const input of [voiceOn, wordsOn, keepWords, keepDropped, fillOn, feelOn, sendVoice, voice, words]) input.addEventListener("change", setLimits);
+  const setLimits = () => void ask("hear_who_limits", { limits: { voice_on: voiceOn.checked, hail_on: hailOn.checked, words_on: wordsOn.checked, voice: Number(voice.value), words: Number(words.value), keep_words: keepWords.checked, keep_dropped: keepDropped.checked, feel_on: feelOn.checked, send_voice: sendVoice.checked, fill_on: fillOn.checked } });
+  for (const input of [voiceOn, hailOn, wordsOn, keepWords, keepDropped, fillOn, feelOn, sendVoice, voice, words]) input.addEventListener("change", setLimits);
   for (const input of [voice, words]) input.addEventListener("input", showLimits);
   find("-reset").addEventListener("click", () => {
     voice.value = "0.36";

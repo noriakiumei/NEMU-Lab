@@ -593,7 +593,7 @@ fn clip(text: &str, max: usize) -> String {
 }
 
 /// 作業の状態を、頭脳に伝えることばで
-fn state_word(state: &TaskState) -> &'static str {
+pub fn state_word(state: &TaskState) -> &'static str {
     match state {
         TaskState::Working => "作業中",
         TaskState::Done => "できた",
@@ -616,6 +616,25 @@ pub fn recent_states(limit: usize) -> Vec<String> {
             .map(|t| format!("#{} {}：{}", t.id, state_word(&t.state), clip(&t.ask, 40)))
             .collect()
     })
+}
+
+/// 使う人が作業の進み具合を聞いているときに、頼みの前に添える、いまの状態。聞いていないか、作業がなければ空
+pub fn for_chat(request: Option<&str>) -> String {
+    if !request.is_some_and(crate::talk::words::asks_progress) {
+        return String::new();
+    }
+    let open: Vec<String> = tasks_list().iter().map(|t| format!("#{} {}：{}", t.id, state_word(&t.state), clip(&t.ask, 40))).collect();
+    states_note(&open)
+}
+
+fn states_note(states: &[String]) -> String {
+    if states.is_empty() {
+        return String::new();
+    }
+    format!(
+        "（NEMU. のアプリの記録：任せた作業のいまの状態。新しい順。作業のことを聞かれていれば、前に自分が言った状態ではなく、これで答える。ほかの話なら触れない。使う人のことばではない）\n{}\n\n",
+        states.join("\n")
+    )
 }
 
 /// チャットの画面に出す作業（閉じていないもの、新しい順に 5 件まで）
@@ -994,5 +1013,21 @@ mod tests {
         let prompt = resume_prompt(&t);
         assert!(prompt.contains("click 送信"));
         assert!(prompt.contains("頼みごと1"));
+    }
+}
+
+#[cfg(test)]
+mod progress_tests {
+    #[test]
+    fn asking_about_progress_brings_the_current_state() {
+        for asked in ["さっきの作業終わった？", "まだ？", "進み具合どう？", "調べ物どうなった"] {
+            assert!(crate::talk::words::asks_progress(asked), "{asked}");
+        }
+        assert!(!crate::talk::words::asks_progress("おはよう"));
+        assert_eq!(super::for_chat(Some("おはよう")), "");
+        assert_eq!(super::for_chat(None), "");
+        let note = super::states_note(&["#7 できた：資料を調べる".to_string()]);
+        assert!(note.contains("#7 できた") && note.ends_with("\n\n"), "{note}");
+        assert_eq!(super::states_note(&[]), "");
     }
 }

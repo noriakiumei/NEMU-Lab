@@ -699,6 +699,35 @@ fn cues_that_no_longer_hold_are_taken_back() {
 
 /// 終わった話・外してほしい条件・箱庭か現実かを、頭脳に伝える（ことばは架空）
 #[test]
+fn a_short_yes_points_back_to_the_offer() {
+    let mut desk = Desk::new();
+    let state = |desk: &Desk| desk.talks.room(Room::Nemu).offered(Owner::Nemu).unwrap_or_default();
+    desk.user_in(Room::Nemu, "植物の育て方が気になる");
+    desk.talks.room_mut(Room::Nemu).said(Owner::Nemu, &format!("{}調べてまとめようか？", "長い前置き。".repeat(30)), Source::Chat, false, desk.now);
+    desk.pass(1);
+    desk.user_in(Room::Nemu, "ちょっと頼むわ");
+    assert!(state(&desk).contains("申し出「調べてまとめようか」への返事"), "{}", state(&desk));
+    // 次のことばには付けない
+    desk.pass(1);
+    desk.user_in(Room::Nemu, "うん");
+    assert!(!state(&desk).contains("申し出"), "{}", state(&desk));
+    // 断り・ほかの話には付けない
+    for reply in ["いや、いいや", "今日は雨だね", "ううん", "もういいよ", "自分でやってみる"] {
+        desk.talks.room_mut(Room::Nemu).said(Owner::Nemu, "音楽でもかけようか？", Source::Chat, false, desk.now);
+        desk.user_in(Room::Nemu, reply);
+        assert!(!state(&desk).contains("申し出"), "{reply}");
+    }
+    // ほかの子の申し出には付けない
+    desk.talks.room_mut(Room::Nemu).said(Owner::Nelka, "調べようか？", Source::Chat, false, desk.now);
+    desk.user_in(Room::Nemu, "頼む");
+    assert_eq!(state(&desk), "");
+    for not in ["そうか。それは大変だったね", "そうか？", "晩ごはんは何にしようか？"] {
+        assert_eq!(words::offer(not), None, "{not}");
+    }
+    assert!(words::offer("調べましょうか？").is_some());
+}
+
+#[test]
 fn state_of_the_talk_is_told() {
     let mut desk = Desk::new();
     let state = |desk: &Desk, fresh| desk.talks.room(Room::Nemu).state(fresh, desk.now).join("\n");

@@ -341,6 +341,28 @@ class SoundingTests(unittest.TestCase):
                 for told in ('"sounding"', '"voicing"', '"stage"'):
                     self.assertNotIn(told, out.getvalue())
 
+    def test_a_reply_to_her_name_is_said_while_an_answer_is_made_but_not_over_a_sound(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "presets.json").write_text("[]", encoding="utf-8")
+            reader = voice.Reader(root, root / "reference.pt")
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), reader.changed:
+                reader.hail(0)  # only asks for the clips
+                self.assertEqual((reader.hails_wanted, len(reader.clips)), (True, 0))
+                reader.chat = True
+                for key in reader.hail_keys():
+                    reader.hails[key] = b"clip"
+                said = []
+                for _ in range(6):
+                    reader.hail(1.5)
+                    job = reader.clips.popleft()[0]
+                    self.assertTrue(job.nod)
+                    said.append(job.key)
+                self.assertTrue(all(a != b for a, b in zip(said, said[1:])))
+                reader.playing = True
+                reader.hail(1.5)
+                self.assertFalse(reader.clips)
+
     def play(self, output, during=lambda reader: None, answer=None, text="あ"):
         assets = TemporaryDirectory()
         self.addCleanup(assets.cleanup)
