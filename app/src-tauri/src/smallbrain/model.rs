@@ -41,6 +41,17 @@ pub enum Source {
     Heard,
 }
 
+/// 出来事の中身の印。しまうときに付け、夜の答えでは変えない
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum Content {
+    /// ほめた・いやがったという反応だけ（事実も理由も望みもない）
+    #[serde(rename = "評判")]
+    Praise,
+    /// 事実・理由・望みがある
+    #[serde(rename = "知らせ")]
+    News,
+}
+
 /// 出来事
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Event {
@@ -53,6 +64,8 @@ pub struct Event {
     pub important: bool,
     #[serde(rename = "知り方", default)]
     pub source: Source,
+    #[serde(rename = "中身", default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<Content>,
     #[serde(flatten)]
     pub tags: Tags,
 }

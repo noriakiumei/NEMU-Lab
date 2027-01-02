@@ -19,7 +19,7 @@ mod model;
 pub mod trial;
 
 pub use graph::{Graph, Hit, Memory};
-pub use model::{Case, Entry, Event, Fix, Op, Source, Tags};
+pub use model::{Case, Content, Entry, Event, Fix, Op, Source, Tags};
 
 const MARK: &str = "印.json";
 const LOG: &str = "記録.jsonl";
@@ -39,6 +39,9 @@ pub struct Mark {
     pub original: bool,
     #[serde(rename = "形の版")]
     pub version: u32,
+    /// 世界の 1 日目の年齢。脳を作るときに外から渡す
+    #[serde(rename = "1日目の年齢")]
+    pub start_age: u32,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -63,13 +66,14 @@ pub enum Night {
 pub struct Brain {
     dir: PathBuf,
     owner: String,
+    start_age: u32,
     log: Vec<Entry>,
     graph: Graph,
 }
 
 impl Brain {
     /// 空のフォルダに、新しい脳を作る
-    pub fn create(dir: &Path, owner: &str, name: &str) -> Result<Brain, String> {
+    pub fn create(dir: &Path, owner: &str, name: &str, start_age: u32) -> Result<Brain, String> {
         if owner.is_empty() {
             return Err("持ち主の番号が空".into());
         }
@@ -77,13 +81,13 @@ impl Brain {
             return Err("空でないフォルダには、脳を作らない".into());
         }
         fs::create_dir_all(dir.join(SAVES)).map_err(io)?;
-        write_json(&dir.join(MARK), &Mark { owner: owner.into(), name: name.into(), original: true, version: VERSION })?;
+        write_json(&dir.join(MARK), &Mark { owner: owner.into(), name: name.into(), original: true, version: VERSION, start_age })?;
         write(&dir.join(LOG), b"")?;
         Brain::open(dir, owner)
     }
 
     pub fn open(dir: &Path, owner: &str) -> Result<Brain, String> {
-        check_mark(dir, owner)?;
+        let start_age = check_mark(dir, owner)?.start_age;
         let bytes = fs::read(dir.join(LOG)).map_err(|e| format!("記録を読めない: {e}"))?;
         // 書いている途中で落ちると、最後の行だけが途中（文字の途中も）で切れる。その行は捨てる
         let end = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
@@ -92,7 +96,7 @@ impl Brain {
         if end != bytes.len() {
             write(&dir.join(LOG), whole.as_bytes())?;
         }
-        Ok(Brain { dir: dir.to_path_buf(), owner: owner.into(), graph: Graph::replay(&log), log })
+        Ok(Brain { dir: dir.to_path_buf(), owner: owner.into(), graph: Graph::replay(&log, start_age), start_age, log })
     }
 
     pub fn graph(&self) -> &Graph {
@@ -124,7 +128,7 @@ impl Brain {
             return Err(io(e));
         }
         self.log.extend(added);
-        self.graph = Graph::replay(&self.log);
+        self.graph = Graph::replay(&self.log, self.start_age);
         Ok(())
     }
 
@@ -187,22 +191,25 @@ impl Brain {
     }
 
     /// 夜のふり返りの答えを入れる。読めない答え、無い番号、空の根拠、迷いにない選び方は捨てる。
-    /// 根拠が「聞いた」（人のことば）だけのときは、判例を変えずに根拠だけを足す
+    /// 直せる根拠（印が「知らせ」か、印がなくて見たもので、その判例と関係がある出来事）が 1 つもなければ、
+    /// 判例は変えずに根拠だけを足す
     pub fn night_answer(&mut self, today: u32, answer: &str) -> Result<Night, String> {
         check_mark(&self.dir, &self.owner)?;
         let Ok(fix) = serde_json::from_str::<Fix>(answer.trim()) else { return Ok(Night::Rejected) };
         let Some(Memory::Case(case)) = self.graph.get(&fix.case) else { return Ok(Night::Rejected) };
-        let mut sources = Vec::new();
+        let mut usable = false;
         for id in &fix.evidence {
-            match self.graph.get(id) {
-                Some(Memory::Event(e)) if e.day <= today => sources.push(e.source),
-                _ => return Ok(Night::Rejected),
-            }
+            let Some(Memory::Event(e)) = self.graph.get(id).filter(|m| m.day() <= today) else { return Ok(Night::Rejected) };
+            let told = match e.content {
+                Some(content) => content == Content::News,
+                None => e.source == Source::Seen,
+            };
+            usable |= told && self.graph.related(id, &fix.case, today);
         }
-        if sources.is_empty() || !case.case.options.contains(&fix.chosen) || fix.reason.is_empty() || fix.when.is_empty() {
+        if fix.evidence.is_empty() || !case.case.options.contains(&fix.chosen) || fix.reason.is_empty() || fix.when.is_empty() {
             return Ok(Night::Rejected);
         }
-        if sources.iter().all(|s| *s == Source::Heard) {
+        if !usable {
             self.append(vec![Op::Evidence { day: today, case: fix.case, evidence: fix.evidence }])?;
             return Ok(Night::EvidenceOnly);
         }
@@ -269,7 +276,7 @@ impl Brain {
             text.push('\n');
         }
         write(&self.dir.join(LOG), text.as_bytes())?;
-        self.graph = Graph::replay(&log);
+        self.graph = Graph::replay(&log, self.start_age);
         self.log = log;
         Ok(())
     }
