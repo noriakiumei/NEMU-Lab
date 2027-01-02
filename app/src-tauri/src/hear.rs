@@ -32,6 +32,9 @@ mod over;
 mod mic;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod nod;
+/// 名前を呼んだだけのときの、すぐの返事（決定 108）
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod hail;
 #[cfg(windows)]
 mod maai;
 mod local;
@@ -390,6 +393,10 @@ fn start_listening(app: &AppHandle) {
                     pace::listen();
                     *FOR_NEMU.lock().unwrap_or_else(|e| e.into_inner()) = None;
                     show_words(&app, "");
+                    // 起動してすぐは声のワーカーがまだいないので、話しはじめにも、呼ばれたときの声を頼んでおく
+                    if hailing() {
+                        crate::voice::send(&app, crate::voice::VoiceRequest::Hail { within: 0.0 });
+                    }
                 }
                 // NEMU. が話しているあいだは、段階の表示を読み上げのほうに任せる
                 if ALWAYS.load(Ordering::SeqCst) && !crate::voice::speaking() {
@@ -400,7 +407,10 @@ fn start_listening(app: &AppHandle) {
         let on_pause = {
             let app = app.clone();
             move |paused: Option<(engine::Audio, Option<who::Clip>)>| match paused {
-                Some((audio, clip)) if ALWAYS.load(Ordering::SeqCst) && !crate::voice::speaking() => prepare_early(&app, audio, clip, false),
+                Some((audio, clip)) if ALWAYS.load(Ordering::SeqCst) && !crate::voice::speaking() => {
+                    hail_check(&app, &audio, clip.as_ref());
+                    prepare_early(&app, audio, clip, false)
+                }
                 // 前の用意を、足したことばの代わりに使わない
                 Some(_) | None => forget_early(),
             }
@@ -409,7 +419,10 @@ fn start_listening(app: &AppHandle) {
             let app = app.clone();
             move |audio: engine::Audio, clip: Option<who::Clip>| {
                 if ALWAYS.load(Ordering::SeqCst) && !crate::voice::speaking() {
-                    prepare_early(&app, audio, clip, true);
+                    hail_check(&app, &audio, clip.as_ref());
+                    if predict::on() {
+                        prepare_early(&app, audio, clip, true);
+                    }
                 }
             }
         };
@@ -491,6 +504,23 @@ fn start_listening(app: &AppHandle) {
                     waiting(&app);
                     return who::note(&app, clip, who::Part::Talk, who::Did::Ignored, score, Some(judged), Some(&text));
                 }
+                if hailing() {
+                    // 名前を呼んだだけ：頭脳は呼ばず、呼ばれて返事したことだけ、次の会話に添える
+                    if decision.verdict.why == gate::Why::Called && decision.recall.is_none() && hail::bare(&text) {
+                        hail_now(&app);
+                        forget_early();
+                        crate::chat::sound::forget();
+                        let said = hail::replied().filter(|_| crate::voice::enabled(&app));
+                        crate::chat::note_local(text.trim(), said.unwrap_or("（こちらを向いて聞いた）"));
+                        show_words(&app, text.trim());
+                        waiting(&app);
+                        return who::note(&app, clip, who::Part::Talk, who::Did::Local, score, Some(judged), Some(&text));
+                    }
+                    // 呼んで返事をしたあとに、用件が続いた
+                    if let Some(line) = hail::replied().filter(|_| crate::voice::enabled(&app)) {
+                        crate::chat::note_local("ネム", line);
+                    }
+                }
                 // 返事を考えている・声を作っているあいだの言い足しでは、返事を止めない。ことばは取っておく（heard_text）
                 if !crate::chat::is_answering() && !crate::voice::speaking() {
                     crate::voice::send(&app, crate::voice::VoiceRequest::stop(crate::voice::StopBy::Heard));
@@ -558,6 +588,8 @@ fn start_listening(app: &AppHandle) {
             let app = app.clone();
             move |spoken: f32, audio: engine::Audio, clip: Option<who::Clip>| nod_aloud(&app, spoken, audio, clip)
         };
+        // 呼ばれたときの声を、先に作っておく（声のワーカー）
+        crate::voice::send(&app, crate::voice::VoiceRequest::Hail { within: 0.0 });
         let on = Listened { voice: on_voice, words: on_words, pause: on_pause, segment: on_segment, nothing: on_nothing, patience, lull: on_lull, over: on_over, answer: || ANSWER.lock().unwrap_or_else(|e| e.into_inner()).take(), mic: on_mic, breath: on_breath };
         forget_cut_in();
         let listened = engine::listen(&app, |from| crate::voice::sounded_since(from, ECHO_TAIL), on);
@@ -673,6 +705,57 @@ fn waiting(app: &AppHandle) {
     }
 }
 
+/// 名前を呼んだだけのときに、すぐ返事をするか。ネムがいるときだけ（声がネムのもの）
+fn hailing() -> bool {
+    who::limits().hail_on && crate::memory::active() == crate::memory::Owner::Nemu
+}
+
+/// 聞く体勢になって、短い声を返す。同じ話で 2 回は返さない
+fn hail_now(app: &AppHandle) {
+    use tauri::Emitter;
+    let _ = app.emit_to("main", "hear-call", ());
+    // NEMU. の声が鳴っているあいだは重ねない
+    if !crate::voice::speaking() && hail::claim(hail::now().0).is_some() {
+        crate::voice::send(app, crate::voice::VoiceRequest::Hail { within: 1.5 });
+    }
+}
+
+/// 短い黙りのところで、名前を呼んだだけかを確かめる。そうなら、文字起こしの終わりと話し終わりを待たずに返事をする
+fn hail_check(app: &AppHandle, audio: &engine::Audio, clip: Option<&who::Clip>) {
+    if !hailing() || audio.seconds() >= hail::SHORT || hail::replied().is_some() || !engine::model_ready(app) {
+        return;
+    }
+    let (talk, voiced) = hail::now();
+    let (app, audio, clip) = (app.clone(), audio.clone(), clip.cloned());
+    let around = around(&audio, pause::PAUSE);
+    let quiet = audio.ended().elapsed().as_secs_f32();
+    std::thread::spawn(move || {
+        let still = || hail::now() == (talk, voiced);
+        let since = std::time::Instant::now();
+        let (text, score, words) = std::thread::scope(|scope| {
+            let score = clip.as_ref().map(|clip| scope.spawn(|| who::score_while(&app, &clip.voice, still)));
+            let text = engine::transcribe(&app, &audio).ok();
+            let words = since.elapsed().as_secs_f32();
+            (text, score.and_then(|score| score.join().ok().flatten()), words)
+        });
+        let Some(text) = text.filter(|text| hail::bare(text) && still()) else { return };
+        let voice = since.elapsed().as_secs_f32() - words;
+        let spoken = entry::Spoken { voice: whose(score, clip.as_ref(), &audio), text: &text, seconds: audio.seconds(), around, cut_in: None, said_again: false, at: audio.ended() };
+        if entry::door().look(&who::limits(), &spoken).answer != entry::Answer::Talk {
+            return;
+        }
+        // 体勢は、声より先に
+        use tauri::Emitter;
+        let _ = app.emit_to("main", "hear-call", ());
+        std::thread::sleep(hail::GRACE.saturating_sub(audio.ended().elapsed()));
+        if !still() {
+            return;
+        }
+        hail_now(&app);
+        hail::note(hail::Timing { quiet, words, voice, total: audio.ended().elapsed().as_secs_f32() });
+    });
+}
+
 /// `audio` を話しはじめたときの、まわりのようす。`quiet` は、話し終えてからの長さ（秒）
 fn around(audio: &engine::Audio, quiet: f32) -> gate::Around {
     around_since(audio.seconds() + quiet)
@@ -682,7 +765,8 @@ fn around(audio: &engine::Audio, quiet: f32) -> gate::Around {
 fn around_since(seconds: f32) -> gate::Around {
     let spoken = std::time::Duration::from_secs_f32(seconds);
     let now = std::time::Instant::now();
-    gate::around(now.checked_sub(spoken).unwrap_or(now), crate::chat::is_answering() || crate::voice::speaking(), crate::voice::ended(), call::on())
+    let began = now.checked_sub(spoken).unwrap_or(now);
+    gate::Around { attending: hailing() && hail::attending(began), ..gate::around(began, crate::chat::is_answering() || crate::voice::speaking(), crate::voice::ended(), call::on()) }
 }
 
 /// 待ち受けで聞いた声は、だれのものか
@@ -846,6 +930,15 @@ fn prepare_early(app: &AppHandle, audio: engine::Audio, clip: Option<who::Clip>,
             pace::transcribed(since);
         }
         let text = text.trim().to_string();
+        // 名前を呼んだだけ：用件が続くかを長めに待ち、頭脳には渡さない（`hail_check` が返事をする）
+        if hailing() && hail::bare(&text) {
+            if !lull {
+                be_patient(number, pause::wait(words::Ending::Open));
+            }
+            let score = score.recv().ok().flatten();
+            let _ = tx.send((text, score, measured.recv().ok().flatten()));
+            return;
+        }
         let ending = words::ending(&text);
         // 0.3 秒の黙りで渡さないなら、ここまで。0.9 秒の黙りで、あらためて用意する
         let hand = !lull || ending == words::Ending::Done || ending == words::Ending::Either && predict::hits(&text);
@@ -1994,7 +2087,13 @@ mod engine {
                 next_words = now + WORDS_EVERY;
                 on_words(cut(&tape, talk.began(), now));
             }
+            if found.near && talk.talking() {
+                super::hail::voiced();
+            }
             for event in talk.step(now, VAD_RATE as usize, found, patience()) {
+                if event == Event::Began {
+                    super::hail::began();
+                }
                 match event {
                     // NEMU. の声かもしれないあいだは、聞いていることを出さず、用意も始めない
                     Event::Began if unsure => next_words = talk.began() + WORDS_FIRST,
@@ -2019,7 +2118,8 @@ mod engine {
                     }
                     Event::Resumed => on_pause(None),
                     Event::Lull(to) => {
-                        if !unsure && super::predict::on() {
+                        let short = now - talk.began() < super::hail::SHORT as usize * VAD_RATE as usize;
+                        if !unsure && (super::predict::on() || short && super::hailing()) {
                             let said = words(&tape, Some(talk.so_far(to)), cuts.cut_in);
                             if let Some((audio, clip)) = said {
                                 talk.lulled();
@@ -2274,6 +2374,7 @@ mod engine {
 mod engine {
     use tauri::AppHandle;
 
+    #[derive(Clone)]
     pub struct Audio;
     impl Audio {
         pub fn samples(&self) -> &[f32] {

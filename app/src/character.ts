@@ -41,6 +41,8 @@ export interface Motion {
   talking?: boolean;
   /** 使う人の話を聞いてうなずいた回数。増えたら 1 回うなずく */
   nods?: number;
+  /** 名前を呼ばれて、耳を傾けて聞いている（決定 108） */
+  attending?: boolean;
   /** 声に合わせた口（リップシンク。lip-sync.ts）。声が鳴っていないあいだは null か省く */
   lip?: LipShape | null;
   time: number;
