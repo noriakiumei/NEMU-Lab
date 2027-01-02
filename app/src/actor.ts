@@ -154,6 +154,8 @@ const BURST_GAP = 120;
 const LISTEN_LIMIT = 45;
 /** 返事を話し終えてから、曲に戻るまで（秒） */
 const LISTEN_AFTER = 3;
+/** 名前を呼ばれて、聞く体勢でいる長さ（秒）。hear/hail.rs の ATTEND と同じ */
+const ATTEND_SECONDS = 12;
 /** 束の端をそろえ始めるとき（たたむ版の時刻）と、その長さ（秒） */
 const ALIGN_AT = 0.8;
 const ALIGN_TIME = 0.6;
@@ -1047,6 +1049,18 @@ export class Actor extends FollowActor {
     this.listenReplied = false;
     return asks;
   }
+  /** 名前を呼ばれた：していたことをやめて、こちらを向いて少しのあいだ聞く。何も言われなければ、静かに戻る（決定 108） */
+  attend() {
+    this.askBack();
+    this.halt();
+    this.wake();
+    this.lookAt(null);
+    this.listening = ATTEND_SECONDS;
+    this.listenReplied = false;
+    this.attention = ATTEND_SECONDS;
+  }
+  /** 呼ばれて耳を傾けている残りの秒数 */
+  private attention = 0;
   /** 使う人の話の途中の間で、1 回うなずく（声は出さない）。体がほかのことをしていれば、体の側がうなずかない */
   nodAlong() {
     this.nods++;
@@ -1064,6 +1078,7 @@ export class Actor extends FollowActor {
     this.listening = Math.min(this.listening, LISTEN_AFTER);
   }
   private updateListening(dt: number) {
+    this.attention = this.talking ? 0 : Math.max(0, this.attention - dt);
     if (this.listening <= 0) return;
     this.listening = Math.max(0, this.listening - dt);
     if (this.listenReplied && !this.talking) {
@@ -2028,7 +2043,7 @@ export class Actor extends FollowActor {
     // 撫でられているあいだは、撫でられる動きを先にする。手が離れたあとは、また見る（撫でる前は、近づく手を見上げる）
     const calm = !idle || idle.act === "shift" || idle.act === "toeTap" || (idle.act === "look" && attending);
     const watchOk =
-      calm && !think && !this.busy && !this.dodge && !this.spinDrag && !this.follow && !this.gaze &&
+      calm && !think && !this.busy && !this.dodge && !this.spinDrag && !this.follow && !this.gaze && this.attention <= 0 &&
       (!pat || pat.after > 0.05) &&
       this.floating <= 0.01 && this.held <= 0.01 && this.crouchAmount <= 0.01;
     const bodyHeight = this.body.height * PX_PER_METER;
@@ -2121,6 +2136,7 @@ export class Actor extends FollowActor {
       spin: this.spin,
       talking: this.talking,
       nods: this.nods,
+      attending: this.attention > 0,
     };
     this.nodding = Math.max(0, this.nodding - dt);
     const busy =

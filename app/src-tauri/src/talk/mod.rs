@@ -257,6 +257,9 @@ pub struct Talk {
     mood: Option<(Feeling, f64, NaiveDateTime)>,
     pub alone_until: Option<NaiveDateTime>,
     next_fact: u64,
+    /// NEMU. のいちばん新しい発言にあった申し出と、その発言の時刻（長い返事は、記録の文では後ろが切れる）
+    #[serde(default)]
+    offer: Option<(String, NaiveDateTime)>,
 }
 
 /// 文の中の質問。`fallback` は、質問の文だけでは何のことか分からないときの話題
@@ -418,6 +421,7 @@ impl Talk {
             refused.secret = true;
         }
         self.conditions.retain(|c| c.at < since);
+        self.offer = self.offer.take().filter(|(_, at)| *at < since);
     }
 
     fn feel(&mut self, text: &str, now: NaiveDateTime) {
@@ -576,6 +580,7 @@ impl Talk {
         // 内緒の話への返事も、内緒にする
         let after_secret = source == Source::Chat && self.lines.iter().rev().find(|l| l.user).is_some_and(|l| l.secret);
         let secret = secret || after_secret || words::secret(text);
+        self.offer = words::offer(text).filter(|_| !secret).map(|o| (clip(o, LINE_CHARS), now));
         self.push(Line { user: false, who: Some(who), text: if secret { String::new() } else { clip(text, LINE_CHARS) }, at: now, source, secret, opens: false });
         if source == Source::Chat {
             self.active = Some(now);
@@ -632,6 +637,7 @@ impl Talk {
         self.questions.retain(|q| !hit(&q.ask.text, &q.ask.keys));
         self.topics.retain(|t| !hit("", &t.keys));
         self.conditions.retain(|c| !hit(&c.text, &words::keys(&c.text)));
+        self.offer = self.offer.take().filter(|(text, _)| !hit(text, &words::keys(text)));
     }
 
     /// 長期記憶の行を直した。直す前にしかないことばをもとにした候補は言わない
@@ -731,6 +737,15 @@ impl Talk {
             }
         }
         out
+    }
+
+    /// 直前の申し出への返事なら、聞き返さないように、何への返事かを添える。`me` は返事をする子（ほかの子の申し出には付けない）
+    fn offered(&self, me: Owner) -> Option<String> {
+        let mut back = self.lines.iter().rev();
+        let (reply, before, (offer, at)) = (back.next()?, back.next()?, self.offer.as_ref()?);
+        let mine = !before.user && before.who == Some(me) && before.at == *at;
+        (reply.user && !reply.secret && mine && reply.at - *at < Duration::minutes(REPLY) && words::accepts(&reply.text))
+            .then(|| format!("- いまの使う人のことばは、あなたのすぐ前の申し出「{offer}」への返事。何のことか聞き返さず、申し出たことを進める"))
     }
 
     /// 頭脳に渡す、気をつけること（気持ちの推測・言い直し・話したくない話題）
@@ -1102,6 +1117,7 @@ pub fn for_chat(owner: Owner, room: Room, conversation: u64, fresh: bool, toast:
         let mut lines = talk.care(now);
         if crate::confirm::talk_state() {
             lines.extend(talk.state(fresh, now));
+            lines.extend(talk.offered(owner));
         }
         if fresh {
             // いま話しかけられたことばは、頼みの文にある

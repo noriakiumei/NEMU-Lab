@@ -389,10 +389,14 @@ NODS = ("うん。", "うんうん。", "うん……。")
 NOD_SECONDS = (0.12, 1.2)  # a clip shorter or longer than this did not come out as a nod
 NOD_PEAK = 0.02
 NOD_VOLUME = 0.7  # of her usual voice: it must not sound like taking the turn
+# What she says at once when only her name is called (decision 108). RECORDED_HAIL stands in until they are made.
+HAILS = ("ん？", "なに？", "はーい。")
+HAIL_SECONDS = (0.15, 2.0)
+RECORDED_HAIL = "どうしたの？"
 
 
-def nod_clip(data):
-    """A made clip without the silence around it (it must sound at once), a little softer. None if it is no nod."""
+def nod_clip(data, seconds=NOD_SECONDS, volume=NOD_VOLUME):
+    """A made clip without the silence around it (it must sound at once), at `volume`. None if it is no such clip."""
     with wav.open(io.BytesIO(data), "rb") as clip:
         rate, channels, width = clip.getframerate(), clip.getnchannels(), clip.getsampwidth()
         samples = array("h", clip.readframes(clip.getnframes())) if (channels, width) == (1, 2) else array("h")
@@ -402,9 +406,9 @@ def nod_clip(data):
     loud = [index for index, sample in enumerate(samples) if abs(sample) >= floor * 0.05]
     edge = rate // 50
     samples = samples[max(loud[0] - edge, 0):loud[-1] + edge]
-    if not NOD_SECONDS[0] <= len(samples) / rate <= NOD_SECONDS[1]:
+    if not seconds[0] <= len(samples) / rate <= seconds[1]:
         return None
-    return pcm_wave(scaled(samples.tobytes(), 2, NOD_VOLUME), rate)
+    return pcm_wave(scaled(samples.tobytes(), 2, volume), rate)
 
 
 def wave_seconds(data):
@@ -787,6 +791,9 @@ class Reader:
         self.nods_wanted = False  # the app asked for a nod: the ones missing are made in the next quiet moment
         self.nod_making = False  # one is being made: whatever else the voice is asked for stops it
         self.nodded = None  # the key of the last one
+        self.hails = {}  # like nods, for the replies to her name (HAILS)
+        self.hails_wanted = False
+        self.hailed = None
         self.stands_in = False  # the first voice speaks in place of the chosen one (which this PC cannot make)
 
     def usable(self, pattern):
@@ -959,6 +966,30 @@ class Reader:
         self.clips.append((Job(self.turn, key, now, now + within, f"{self.turn}.{self.numbered}", False, nod=True), self.nods[key], "memory"))
         tell_nodded("sent")
 
+    def hail(self, within):
+        """The short reply to her name. Unlike a nod it may be said while an answer is still being thought of or made,
+        but never over a sound. within 0 only asks for the clips to be made."""
+        if self.read_elsewhere():
+            return
+        self.hails_wanted = True
+        if within <= 0 or self.clips or self.output or self.playing:
+            return
+        ready = {key: self.hails[key] for key in self.hail_keys() if self.hails.get(key)}
+        if not ready:
+            key = self.key(RECORDED_HAIL, "neutral")
+            recorded = self.recording(RECORDED_HAIL, self.pattern)
+            ready = {key: recorded} if recorded else {}
+        if not ready:
+            return
+        key = random.choice([key for key in ready if key != self.hailed] or list(ready))
+        self.hailed = key
+        self.numbered += 1
+        now = time.monotonic()
+        self.clips.append((Job(self.turn, key, now, now + within, f"{self.turn}.{self.numbered}", False, nod=True), ready[key], "memory"))
+
+    def hail_keys(self):
+        return [self.key(text, "neutral") for text in HAILS]
+
     def read_elsewhere(self):
         """ElevenLabs reads the answers (or did a moment ago): a nod made here would be another voice."""
         return self.cloud is not None and self.pattern.cloud
@@ -1013,12 +1044,13 @@ class Reader:
 
     def nod_due(self):
         """The next nod to make, or None. Only with speech.cpp already loaded, and never beside an answer."""
-        if not self.nods_wanted or not self.speech or self.chat or self.jobs or self.clips or self.playing or self.read_elsewhere():
+        if not (self.nods_wanted or self.hails_wanted) or not self.speech or self.chat or self.jobs or self.clips or self.playing or self.read_elsewhere():
             return None
         engine = self.engine
         if engine is None or getattr(engine, "gone", lambda: False)() or self.pattern.voice not in getattr(engine, "voices", (self.pattern.voice,)):
             return None
-        return next((key for key in self.nod_keys() if key not in self.nods), None)
+        hail = next((key for key in self.hail_keys() if key not in self.hails), None) if self.hails_wanted else None
+        return hail or (next((key for key in self.nod_keys() if key not in self.nods), None) if self.nods_wanted else None)
 
     def make_nod(self, engine, key):
         """Whether the engine is still good afterwards. A nod that fails is not made again; a stopped one is, later."""
@@ -1026,7 +1058,8 @@ class Reader:
         if shared:
             making(True)
         try:
-            clip = nod_clip(engine.render(*key))
+            wave = engine.render(*key)
+            clip = nod_clip(wave, HAIL_SECONDS, 1.0) if key[0] in HAILS else nod_clip(wave)
         except Cancelled:
             stopped = True
         except Exception as error:  # a nod is never worth more than the voice itself
@@ -1041,7 +1074,7 @@ class Reader:
         with self.changed:
             self.nod_making = False
             if not stopped:
-                self.nods[key] = clip
+                (self.hails if key[0] in HAILS else self.nods)[key] = clip
         return good
 
     def gpu_failed(self, engine, error):
@@ -1113,6 +1146,8 @@ class Reader:
                                    for part in speech_parts(str(line), True))
             elif kind == "nod":
                 self.nod(float(message.get("within") or 0))
+            elif kind == "hail":
+                self.hail(float(message.get("within") or 0))
             elif kind == "hush":
                 # The user may be talking over NEMU. (hear/over.rs): the clip rests for a moment, and goes on or stops.
                 self.hushed_until = time.monotonic() + HUSH_SECONDS if message.get("on") else 0.0
