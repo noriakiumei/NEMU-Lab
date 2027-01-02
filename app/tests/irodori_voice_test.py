@@ -35,6 +35,21 @@ class SpeechTests(unittest.TestCase):
     def send(self, kind, **fields):
         self.reader.handle({"type": kind, **fields})
 
+    def test_a_stopped_answer_tells_what_sounded(self):
+        with mock.patch.object(voice, "cut_report") as told:
+            for kind, fields in (("chatStart", {}), ("chatNext", {"answer": 1}), ("chatDelta", {"text": "今日は晴れ。あしたは雨。"})):
+                self.send(kind, **fields)
+            self.reader.sounded = ["今日は晴れ。"]  # what the play loop notes as it starts
+            self.send("stop", by="talked_over")
+            told.assert_called_once_with("今日は晴れ。")
+            told.reset_mock()
+            self.send("stop", by="key")  # nothing is being read any more
+            told.assert_not_called()
+            for kind, fields in (("chatStart", {}), ("chatNext", {"answer": 2}), ("chatDelta", {"text": "おやすみ。"})):
+                self.send(kind, **fields)
+            self.send("stop", by="off")
+            told.assert_not_called()
+
     def test_exact_text_and_style(self):
         self.send("bubble", text="いたっ！", style="happy")
         self.assertEqual(self.reader.clips[0][1:], (b"sample", "recorded"))

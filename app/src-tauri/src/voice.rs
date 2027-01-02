@@ -539,6 +539,11 @@ fn start_worker(app: &AppHandle, runtime: &Runtime, engine: Engine) -> std::io::
                     let _ = app.emit_to("settings", "voice-skipped", skipped);
                     continue;
                 }
+                // 返事を言い終える前に止められた：次の話しかけで、どこまで話したかを頭脳に伝える（ログには書かない）
+                if let Some(said) = value.as_ref().and_then(cut_report) {
+                    crate::chat::cut_off(said);
+                    continue;
+                }
                 // 返事の声が鳴りはじめた（返事までの時間を測る。hear/pace.rs）
                 if let Some((answer, waited)) = value.as_ref().and_then(started_report) {
                     crate::hear::pace::sounded(answer, waited);
@@ -591,6 +596,11 @@ pub fn voice_pattern_state() -> Option<PatternState> {
 struct Skipped {
     answer: u64,
     reason: &'static str,
+}
+
+/// ワーカーの {"cut": {"said": 鳴りはじめた文}}
+fn cut_report(value: &serde_json::Value) -> Option<&str> {
+    value.get("cut")?.get("said")?.as_str()
 }
 
 /// ワーカーの {"skipped": {"answer": 番号, "reason": "busy" か "failed"}}。ほかの値は受け取らない
@@ -1224,6 +1234,12 @@ mod tests {
         assert_eq!(making_report(&json!({"making": true})), Some(true));
         assert_eq!(making_report(&json!({"making": false})), Some(false));
         assert_eq!(making_report(&json!({"stage": "読み上げ中"})), None);
+    }
+
+    #[test]
+    fn worker_reports_an_answer_stopped_halfway() {
+        assert_eq!(cut_report(&json!({"cut": {"said": "今日は晴れ。"}})), Some("今日は晴れ。"));
+        assert_eq!(cut_report(&json!({"stage": "読み上げ中"})), None);
     }
 
     #[test]

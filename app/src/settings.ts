@@ -533,6 +533,25 @@ talkState.addEventListener("change", async () => {
   }
 });
 
+// ---- 止めたとき、どこまで話したかを頭脳に伝える ----
+const tellCut = document.querySelector<HTMLInputElement>("#tell-cut")!;
+tellCut.disabled = !desktop;
+if (desktop) {
+  void invoke<{ tellCut: boolean }>("ai_settings")
+    .then((s) => (tellCut.checked = s.tellCut))
+    .catch(console.error);
+}
+tellCut.addEventListener("change", async () => {
+  const on = tellCut.checked;
+  try {
+    await invoke("set_tell_cut", { on });
+    status.textContent = on ? "どこまで話したかを、頭脳に伝えます" : "どこまで話したかは、伝えません";
+  } catch (error) {
+    tellCut.checked = !on;
+    status.textContent = String(error);
+  }
+});
+
 // ---- 裏操作モード（#187）。タスクトレイのメニューで変えたときも合わせる ----
 const backgroundMode = document.querySelector<HTMLInputElement>("#background-mode")!;
 backgroundMode.disabled = !desktop;

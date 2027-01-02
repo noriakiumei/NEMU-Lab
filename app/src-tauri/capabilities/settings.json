@@ -60,6 +60,7 @@
     "allow-set-full-access",
     "allow-set-quick-voice",
     "allow-set-talk-state",
+    "allow-set-tell-cut",
     "allow-set-blocked-apps",
     "allow-set-background",
     "allow-ai-manual-start",

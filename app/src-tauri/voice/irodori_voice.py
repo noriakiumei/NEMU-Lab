@@ -310,6 +310,12 @@ def making(on):
     print(json.dumps({"making": on}), flush=True)
 
 
+def cut_report(said):
+    """Tell the app that NEMU.'s answer was stopped before all of it was said. `said` is the part that began to sound.
+    It goes only to the app (for the next thing it tells the AI), never to a log."""
+    print(json.dumps({"cut": {"said": said}}), flush=True)
+
+
 def skipped(answer, busy):
     """Tell the app that a sentence of NEMU.'s answer (the app's number for it) stays without a voice, or stops in the
     middle (#75). The chat says so under that answer; `busy` is whether other programs kept every core busy."""
@@ -709,6 +715,12 @@ def device_volume():
             com_call(pointer, 2)  # IUnknown 2: Release
 
 
+# why a reading is reset when the user stops NEMU. (talks over her, presses the key, sends the next words, "stop")
+CUT_BY_USER = ("chatStart", "stop", "chatStop")
+# ...and who stops it without wanting it told
+NOT_CUT = ("off", "consent", "enroll")
+
+
 class Reader:
     def __init__(self, assets, reference, speech=None):
         self.reference = reference
@@ -742,6 +754,7 @@ class Reader:
         self.sounding = None  # the line of that clip
         self.stale = None  # the name of a bubble that a newer one replaced while it was made
         self.voicing = False  # what the app was last told (tell_voicing)
+        self.sounded = []  # the sentences of the answer that began to sound (told if it is stopped)
         self.cloud = None
         self.cloud_config = None  # the (key, voice, nelka) last sent by the app
         self.cloud_paused_until = 0.0
@@ -794,6 +807,10 @@ class Reader:
         waiting = len(self.jobs) + len(self.clips) + bool(self.rendering) + bool(self.output)
         if waiting:
             note("dropped", turn=self.turn, lines=waiting, reason=why, by=by)
+        # self.chat: something of the answer was still to come
+        if self.chat and self.submitted and why in CUT_BY_USER and by not in NOT_CUT:
+            cut_report("".join(self.sounded))
+        self.sounded = []
         self.turn += 1
         self.jobs.clear()
         self.clips.clear()
@@ -1113,6 +1130,7 @@ class Reader:
                 self.deltas = 0
                 self.chat = self.preload = True
             elif kind == "chatNext":
+                self.sounded = []
                 # Another answer in the same chat waits for the previous one to finish playing.
                 if not self.chat:
                     self.reset(why="chatNext")
@@ -1576,6 +1594,8 @@ class Reader:
                     self.output = output
                     if job.counted:
                         self.played += 1
+                    if job.answer is not None and not job.aside:
+                        self.sounded.append(job.key[0])
                     timing("play_start", source=source, queued=round(time.monotonic() - job.queued, 3), size=len(wave),
                            stream=bool(stream))
                     self.note_play(job, source, facts, stream)

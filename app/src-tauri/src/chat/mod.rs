@@ -1638,6 +1638,37 @@ fn add_local(list: &mut Vec<String>, said: &str, replied: &str) {
     list.drain(..extra);
 }
 
+/// 言い終える前に止められた返事を、次の話しかけに添えるまで持つ長さ
+const CUT_KEEP: Duration = Duration::from_secs(180);
+/// 伝える、止められるまでに話したところの長さ（後ろから）
+const CUT_CHARS: usize = 60;
+static CUT: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+
+/// 読み上げが、言い終える前に止められた（声のワーカーから）。`said` は、鳴りはじめた文
+pub fn cut_off(said: &str) {
+    if crate::confirm::tell_cut() {
+        *CUT.lock().unwrap_or_else(|e| e.into_inner()) = Some((said.to_string(), Instant::now()));
+    }
+}
+
+fn cut_note(said: &str) -> String {
+    let said: Vec<char> = said.split_whitespace().collect::<Vec<_>>().join(" ").chars().collect();
+    let tail: String = said[said.len().saturating_sub(CUT_CHARS)..].iter().collect();
+    let how = if tail.is_empty() {
+        "声になる前に止められた。".to_string()
+    } else {
+        let head = if said.len() > CUT_CHARS { "…" } else { "" };
+        format!("「{head}{tail}」まで話したところで止められた。その先は、")
+    };
+    let rest = if tail.is_empty() { "使う人には聞こえていない" } else { "使う人に聞こえていない" };
+    format!("（NEMU. のアプリから：あなたのすぐ前の返事は、{how}{rest}。画面の文字には出ていることがある）\n\n")
+}
+
+/// 添えるものがあれば、1 回だけ取り出す
+fn take_cut() -> String {
+    CUT.lock().unwrap_or_else(|e| e.into_inner()).take().filter(|(_, at)| at.elapsed() < CUT_KEEP).map(|(said, _)| cut_note(&said)).unwrap_or_default()
+}
+
 /// 流したばかりの本人のことばを、名前を呼ばれたので一緒に渡す（決定 100）
 /// 次の待ち受けのことば 1 回だけに付ける（使わなかった頭脳に残さない）
 pub fn note_recalled(said: &str) {
@@ -1747,6 +1778,7 @@ pub fn chat_forget(app: AppHandle) -> Result<(), String> {
     if let Ok(mut forgot) = FORGOT.lock() {
         *forgot = None;
     }
+    take_cut();
     crate::talk::clear();
     crate::talk::guess::clear();
     crate::see::told::clear();
@@ -1816,6 +1848,7 @@ fn settle_forgotten(app: &AppHandle) {
         return;
     };
     early::cancel();
+    take_cut();
     let has = |text: &str| words.iter().any(|w| text.contains(w.as_str()));
     // 会話を日記に残すときに、忘れたことばの入ったやりとりは残さない
     for table in [&AGENTS, &ROUTINE_AGENTS, &VOICE_AGENTS] {
@@ -1913,6 +1946,9 @@ fn compose(app: &AppHandle, agent: &mut Agent, room: Room, prompt: &str, request
     // ネムの推測の書き方と、その記録（設定でオンのときの、ネムとの個チャだけ）
     let inner = if owner == Owner::Nemu && room == Room::Nemu && !agent.light && request.is_some() { inner + &crate::talk::guess::for_chat(crate::talk::heavy_in(room) || matches!(when, When::Ahead(text) if crate::talk::words::feeling(text).is_some_and(|(f, _)| f.heavy()))) } else { inner };
     let unheard = if std::mem::take(&mut agent.unheard) { UNHEARD } else { "" };
+    // 言い終える前に止められた返事：ネムとの個チャで、使う人が話しかけたときに 1 回だけ
+    let cut = if crate::see::signs::fits(room, agent.light, request.is_some()) { take_cut() } else { String::new() };
+    let inner = inner + &cut;
     let sent = match (agent.fresh, memory::startup_context(owner)) {
         (true, Some(context)) => format!("{context}{told}{note}{inner}{unheard}{prompt}"),
         _ => format!("{news}{told}{note}{inner}{unheard}{prompt}"),
@@ -2261,6 +2297,18 @@ mod answer_tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_stopped_answer_is_told_once_with_its_end() {
+        cut_off("今日は晴れ。洗たくにいい日だよ。");
+        let told = take_cut();
+        assert!(told.contains("「今日は晴れ。洗たくにいい日だよ。」まで話したところで止められた"), "{told}");
+        assert_eq!(take_cut(), "");
+        cut_off(&"あ".repeat(200));
+        assert!(take_cut().chars().count() < 150);
+        cut_off("");
+        assert!(take_cut().contains("声になる前に止められた"));
+    }
 
     #[test]
     fn a_clear_voice_changes_the_feeling_only_when_nemu_is_calm() {

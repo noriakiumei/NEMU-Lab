@@ -64,6 +64,7 @@ static BACKGROUND: AtomicBool = AtomicBool::new(true);
 /// 声の会話には、速い頭脳で答える（決定 094）
 static QUICK_VOICE: AtomicBool = AtomicBool::new(true);
 static TALK_STATE: AtomicBool = AtomicBool::new(true);
+static TELL_CUT: AtomicBool = AtomicBool::new(true);
 /// 触らせないアプリ（実行ファイルの名前。#187）
 static BLOCKED_APPS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// 触らせないアプリを書いたファイルがあるのに、読めなかった（使う人が書き直すまで）
@@ -85,6 +86,9 @@ pub struct AiSettings {
     /// 話の状態（終わった話・外してほしい条件・箱庭か現実か）を頭脳に添える。はじめはオン
     #[serde(default = "on")]
     talk_state: bool,
+    /// 返事を言い終える前に止められたとき、どこまで話したかを頭脳に添える。はじめはオン
+    #[serde(default = "on")]
+    tell_cut: bool,
     /// AI に読ませない・操作させないアプリ（chrome.exe のような実行ファイルの名前。#187）
     #[serde(default)]
     blocked_apps: Vec<String>,
@@ -92,7 +96,7 @@ pub struct AiSettings {
 
 impl Default for AiSettings {
     fn default() -> Self {
-        Self { full_access: true, background: true, quick_voice: true, talk_state: true, blocked_apps: Vec::new() }
+        Self { full_access: true, background: true, quick_voice: true, talk_state: true, tell_cut: true, blocked_apps: Vec::new() }
     }
 }
 
@@ -187,6 +191,7 @@ fn load(app: &AppHandle) {
         BACKGROUND.store(settings.background, Ordering::Relaxed);
         QUICK_VOICE.store(settings.quick_voice, Ordering::Relaxed);
         TALK_STATE.store(settings.talk_state, Ordering::Relaxed);
+        TELL_CUT.store(settings.tell_cut, Ordering::Relaxed);
         if let Ok(mut blocked) = BLOCKED_APPS.lock() {
             *blocked = settings.blocked_apps;
         }
@@ -202,6 +207,11 @@ pub fn quick_voice(app: &AppHandle) -> bool {
 /// 話の状態を頭脳に添えるか。返事の前（頭脳を起動するとき）に設定を読んでいる
 pub fn talk_state() -> bool {
     TALK_STATE.load(Ordering::Relaxed)
+}
+
+/// 止められた返事を、どこまで話したかを頭脳に添えるか
+pub fn tell_cut() -> bool {
+    TELL_CUT.load(Ordering::Relaxed)
 }
 
 /// 裏操作モードか（設定のオンオフ。NEMU. が見えないときも裏で操作するのは `ai/`）
@@ -259,6 +269,7 @@ fn current() -> AiSettings {
         background: BACKGROUND.load(Ordering::Relaxed),
         quick_voice: QUICK_VOICE.load(Ordering::Relaxed),
         talk_state: TALK_STATE.load(Ordering::Relaxed),
+        tell_cut: TELL_CUT.load(Ordering::Relaxed),
         blocked_apps: BLOCKED_APPS.lock().map(|b| b.clone()).unwrap_or_default(),
     }
 }
@@ -321,6 +332,14 @@ pub fn set_quick_voice(app: AppHandle, on: bool) -> Result<(), String> {
 pub fn set_talk_state(app: AppHandle, on: bool) -> Result<(), String> {
     load(&app);
     TALK_STATE.store(on, Ordering::Relaxed);
+    save(&app)
+}
+
+/// どこまで話したかを頭脳に添えるかのオンオフ
+#[tauri::command]
+pub fn set_tell_cut(app: AppHandle, on: bool) -> Result<(), String> {
+    load(&app);
+    TELL_CUT.store(on, Ordering::Relaxed);
     save(&app)
 }
 
