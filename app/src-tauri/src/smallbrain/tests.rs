@@ -12,7 +12,11 @@ fn the_thirty_stories_pass() {
     }
     assert_eq!(checks.len(), 10);
     let failed: Vec<&str> = checks.iter().filter(|c| !c.ok && !c.name.starts_with("大きくなったとき")).map(|c| c.name.as_str()).collect();
-    assert!(failed.is_empty(), "{failed:?}");
+    // 5 歳で始めると、この 1 項目は外れる（n7・n8 でまとめが出る）。本人が「×のまま入れる」と決めた（決定 113）。
+    // 合格の線（1 問まで）は変えない。外れ方が変わったら、ここで落ちる
+    assert_eq!(failed, ["関係のない場面（1問まで）"]);
+    let popped = &checks.iter().find(|c| c.name == failed[0]).unwrap().detail;
+    assert_eq!(popped, "何か出た：2/10問。n7で まとめ:場所:ようちえん、n8で まとめ:物:つみき");
 }
 
 fn event(id: &str, thing: &str) -> Op {
@@ -22,7 +26,7 @@ fn event(id: &str, thing: &str) -> Op {
 #[test]
 fn a_half_written_last_line_is_dropped_and_other_damage_stops() {
     let temp = Temp::default();
-    let mut brain = Brain::create(&temp.0, "a", "試し").unwrap();
+    let mut brain = Brain::create(&temp.0, "a", "試し", trial::STORY_AGE).unwrap();
     brain.remember(vec![event("e1", "かさ")]).unwrap();
     let log = temp.0.join(LOG);
     let whole = fs::read_to_string(&log).unwrap();
@@ -41,8 +45,8 @@ fn a_half_written_last_line_is_dropped_and_other_damage_stops() {
 fn a_missing_or_broken_mark_stops() {
     let temp = Temp::default();
     assert!(Brain::open(&temp.0, "a").is_err());
-    Brain::create(&temp.0, "a", "試し").unwrap();
-    assert!(Brain::create(&temp.0, "a", "試し").is_err());
+    Brain::create(&temp.0, "a", "試し", trial::STORY_AGE).unwrap();
+    assert!(Brain::create(&temp.0, "a", "試し", trial::STORY_AGE).is_err());
     fs::write(temp.0.join(MARK), "{").unwrap();
     assert!(Brain::open(&temp.0, "a").is_err());
 }
@@ -50,7 +54,7 @@ fn a_missing_or_broken_mark_stops() {
 #[test]
 fn the_same_number_is_not_kept_twice_even_after_forgetting() {
     let temp = Temp::default();
-    let mut brain = Brain::create(&temp.0, "a", "試し").unwrap();
+    let mut brain = Brain::create(&temp.0, "a", "試し", trial::STORY_AGE).unwrap();
     brain.remember(vec![event("e1", "かさ")]).unwrap();
     assert!(brain.remember(vec![event("e1", "かさ")]).is_err());
     assert_eq!(brain.forget("かさ", 2).unwrap(), ["e1"]);
@@ -61,7 +65,7 @@ fn the_same_number_is_not_kept_twice_even_after_forgetting() {
 #[test]
 fn a_used_memory_fades_later_and_can_rest() {
     let temp = Temp::default();
-    let mut brain = Brain::create(&temp.0, "a", "試し").unwrap();
+    let mut brain = Brain::create(&temp.0, "a", "試し", 12).unwrap();
     brain.remember(vec![event("e1", "かさ")]).unwrap();
     let cue = Tags { things: vec!["かさ".into()], ..Tags::default() };
     assert!(brain.recall(&cue, 31, false).is_empty());
@@ -76,7 +80,7 @@ fn a_used_memory_fades_later_and_can_rest() {
 fn the_night_question_holds_the_day_and_related_cases() {
     let s = trial::stories().unwrap();
     let temp = Temp::default();
-    let mut brain = Brain::create(&temp.0, &s.owner, "試し").unwrap();
+    let mut brain = Brain::create(&temp.0, &s.owner, "試し", trial::STORY_AGE).unwrap();
     trial::advance(&mut brain, &s, 1, 16).unwrap();
     let question = brain.night_question(16).unwrap();
     assert!(question.contains("e17") && question.contains("h3"), "{question}");
@@ -101,7 +105,7 @@ fn ten_other_ways_of_asking() {
     let list: Vec<trial::Question> = serde_json::from_value(list).unwrap();
     let s = trial::stories().unwrap();
     let temp = Temp::default();
-    let mut brain = Brain::create(&temp.0, &s.owner, "試し").unwrap();
+    let mut brain = Brain::create(&temp.0, &s.owner, "試し", trial::STORY_AGE).unwrap();
     trial::advance(&mut brain, &s, 1, 30).unwrap();
     let (right, wrong) = trial::ask(&brain, &list);
     println!("別の聞き方 {right}/{}問。{}", list.len(), wrong.join("、"));
@@ -114,21 +118,21 @@ fn ten_other_ways_of_asking() {
 fn print_example_files_and_load_time() {
     let s = trial::stories().unwrap();
     let temp = Temp::default();
-    let mut brain = Brain::create(&temp.0, &s.owner, "作り話のネム").unwrap();
+    let mut brain = Brain::create(&temp.0, &s.owner, "作り話のネム", trial::STORY_AGE).unwrap();
     trial::advance(&mut brain, &s, 1, 30).unwrap();
     for (path, body) in trial::files(&temp.0).unwrap() {
         println!("== {}\n{}", path.file_name().unwrap().to_string_lossy(), String::from_utf8_lossy(&body));
     }
     let log = trial::big_log();
     let started = std::time::Instant::now();
-    Graph::replay(&log);
+    Graph::replay(&log, trial::STORY_AGE);
     println!("点 3 万の脳を組み立てる時間：{:?}", started.elapsed());
 }
 
 #[test]
 fn forgetting_looks_only_at_what_was_written_and_stays_after_restoring() {
     let temp = Temp::default();
-    let mut brain = Brain::create(&temp.0, "a", "試し").unwrap();
+    let mut brain = Brain::create(&temp.0, "a", "試し", trial::STORY_AGE).unwrap();
     brain.remember(vec![event("e1", "かさ"), event("e2", "本")]).unwrap();
     assert!(brain.forget("見た", 2).unwrap().is_empty());
     brain.save_point("かさの前").unwrap();
@@ -141,7 +145,7 @@ fn forgetting_looks_only_at_what_was_written_and_stays_after_restoring() {
 #[test]
 fn a_reused_number_on_another_branch_does_not_remove_the_saved_memory() {
     let temp = Temp::default();
-    let mut brain = Brain::create(&temp.0, "a", "試し").unwrap();
+    let mut brain = Brain::create(&temp.0, "a", "試し", trial::STORY_AGE).unwrap();
     brain.save_point("はじめ").unwrap();
     brain.remember(vec![event("e1", "本")]).unwrap();
     brain.save_point("本のあと").unwrap();
@@ -162,7 +166,7 @@ type Added = (&'static str, &'static str, Source, Content, &'static str);
 fn judge(added: &[Added], evidence: &[&str]) -> (Night, String, Vec<String>) {
     let s = trial::stories().unwrap();
     let temp = Temp::default();
-    let mut brain = Brain::create(&temp.0, &s.owner, "試し").unwrap();
+    let mut brain = Brain::create(&temp.0, &s.owner, "試し", trial::STORY_AGE).unwrap();
     brain.remember(s.items.iter().map(|i| trial::op(i).unwrap()).collect()).unwrap();
     for (id, text, source, content, meaning) in added {
         let tags = if meaning.is_empty() {
@@ -203,7 +207,7 @@ fn the_night_changes_a_case_only_on_related_news() {
 #[test]
 fn only_usable_grounds_count_the_next_night_too() {
     let temp = Temp::default();
-    let mut brain = Brain::create(&temp.0, "a", "試し").unwrap();
+    let mut brain = Brain::create(&temp.0, "a", "試し", trial::STORY_AGE).unwrap();
     let event = |id: &str, thing: &str, source| Op::Event(Event { id: id.into(), day: 1, text: "試し".into(), source, tags: cue(thing), ..Event::default() });
     let case = Case { id: "h1".into(), day: 1, options: ["する".into(), "しない".into()], chosen: "する".into(), sources: vec!["src".into()], tags: cue("かさ"), ..Case::default() };
     brain.remember(vec![
@@ -220,4 +224,34 @@ fn only_usable_grounds_count_the_next_night_too() {
     assert_eq!(answer(&["heard"]), Night::EvidenceOnly);
     assert_eq!(answer(&["src", "other"]), Night::Fixed);
     assert_eq!(answer(&["other"]), Night::EvidenceOnly);
+}
+
+/// 大事でない出来事が、その日から何日で出なくなるか
+fn fades_after(start_age: u32, day: u32) -> u32 {
+    let temp = Temp::default();
+    let mut brain = Brain::create(&temp.0, "a", "試し", start_age).unwrap();
+    brain.remember(vec![Op::Event(Event { id: "e1".into(), day, text: "かさの日".into(), tags: cue("かさ"), ..Event::default() })]).unwrap();
+    (1..=100).find(|n| brain.recall(&cue("かさ"), day + n, false).is_empty()).unwrap()
+}
+
+#[test]
+fn how_long_an_event_stays_depends_on_the_age_it_was_kept() {
+    assert_eq!(fades_after(5, 1), 20);
+    assert_eq!(fades_after(12, 1), 30);
+    // 11 歳の最後の日と、12 歳の最初の日
+    assert_eq!(fades_after(11, 365), 20);
+    assert_eq!(fades_after(11, 366), 30);
+}
+
+#[test]
+fn important_days_and_cases_stay_at_any_age() {
+    for age in [5, 7] {
+        let temp = Temp::default();
+        let mut brain = Brain::create(&temp.0, "a", "試し", age).unwrap();
+        let event = Event { id: "e1".into(), day: 1, text: "大事な日".into(), important: true, tags: cue("かさ"), ..Event::default() };
+        let case = Case { id: "h1".into(), day: 1, sources: vec!["e1".into()], tags: cue("かさ"), ..Case::default() };
+        brain.remember(vec![Op::Event(event), Op::Case(case)]).unwrap();
+        let ids: Vec<String> = brain.recall(&cue("かさ"), 1 + 6 * 365, false).into_iter().map(|h| h.id).collect();
+        assert_eq!(ids.len(), 2, "{age} 歳：{ids:?}");
+    }
 }
