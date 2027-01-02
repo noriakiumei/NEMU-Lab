@@ -44,6 +44,9 @@ pub const VOICE_NOD: &str = "voice-nod";
 /// 相づちを打つところを、MaAI の予測で決める（`hear/maai.rs`）
 pub const MAAI_NOD: &str = "maai-nod";
 
+/// 相づちを打つ間隔を縮め、MaAI のしきい値を下げる（`hear/nod.rs`）
+pub const NOD_MORE: &str = "nod-more";
+
 /// 相づち・あいさつ・お礼などの短い声かけに、AI に送らず返す（`hear/local.rs`）
 pub const LOCAL_REPLY: &str = "local-reply";
 
@@ -194,7 +197,7 @@ mod tests {
     fn every_id_is_in_the_list() {
         let list: serde_json::Value = serde_json::from_str(include_str!("../../src/improvements.json")).unwrap();
         let ids: Vec<&str> = list["items"].as_array().unwrap().iter().filter_map(|x| x["id"].as_str()).collect();
-        for id in [MEMORY_FUZZY, MEMORY_RETHINK, MEMORY_ASSOC, MEMORY_SPILL, SAFE_SAVE, WINDOW_PLACE, NIGHT_TOAST, VOICE_NOD, LOCAL_REPLY, GUESS_LOOK_BACK] {
+        for id in [MEMORY_FUZZY, MEMORY_RETHINK, MEMORY_ASSOC, MEMORY_SPILL, SAFE_SAVE, WINDOW_PLACE, NIGHT_TOAST, VOICE_NOD, NOD_MORE, LOCAL_REPLY, GUESS_LOOK_BACK] {
             assert!(ids.contains(&id), "improvements.json に {id} がない");
             assert!(!on(id), "{id} が、はじめからオンになっている");
         }
