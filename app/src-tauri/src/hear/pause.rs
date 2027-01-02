@@ -11,8 +11,8 @@ pub const WAIT: f32 = 2.0;
 const DONE: f32 = 1.2;
 /// まだ続く形のとき（秒）
 const OPEN: f32 = 3.5;
-/// ひとつの話がこれより長くなったら、次に黙ったところで区切る（秒）
-const LONGEST: usize = 20;
+/// ひとつの話がこれより長くなったら、次に黙ったところで区切る（秒）。ここまでは、ことばの終わり方で区切る（決定 111）
+const LONGEST: usize = 60;
 /// 短い音だけが続くとき（物音かもしれない）は、はっきりした声からここまでで話し終わりとみる（秒）
 const MOST: f32 = OPEN + 1.0;
 /// 声とみなすまでに過ぎた分（秒の 10 倍。0.3 秒と、その前のゆとり）。話しはじめの位置を、ここまで戻す
@@ -41,6 +41,36 @@ pub struct Found {
     pub near: bool,
     /// 短いことばもふくむ、細かい区切り
     pub short: Vec<Span>,
+}
+
+/// 文字起こしに一度に渡す長さの上限と、切れ目を探しはじめる長さ（秒）。長い音をまとめて渡すと、ことばが抜ける（決定 111）
+const CHUNK: (usize, usize) = (6, 12);
+
+/// 長い音を、静かなところで `CHUNK` 秒以下に分ける
+pub fn chunks(sound: &[f32], rate: usize) -> Vec<std::ops::Range<usize>> {
+    let (low, high) = (CHUNK.0 * rate, CHUNK.1 * rate);
+    // 20 ミリ秒ごとの大きさを、200 ミリ秒ぶん足して比べる
+    let (step, width) = ((rate / 50).max(1), (rate / 5).max(1));
+    let mut out = Vec::new();
+    let mut from = 0;
+    while sound.len() - from > high {
+        let loud = |at: &usize| sound[*at..*at + width].iter().map(|x| x * x).sum::<f32>();
+        let at = (from + low..from + high - width).step_by(step).min_by(|a, b| loud(a).total_cmp(&loud(b))).unwrap_or(from + high - width);
+        out.push(from..at + width / 2);
+        from = at + width / 2;
+    }
+    out.push(from..sound.len());
+    out
+}
+
+/// 話し終わりと決めたわけ（記録に残す。ことばは入れない）
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Cut {
+    /// "silence"：黙った長さが足りた。"noise"：物音だけが続いた。"longest"：長すぎた
+    pub road: &'static str,
+    /// ことばの長さと、黙ってから区切るまでの長さ（秒）
+    pub seconds: f32,
+    pub silence: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -79,9 +109,16 @@ pub struct Talk {
     floor: usize,
     /// `Lull` を出して、そのあと声がしていない
     lulled: bool,
+    /// いちばん新しい区切りのわけ。次の話に移っても残す
+    cut: Option<Cut>,
 }
 
 impl Talk {
+    /// いちばん新しい `Over` のわけ
+    pub fn cut(&self) -> Option<Cut> {
+        self.cut
+    }
+
     /// 話しはじめの位置
     pub fn began(&self) -> usize {
         self.began
@@ -197,8 +234,16 @@ impl Talk {
         }
         let past = |from: usize, seconds: f32| now.saturating_sub(from) as f32 >= seconds * rate as f32;
         // 用意を始めたばかりなら、`wait` は前の用意のもの。決めるのは次から
-        if !paused && (past(self.since, wait) && !found.near || past(self.clear, if found.near { MOST + 0.5 } else { MOST }) || end - start >= LONGEST * rate) {
-            *self = Self::default();
+        let road = if past(self.since, wait) && !found.near {
+            Some("silence")
+        } else if past(self.clear, if found.near { MOST + 0.5 } else { MOST }) {
+            Some("noise")
+        } else {
+            (end - start >= LONGEST * rate).then_some("longest")
+        };
+        if let Some(road) = road.filter(|_| !paused) {
+            let cut = Cut { road, seconds: (end - start) as f32 / rate as f32, silence: now.saturating_sub(self.since) as f32 / rate as f32 };
+            *self = Self { cut: Some(cut), ..Self::default() };
             events.push(Event::Over);
         }
         events
@@ -344,7 +389,32 @@ mod tests {
     #[test]
     fn a_long_talk_is_cut_at_the_next_pause() {
         let mut talk = Talk::default();
-        assert_eq!(talk.step(210, RATE, piece(0, RATE * LONGEST), WAIT), [Began, Paused]);
-        assert_eq!(talk.step(211, RATE, quiet(), OPEN), [Over]);
+        assert_eq!(talk.step(RATE * LONGEST + 10, RATE, piece(0, RATE * LONGEST), WAIT), [Began, Paused]);
+        assert_eq!(talk.step(RATE * LONGEST + 11, RATE, quiet(), OPEN), [Over]);
+        assert_eq!(talk.cut().unwrap().road, "longest");
+    }
+
+    #[test]
+    fn a_talk_under_the_limit_is_cut_only_by_its_ending() {
+        let mut talk = Talk::default();
+        assert_eq!(talk.step(310, RATE, piece(0, 300), WAIT), [Began, Paused]);
+        assert_eq!(talk.step(330, RATE, quiet(), OPEN), [], "30 秒でも、続きそうなら待つ");
+        assert_eq!(talk.step(335, RATE, quiet(), OPEN), [Over]);
+        assert_eq!(talk.cut(), Some(Cut { road: "silence", seconds: 30.0, silence: 3.5 }));
+    }
+
+    #[test]
+    fn a_long_sound_is_split_at_the_quiet_places() {
+        let mut sound = vec![0.5f32; 30 * 100];
+        for quiet in [1000..1040, 2000..2040] {
+            sound[quiet].fill(0.0);
+        }
+        let parts = chunks(&sound, 100);
+        assert_eq!(parts.len(), 3);
+        assert!((1000..1040).contains(&parts[0].end) && (2000..2040).contains(&parts[1].end), "{parts:?}");
+        assert_eq!((parts[0].start, parts[2].end), (0, 3000));
+        assert!(parts.windows(2).all(|p| p[0].end == p[1].start));
+        assert!(parts.iter().all(|p| p.len() <= 1200));
+        assert_eq!(chunks(&sound[..1200], 100).len(), 1);
     }
 }

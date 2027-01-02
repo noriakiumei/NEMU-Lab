@@ -50,8 +50,24 @@ pub async fn see_face_model(app: AppHandle) -> Result<tauri::ipc::Response, Stri
     .map_err(|e| e.to_string())?
 }
 
+/// 「見えなくなった・また見えた」ときの、画面の出し方と映りの明るさ
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+pub struct Seen {
+    hidden: bool,
+    light: Option<u8>,
+}
+
 /// 読んだ出来事を受け取る
 #[tauri::command]
-pub fn see_faces(app: AppHandle, faces: Vec<signs::Face>, others: bool) {
+pub fn see_faces(app: AppHandle, faces: Vec<signs::Face>, others: bool, seen: Option<Seen>) {
     signs::faces(&app, &faces, others);
+    // 見失うわけを調べる記録（`see/face.jsonl`。時刻と数だけ。決定 111）
+    if let Some(seen) = seen.filter(|_| may(&app, Kind::Face)) {
+        let Ok(dir) = app.path().app_data_dir() else { return };
+        let face = faces.iter().find(|face| matches!(face, signs::Face::Gone | signs::Face::Back));
+        let row = serde_json::json!({"at": chrono::Local::now().to_rfc3339(), "face": face, "hidden": seen.hidden, "light": seen.light});
+        if let Err(e) = crate::hear::who::append(&dir.join("see").join("face.jsonl"), &row) {
+            eprintln!("顔の見え方の記録を残せなかった: {e}");
+        }
+    }
 }

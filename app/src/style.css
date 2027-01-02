@@ -682,6 +682,31 @@ body.in-browser #motion-demo {
   pointer-events: none;
 }
 
+/* 顔の向きの試し（決定 111）の「ネム宛て／違う」。足もとの下に出す */
+#face-ask {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: max-content;
+  padding: 4px 6px 4px 12px;
+  transform: translateX(-50%);
+  border-radius: var(--radius-xs);
+  background: var(--color-surface);
+  color: var(--color-on-surface);
+  font: 13px/1.5 var(--font-ui);
+}
+#face-ask[hidden] { display: none; }
+#face-ask button {
+  padding: 2px 10px;
+  border: 1px solid currentColor;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
 /* 頭を撫でたときに出るハート（わしゃわしゃのときは星）。left・top が出る場所。クリックは通す */
 .pat-heart {
   position: absolute;

@@ -51,7 +51,7 @@ pub enum Side {
 }
 
 /// カメラで読んだ顔の出来事（`app/src/face.ts` の Face と同じ）。決まったものだけで、ことばは入れられない
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Face {
     Smile,
@@ -218,11 +218,18 @@ impl Signs {
         self.faces.drain(..extra);
     }
 
-    fn face_line(&self, now: Time) -> Option<Line> {
-        let recent: Vec<_> = self.faces.iter().filter(|(at, _)| now - *at < FACE_FOR).collect();
+    /// `told` は、この会話で前に渡した分の目印。そこより後の出来事だけを渡す
+    fn face_line(&self, now: Time, told: Option<&str>) -> Option<Line> {
+        // 首ふりは、向きを変えただけでも読むので、直るまで渡さない（決定 111）
+        let recent: Vec<_> = self.faces.iter().filter(|(at, face)| now - *at < FACE_FOR && *face != Face::Shake).collect();
         let last = recent.last()?;
-        let words = recent.iter().map(|(_, face)| face.words()).collect::<Vec<_>>().join("、");
-        Some(Line { kind: Kind::Face, key: last.0.to_string(), text: format!("カメラに映った使う人の、この 1 分の動き（起きた順）：{words}。動きだけで、気持ちは分からない") })
+        let new = told.and_then(|told| recent.iter().rposition(|(at, _)| at.to_string() == told)).map_or(0, |at| at + 1);
+        // 新しいものがなくても行は作る（目印が同じなので、渡さない）
+        let words = recent[new.min(recent.len() - 1)..].iter().map(|(at, face)| format!("{} 秒前に{}", (now - *at).num_seconds().max(0), face.words()));
+        let words = words.collect::<Vec<_>>();
+        // 長すぎると 1 行ごと落ちるので、新しいほうを残す
+        let words = words[words.len().saturating_sub(8)..].join("、");
+        Some(Line { kind: Kind::Face, key: last.0.to_string(), text: format!("カメラに映った使う人の動き（起きた順）：{words}。動きだけで、気持ちは分からない") })
     }
 
     /// この種類を、いま見てよくない：たまっていた分も捨てる
@@ -420,7 +427,8 @@ pub fn for_chat(app: &AppHandle, conversation: u64) -> String {
     let around = may(app, Kind::Around).then(|| (crate::hear::call::now(), crate::hear::crowded()));
     let lines = with(|s| {
         // 変わりやすいものを先に。オフの種類は、たまっていないので出ない
-        let mut lines: Vec<Line> = [s.face_line(now), s.touch_line(now), s.work_line(now), s.pc.line()].into_iter().flatten().collect();
+        let seen = s.told.iter().find(|(id, _)| *id == conversation).and_then(|(_, told)| told.get(&Kind::Face));
+        let mut lines: Vec<Line> = [s.face_line(now, seen.map(String::as_str)), s.touch_line(now), s.work_line(now), s.pc.line()].into_iter().flatten().collect();
         if !noticed.is_empty() {
             lines.push(Line { kind: Kind::Own, key: noticed.clone(), text: format!("あなたが、このごろの自分について気づいたこと：{noticed}") });
         }
@@ -475,14 +483,19 @@ mod tests {
     fn what_the_face_did_is_told_once_and_only_while_new() {
         let mut s = Signs::default();
         s.saw(Face::Smile, at(0));
+        s.saw(Face::Shake, at(0));
         s.saw(Face::Nod, at(0));
-        let line = s.face_line(at(0)).unwrap();
-        assert!(line.text.contains("口角が上がった、うなずいた。動きだけ"), "{}", line.text);
-        assert!(s.face_line(at(2)).is_none(), "古いものは渡さない");
-        (0..99).for_each(|_| s.saw(Face::Nod, at(3)));
-        assert_eq!(s.faces.len(), FACES);
+        let line = s.face_line(at(0), None).unwrap();
+        assert!(line.text.contains("0 秒前に口角が上がった、0 秒前にうなずいた。動きだけ"), "{}", line.text);
+        assert!(!line.text.contains("首"), "首ふりは渡さない");
+        assert_eq!(s.choose(1, vec![line]).len(), 1);
+        assert!(s.face_line(at(2), None).is_none(), "古いものは渡さない");
+        s.saw(Face::Gone, at(0) + Duration::seconds(20));
+        let told = s.face_line(at(0), None).unwrap().key;
+        let next = s.face_line(at(0) + Duration::seconds(30), Some(&at(0).to_string())).unwrap();
+        assert!(next.text.contains("：10 秒前に顔が見えなくなった。") && next.key == told, "前に渡した分は繰り返さない: {}", next.text);
         s.drop(Kind::Face);
-        assert!(s.face_line(at(3)).is_none());
+        assert!(s.face_line(at(3), None).is_none());
     }
 
     #[test]

@@ -52,6 +52,7 @@ import { PX_PER_METER, SIZE, SIZE_DEFAULT, Stage } from "./stage";
 import { checkHumVoice, configureVoice, isNight, sayBubble, speakText, VOICE_KEYS, voiceOn, type BubbleQueue } from "./voice";
 import { lipSpeakerFits, type LipReport } from "./lip-sync";
 import { placeVoiceLabel, setupVoiceLabel, voiceLabelBottom } from "./voice-label";
+import { setupFaceAsk } from "./face-ask";
 import { placeHeardWords, watchHeardWords } from "./heard-words";
 import { GoingHome } from "./going-home";
 import { readStrollLevel, STROLL_KEY, StrollDirector } from "./stroll";
@@ -1667,6 +1668,7 @@ const motionLabel = document.querySelector<HTMLDivElement>("#motion-label")!;
 setupVoiceLabel();
 const heardWords = document.querySelector<HTMLDivElement>("#heard-words")!;
 void watchHeardWords(heardWords, 2500);
+const faceAsk = setupFaceAsk(document.querySelector<HTMLDivElement>("#face-ask")!);
 let motionLabelOn = localStorage.getItem(MOTION_LABEL_KEY) === "on";
 function useMotionLabel(on: boolean) {
   motionLabelOn = on;
@@ -2255,6 +2257,8 @@ function frame(now: number) {
   placeMotionLabel();
   placeVoiceLabel(nemu.x, motionLabel.hidden ? nemu.feetY + 4 : motionLabel.offsetTop + motionLabel.offsetHeight + 2);
   placeHeardWords(heardWords, nemu.x, voiceLabelBottom() ?? (motionLabel.hidden ? nemu.feetY + 4 : motionLabel.offsetTop + motionLabel.offsetHeight + 2));
+  // 聞こえたことばが消えても、押すところが動かないように、足もとから決まった下に出す
+  placeHeardWords(faceAsk, nemu.x, nemu.feetY + 64);
   showHandCursor();
   tellPat();
   const cueHeadY = bubble.shown ? Math.min(headY, bubbleElement.getBoundingClientRect().top + 6) : headY;
@@ -2268,7 +2272,7 @@ function frame(now: number) {
   cleared = false;
   stage.render();
   // 登場中はキャンバスの表示位置と当たり判定の座標がずれるので、クリックを下に通す。
-  clickThrough.update(!quitting && opening?.playState === "finished", cue.mark, cue.card, noticeButton, taskChip.el);
+  clickThrough.update(!quitting && opening?.playState === "finished", cue.mark, cue.card, noticeButton, taskChip.el, faceAsk);
   if (desktopStatusOn) renderStatus(now);
 }
 

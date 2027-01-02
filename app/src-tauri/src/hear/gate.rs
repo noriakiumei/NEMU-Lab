@@ -252,6 +252,11 @@ const JOBS: [&str; 17] = ["天気", "タイマー", "アラーム", "音楽", "�
 /// ひとりごと・ゲームの声
 const CRIES: [&str; 14] = ["やば", "ヤバ", "うわ", "くそ", "クソ", "うお", "よし", "よっしゃ", "まじか", "マジか", "えぐ", "エグ", "危な", "あぶな"];
 
+/// ことばの中で NEMU. たちを呼んでいるか
+pub fn names(text: &str) -> bool {
+    points(text, &Around::default()).called
+}
+
 /// `clause` に NEMU. たちの名前があれば、呼んだ（true）か、話に出しただけ（false）か
 fn called(clause: &str) -> Option<bool> {
     let (at, name) = ["ネム", "ネルカ"].iter().filter_map(|name| Some((clause.find(name)?, *name))).min()?;

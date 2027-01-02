@@ -86,8 +86,16 @@ export function faceWatcher() {
   };
 
   return {
+    /** いちばん新しい読み取りで、横を向いているか。ふだんの顔がまだない・顔が 1 つでないときは null（決定 111） */
+    aside(now: Reading): boolean | null {
+      return base && now.faces === 1 ? Math.abs(now.yaw - base.yaw) > 25 : null;
+    },
     read(now: Reading): Face[] {
-      if (now.at - readAt > GAP) breakOff();
+      if (now.at - readAt > GAP) {
+        breakOff();
+        // 読めなかったあいだは、映っていなかったとは数えない（空いた直後の 1 回の読み落としで「見えない」にしない）
+        if (seenAt !== null) seenAt = now.at;
+      }
       readAt = now.at;
       if (now.faces === 0) {
         breakOff();
