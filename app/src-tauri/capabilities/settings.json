@@ -5,6 +5,7 @@
     "settings"
   ],
   "permissions": [
+    "allow-smallbrain-trial",
     "allow-play-motion",
     "allow-compact-chat",
     "allow-chat-ime",

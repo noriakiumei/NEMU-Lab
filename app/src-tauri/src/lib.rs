@@ -59,6 +59,7 @@ mod settings;
 mod shortcut;
 mod shortcut_icon;
 mod single;
+mod smallbrain;
 mod stage;
 mod sync;
 mod tab;
@@ -214,6 +215,7 @@ pub fn run() {
             login::login_code,
             login::login_cancel,
             improvements::improvements_set,
+            smallbrain_trial,
             notify::notify_level,
             notify::set_notify_level,
             dials::dials_get,
@@ -363,6 +365,12 @@ pub fn run() {
                 single::exited(app);
             }
         });
+}
+
+/// 設定の「デバッグ」の「小さな脳を試す」：仮の場所に作り話の脳を作って確かめ、終わったら消す（決定 113）
+#[tauri::command]
+async fn smallbrain_trial() -> Result<Vec<smallbrain::trial::Check>, String> {
+    tauri::async_runtime::spawn_blocking(smallbrain::trial::run).await.map_err(|e| format!("小さな脳を試せなかった: {e}"))
 }
 
 #[cfg(test)]

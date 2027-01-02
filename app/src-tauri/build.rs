@@ -141,6 +141,7 @@ fn main() {
             "login_code",
             "login_cancel",
             "improvements_set",
+            "smallbrain_trial",
             "notify_level",
             "set_notify_level",
             "dials_get",

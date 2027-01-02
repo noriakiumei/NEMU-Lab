@@ -110,6 +110,10 @@ AI に任せた作業は `tasks.json` に残る（`src-tauri/src/tasks.rs`）。
 - Dreaming（`memory/dreaming.rs`）：毎日 3 時（その時間に PC が寝ていたら、3 時を過ぎて最初に起きているとき）に、浅い眠り（今日と昨日の日記を数える）→ REM（よく出る話題に点を足す）→ 深い眠り（点数が 0.8 以上・3 回以上・3 つ以上の違う言葉か日に思い出された行だけを `MEMORY.md` に足す）。点数の式と閾値は OpenClaw と同じ。設定画面の「NEMU. の記憶」でオフにできる
 - 確かめるテスト：`cargo test memory`（Dreaming で何度も思い出された行だけが移ること、忘れた行は移さないこと、`memory.json` の引っ越しなど）
 
+## 小さな脳の試し（決定 113）
+
+出来事と判例を点と線で残す「一番小さな脳」を `src-tauri/src/smallbrain/` に作った。**いまのネムの記憶にはつないでいない。** 作り話 30 個（全部架空）で確かめる。設定の「デバッグ」の「小さな脳を試す」を押すと、仮の場所で確かめた結果を ○× で出し、終わったら消す。テストは `cargo test smallbrain -- --nocapture`。決めた理由は [`docs/decisions/113-small-brain.md`](../docs/decisions/113-small-brain.md)。
+
 ## ネムの箱庭（部屋での暮らし）
 
 使う人が見ていないあいだも、ネム（NEMU. のキャラ）は自分の部屋で暮らしている（`src-tauri/src/life/`。決めた理由は [`docs/decisions/021-life-sim.md`](../docs/decisions/021-life-sim.md)）。ショートを見る・ガチャを回す・X でレスバする・個人開発する・Uber を頼む・明け方に寝て昼に起きる。
