@@ -203,6 +203,7 @@ fn main() {
             "care_builds_remove",
             "see_view",
             "see_camera",
+            "see_camera_wanted",
             "see_switch",
             "see_pause",
             "see_app",

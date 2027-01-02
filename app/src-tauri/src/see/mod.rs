@@ -455,6 +455,23 @@ fn remember_unknown(list: &mut Vec<String>, app: &str) {
 
 // ---- 設定の画面から呼ぶコマンド ----
 
+/// 「カメラで見て」と頼まれて、まだ画面が受け取っていないとき（頼まれた時刻）
+static WANTS_CAMERA: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+/// これより前の頼みは、画面を開いても、カメラを開かない
+const CAMERA_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// 声やことばで頼まれた：チャットの画面に、映りを出してもらう
+pub fn want_camera(app: &AppHandle) {
+    *WANTS_CAMERA.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+    let _ = app.emit_to("settings", "camera", ());
+}
+
+/// チャットの画面が、頼みを 1 回だけ受け取る
+#[tauri::command]
+pub fn see_camera_wanted() -> bool {
+    WANTS_CAMERA.lock().unwrap_or_else(|e| e.into_inner()).take().is_some_and(|at| at.elapsed() < CAMERA_WAIT)
+}
+
 /// チャットの画面が、カメラを開く前に聞く。通話中は、カメラを取り合わないように開かない
 #[tauri::command]
 pub async fn see_camera(app: AppHandle) -> Result<(), String> {

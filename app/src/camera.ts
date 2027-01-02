@@ -66,8 +66,11 @@ export function setupCamera(options: {
   let here = true;
   let watching = 0;
   let closing = 0;
+  /** 開き直した・閉じた回数。待っているあいだに増えた開き方は、やめる */
+  let turn = 0;
 
   const release = () => {
+    turn++;
     session.stop();
     video.srcObject = null;
     window.clearInterval(watching);
@@ -81,20 +84,26 @@ export function setupCamera(options: {
   const open = async () => {
     if (!allowed || !here) return;
     release();
+    const mine = turn;
     panel.hidden = false;
     video.hidden = false;
     note.textContent = "カメラを開いています。";
     try {
       await options.ready();
+      if (mine !== turn) return;
       const stream = await session.start();
-      if (!stream) return;
+      if (!stream || mine !== turn) return;
       video.srcObject = stream;
       note.textContent = "映っているものを確かめてください。まだ、何も送っていません。";
       shoot.disabled = false;
       closing = window.setTimeout(close, OPEN_LIMIT);
-      // ウィンドウを隠した・小さくしたら、閉じる
-      watching = window.setInterval(() => void options.visible().then((visible) => visible || close()), 1000);
+      // 設定や家に移った・ウィンドウを隠した・小さくしたら、閉じる
+      watching = window.setInterval(() => {
+        if (!video.checkVisibility()) return close();
+        void options.visible().then((visible) => visible || mine !== turn || close());
+      }, 500);
     } catch (error) {
+      if (mine !== turn) return;
       release();
       video.hidden = true;
       note.textContent = problemText(error);

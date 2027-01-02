@@ -276,6 +276,7 @@ pub fn run() {
             care::care_builds_remove,
             see::see_view,
             see::see_camera,
+            see::see_camera_wanted,
             see::see_switch,
             see::see_pause,
             see::see_app,

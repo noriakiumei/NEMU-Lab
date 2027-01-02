@@ -447,7 +447,7 @@ pub fn refuses(text: &str) -> bool {
     let parts: Vec<String> = parts(text).into_iter().filter(|part| !CALLS.contains(&part.as_str())).collect();
     let [part] = parts.as_slice() else { return false };
     let Some(before) = ["見ないで", "みないで", "見ないでね", "見ないでよ", "見ないでください", "見ないでほしい", "見るな"].iter().find_map(|end| part.strip_suffix(end)) else { return false };
-    ["", "ちょっと", "いまは", "今は", "しばらく", "画面", "画面は", "画面を", "この画面", "この画面は", "これは", "これ", "こっち", "もう"].contains(&before)
+    ["", "ちょっと", "いまは", "今は", "しばらく", "画面", "画面は", "画面を", "この画面", "この画面は", "これは", "これ", "こっち", "もう", "カメラ", "カメラは", "カメラで"].contains(&before)
 }
 
 #[cfg(test)]
@@ -493,7 +493,7 @@ mod tests {
 
     #[test]
     fn only_a_clear_no_stops_everything() {
-        for text in ["見ないで", "いまは見ないで", "見ないでね", "ネム、見ないで！", "画面は見ないで", "見るな"] {
+        for text in ["カメラは見ないで", "見ないで", "いまは見ないで", "見ないでね", "ネム、見ないで！", "画面は見ないで", "見るな"] {
             assert!(refuses(text), "{text}");
         }
         for text in ["見て", "映画見るなら何がいい？", "昨日はテレビ見ないで寝た", "見ないでいいよ、あとで話す", "ネタバレ見ないで見たい"] {

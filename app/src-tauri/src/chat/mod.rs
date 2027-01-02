@@ -653,9 +653,14 @@ async fn send(
     // 「カメラで見て」は、チャットを開いてカメラの映りを出す。撮るのは、使う人が映りを見て押してから
     if room == Room::Nemu && text == spoken && crate::see::may(&app, crate::see::Kind::Camera) && crate::see::eyes::asks_camera(&spoken, crate::see::eyes::sights(&app)) {
         line.as_mut().map(Pending::show);
-        crate::shortcut::open_chat(&app);
-        let _ = app.emit_to("settings", "camera", ());
-        say_plainly(&app, room, "カメラを開くね。映りを確かめて、「撮って見せる」を押して。");
+        // 通話中かもしれないときは、開くと言わない
+        if tauri::async_runtime::spawn_blocking(crate::hear::call::now).await.map_err(|e| e.to_string())? {
+            say_plainly(&app, room, "通話中かもしれないから、カメラは開かないでおくね。");
+        } else {
+            crate::shortcut::open_chat(&app);
+            crate::see::want_camera(&app);
+            say_plainly(&app, room, "カメラを開くね。映りを確かめて、「撮って見せる」を押して。");
+        }
         let _ = app.emit_to("settings", "chat-done", ());
         if voiced.is_some() && !is_answering() {
             early::decide(None);

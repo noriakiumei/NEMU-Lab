@@ -19,6 +19,7 @@
     "allow-chat-look",
     "allow-chat-camera",
     "allow-see-camera",
+    "allow-see-camera-wanted",
     "allow-chat-brain",
     "allow-chat-refuse",
     "allow-chat-status",

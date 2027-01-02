@@ -324,7 +324,13 @@ const camera = setupCamera({
   },
 });
 camera.room(room === "nemu");
-if (desktop) void listen("camera", () => camera.open());
+/** 「カメラで見て」と頼まれていれば、映りを出す。ウィンドウを開いたばかりのときは、読み込んだあとにここへ来る */
+async function askedCamera() {
+  if (!(await invoke<boolean>("see_camera_wanted"))) return;
+  openRoom("nemu");
+  camera.open();
+}
+if (desktop) void listen("camera", () => void askedCamera()).then(askedCamera);
 /** 部屋を切り替える（上のタブ） */
 function openRoom(next: Room) {
   closeReactionCard();
