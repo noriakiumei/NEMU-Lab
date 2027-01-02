@@ -872,6 +872,13 @@ if (backend.name === "tauri") {
     nemu.nodAlong();
     keepBusy();
   });
+  // 名前を呼ばれた（決定 108）：歩くのや気ままな動きをやめて、こちらを向いて聞く
+  void listen("hear-call", () => {
+    stroll.cancel("呼ばれた");
+    will.stop();
+    nemu.attend();
+    keepBusy();
+  });
   // ネム宛てではないが気になる声（決定 100）。空くのが遅れたら、やめる
   void listen("hear-notice", () => heed.once("voice", 4));
   // ルーティンの時間に、話しかけずに身ぶりだけにした（決定 101）

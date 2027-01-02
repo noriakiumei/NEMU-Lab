@@ -199,6 +199,7 @@ pub fn run() {
             hear::who::hear_who_relabel,
             hear::who::hear_who_limits,
             hear::who::hear_who_kinds,
+            hear::hail::hear_hail_last,
             hear::hear_nods,
             notice::notices,
             hear::pace::hear_pace,

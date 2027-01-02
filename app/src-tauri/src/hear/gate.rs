@@ -17,6 +17,8 @@ use std::{
 pub struct Limits {
     /// 登録した声だけに答える
     pub voice_on: bool,
+    /// 名前を呼んだだけのとき、短い声ですぐ返事する（決定 108）
+    pub hail_on: bool,
     /// 話しかけられたときだけ答える
     pub words_on: bool,
     /// 登録した声とみる点数（who.rs のコサイン類似度）
@@ -35,7 +37,7 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { voice_on: true, words_on: true, voice: 0.36, words: 0.5, keep_words: true, keep_dropped: false, feel_on: true, send_voice: false }
+        Self { voice_on: true, hail_on: true, words_on: true, voice: 0.36, words: 0.5, keep_words: true, keep_dropped: false, feel_on: true, send_voice: false }
     }
 }
 
@@ -101,6 +103,8 @@ pub struct Around {
     pub about: Arc<[String]>,
     /// まわりに人がいるらしい（別の人の声・宛てでないことばがあった。`entry.rs`）。名前を呼んだときだけ通す
     pub crowd: bool,
+    /// 名前を呼ばれて返事をし、聞いているところ（`hail.rs`）。本人の声なら、手がかりがなくても話しかけとみる
+    pub attending: bool,
 }
 
 /// 答えた・流したわけ（記録に残す）
@@ -158,6 +162,7 @@ pub fn judge(limits: &Limits, voice: Voice, text: &str, around: &Around) -> Verd
     let answering = around.asked && around.since.is_some_and(|since| since <= ASKED);
     let why = match () {
         _ if called => Why::Called,
+        _ if around.attending && matches!(voice, Voice::Mine | Voice::Any) && !around.call && !around.crowd && !text.trim().is_empty() && !elsewhere(text) => Why::GoingOn,
         _ if !(clue || answering) || points < limits.words - 1e-4 => Why::NotForNemu,
         _ if around.call || around.crowd => Why::Crowd,
         _ if going_on => Why::GoingOn,
@@ -273,6 +278,12 @@ fn is_request(sentence: &str) -> bool {
     ends_any(sentence, &ASKED_FOR)
 }
 
+/// ほかの人を呼んでいる・ひとりごと（呼ばれて聞いているあいだでも、手がかりがなければ受け取らない）
+fn elsewhere(text: &str) -> bool {
+    let first = text.split(['。', '？', '！', '、']).map(str::trim).find(|s| !s.is_empty()).unwrap_or_default();
+    is_someone(first) || starts_any(first, &CRIES)
+}
+
 /// ほかの人の名前を呼んだか（「田中さん、」）
 fn is_someone(clause: &str) -> bool {
     clause.chars().count() <= 8 && ends_any(clause, &["さん", "くん", "ちゃん", "先輩", "先生"])
@@ -374,7 +385,7 @@ pub fn around(began: Instant, busy: bool, voiced: Option<Instant>, call: bool) -
     if since > LATER {
         return Around { call, ..Around::default() };
     }
-    Around { call, since: Some(since), asked: talk.asked && !busy, busy, about: talk.about.clone(), crowd: false }
+    Around { call, since: Some(since), asked: talk.asked && !busy, busy, about: talk.about.clone(), crowd: false, attending: false }
 }
 
 #[cfg(test)]
