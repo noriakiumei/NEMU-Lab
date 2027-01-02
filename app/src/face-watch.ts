@@ -1,4 +1,4 @@
-// カメラで顔の動きを見つづける（決定 109）。「表情と顔の向き」がオンのあいだだけカメラを開き、
+// カメラで顔の動きを見つづける（決定 110）。「表情と顔の向き」がオンのあいだだけカメラを開き、
 // この PC の中で顔の目印を読んで、決まった出来事だけを Rust に渡す。画像は残さず、送らない。
 import { invoke } from "@tauri-apps/api/core";
 import { cameraSession, problemText } from "./camera";
