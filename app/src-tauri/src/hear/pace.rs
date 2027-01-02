@@ -4,7 +4,7 @@
 //! ファイルに残すのは数と印だけ。ことばは、印を付けるときに見分けるために、アプリを閉じるまでメモリーに置く。
 //! どちらも外へ送らず、ログにも書かない
 
-use super::feel::Feel;
+use super::feel::{Feel, Ways4};
 use super::who::{append, lock, read_rows, remove, rewrite_rows};
 use super::home;
 use serde::{Deserialize, Serialize};
@@ -41,16 +41,22 @@ pub struct Said {
     pub feel: Option<Feel>,
     /// そのうち、頭脳に文字で伝えるもの（決定 096）
     pub told: Option<Feel>,
+    /// ふだんと違う声の、違うところ（試し。渡すかは「見せるもの」で決める）
+    pub ways: Option<Ways4>,
 }
 
 impl Said {
     /// いま、ことばが決まった
     pub fn now(ended: Option<Instant>, closed: Instant) -> Self {
-        Self { ended, closed, texted: Instant::now(), stt: lock(&NOW).ahead.stt, feel: None, told: None }
+        Self { ended, closed, texted: Instant::now(), stt: lock(&NOW).ahead.stt, feel: None, told: None, ways: None }
     }
 
     pub fn feeling(self, feel: Option<Feel>, told: Option<Feel>) -> Self {
         Self { feel, told, ..self }
+    }
+
+    pub fn differing(self, ways: Option<Ways4>) -> Self {
+        Self { ways, ..self }
     }
 }
 
@@ -602,7 +608,7 @@ mod tests {
 
     /// 話し終えて 1.2 秒で決まり、0.1 秒で文字になって、すぐ送った
     fn now(start: Instant, ahead: Ahead) -> Now {
-        let said = Said { ended: Some(start), closed: at(start, 1200), texted: at(start, 1300), stt: Some(0.4), feel: None, told: None };
+        let said = Said { ended: Some(start), closed: at(start, 1200), texted: at(start, 1300), stt: Some(0.4), feel: None, told: None, ways: None };
         Now { ahead, turn: Some(Turn::new(said, "おはよう", at(start, 1300))) }
     }
 

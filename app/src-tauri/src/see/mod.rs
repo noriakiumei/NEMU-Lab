@@ -57,11 +57,15 @@ pub enum Kind {
     Own,
     /// 聞いている曲の名前（決定 102）。この種類だけは、はじめからオン
     Song,
+    /// 時刻と、通話中・まわりで声がしている様子
+    Around,
+    /// 本人の声が、ふだんより高い・低い・速い・ゆっくりなど（試し）
+    Tone,
 }
 
 /// 渡すところまで作った種類。ここにない種類は、オンにできず、ファイルにオンと書いてあってもオフとみる。
 /// 作る前にオンにしておくと、アプリを新しくしたときに、知らないうちに渡りはじめるため
-const READY: &[Kind] = &[Kind::Video, Kind::Others, Kind::Titles, Kind::Screen, Kind::Voice, Kind::Work, Kind::Touch, Kind::Pc, Kind::Own, Kind::Song];
+const READY: &[Kind] = &[Kind::Video, Kind::Others, Kind::Titles, Kind::Screen, Kind::Voice, Kind::Work, Kind::Touch, Kind::Pc, Kind::Own, Kind::Song, Kind::Around, Kind::Tone];
 
 /// なぜ渡したか
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -588,7 +592,7 @@ pub async fn see_look(app: AppHandle) -> Result<Look, String> {
 mod tests {
     use super::*;
 
-    const ALL: &[Kind] = &[Kind::Video, Kind::Others, Kind::Titles, Kind::Screen, Kind::Voice, Kind::Work, Kind::Touch, Kind::Pc, Kind::Own, Kind::Song];
+    const ALL: &[Kind] = &[Kind::Video, Kind::Others, Kind::Titles, Kind::Screen, Kind::Voice, Kind::Work, Kind::Touch, Kind::Pc, Kind::Own, Kind::Song, Kind::Around, Kind::Tone];
 
     #[test]
     fn everything_starts_off() {

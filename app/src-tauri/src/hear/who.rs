@@ -750,6 +750,15 @@ pub fn feel(clip: Option<&Clip>, score: Option<Score>, said: &str) -> Option<Fee
     felt(&limits(), clip?, score?.value, said)
 }
 
+/// 文字で伝える、ふだんと違う声（弾んでいる・静かのときだけ）。本人の声の 6 秒までに限る
+pub fn differs(clip: Option<&Clip>, feel: Option<Feel>, said: &str) -> Option<feel::Ways4> {
+    let clip = clip.filter(|clip| clip.earlier.is_empty())?;
+    let Measured { pitch, ways, .. } = clip.measured?;
+    let tone = [loudness(&clip.voice), pitch.map(|pitch| pitch.middle), pitch.map(|pitch| pitch.swing), Some(pace(said.chars().count(), clip.seconds)).filter(|pace| *pace > 0.0)];
+    // `feel` があるのは、本人の声とみたときだけ
+    feel::differs(feel, apart(&tone, &ways))
+}
+
 /// はっきり笑ったか・歌ったか。だれの声かは見ない
 pub fn laughs_or_sings(clip: Option<&Clip>) -> (bool, bool) {
     let feel = clip.and_then(|clip| clip.measured?.kinds).as_ref().and_then(feel::laughs_or_sings);

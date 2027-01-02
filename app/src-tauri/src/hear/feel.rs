@@ -48,6 +48,28 @@ pub struct Apart {
     pub pace: Option<f32>,
 }
 
+/// ふだんと違うところ（高さ・抑揚・大きさ・速さの順。1 は上、-1 は下）
+pub type Ways4 = [i8; 4];
+
+/// 弾んでいる・静かとはっきりしたときの、ふだんと違うところ。笑い・歌と、はっきりしないときは None
+pub fn differs(feel: Option<Feel>, apart: Apart) -> Option<Ways4> {
+    matches!(feel, Some(Feel::Lively | Feel::Quiet))
+        .then(|| [apart.pitch, apart.swing, apart.loud, apart.pace].map(|value| value.map_or(0, |value| if value >= FAR { 1 } else if value <= -FAR { -1 } else { 0 })))
+}
+
+/// 頭脳に伝える文。数字も気持ちの名前も入れず、聞こえ方だけを言う
+pub fn describe([pitch, swing, loud, pace]: Ways4) -> Option<String> {
+    let words: Vec<&str> = [(pitch, "高め", "低め"), (swing, "抑揚が大きめ", "抑揚が少なめ"), (loud, "大きめ", "小さめ"), (pace, "速め", "ゆっくりめ")]
+        .into_iter()
+        .filter_map(|(way, up, down)| match way {
+            1 => Some(up),
+            -1 => Some(down),
+            _ => None,
+        })
+        .collect();
+    (!words.is_empty()).then(|| format!("（NEMU. のアプリから：いまの声は、ふだんと比べて{}だった。聞こえ方だけの話で、わけや気持ちは分からない。決めつけたり、心配しすぎたりしない。聞かれない限り、声のことは口にせず、話し方を合わせるだけにする）\n\n", words.join("・")))
+}
+
 /// 笑い・歌とみる点数。記録に付ける見立て（kind.rs）より、ずっと厳しくする（仮の値）
 const LAUGH: f32 = 0.5;
 const SONG: f32 = 0.4;
@@ -104,6 +126,16 @@ mod tests {
         for (name, found) in [("高さだけ", feel(3.0, 0.0, 0.0, 0.0)), ("マイクに近いだけ", feel(0.0, 0.0, 4.0, 0.0)), ("離れて話しただけ", feel(-1.0, 0.0, -4.0, 0.0)), ("食い違う", feel(2.0, -2.0, -2.0, -2.0)), ("ふだんどおり", feel(0.5, -0.5, 0.5, 0.5))] {
             assert_eq!(found, None, "{name}");
         }
+    }
+
+    #[test]
+    fn a_different_voice_is_described_as_it_sounds() {
+        let apart = Apart { pitch: Some(-2.0), swing: Some(0.2), loud: None, pace: Some(-1.6) };
+        let ways = differs(Some(Feel::Quiet), apart).unwrap();
+        assert!(describe(ways).unwrap().contains("低め・ゆっくりめだった"));
+        assert_eq!(differs(Some(Feel::Laughing), apart), None);
+        assert_eq!(differs(None, apart), None);
+        assert_eq!(describe([0; 4]), None);
     }
 
     #[test]

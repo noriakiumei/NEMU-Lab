@@ -509,7 +509,7 @@ fn start_listening(app: &AppHandle) {
                     forget_early();
                     crate::chat::note_recalled(missed);
                 }
-                let said = pace::Said::now(Some(audio.ended()), heard_at).feeling(felt, who::told(clip.as_ref(), felt));
+                let said = pace::Said::now(Some(audio.ended()), heard_at).feeling(felt, who::told(clip.as_ref(), felt)).differing(who::differs(clip.as_ref(), felt, &text));
                 // 記録は、返事が決まってから。PASS なら、流したことばとして残す（文字は残さない）
                 let record: crate::chat::Record = Box::new(who::held(&app, clip, score, Some(judged), text.clone(), felt));
                 heard_text(&app, text, false, said, Some(record));
@@ -662,7 +662,7 @@ fn may_cut_in(app: &AppHandle, answer: over::Answer, heard: &str, audio: &engine
 }
 
 /// まわりに人がいるらしいか（入口が覚えている）
-fn crowded() -> bool {
+pub fn crowded() -> bool {
     entry::door().crowded(std::time::Instant::now())
 }
 

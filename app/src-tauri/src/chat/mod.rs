@@ -170,6 +170,8 @@ static VOICE_TURN: AtomicBool = AtomicBool::new(false);
 static VOICE_FEEL: Mutex<Option<Feel>> = Mutex::new(None);
 /// それを頭脳に伝える文（決定 096）。伝えないときは空
 static VOICE_TOLD: Mutex<&'static str> = Mutex::new("");
+/// いまの返事を頼んだ声の、ふだんと違うところを伝える文（試し）
+static VOICE_WAYS: Mutex<String> = Mutex::new(String::new());
 
 /// `VOICE_FEEL` と `VOICE_TOLD` を、返事 1 回のあいだだけ入れておく。次の返事（任せた作業の結果など）に残さない
 struct FeelTurn;
@@ -186,6 +188,7 @@ impl Drop for FeelTurn {
     fn drop(&mut self) {
         *VOICE_FEEL.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *VOICE_TOLD.lock().unwrap_or_else(|e| e.into_inner()) = "";
+        VOICE_WAYS.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 }
 
@@ -661,6 +664,7 @@ async fn send(
     }
     let feel = voiced.and_then(|said| said.feel);
     let feel_turn = FeelTurn::begin(feel, voiced.and_then(|said| said.told));
+    *VOICE_WAYS.lock().unwrap_or_else(|e| e.into_inner()) = voiced.and_then(|said| said.ways).and_then(crate::hear::feel::describe).unwrap_or_default();
     early::decide(voiced.map(|_| (room, text.as_str())));
     if let Some(said) = voiced {
         pace::sent(&app, said, &spoken);
@@ -960,9 +964,9 @@ fn voice_prompt(text: &str, tone: &str) -> String {
 }
 
 /// 声の調子を添えた文と、添えない文から選ぶ。添えるのは、渡したことを記録に残せたときだけ（決定 095）
-fn with_tone(app: &AppHandle, tone: &str, [told, plain]: &[String; 2]) -> String {
-    use crate::see::{sent, Kind, Why};
-    if !tone.is_empty() && !sent(app, &[Kind::Voice], Why::Talked).is_empty() { told.clone() } else { plain.clone() }
+fn with_tone(app: &AppHandle, (tone, kind): (&str, crate::see::Kind), [told, plain]: &[String; 2]) -> String {
+    use crate::see::{sent, Why};
+    if !tone.is_empty() && !sent(app, &[kind], Why::Talked).is_empty() { told.clone() } else { plain.clone() }
 }
 
 /// `owner` に部屋 `room` で 1 回話しかけて、返事を記録に足す（ルーティンのひとことのときは足さない）。
@@ -995,7 +999,9 @@ fn answer(
     let mut voice = None;
     // まだ覚えていないことば（声を添える・返すと決まってから覚える）
     let mut held: Option<&Voiced> = None;
-    let mut tone = "";
+    let mut tone = String::new();
+    // 笑い・歌と、声の違いは、別々にオンオフする
+    let mut kind = crate::see::Kind::Voice;
     // 声を渡せなかったときに、文字だけで頼み直す文
     let mut without_voice = [String::new(), String::new()];
     // 声で話しかけられた返事か（予測を添える。決定 103）
@@ -1006,14 +1012,18 @@ fn answer(
             voice = heard.filter(|heard| heard.sound.is_some());
             by_voice = request.is_some() && VOICE_TURN.swap(false, Ordering::SeqCst);
             let prompt = if by_voice {
-                tone = *VOICE_TOLD.lock().unwrap_or_else(|e| e.into_inner());
+                tone = VOICE_TOLD.lock().unwrap_or_else(|e| e.into_inner()).to_string();
+                if tone.is_empty() {
+                    tone = VOICE_WAYS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    kind = crate::see::Kind::Tone;
+                }
                 // 「見せるもの」でオンにしたときだけ、ネムにだけ伝える（決定 095・096）
-                if !crate::see::signs::fits(room, light, true) || !crate::see::may(app, crate::see::Kind::Voice) {
-                    tone = "";
+                if !crate::see::signs::fits(room, light, true) || !crate::see::may(app, kind) {
+                    tone.clear();
                 }
                 // 声のまま渡すときは、頭脳が自分で聞く
-                without_voice = [voice_prompt(text, tone), voice_prompt(text, "")];
-                if voice.is_none() { with_tone(app, tone, &without_voice) } else { without_voice[1].clone() }
+                without_voice = [voice_prompt(text, &tone), voice_prompt(text, "")];
+                if voice.is_none() { with_tone(app, (&tone, kind), &without_voice) } else { without_voice[1].clone() }
             } else {
                 text.to_string()
             };
@@ -1055,7 +1065,7 @@ fn answer(
             heard.keep(app, room);
         }
         voice = None;
-        prompt = with_tone(app, tone, &without_voice);
+        prompt = with_tone(app, (&tone, kind), &without_voice);
     }
     let turn = voice.map(|_| sound::Turn::begin());
     let mut result = speak(app, slot, room, &prompt, &said, request, voice.or(held), voice.and_then(|heard| heard.sound.as_deref()), asked, by_voice && !light);
@@ -1063,7 +1073,7 @@ fn answer(
     if result.is_err() && voice.is_some() && !STOP.load(Ordering::SeqCst) && sound::may_retry() && SPEECH.lock().is_ok_and(|speech| speech.0.is_empty()) {
         sound::refuse(true);
         sound::text_only();
-        prompt = with_tone(app, tone, &without_voice);
+        prompt = with_tone(app, (&tone, kind), &without_voice);
         result = prepare(slot, owner, mind, light, crate::confirm::full_access(app)).and_then(|_| speak(app, slot, room, &prompt, &said, request, held.filter(|heard| heard.defer), None, asked, by_voice && !light));
         // 文字でもだめなら、声のせいではない
         if result.is_err() {
