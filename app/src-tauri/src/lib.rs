@@ -154,6 +154,7 @@ pub fn run() {
             confirm::set_full_access,
             confirm::set_quick_voice,
             confirm::set_talk_state,
+            confirm::set_tell_cut,
             confirm::set_blocked_apps,
             confirm::set_background,
             preview::ai_takeover,

@@ -222,6 +222,34 @@ fn clock(at: Time) -> String {
     at.format("%H:%M").to_string()
 }
 
+/// 時刻の大まかな区切り。区切りが変わったときだけ渡し直す
+fn period(hour: u32) -> &'static str {
+    match hour {
+        0..=4 => "深夜",
+        5..=10 => "朝",
+        11..=15 => "昼",
+        16..=18 => "夕方",
+        _ => "夜",
+    }
+}
+
+/// いまの時刻と、通話中・まわりの様子。`before` は、この会話で前に渡した分の目印（通話が終わったことを伝える）
+fn around_line(now: Time, call: bool, crowd: bool, before: Option<&str>) -> Line {
+    use chrono::Timelike;
+    let period = period(now.hour());
+    let mut text = format!("いま：{}（{period}）", clock(now));
+    if call {
+        text += "。通話中（ほかのアプリがマイクを使っている）。返事は短くする";
+    } else if before.is_some_and(|key| key.contains("通話")) {
+        text += "。通話は終わった";
+    }
+    if crowd {
+        text += "。まわりで、ほかの人の声がしている";
+    }
+    let key = format!("{}{period}{}{}", now.date_naive(), if call { "通話" } else { "" }, if crowd { "人" } else { "" });
+    Line { kind: Kind::Around, key, text }
+}
+
 /// PC の様子。少し動いただけでは変わらないように、粗い数にする
 #[derive(Debug, Default, Clone, PartialEq)]
 struct Pc {
@@ -322,11 +350,16 @@ pub fn fits(room: Room, light: bool, asked: bool) -> bool {
 pub fn for_chat(app: &AppHandle, conversation: u64) -> String {
     let now = Local::now();
     let noticed = if may(app, Kind::Own) { crate::will::noticed().join("。") } else { String::new() };
+    let around = may(app, Kind::Around).then(|| (crate::hear::call::now(), crate::hear::crowded()));
     let lines = with(|s| {
         // 変わりやすいものを先に。オフの種類は、たまっていないので出ない
         let mut lines: Vec<Line> = [s.touch_line(now), s.work_line(now), s.pc.line()].into_iter().flatten().collect();
         if !noticed.is_empty() {
             lines.push(Line { kind: Kind::Own, key: noticed.clone(), text: format!("あなたが、このごろの自分について気づいたこと：{noticed}") });
+        }
+        if let Some((call, crowd)) = around {
+            let before = s.told.iter().find(|(id, _)| *id == conversation).and_then(|(_, told)| told.get(&Kind::Around));
+            lines.insert(0, around_line(now, call, crowd, before.map(String::as_str)));
         }
         s.choose(conversation, lines)
     });
@@ -458,6 +491,23 @@ mod tests {
         for (room, light, asked) in [(Room::Nelka, false, true), (Room::Group, false, true), (Room::Nemu, true, true), (Room::Nemu, false, false)] {
             assert!(!fits(room, light, asked), "{room:?} {light} {asked}");
         }
+    }
+
+    #[test]
+    fn the_time_and_a_call_are_told_only_when_they_change() {
+        let mut s = Signs::default();
+        let mut tell = |minute, call, crowd| {
+            let before = s.told.first().and_then(|(_, told)| told.get(&Kind::Around)).cloned();
+            let chosen = s.choose(1, vec![around_line(at(minute), call, crowd, before.as_deref())]);
+            s.tell(1, chosen)
+        };
+        assert_eq!(tell(0, false, false), "- いま：10:00（朝）\n");
+        assert_eq!(tell(5, false, false), "");
+        assert!(tell(6, true, false).contains("通話中"));
+        assert_eq!(tell(7, true, false), "");
+        assert!(tell(8, false, false).contains("通話は終わった"));
+        assert!(tell(9, false, true).contains("ほかの人の声"));
+        assert!(tell(70, false, true).contains("（昼）"), "区切りが変わったら渡す");
     }
 
     #[test]

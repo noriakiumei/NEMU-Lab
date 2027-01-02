@@ -81,6 +81,7 @@ fn main() {
             "set_full_access",
             "set_quick_voice",
             "set_talk_state",
+            "set_tell_cut",
             "set_blocked_apps",
             "set_background",
             "ai_takeover",

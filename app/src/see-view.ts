@@ -1,5 +1,5 @@
 // 設定の「見せるもの」（see.ts）の、名前と文だけの部分。中身は src-tauri/src/see/
-export type Kind = "video" | "others" | "titles" | "screen" | "voice" | "work" | "touch" | "pc" | "own" | "song";
+export type Kind = "video" | "others" | "titles" | "screen" | "voice" | "work" | "touch" | "pc" | "own" | "song" | "around" | "tone";
 export type Why = "asked" | "wanted" | "talked";
 export type Seen = { seen: "show" | "talking" | "hidden"; why?: string };
 export type View = {
@@ -43,6 +43,8 @@ export const CONTENTS: [Kind, Text][] = [
 /** 決まった形の短い情報。いつもの頭脳に渡す */
 export const SIGNS: [Kind, Text][] = [
   ["voice", { label: "あなたの笑い・歌", note: "登録した声が、笑っている・歌っているとはっきり分かったときだけ、短い文で伝えます。声は送りません。気持ちの名前は付けません。「声の聞き分け」で「声の調子に、表情と話し方を合わせる」をオンにし、見分けるモデルを用意すると使えます。返事が少し遅くなることがあります。" }],
+  ["tone", { label: "声の高さや速さの違い（試し）", note: "登録した声が、ふだんより高い・低い・大きい・小さい・速い・ゆっくりとはっきり分かったときだけ、聞こえ方だけを短い文で伝えます。数字も気持ちの名前も付けず、声は送りません。「声の聞き分け」で「声の調子に、表情と話し方を合わせる」をオンにすると使えます。返事が少し遅くなることがあります。" }],
+  ["around", { label: "時刻と、通話中・まわりの様子", note: "いまの時刻、通話中か、まわりで人の声がするかを、変わったときだけ伝えます。相手の声やことば、アプリの名前は渡しません。" }],
   ["work", { label: "打っている・離れている", note: "始まりと長さ、アプリの種類。どのキーかは読みません。" }],
   ["touch", { label: "なでる・つかむ・クリック", note: "種類と回数、長さ、場所。" }],
   ["pc", { label: "PC の様子", note: "音量、空き容量、電池。" }],

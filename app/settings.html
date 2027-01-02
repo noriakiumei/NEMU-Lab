@@ -407,6 +407,13 @@
                 </span>
                 <input id="talk-state" class="switch" type="checkbox" role="switch" checked />
               </label>
+              <label class="row">
+                <span class="row-text">
+                  <span class="row-title">止めたとき、どこまで話したかを頭脳に伝える</span>
+                  <span class="row-note">オンにすると、ネムの声を途中で止めたあと、次の話しかけに「どこまで話したところで止められた」と一文添えます。添えるのは、ネムが言った返事の一部だけです。</span>
+                </span>
+                <input id="tell-cut" class="switch" type="checkbox" role="switch" checked />
+              </label>
               <label id="hear-copilot-row" class="row">
                 <span class="row-text">
                   <span class="row-title">Copilot キーを NEMU. の入力に置き換える</span>
@@ -1234,7 +1241,7 @@
                   <tr><th scope="row">Antigravity（Google）</th><td>同じ</td><td>この PC の Antigravity のログイン（Google アカウント）</td></tr>
                 </tbody>
               </table>
-              <p class="card-note">使うのは、この PC に入っている頭脳のうち、選んだ 1 つです。話しかけた声は、この PC の中で文字にしてから送ります。声（音声）そのものは、「声の聞き分け」の「話した声を、そのまま Antigravity に渡す」をオンにしたときだけ、Google に送ります（はじめはオフ）。笑っている・歌っていると分かったこと、打っている・離れていること、NEMU. を触ったこと、PC の様子（音量・電池・空き）は、「見せるもの」で種類ごとにオンにしたときだけ、短い文で送ります（はじめは全部オフ）。聞いている曲の名前は、ネムが気にしたときか、曲のことをたずねたときだけ送ります（「見せるもの」の「曲の名前」。はじめはオン）。</p>
+              <p class="card-note">使うのは、この PC に入っている頭脳のうち、選んだ 1 つです。話しかけた声は、この PC の中で文字にしてから送ります。声（音声）そのものは、「声の聞き分け」の「話した声を、そのまま Antigravity に渡す」をオンにしたときだけ、Google に送ります（はじめはオフ）。笑っている・歌っていると分かったこと、打っている・離れていること、NEMU. を触ったこと、PC の様子（音量・電池・空き）、時刻と通話中・まわりの様子、声の高さや速さの違いは、「見せるもの」で種類ごとにオンにしたときだけ、短い文で送ります（はじめは全部オフ）。聞いている曲の名前は、ネムが気にしたときか、曲のことをたずねたときだけ送ります（「見せるもの」の「曲の名前」。はじめはオン）。</p>
         <div class="card is-attention setup-notice" role="note">
           <p class="row-title">トークンの消費と料金について</p>
           <p class="row-note">AI に接続すると、話しかけるたび、また NEMU. が自分から話しかけるとき（ルーティン）にも、接続先のトークン（利用量）を消費します。契約しているプランによっては、利用料金が発生する場合があります。NEMU. は使った量を数えていないので、使った量と料金は、それぞれのサービスの画面で確かめてください。</p>
