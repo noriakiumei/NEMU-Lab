@@ -1855,7 +1855,7 @@ mod tests {
             assert!(kept_words(Some("袋はいりますか？"), &Limits { keep_dropped: true, ..on }, did).is_some());
         }
         let dir = dir("words");
-        let mut told = Row { said: Some("ネム。".into()), meant: Some("眠い".into()), ..row(Label::None, Part::Talk, Some(0.5)) };
+        let mut told = Row { said: Some("ネム。".into()), again: Some("眠いね".into()), meant: Some("眠い".into()), ..row(Label::None, Part::Talk, Some(0.5)) };
         told.mark(vec![Label::Friend, Label::Me]);
         append(&log_file(&dir), &told).unwrap();
         let read = &super::rows(&dir)[0];
