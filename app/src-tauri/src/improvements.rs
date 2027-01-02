@@ -18,6 +18,8 @@ pub const MEMORY_FUZZY: &str = "memory-fuzzy";
 pub const MEMORY_RETHINK: &str = "memory-rethink";
 /// 使う人のことばから、関係のある日記の行が 1 つ浮かぶ（`memory/assoc.rs`。決定 105）
 pub const MEMORY_ASSOC: &str = "memory-assoc";
+/// 大きな出来事があると、似た前の出来事も忘れにくくする（`will/past.rs`。決定 105）
+pub const MEMORY_SPILL: &str = "memory-spill";
 /// 設定のファイルを、書き終えてから置きかえる
 pub const SAFE_SAVE: &str = "safe-save";
 
@@ -189,7 +191,7 @@ mod tests {
     fn every_id_is_in_the_list() {
         let list: serde_json::Value = serde_json::from_str(include_str!("../../src/improvements.json")).unwrap();
         let ids: Vec<&str> = list["items"].as_array().unwrap().iter().filter_map(|x| x["id"].as_str()).collect();
-        for id in [MEMORY_FUZZY, MEMORY_RETHINK, MEMORY_ASSOC, SAFE_SAVE, WINDOW_PLACE, NIGHT_TOAST, VOICE_NOD, LOCAL_REPLY] {
+        for id in [MEMORY_FUZZY, MEMORY_RETHINK, MEMORY_ASSOC, MEMORY_SPILL, SAFE_SAVE, WINDOW_PLACE, NIGHT_TOAST, VOICE_NOD, LOCAL_REPLY] {
             assert!(ids.contains(&id), "improvements.json に {id} がない");
             assert!(!on(id), "{id} が、はじめからオンになっている");
         }

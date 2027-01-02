@@ -5,6 +5,7 @@
 //! - 浮かんだものは、しばらく浮かびにくくする。同じ話ばかりしないため
 //! - 傾けるのは、もとからある したさ の何割か。足りなさがなければ、思い出しても、つぶやくだけで動かない
 //! - 使う人のことばは残さない。会話で出たことばは、その場で探すのに使うだけ
+//! - 改善でオンにすると、大きな出来事があったとき、似た前の出来事も忘れにくくする（決定 105）
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -13,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use super::core::{next, Scene};
 use super::episodes::{self, Episode, Kept, EPISODES};
+use crate::improvements;
 use crate::life::calendar::Weather;
 
 /// 浮かぶきっかけ
@@ -123,6 +125,15 @@ const TOO_NEW: i64 = 2;
 const DAYS_KEEP: usize = 200;
 const LOG_KEEP: usize = 40;
 const USES_KEEP: usize = 8;
+/// 大きな出来事とみる言い回し（`TOPICS` の言い回しのうち）
+const BIG: &[&str] = &["虹 2 枚", "天井まで回した", "晒された", "殴り合って勝った", "コードが消えた", "新機能を思いついて", "最終回で泣いた"];
+/// 大きな出来事があったとき、忘れにくくする分（点数に足す）
+const LIFT: f64 = 0.25;
+/// 何日前までの似た出来事に効くか、1 回で効く数
+const LIFT_BACK: f64 = 14.0;
+const LIFT_EACH: usize = 3;
+/// 忘れにくくしておく数の上限（よいもの・いやなもの、それぞれ）。いやな記憶ばかりが残らないように
+const LIFT_MAX: usize = 10;
 
 /// 毎日の出来事の話題。箱庭の日記（`life/catalog.rs`）の文から、よかった・いやだったと分かる言い回しだけで見分ける。
 /// どちらとも言えない文は覚えない（まちがった気持ちをつぶやかないため）。先に並ぶものから見る
@@ -254,6 +265,9 @@ struct Event {
     text: String,
     topic: String,
     bad: bool,
+    /// この時刻の大きな出来事に似ていたので、忘れにくい
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lifted_by: Option<NaiveDateTime>,
 }
 
 impl Event {
@@ -261,7 +275,7 @@ impl Event {
         let plain = unquoted(text);
         let hit = |words: &[&str]| words.iter().any(|w| plain.contains(w));
         let topic = TOPICS.iter().find(|t| hit(t.bad) || hit(t.good))?;
-        Some(Self { at, text: text.to_string(), topic: topic.id.into(), bad: hit(topic.bad) })
+        Some(Self { at, text: text.to_string(), topic: topic.id.into(), bad: hit(topic.bad), lifted_by: None })
     }
 
     fn topic(&self) -> Option<&'static Topic> {
@@ -333,6 +347,9 @@ pub struct Past {
     read: Option<NaiveDateTime>,
     /// 浮かんだ記録（古い順）
     log: VecDeque<Surfaced>,
+    /// 改善 `memory-spill` がオンか（`learn` のたびに見直す）
+    #[serde(skip)]
+    spill: bool,
 }
 
 fn days(now: NaiveDateTime, at: NaiveDateTime) -> f64 {
@@ -389,10 +406,18 @@ impl Past {
 
     /// 箱庭の日記の新しい行を覚える。覚えたことを返す
     pub fn learn(&mut self, diary: &[(NaiveDateTime, String)], now: NaiveDateTime) -> Vec<News> {
+        self.learn_with(diary, now, improvements::on(improvements::MEMORY_SPILL))
+    }
+
+    fn learn_with(&mut self, diary: &[(NaiveDateTime, String)], now: NaiveDateTime, spill: bool) -> Vec<News> {
+        self.spill = spill;
         let mut news = Vec::new();
         for (at, text) in diary {
             self.read = self.read.max(Some(*at));
             if self.keep(*at, text) {
+                if spill {
+                    self.lift(*at);
+                }
                 news.extend(self.days.back().and_then(|e| {
                     let topic = e.topic()?;
                     Some(News { at: e.at, topic: topic.id, name: topic.name, kind: topic.kind, bad: e.bad, contest: ["gacha", "argue", "code"].contains(&topic.id) })
@@ -411,6 +436,17 @@ impl Past {
         }
         self.day_uses.retain(|(at, _)| self.days.iter().any(|e| e.at == *at));
         news
+    }
+
+    /// いま覚えた `at` の出来事が大きければ、前の似た出来事（同じ話題で、よい・いやも同じ）を忘れにくくする
+    fn lift(&mut self, at: NaiveDateTime) {
+        let Some(big) = self.event(at).filter(|e| BIG.iter().any(|w| unquoted(&e.text).contains(w))).cloned() else { return };
+        let have = self.days.iter().filter(|e| e.bad == big.bad && e.lifted_by.is_some()).count();
+        let room = LIFT_MAX.saturating_sub(have).min(LIFT_EACH);
+        let similar = |e: &&mut Event| e.topic == big.topic && e.bad == big.bad && e.at < at && days(at, e.at) <= LIFT_BACK && e.lifted_by.is_none();
+        for event in self.days.iter_mut().rev().filter(similar).take(room) {
+            event.lifted_by = Some(at);
+        }
     }
 
     /// デスクトップで自分がしたこと
@@ -439,6 +475,11 @@ impl Past {
         gone.sort_unstable();
         gone.dedup();
         self.days.retain(|e| !hit(e));
+        // 忘れた大きな出来事とのつながりも消す
+        let left: Vec<NaiveDateTime> = self.days.iter().map(|e| e.at).collect();
+        for event in &mut self.days {
+            event.lifted_by = event.lifted_by.filter(|at| left.contains(at));
+        }
         self.tidy();
         gone
     }
@@ -472,7 +513,8 @@ impl Past {
     }
 
     fn day_base(&self, event: &Event, now: NaiveDateTime) -> f64 {
-        (traces(now, &[event.at]) + traces(now, self.uses_of(Which::Day(event.at)))).ln()
+        let lift = if self.spill && event.lifted_by.is_some() { LIFT } else { 0.0 };
+        (traces(now, &[event.at]) + traces(now, self.uses_of(Which::Day(event.at)))).ln() + lift
     }
 
     fn past_base(&self, episode: &Episode, now: NaiveDateTime) -> f64 {
