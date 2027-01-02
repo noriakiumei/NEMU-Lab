@@ -1002,8 +1002,15 @@ fn nod_aloud(app: &AppHandle, spoken: f32, audio: engine::Audio, clip: Option<wh
         return;
     }
     let known = *FOR_NEMU.lock().unwrap_or_else(|e| e.into_inner());
-    if !gate::may_nod(&gate::Around { crowd: crowded(), ..around_since(spoken) }, known) {
-        return missed("打たない：ネムへの話しかけと分からない・通話中");
+    let around = gate::Around { crowd: crowded(), ..around_since(spoken) };
+    if !gate::may_nod(&around, known) {
+        return missed(if around.call {
+            "打たない：通話中"
+        } else if around.crowd {
+            "打たない：まわりに人がいるらしい"
+        } else {
+            "打たない：ネムへの話しかけとまだ分からない（ネムが話し終えた直後ではない）"
+        });
     }
     let (app, at) = (app.clone(), std::time::Instant::now());
     std::thread::spawn(move || {

@@ -13,10 +13,10 @@ const LIKELY: f32 = 0.62;
 const EVERY_PREDICTED: usize = 4;
 
 /// 「相づちをもっと多くする」（`nod-more`）のときの `EVERY`・`EVERY_PREDICTED`・`LIKELY`。
-/// 2 秒あけは当たりが減り、しきい値 0.5 はアプリの版では測っていない
+/// 公開の会話の録音で、人の相づちは毎分 3.3 回。0.45・2 秒あけは毎分 8 回で、拾う割合は上がるが合う割合は少し下がる（アプリの版では測っていない）
 const EVERY_MORE: usize = 6;
 const EVERY_PREDICTED_MORE: usize = 2;
-const LIKELY_MORE: f32 = 0.5;
+const LIKELY_MORE: f32 = 0.45;
 
 /// 起動してからの、相づちの回数と打たなかった理由。話した中身は持たない
 static TALLY: std::sync::Mutex<Vec<(&str, u32)>> = std::sync::Mutex::new(Vec::new());
