@@ -470,18 +470,19 @@ fn start_listening(app: &AppHandle) {
                 let cut_in = CUT_IN.lock().unwrap_or_else(|e| e.into_inner()).take();
                 forget_cut_in();
                 // 黙ってから先に文字にしてあれば、それを使う
-                let (text, score) = match early_text() {
-                    Some((text, score, measured)) => {
+                let (text, score, mut spent) = match early_text() {
+                    Some((text, score, measured, spent)) => {
                         if let Some(clip) = clip.as_mut() {
                             clip.measured = measured;
                         }
-                        (text, score)
+                        (text, score, pace::Spent { early: true, ..spent })
                     }
                     None => match both(&app, &audio, clip.as_mut()) {
                         Some(both) => both,
                         None => return who::note(&app, clip, who::Part::Talk, who::Did::Dropped, None, Some(who::Judgement::NO_WORDS), None),
                     },
                 };
+                spent.got = Some(std::time::Instant::now());
                 let voice = whose(score, clip.as_ref(), &audio);
                 // ことばにならない声は、本人の声のとき（笑い声など）だけ。ほかは、物音かもしれない
                 if !text.trim().is_empty() || voice == gate::Voice::Mine {
@@ -547,7 +548,10 @@ fn start_listening(app: &AppHandle) {
                 if answered_here(&app, &text, felt, around.busy || cut_in.is_some()) {
                     return who::note_felt(&app, clip, who::Part::Talk, who::Did::Local, score, Some(judged), Some(&text), None);
                 }
-                if crate::chat::sound::fits(audio.samples(), audio.rate()) && who::may_send(&app, clip.as_ref(), score) {
+                let since = std::time::Instant::now();
+                let as_sound = crate::chat::sound::fits(audio.samples(), audio.rate()) && who::may_send(&app, clip.as_ref(), score);
+                spent.check = since.elapsed().as_secs_f32();
+                if as_sound {
                     crate::chat::sound::offer(heard_at, &text, audio.samples(), audio.rate());
                 } else {
                     crate::chat::sound::forget();
@@ -557,7 +561,7 @@ fn start_listening(app: &AppHandle) {
                     forget_early();
                     crate::chat::note_recalled(missed);
                 }
-                let said = pace::Said::now(Some(audio.ended()), heard_at).feeling(felt, who::told(clip.as_ref(), felt)).differing(who::differs(clip.as_ref(), felt, &text));
+                let said = pace::Said::now(Some(audio.ended()), heard_at).after(spent).feeling(felt, who::told(clip.as_ref(), felt)).differing(who::differs(clip.as_ref(), felt, &text));
                 // 記録は、返事が決まってから。PASS なら、流したことばとして残す（文字は残さない）
                 let record: crate::chat::Record = Box::new(who::held(&app, clip, score, Some(judged), text.clone(), felt, (audio.samples(), audio.rate())));
                 heard_text(&app, text, false, said, Some(record));
@@ -838,18 +842,27 @@ fn said(voice: gate::Voice, score: Option<f32>, clip: Option<&who::Clip>, began:
 }
 
 /// 言い終えた声を文字にするのと並べて、点数を出し、調子を測る（`Clip::measured` に入れる）。文字にできなければ None
-fn both(app: &AppHandle, audio: &engine::Audio, clip: Option<&mut who::Clip>) -> Option<(String, Option<who::Score>)> {
-    let (text, score, measured) = std::thread::scope(|scope| {
+fn both(app: &AppHandle, audio: &engine::Audio, clip: Option<&mut who::Clip>) -> Option<(String, Option<who::Score>, pace::Spent)> {
+    let (text, score, measured, spent) = std::thread::scope(|scope| {
         let sound = clip.as_deref();
-        let score = sound.map(|clip| scope.spawn(|| who::score(app, &clip.voice)));
-        let measured = sound.map(|clip| scope.spawn(|| who::measure(app, clip)));
-        let text = transcribed(app, audio);
-        (text, score.and_then(|score| score.join().ok().flatten()), measured.and_then(|measured| measured.join().ok().flatten()))
+        let score = sound.map(|clip| scope.spawn(|| pace::timed(|| who::score(app, &clip.voice))));
+        let measured = sound.map(|clip| scope.spawn(|| pace::timed(|| who::measure(app, clip))));
+        let (text, stt) = pace::timed(|| transcribed(app, audio));
+        let score = score.and_then(|score| score.join().ok());
+        let measured = measured.and_then(|measured| measured.join().ok());
+        let spent = pace::Spent {
+            stt: Some(stt),
+            score: score.map(|(_, span)| span),
+            score_ms: score.and_then(|(score, _)| score).map(|score| score.ms),
+            tone: measured.map(|(_, span)| span),
+            ..Default::default()
+        };
+        (text, score.and_then(|(score, _)| score), measured.and_then(|(measured, _)| measured), spent)
     });
     if let Some(clip) = clip {
         clip.measured = measured;
     }
-    Some((text?, score))
+    Some((text?, score, spent))
 }
 
 /// 話している途中の文字の番号。新しい声・話し終わりで進め、遅れてできた前の文字を出さない
@@ -905,13 +918,26 @@ fn emit_words(app: &AppHandle, text: &str, done: bool) {
 /// 先に始めた用意（決定 071）の番号。話が続いたら進める（前の番号の用意は、もう要らない）
 static EARLY: AtomicU64 = AtomicU64::new(0);
 /// 先に文字にしたことばと、声の点数と、声の調子
-type Early = (String, Option<who::Score>, Option<who::Measured>);
+type Early = (String, Option<who::Score>, Option<who::Measured>, pace::Spent);
 /// その受け取り口
 static EARLY_TEXT: Mutex<Option<Receiver<Early>>> = Mutex::new(None);
 /// いまの用意（番号）で、黙ってから話し終わりとみるまでの長さ（秒）。番号が違えば pause::WAIT（決定 079）
 static PATIENCE: Mutex<(u64, f32)> = Mutex::new((0, pause::WAIT));
 /// 先の文字起こしが終わるのを、話し終わってから待つ長さ。過ぎたら、ふつうに文字にする
 const EARLY_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// 並べて出した点数と調子を受け取り、かかった時刻をまとめる
+fn results(stt: pace::Span, score: &Receiver<(Option<who::Score>, pace::Span)>, measured: &Receiver<(Option<who::Measured>, pace::Span)>) -> (Option<who::Score>, Option<who::Measured>, pace::Spent) {
+    let (score, measured) = (score.recv().ok(), measured.recv().ok());
+    let spent = pace::Spent {
+        stt: Some(stt),
+        score: score.map(|(_, span)| span),
+        score_ms: score.and_then(|(score, _)| score).map(|score| score.ms),
+        tone: measured.map(|(_, span)| span),
+        ..Default::default()
+    };
+    (score.and_then(|(score, _)| score), measured.and_then(|(measured, _)| measured), spent)
+}
 
 /// 0.3 秒の黙りで頭脳に渡した用意の番号（`EARLY`）。そのあと声がなければ、0.9 秒の黙りでは作り直さない
 static LULLED: AtomicU64 = AtomicU64::new(u64::MAX);
@@ -938,8 +964,8 @@ fn prepare_early(app: &AppHandle, audio: engine::Audio, clip: Option<who::Clip>,
     if let Some(clip) = clip.clone() {
         let (app, sound) = (app.clone(), clip.voice.clone());
         let toned = app.clone();
-        std::thread::spawn(move || scored.send(who::score_while(&app, &sound, || EARLY.load(Ordering::SeqCst) == number)));
-        std::thread::spawn(move || measures.send(who::measure(&toned, &clip)));
+        std::thread::spawn(move || scored.send(pace::timed(|| who::score_while(&app, &sound, || EARLY.load(Ordering::SeqCst) == number))));
+        std::thread::spawn(move || measures.send(pace::timed(|| who::measure(&toned, &clip))));
     } else {
         drop((scored, measures));
     }
@@ -955,14 +981,15 @@ fn prepare_early(app: &AppHandle, audio: engine::Audio, clip: Option<who::Clip>,
         if still() {
             pace::transcribed(since);
         }
+        let stt = (since, std::time::Instant::now());
         let text = text.trim().to_string();
         // 名前を呼んだだけ：用件が続くかを長めに待ち、頭脳には渡さない（`hail_check` が返事をする）
         if hailing() && hail::bare(&text) {
             if !lull {
                 be_patient(number, pause::wait(words::Ending::Open));
             }
-            let score = score.recv().ok().flatten();
-            let _ = tx.send((text, score, measured.recv().ok().flatten()));
+            let (score, measured, spent) = results(stt, &score, &measured);
+            let _ = tx.send((text, score, measured, spent));
             return;
         }
         let ending = words::ending(&text);
@@ -971,8 +998,8 @@ fn prepare_early(app: &AppHandle, audio: engine::Audio, clip: Option<who::Clip>,
         if hand {
             be_patient(number, pause::wait(ending));
         }
-        let score = score.recv().ok().flatten();
-        let _ = tx.send((text.clone(), score, measured.recv().ok().flatten()));
+        let (score, measured, spent) = results(stt, &score, &measured);
+        let _ = tx.send((text.clone(), score, measured, spent));
         if text.is_empty() || !hand || !still() {
             return;
         }
