@@ -13,7 +13,7 @@ const element = () => {
 };
 const parts = new Map(["#camera-now", "#camera", "#camera-note", "#camera-video", "#camera-shoot", "#camera-cancel"].map((id) => [id, element()]));
 let opened = 0;
-globalThis.document = { querySelector: (id) => parts.get(id), addEventListener() {} };
+globalThis.document = { querySelector: (id) => parts.get(id), addEventListener() {}, dispatchEvent() {} };
 globalThis.window = { addEventListener() {}, setTimeout: () => 0, setInterval: () => 0, clearTimeout() {}, clearInterval() {} };
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: { mediaDevices: { getUserMedia: async () => (opened++, { getTracks: () => [] }) } } });
 

@@ -1,5 +1,5 @@
 // 設定の「見せるもの」（see.ts）の、名前と文だけの部分。中身は src-tauri/src/see/
-export type Kind = "video" | "others" | "titles" | "screen" | "voice" | "work" | "touch" | "pc" | "own" | "song" | "around" | "tone" | "camera";
+export type Kind = "video" | "others" | "titles" | "screen" | "voice" | "work" | "touch" | "pc" | "own" | "song" | "around" | "tone" | "camera" | "face";
 export type Why = "asked" | "wanted" | "talked";
 export type Seen = { seen: "show" | "talking" | "hidden"; why?: string };
 export type View = {
@@ -43,6 +43,7 @@ export const CONTENTS: [Kind, Text][] = [
 CONTENTS.push(["camera", { label: "カメラ", note: "チャットの「カメラで見せる」を押すか、「カメラで見て」と頼むと、この PC のカメラの映りを出します。「撮って見せる」を押した 1 枚だけを、外の AI の会社へ送ります。写真はファイルに残さず、チャットの記録にも残しません。カメラは、映りを出しているあいだだけ開きます。", leaks: "後ろにいる人や、部屋の中の物も、そのまま写ります。撮る前に、映りを確かめてください。" }]);
 /** 決まった形の短い情報。いつもの頭脳に渡す */
 export const SIGNS: [Kind, Text][] = [
+  ["face", { label: "表情と顔の向き（カメラ）", note: "オンのあいだ PC のカメラを開き、この PC の中で顔の動きを読みます。映像は残さず、送りません。「口角が上がった」「うなずいた」「横を向いた」のような短いことばだけを、話しかけたときに外の AI の会社へ送ります。気持ちは決めつけません。通話中は閉じます。", leaks: "暗い部屋や横向き、眼鏡などで、読み違えることがあります。2 人以上の顔が映ると読むのをやめますが、映った 1 人があなたかどうかは見分けません。" }],
   ["voice", { label: "あなたの笑い・歌", note: "登録した声が、笑っている・歌っているとはっきり分かったときだけ、短い文で伝えます。声は送りません。気持ちの名前は付けません。「声の聞き分け」で「声の調子に、表情と話し方を合わせる」をオンにし、見分けるモデルを用意すると使えます。返事が少し遅くなることがあります。" }],
   ["tone", { label: "声の高さや速さの違い（試し）", note: "登録した声が、ふだんより高い・低い・大きい・小さい・速い・ゆっくりとはっきり分かったときだけ、聞こえ方だけを短い文で伝えます。数字も気持ちの名前も付けず、声は送りません。「声の聞き分け」で「声の調子に、表情と話し方を合わせる」をオンにすると使えます。返事が少し遅くなることがあります。" }],
   ["around", { label: "時刻と、通話中・まわりの様子", note: "いまの時刻、通話中か、まわりで人の声がするかを、変わったときだけ伝えます。相手の声やことば、アプリの名前は渡しません。" }],
@@ -97,7 +98,7 @@ export function canCamera(view: Pick<View, "on" | "pausedUntil">): boolean {
 }
 
 /** チャットの上の印。何もオンでなければ出さない。押すと、止める・やめるが 1 回で替わる */
-export function mark(view: Pick<View, "on" | "pausedUntil" | "listening">): { text: string; title: string } | null {
+export function mark(view: Pick<View, "on" | "pausedUntil" | "listening">, camera = false): { text: string; title: string } | null {
   // 「曲の名前」は、はじめからオンなので、それだけでは印を出さない
   const on = view.on.filter((kind) => kind !== "song");
   if (on.length === 0) return null;
@@ -106,7 +107,7 @@ export function mark(view: Pick<View, "on" | "pausedUntil" | "listening">): { te
   }
   if (view.listening) return { text: "通話を聞いている", title: "通話の相手のことばを、AI に見せられるようにしている。押すと、やめてオフに戻す" };
   const names = on.map((kind) => LABELS.get(kind)).join("・");
-  return { text: "見ている", title: `ネムに見せているもの：${names}。押すと、1 時間止める` };
+  return { text: camera ? "カメラで見ている" : "見ている", title: `ネムに見せているもの：${names}。押すと、1 時間止める` };
 }
 
 export function stateText(view: Pick<View, "on" | "pausedUntil">): string {

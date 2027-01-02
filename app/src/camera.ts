@@ -69,6 +69,8 @@ export function setupCamera(options: {
   /** 開き直した・閉じた回数。待っているあいだに増えた開き方は、やめる */
   let turn = 0;
 
+  /** 顔を読むしくみ（face-watch.ts）に、映りを出している・しまったと知らせる */
+  const preview = (open: boolean) => document.dispatchEvent(new CustomEvent("camera-preview", { detail: open }));
   const release = () => {
     turn++;
     session.stop();
@@ -80,12 +82,14 @@ export function setupCamera(options: {
   const close = () => {
     release();
     panel.hidden = true;
+    preview(false);
   };
   const open = async () => {
     if (!allowed || !here) return;
     release();
     const mine = turn;
     panel.hidden = false;
+    preview(true);
     video.hidden = false;
     note.textContent = "カメラを開いています。";
     try {
@@ -106,6 +110,7 @@ export function setupCamera(options: {
       if (mine !== turn) return;
       release();
       video.hidden = true;
+      preview(false);
       note.textContent = problemText(error);
     }
   };

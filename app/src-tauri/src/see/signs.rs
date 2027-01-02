@@ -50,6 +50,44 @@ pub enum Side {
     Right,
 }
 
+/// カメラで読んだ顔の出来事（`app/src/face.ts` の Face と同じ）。決まったものだけで、ことばは入れられない
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Face {
+    Smile,
+    MouthOpen,
+    EyesClosed,
+    FacingScreen,
+    FacingAside,
+    FacingDown,
+    Nod,
+    Shake,
+    Gone,
+    Back,
+}
+
+impl Face {
+    fn words(self) -> &'static str {
+        match self {
+            Face::Smile => "口角が上がった",
+            Face::MouthOpen => "口が開いた",
+            Face::EyesClosed => "目を閉じた",
+            Face::FacingScreen => "画面のほうを向いた",
+            Face::FacingAside => "横を向いた",
+            Face::FacingDown => "下を向いた",
+            Face::Nod => "うなずいた",
+            Face::Shake => "首を横に振った",
+            Face::Gone => "顔が見えなくなった",
+            Face::Back => "また顔が見えた",
+        }
+    }
+}
+
+/// 顔の出来事を渡すのは、起きてからこの長さまで
+const FACE_FOR: Duration = Duration::seconds(60);
+/// 覚えておく顔の出来事の数
+const FACES: usize = 12;
+
 /// 始まりと終わり
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Span {
@@ -71,6 +109,8 @@ struct Signs {
     /// 見はじめたとき。離れていた長さを、これより前にさかのぼらせない
     since: Option<Time>,
     touches: Vec<(Time, Touch, u32, Option<Side>)>,
+    /// 顔の出来事（`face.ts` が読んだもの）
+    faces: Vec<(Time, Face)>,
     /// 会話の番号と、そこで渡した中身（種類ごと）
     told: Vec<(u64, HashMap<Kind, String>)>,
 }
@@ -172,6 +212,19 @@ impl Signs {
         Some(Line { kind: Kind::Touch, key: last.0.to_string(), text: format!("この 10 分にされたこと：{}", parts.join("、")) })
     }
 
+    fn saw(&mut self, face: Face, now: Time) {
+        self.faces.push((now, face));
+        let extra = self.faces.len().saturating_sub(FACES);
+        self.faces.drain(..extra);
+    }
+
+    fn face_line(&self, now: Time) -> Option<Line> {
+        let recent: Vec<_> = self.faces.iter().filter(|(at, _)| now - *at < FACE_FOR).collect();
+        let last = recent.last()?;
+        let words = recent.iter().map(|(_, face)| face.words()).collect::<Vec<_>>().join("、");
+        Some(Line { kind: Kind::Face, key: last.0.to_string(), text: format!("カメラに映った使う人の、この 1 分の動き（起きた順）：{words}。動きだけで、気持ちは分からない") })
+    }
+
     /// この種類を、いま見てよくない：たまっていた分も捨てる
     fn drop(&mut self, kind: Kind) {
         match kind {
@@ -183,6 +236,7 @@ impl Signs {
                 self.since = None;
             }
             Kind::Touch => self.touches.clear(),
+            Kind::Face => self.faces.clear(),
             Kind::Pc => self.pc = Pc::default(),
             _ => {}
         }
@@ -317,6 +371,15 @@ pub fn touched(app: &AppHandle, touch: Touch, ms: u32, side: Option<Side>) {
     with(|s| s.touched(touch, ms, side, Local::now()));
 }
 
+/// カメラの画面から：顔の出来事。`others` は、ほかの人の顔が映ったので、読んだ分を捨てる
+pub fn faces(app: &AppHandle, faces: &[Face], others: bool) {
+    if !may(app, Kind::Face) || others {
+        return drop(Kind::Face);
+    }
+    let now = Local::now();
+    with(|s| faces.iter().take(FACES).for_each(|face| s.saw(*face, now)));
+}
+
 /// 離れているあいだと PC の様子を、1 分ごとに見る
 pub fn watch(app: &AppHandle) {
     let app = app.clone();
@@ -349,11 +412,15 @@ pub fn fits(room: Room, light: bool, asked: bool) -> bool {
 /// 話しかけられたとき、ネムの頭脳に添える文。オンの種類で、前と変わったものがなければ空
 pub fn for_chat(app: &AppHandle, conversation: u64) -> String {
     let now = Local::now();
+    // 通話中は、顔の動きを渡さない（画面が 5 秒ごとに閉じるまでの分も）
+    if may(app, Kind::Face) && crate::hear::call::now() {
+        drop(Kind::Face);
+    }
     let noticed = if may(app, Kind::Own) { crate::will::noticed().join("。") } else { String::new() };
     let around = may(app, Kind::Around).then(|| (crate::hear::call::now(), crate::hear::crowded()));
     let lines = with(|s| {
         // 変わりやすいものを先に。オフの種類は、たまっていないので出ない
-        let mut lines: Vec<Line> = [s.touch_line(now), s.work_line(now), s.pc.line()].into_iter().flatten().collect();
+        let mut lines: Vec<Line> = [s.face_line(now), s.touch_line(now), s.work_line(now), s.pc.line()].into_iter().flatten().collect();
         if !noticed.is_empty() {
             lines.push(Line { kind: Kind::Own, key: noticed.clone(), text: format!("あなたが、このごろの自分について気づいたこと：{noticed}") });
         }
@@ -402,6 +469,20 @@ mod tests {
         let lines = [s.touch_line(at(minute)), s.work_line(at(minute))].into_iter().flatten().collect();
         let chosen = s.choose(conversation, lines);
         s.tell(conversation, chosen)
+    }
+
+    #[test]
+    fn what_the_face_did_is_told_once_and_only_while_new() {
+        let mut s = Signs::default();
+        s.saw(Face::Smile, at(0));
+        s.saw(Face::Nod, at(0));
+        let line = s.face_line(at(0)).unwrap();
+        assert!(line.text.contains("口角が上がった、うなずいた。動きだけ"), "{}", line.text);
+        assert!(s.face_line(at(2)).is_none(), "古いものは渡さない");
+        (0..99).for_each(|_| s.saw(Face::Nod, at(3)));
+        assert_eq!(s.faces.len(), FACES);
+        s.drop(Kind::Face);
+        assert!(s.face_line(at(3)).is_none());
     }
 
     #[test]
