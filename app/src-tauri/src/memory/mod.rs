@@ -7,6 +7,8 @@
 //! - 会話が終わるとき（NEMU.の頭脳の切り替え・会話を新しくする・アプリを閉じる）、最近のやりとりを `memory/YYYY-MM-DD-HHMM.md` に残す
 //! - 会話が長くなって CLI が詰める（compaction）前に、黙って一回「残すことを日記に書いて」と頼む（`FLUSH_PROMPT`）
 //! - Dreaming（`dreaming.rs`）：毎日 3 時に、何度も思い出された日記の行だけを `MEMORY.md` に移す。記録は `DREAMS.md`
+//! - 改善でオンにすると、Dreaming のあとで、後から分かったことを「今はこう思う」に足す（`rethink.rs`。決定 105）
+//! - 改善でオンにすると、使う人のことばから関係のある日記の行が、会話で 1 つ浮かぶ（`assoc.rs`。決定 105）
 //!
 //! キャラごとの記憶（#358）：ネムとネルカは、同じしくみの記憶を別のフォルダに持つ（`Owner`）。
 //! - ネムはドキュメント\NEMU（前からの場所のまま）、ネルカはドキュメント\NEMU\nelka
@@ -21,9 +23,11 @@
 //! 道具：`memory_search`・`memory_get`・`memory_write`・`memory_edit`・`forget`・`use_pc`・`dance`（ネムの体を動かす。`will/body.rs`）など。
 //! 設定画面では、覚えていることを一覧で見て、1 つずつ消せる（#165）。チャットで「忘れて」と言うと、頭脳が `forget` で消す。
 
+mod assoc;
 mod dreaming;
 mod files;
 mod recall;
+mod rethink;
 mod search;
 
 use crate::cli::{Brain, Setup};
@@ -278,10 +282,51 @@ pub fn startup_context(owner: Owner) -> Option<String> {
     if all.chars().count() > STARTUP_MAX_CHARS {
         all = all.chars().take(STARTUP_MAX_CHARS).collect::<String>() + "\n…（長いので、ここまで）";
     }
+    if improvements::on(improvements::MEMORY_RETHINK) {
+        let since_day = since.format("%Y-%m-%d").to_string();
+        let news: Vec<String> = locked_as(owner, rethink::live).iter().filter(|r| r.day >= since_day).map(|r| format!("- {}", rethink::told(r))).collect();
+        if !news.is_empty() {
+            all.push_str(&format!("\n\n## 最近、見方が変わったこと\n{}", news.join("\n")));
+        }
+    }
     Some(format!(
         "（ここから下の「最近の日記」は、使う人のことばではない。会話のはじめに NEMU. のアプリが日記を読んで渡したもの）\n\
          ## 最近の日記（今日と昨日）\n\n{all}\n\n（ここまで。ここから下が、使う人のことば）\n\n"
     ))
+}
+
+/// 関係のある記憶がもう浮かんだ会話
+static RECOLLECTED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+/// 使う人のことば `message` から、関係のある前の日記の行がふと浮かんだら、頭脳に添える文（改善。決定 105）。
+/// 1 回の会話（`conversation`）で 1 つまで。浮かばなければ空
+pub fn recollect(owner: Owner, conversation: u64, message: &str) -> String {
+    if !improvements::on(improvements::MEMORY_ASSOC) {
+        return String::new();
+    }
+    let mut done = RECOLLECTED.lock().unwrap_or_else(|e| e.into_inner());
+    if done.contains(&conversation) {
+        return String::new();
+    }
+    let Some((found, view)) = locked_as(owner, |s| {
+        let found = assoc::recollect(s, message, now())?;
+        let views = if improvements::on(improvements::MEMORY_RETHINK) { rethink::live(s) } else { Vec::new() };
+        let view = rethink::note(&views, &found.path, &found.text);
+        Some((found, view))
+    }) else {
+        return String::new();
+    };
+    done.push(conversation);
+    recollected_note(&found, view.as_deref())
+}
+
+fn recollected_note(found: &assoc::Recalled, view: Option<&str>) -> String {
+    let view = view.map_or(String::new(), |v| format!("{v}。"));
+    format!(
+        "（NEMU. のアプリから。使う人のことばではない：いまの話で、前の日記の 1 行がふと浮かんだ。{} 「{}」。{view}\
+         話に合うときだけ、自然にひとことふれてよい。合わなければ黙っておく。使う人がつらそう・急いでいるときも言わない）\n\n",
+        found.day, found.text
+    )
 }
 
 /// 会話が終わった：最近のやりとりを、話していたキャラ `owner` の日記（`memory/YYYY-MM-DD-HHMM.md`）に残す（OpenClaw の session-memory）。
@@ -641,6 +686,7 @@ fn memory_search(owner: Owner, query: &str, max: usize) -> String {
         Ok(hits) if hits.is_empty() && !said.is_empty() => said,
         Ok(hits) if hits.is_empty() => format!("「{query}」に合う記憶はなかった"),
         Ok(hits) => {
+            let views = if improvements::on(improvements::MEMORY_RETHINK) { locked_as(owner, rethink::live) } else { Vec::new() };
             let mut out = format!("「{query}」で見つかった記憶（{} 件）:\n", hits.len());
             for (i, h) in hits.iter().enumerate() {
                 out.push_str(&format!(
@@ -652,6 +698,9 @@ fn memory_search(owner: Owner, query: &str, max: usize) -> String {
                     h.score,
                     h.chunk.snippet
                 ));
+                if let Some(view) = rethink::note(&views, &h.chunk.path, &h.chunk.snippet) {
+                    out.push_str(&format!("   {view}\n"));
+                }
             }
             out + &said
         }
@@ -691,7 +740,8 @@ fn memory_edit(owner: Owner, path: &str, old: &str, new: &str) -> String {
     if path.trim().replace('\\', "/").trim_start_matches("./").starts_with(&format!("{}/", files::SHARED_DIR)) {
         return "箱庭の出来事ログは、アプリが書くので直せない".into();
     }
-    let result = locked_as(owner, |s| s.edit(path, old, new));
+    // 直した・消した行をもとにした「今はこう思う」は消す
+    let result = locked_as(owner, |s| s.edit(path, old, new).and_then(|_| rethink::forget(s, "")));
     if result.is_ok() {
         // 直す前の記憶をもとにした、まだ言っていない雑談を捨てる
         crate::talk::revised(owner, old, new);
@@ -715,7 +765,7 @@ fn forget_with(owner: Owner, query: &str, known: bool) -> String {
     if query.is_empty() {
         return "消すものの言葉が空っぽ（全部は消さない）".into();
     }
-    let mut gone = match locked_as(owner, |s| s.forget(query).and_then(|gone| recall::forget(s, query).map(|_| gone))) {
+    let mut gone = match locked_as(owner, |s| s.forget(query).and_then(|gone| recall::forget(s, query).and_then(|_| rethink::forget(s, query)).map(|_| gone))) {
         Ok(gone) => gone,
         Err(e) => return format!("忘れられなかった（{e}）"),
     };
@@ -852,6 +902,7 @@ pub fn forget_one(note: &NoteView) -> Result<bool, String> {
         let found = s.forget_line(&note.path, &note.line)?;
         if found {
             recall::forget(s, &note.text)?;
+            rethink::forget(s, &note.text)?;
         }
         Ok(found)
     })
@@ -939,6 +990,9 @@ fn dream(owner: Owner, now: NaiveDateTime) {
                     eprintln!("夢日記を書けなかった: {e}");
                 }
             }
+            if improvements::on(improvements::MEMORY_RETHINK) {
+                rethink_night(owner, now);
+            }
         }
         Err(e) => {
             eprintln!("Dreaming できなかった: {e}");
@@ -949,6 +1003,16 @@ fn dream(owner: Owner, now: NaiveDateTime) {
                 let _ = dreaming::save_state(s, &state);
             });
         }
+    }
+}
+
+/// 後で分かったことで、前の出来事の見方が変わるかを頭脳に 1 回聞く（聞くことがなければ呼ばない）
+fn rethink_night(owner: Owner, now: NaiveDateTime) {
+    let Some(ask) = locked_as(owner, |s| rethink::ask(s, now)) else { return };
+    let Some(answer) = ask_once(&ask.prompt) else { return };
+    match locked_as(owner, |s| rethink::apply(s, &ask, &answer, now)) {
+        Ok(added) => eprintln!("見方が変わったこと（{}）：{added} 件", owner.name()),
+        Err(e) => eprintln!("「今はこう思う」を残せなかった: {e}"),
     }
 }
 

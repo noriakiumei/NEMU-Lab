@@ -1905,6 +1905,11 @@ fn compose(app: &AppHandle, agent: &mut Agent, room: Room, prompt: &str, request
     let inner = if crate::see::signs::fits(room, agent.light, request.is_some()) { inner + &crate::see::signs::for_chat(app, agent.conversation) } else { inner };
     // ネムが自分からしたこと（意思）と、話に出てきた昔のこと。前に渡したのと同じなら空
     let inner = if owner == Owner::Nemu && !agent.light { inner + &crate::will::for_chat(room, agent.conversation, request, !matches!(when, When::Ahead(_))) + &crate::will::body::for_chat(agent.conversation, request) } else { inner };
+    // 使う人のことばから、関係のある前の記憶が浮かぶ（改善。決定 105）。日記は使う人とのことなので、個チャだけ
+    let inner = match request {
+        Some(request) if !agent.light && room != Room::Group => inner + &memory::recollect(owner, agent.conversation, request),
+        _ => inner,
+    };
     // ネムの推測の書き方と、その記録（設定でオンのときの、ネムとの個チャだけ）
     let inner = if owner == Owner::Nemu && room == Room::Nemu && !agent.light && request.is_some() { inner + &crate::talk::guess::for_chat(crate::talk::heavy_in(room) || matches!(when, When::Ahead(text) if crate::talk::words::feeling(text).is_some_and(|(f, _)| f.heavy()))) } else { inner };
     let unheard = if std::mem::take(&mut agent.unheard) { UNHEARD } else { "" };

@@ -252,3 +252,43 @@ fn forgetting_and_a_clock_that_went_back() {
     assert!(past.forget(&["爆死".into()]) == ["ガチャ"]);
     assert!(past.days.is_empty() && past.day_uses.is_empty() && past.log.len() == 1);
 }
+
+/// 大きな出来事があると、前の似た出来事も忘れにくくなる（改善がオンのときだけ）
+#[test]
+fn a_big_event_keeps_similar_ones_longer() {
+    let start = at(1, 10, 12);
+    let diary = [
+        (start, "10 連で爆死".to_string()),
+        (start + Duration::hours(1), "X で平行線のレスバ".to_string()),
+        (start + Duration::days(2), "天井まで回した".to_string()),
+    ];
+    let mut on = Past::default();
+    let mut off = Past::default();
+    on.learn_with(&diary, start + Duration::days(2), true);
+    off.learn_with(&diary, start + Duration::days(2), false);
+    let lifted = |p: &Past| p.days.iter().filter(|e| e.lifted_by.is_some()).map(|e| e.text.clone()).collect::<Vec<_>>();
+    assert_eq!(lifted(&on), ["10 連で爆死"]);
+    assert!(lifted(&off).is_empty());
+    // 前なら消えるころにも残る。オフにすると、前と同じに戻る
+    let later = start + Duration::days(500);
+    let mut switched = on.clone();
+    on.learn_with(&[], later, true);
+    off.learn_with(&[], later, false);
+    switched.learn_with(&[], later, false);
+    assert_eq!(on.days.iter().map(|e| e.text.as_str()).collect::<Vec<_>>(), ["10 連で爆死"]);
+    assert!(off.days.is_empty() && switched.days.is_empty());
+}
+
+/// いやな出来事ばかりが残らないように、上限がある。大きな出来事を忘れたら、つながりも消える
+#[test]
+fn the_lift_is_capped_and_forgotten_with_its_cause() {
+    let start = at(1, 1, 12);
+    let mut past = Past::default();
+    for i in 0..30 {
+        let when = start + Duration::days(i * 2);
+        past.learn_with(&[(when, "10 連で爆死".into()), (when + Duration::hours(1), "天井まで回した".into())], when + Duration::hours(1), true);
+    }
+    assert_eq!(past.days.iter().filter(|e| e.bad && e.lifted_by.is_some()).count(), LIFT_MAX);
+    past.forget(&["天井".to_string()]);
+    assert!(past.days.iter().all(|e| e.lifted_by.is_none()));
+}
