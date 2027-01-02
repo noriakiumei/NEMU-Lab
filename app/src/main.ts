@@ -2257,8 +2257,8 @@ function frame(now: number) {
   placeMotionLabel();
   placeVoiceLabel(nemu.x, motionLabel.hidden ? nemu.feetY + 4 : motionLabel.offsetTop + motionLabel.offsetHeight + 2);
   placeHeardWords(heardWords, nemu.x, voiceLabelBottom() ?? (motionLabel.hidden ? nemu.feetY + 4 : motionLabel.offsetTop + motionLabel.offsetHeight + 2));
-  // 聞こえたことばの下に出す
-  placeHeardWords(faceAsk, nemu.x, heardWords.hidden ? nemu.feetY + 4 : heardWords.offsetTop + heardWords.offsetHeight + 4);
+  // 聞こえたことばが消えても、押すところが動かないように、足もとから決まった下に出す
+  placeHeardWords(faceAsk, nemu.x, nemu.feetY + 64);
   showHandCursor();
   tellPat();
   const cueHeadY = bubble.shown ? Math.min(headY, bubbleElement.getBoundingClientRect().top + 6) : headY;

@@ -682,7 +682,7 @@ body.in-browser #motion-demo {
   pointer-events: none;
 }
 
-/* 顔の向きの試し（決定 111）の「ネム宛て／違う」。聞こえたことばの下に出す */
+/* 顔の向きの試し（決定 111）の「ネム宛て／違う」。足もとの下に出す */
 #face-ask {
   position: absolute;
   display: flex;

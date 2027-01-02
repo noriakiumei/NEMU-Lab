@@ -164,7 +164,7 @@ impl Over {
             *self = Self { unsure: true, own: true, next: now.at, heard: std::mem::take(&mut self.heard), sounded: self.sounded, ..Self::default() };
             // 話している途中に鳴りはじめたのなら、いまの声は使う人のもの。NEMU. のほうが黙る
             match now.talking {
-                Some((from, true)) if !now.wary && (now.open || self.sounded >= from + long(SURE)) => {
+                Some((from, true)) if now.open || !now.wary && self.sounded >= from + long(SURE) => {
                     self.unsure = false;
                     return Some(Act::Taken(from));
                 }
@@ -365,6 +365,9 @@ mod tests {
         let mut over = Over::default();
         over.step(Now { own: false, ..voice(430, 340) }, RATE, yes);
         assert_eq!(over.step(Now { talking: Some((340, true)), open: true, near: false, ..voice(500, 340) }, RATE, yes), Some(Taken(340)));
+        // 声を登録していて、ふだん比べてから黙るときも
+        let mut over = Over::default();
+        assert_eq!(over.step(Now { talking: Some((340, true)), open: true, wary: true, ..voice(500, 340) }, RATE, yes), Some(Taken(340)));
     }
 
     /// 友達と話している途中に返事が鳴りはじめても、返事を止めない。NEMU. に話していたと分かれば、はじめから聞く

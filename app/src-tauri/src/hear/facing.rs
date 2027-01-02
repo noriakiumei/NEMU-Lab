@@ -97,12 +97,21 @@ fn file(app: &AppHandle) -> Option<PathBuf> {
     Some(super::home(app)?.join("facing.jsonl"))
 }
 
+/// 名前を呼んだか・質問を待っているかは、「話しかけられたときだけ答える」がオフでも見る
+pub struct Heard<'a> {
+    pub text: &'a str,
+    pub why: Why,
+    /// 会話のほかで、答えを待っている（確認カード・作業の質問）
+    pub asked: bool,
+}
+
 /// 聞いたことば 1 つ分を記録する。向きでは流すのに返事に回したときは、「ネム宛て？」を画面で聞く
-pub fn note(app: &AppHandle, ended: Instant, seconds: f32, why: Why, around: &Around, cut_in: bool, talked: bool) {
+pub fn note(app: &AppHandle, ended: Instant, seconds: f32, heard: Heard, around: &Around, cut_in: bool, talked: bool) {
+    let why = if gate::names(heard.text) { Why::Called } else { heard.why };
     let began = ended.checked_sub(Duration::from_secs_f32(seconds)).unwrap_or(ended);
     let aside = share_of(&SEEN.lock().unwrap_or_else(|e| e.into_inner()), began, ended);
     let now = chrono::Local::now();
-    let row = Row { id: now.timestamp_millis(), at: now.to_rfc3339(), aside: aside.map(|x| (x * 100.0).round() / 100.0), rule: rule(why, around, cut_in, aside), talked, nemu: None };
+    let row = Row { id: now.timestamp_millis(), at: now.to_rfc3339(), aside: aside.map(|x| (x * 100.0).round() / 100.0), rule: if heard.asked && why != Why::Called { Rule::Answer } else { rule(why, around, cut_in, aside) }, talked, nemu: None };
     let Some(path) = file(app) else { return };
     {
         let _turn = LOG.lock().unwrap_or_else(|e| e.into_inner());
