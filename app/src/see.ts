@@ -4,6 +4,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { DOUBLE_MS, onDelete } from "./ask-twice";
+import { setupFaceWatch } from "./face-watch";
 import { foldList } from "./fold";
 import { AGREE, CONTENTS, SIGNS, callersText, canCamera, canShow, lookText, mark, sentText, stateText, type Caller, type Kind, type Seen, type View } from "./see-view";
 
@@ -61,7 +62,27 @@ export async function setupSee() {
   let pausedAt = -Infinity;
   /** 通話を聞くのを止めた印に替わったとき */
   let endedAt = -Infinity;
+  /** いまの様子（カメラの開け閉めで、印を描き直す） */
+  let current: View | null = null;
+  /** 顔を読むためのカメラが開いているか */
+  let camera = false;
+  const drawMark = () => {
+    const shown = current && mark(current, camera);
+    markButton.hidden = !shown;
+    if (shown) {
+      markButton.textContent = shown.text;
+      markButton.title = shown.title;
+    }
+  };
+  const watchFace = setupFaceWatch({
+    status: (text) => ($("face-status").textContent = text),
+    open: (open) => {
+      camera = open;
+      drawMark();
+    },
+  });
   const show = (view: View) => {
+    current = view;
     if (!paused && view.pausedUntil !== null) pausedAt = performance.now();
     paused = view.pausedUntil !== null;
     if (listening && !view.listening) endedAt = performance.now();
@@ -74,12 +95,8 @@ export async function setupSee() {
     }
     $("state").textContent = stateText(view);
     pauseButton.textContent = view.pausedUntil === null ? "ちょっと見ないで（1 時間）" : "また見せる";
-    const shown = mark(view);
-    markButton.hidden = !shown;
-    if (shown) {
-      markButton.textContent = shown.text;
-      markButton.title = shown.title;
-    }
+    drawMark();
+    if (isTauri()) watchFace(view.pausedUntil === null && view.on.includes("face"));
     $<HTMLButtonElement>("now").hidden = !canShow(view);
     // カメラのボタンと映りは camera.ts。オフ・「ちょっと見ないで」になったら、そこで閉じる
     document.dispatchEvent(new CustomEvent("see-camera", { detail: canCamera(view) }));

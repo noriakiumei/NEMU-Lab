@@ -9,6 +9,7 @@
 
 mod ears;
 mod except;
+pub mod face;
 pub mod eyes;
 mod front;
 pub mod look;
@@ -63,11 +64,13 @@ pub enum Kind {
     Tone,
     /// PC のカメラの写真。使う人が映りを見て撮った 1 枚だけ（決定 108）
     Camera,
+    /// 表情と顔の向き。この PC の中で読んだ、決まった出来事だけ（決定 109）
+    Face,
 }
 
 /// 渡すところまで作った種類。ここにない種類は、オンにできず、ファイルにオンと書いてあってもオフとみる。
 /// 作る前にオンにしておくと、アプリを新しくしたときに、知らないうちに渡りはじめるため
-const READY: &[Kind] = &[Kind::Video, Kind::Others, Kind::Titles, Kind::Screen, Kind::Voice, Kind::Work, Kind::Touch, Kind::Pc, Kind::Own, Kind::Song, Kind::Around, Kind::Tone, Kind::Camera];
+const READY: &[Kind] = &[Kind::Video, Kind::Others, Kind::Titles, Kind::Screen, Kind::Voice, Kind::Work, Kind::Touch, Kind::Pc, Kind::Own, Kind::Song, Kind::Around, Kind::Tone, Kind::Camera, Kind::Face];
 
 /// なぜ渡したか
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -416,6 +419,7 @@ fn pause(app: &AppHandle, on: bool) -> Result<(), String> {
         // 止めたあとに捨てる（先に捨てると、そのあいだに数えたものが残る）
         signs::drop(Kind::Work);
         signs::drop(Kind::Touch);
+        signs::drop(Kind::Face);
         eyes::clear();
         ears::clear();
         talk::clear(app);
@@ -628,7 +632,7 @@ pub async fn see_look(app: AppHandle) -> Result<Look, String> {
 mod tests {
     use super::*;
 
-    const ALL: &[Kind] = &[Kind::Video, Kind::Others, Kind::Titles, Kind::Screen, Kind::Voice, Kind::Work, Kind::Touch, Kind::Pc, Kind::Own, Kind::Song, Kind::Around, Kind::Tone, Kind::Camera];
+    const ALL: &[Kind] = &[Kind::Video, Kind::Others, Kind::Titles, Kind::Screen, Kind::Voice, Kind::Work, Kind::Touch, Kind::Pc, Kind::Own, Kind::Song, Kind::Around, Kind::Tone, Kind::Camera, Kind::Face];
 
     #[test]
     fn everything_starts_off() {
