@@ -521,6 +521,13 @@ struct TellArgs {
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
+struct FeatureArgs {
+    /// 調べたい機能のことば（「相づち」「通知」など）。空なら、全部の名前とオン・オフ
+    #[serde(default)]
+    query: String,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
 struct DanceArgs {
     /// どうするか
     what: crate::will::body::What,
@@ -528,6 +535,11 @@ struct DanceArgs {
 
 #[tool_router(server_handler)]
 impl Tools {
+    #[tool(description = "NEMU.（あなたが動いているアプリ）の切り替えられる機能と、それがいまオンかオフか、オンにするとどうなるかを調べる。自分にできること・設定を聞かれたら、答える前に使う。")]
+    async fn my_features(&self, Parameters(args): Parameters<FeatureArgs>) -> Result<String, ErrorData> {
+        blocking(move || crate::improvements::describe(args.query.trim(), crate::improvements::on)).await
+    }
+
     #[tool(description = "ネムが、自分の体で踊る(dance)・踊らずに流れている曲に乗る(groove)・やめて止まる(stop)・踊るのを断る(decline)・短い鼻歌を口ずさむ(hum)を、自分で決めて、そのとおりに体を動かす。「踊って」「曲に乗って」「歌って」と頼まれたとき、やめてと言われたとき、自分で気が向いたときに使う。できたか、できない理由が返る。踊りと鼻歌は、返事を言い終えてから始まる。使えるのはネムだけ。")]
     async fn dance(&self, Parameters(args): Parameters<DanceArgs>) -> Result<String, ErrorData> {
         let owner = self.owner;
@@ -1251,7 +1263,7 @@ mod tests {
         post(&url, Some(&session), r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
         let (head, body) = post(&url, Some(&session), r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
         assert!(head.starts_with("HTTP/1.1 200"), "{head}");
-        for tool in ["use_pc", "memory_search", "memory_get", "memory_write", "memory_edit", "forget", "tell_sibling"] {
+        for tool in ["use_pc", "memory_search", "memory_get", "memory_write", "memory_edit", "forget", "tell_sibling", "my_features"] {
             assert!(body.contains(&format!("\"name\":\"{tool}\"")), "{tool} がない: {body}");
         }
         assert!(body.contains("\"long_term\""), "file の候補がない: {body}");
