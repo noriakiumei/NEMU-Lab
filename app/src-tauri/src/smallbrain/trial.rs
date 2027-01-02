@@ -11,8 +11,6 @@ use serde_json::Value;
 
 use super::*;
 
-/// 作り話は幼稚園の話なので、1 日目を 5 歳にする
-pub const STORY_AGE: u32 = 5;
 const STORIES: &str = include_str!("作り話30個.json");
 /// 思い出すのにかけてよい時間（ミリ秒）
 const LIMIT_MS: f64 = 50.0;
@@ -139,7 +137,7 @@ pub fn advance(brain: &mut Brain, s: &Stories, from: u32, to: u32) -> Result<(),
 
 /// 30 日目の脳
 fn grown(s: &Stories, dir: &Path) -> Result<Brain, String> {
-    let mut brain = Brain::create(dir, &s.owner, "作り話のネム", STORY_AGE)?;
+    let mut brain = Brain::create(dir, &s.owner, "作り話のネム")?;
     advance(&mut brain, s, 1, 30)?;
     Ok(brain)
 }
@@ -292,7 +290,7 @@ fn forget_check(s: &Stories) -> Result<Check, String> {
 
 fn restore_check(s: &Stories) -> Result<Check, String> {
     let temp = Temp::default();
-    let mut brain = Brain::create(&temp.0, &s.owner, "作り話のネム", STORY_AGE)?;
+    let mut brain = Brain::create(&temp.0, &s.owner, "作り話のネム")?;
     advance(&mut brain, s, 1, 10)?;
     brain.save_point("10日目")?;
     let day10 = (brain.log().to_vec(), brain.graph().export(10));
@@ -308,7 +306,7 @@ fn restore_check(s: &Stories) -> Result<Check, String> {
 fn two_brains_check(s: &Stories) -> Result<Check, String> {
     let (mine, theirs) = (Temp::default(), Temp::default());
     let mut nemu = grown(s, &mine.0)?;
-    let mut nelka = Brain::create(&theirs.0, &s.other.owner, "作り話のネルカ", STORY_AGE)?;
+    let mut nelka = Brain::create(&theirs.0, &s.other.owner, "作り話のネルカ")?;
     nelka.remember(s.other.items.iter().map(op).collect::<Result<_, _>>()?)?;
     nelka.write_graph(30)?;
     let text = |b: &Brain| b.graph().get("e01").map(Memory::text);
@@ -319,7 +317,7 @@ fn two_brains_check(s: &Stories) -> Result<Check, String> {
     std::fs::copy(theirs.0.join(MARK), mine.0.join(MARK)).map_err(io)?;
     let swapped = files(&mine.0)?;
     let stopped = nemu.forget("コップ", 30).is_err() && nemu.save_point("だめ").is_err() && files(&mine.0)? == swapped;
-    write_json(&mine.0.join(MARK), &Mark { owner: s.owner.clone(), name: "作り話のネム".into(), original: true, version: VERSION, start_age: STORY_AGE })?;
+    write_json(&mine.0.join(MARK), &Mark { owner: s.owner.clone(), name: "作り話のネム".into(), original: true, version: VERSION })?;
     nemu.forget("コップ", 30)?;
     let untouched = files(&theirs.0)? == before;
     Ok(check(
@@ -353,7 +351,7 @@ pub fn big_log() -> Vec<Entry> {
 
 fn speed_check() -> Check {
     let log = big_log();
-    let graph = Graph::replay(&log, STORY_AGE);
+    let graph = Graph::replay(&log);
     let (points, lines) = graph.size();
     let mut worst = 0.0f64;
     let mut found = 0;

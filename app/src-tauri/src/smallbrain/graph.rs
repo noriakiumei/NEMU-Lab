@@ -13,12 +13,8 @@ pub const LIMIT: usize = 2;
 const BAR: f64 = 0.7;
 /// 2 つ先の記憶は、少し弱くする（同じ）
 const HOP: f64 = 0.8;
-/// 大事でない出来事が、使われないまま、この日数がたつと文として出なくなる。覚えたときの年齢で変える（仮の値）。
-/// [`OLDER_AGE`] 歳になる前に覚えたものは [`CHILD_FADE_DAYS`] 日
-const CHILD_FADE_DAYS: u32 = 20;
+/// 大事でない出来事が、使われないまま、この日数がたつと文として出なくなる
 const FADE_DAYS: u32 = 30;
-const OLDER_AGE: u32 = 12;
-const YEAR_DAYS: u32 = 365;
 /// 同じ点を通る薄れた出来事がこの数あれば、まとめる
 const SUMMARY_MIN: usize = 3;
 /// 浮かんだ記憶を休ませる日数（`memory/assoc.rs` と同じ）
@@ -118,8 +114,6 @@ impl Way {
 
 #[derive(Debug, Default)]
 pub struct Graph {
-    /// 世界の 1 日目の年齢（脳の外から渡す）
-    start_age: u32,
     /// 番号順
     memories: Vec<Memory>,
     index: HashMap<String, usize>,
@@ -136,7 +130,7 @@ pub struct Graph {
 }
 
 impl Graph {
-    pub fn replay(log: &[Entry], start_age: u32) -> Graph {
+    pub fn replay(log: &[Entry]) -> Graph {
         let mut events: BTreeMap<&str, &Event> = BTreeMap::new();
         let mut cases: BTreeMap<&str, CaseState> = BTreeMap::new();
         let mut used: HashMap<&str, (u32, u32)> = HashMap::new();
@@ -177,7 +171,7 @@ impl Graph {
         }
         let mut memories: Vec<Memory> = events.into_values().cloned().map(Memory::Event).chain(cases.into_values().map(Memory::Case)).collect();
         memories.sort_by(|a, b| a.id().cmp(b.id()));
-        let mut g = Graph { index: memories.iter().enumerate().map(|(i, m)| (m.id().to_string(), i)).collect(), start_age, ..Graph::default() };
+        let mut g = Graph { index: memories.iter().enumerate().map(|(i, m)| (m.id().to_string(), i)).collect(), ..Graph::default() };
         g.used = memories.iter().map(|m| used.get(m.id()).copied().unwrap_or_default()).collect();
         g.links = vec![Vec::new(); memories.len()];
         for (i, m) in memories.iter().enumerate() {
@@ -224,16 +218,10 @@ impl Graph {
         (self.memories.len() + self.names.len(), lines)
     }
 
-    /// その日に覚えた出来事が、使われないまま残る日数
-    fn fade_days(&self, day: u32) -> u32 {
-        let age = self.start_age + day.saturating_sub(1) / YEAR_DAYS;
-        if age < OLDER_AGE { CHILD_FADE_DAYS } else { FADE_DAYS }
-    }
-
     /// 文として出せるか。判例と大事な出来事は薄れない
     fn alive(&self, i: usize, today: u32) -> bool {
         match &self.memories[i] {
-            Memory::Event(e) => e.important || today.saturating_sub(e.day.max(self.used[i].0)) < self.fade_days(e.day),
+            Memory::Event(e) => e.important || today.saturating_sub(e.day.max(self.used[i].0)) < FADE_DAYS,
             Memory::Case(_) => true,
         }
     }

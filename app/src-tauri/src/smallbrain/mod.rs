@@ -39,9 +39,6 @@ pub struct Mark {
     pub original: bool,
     #[serde(rename = "形の版")]
     pub version: u32,
-    /// 世界の 1 日目の年齢。脳を作るときに外から渡す
-    #[serde(rename = "1日目の年齢")]
-    pub start_age: u32,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -66,14 +63,13 @@ pub enum Night {
 pub struct Brain {
     dir: PathBuf,
     owner: String,
-    start_age: u32,
     log: Vec<Entry>,
     graph: Graph,
 }
 
 impl Brain {
     /// 空のフォルダに、新しい脳を作る
-    pub fn create(dir: &Path, owner: &str, name: &str, start_age: u32) -> Result<Brain, String> {
+    pub fn create(dir: &Path, owner: &str, name: &str) -> Result<Brain, String> {
         if owner.is_empty() {
             return Err("持ち主の番号が空".into());
         }
@@ -81,13 +77,13 @@ impl Brain {
             return Err("空でないフォルダには、脳を作らない".into());
         }
         fs::create_dir_all(dir.join(SAVES)).map_err(io)?;
-        write_json(&dir.join(MARK), &Mark { owner: owner.into(), name: name.into(), original: true, version: VERSION, start_age })?;
+        write_json(&dir.join(MARK), &Mark { owner: owner.into(), name: name.into(), original: true, version: VERSION })?;
         write(&dir.join(LOG), b"")?;
         Brain::open(dir, owner)
     }
 
     pub fn open(dir: &Path, owner: &str) -> Result<Brain, String> {
-        let start_age = check_mark(dir, owner)?.start_age;
+        check_mark(dir, owner)?;
         let bytes = fs::read(dir.join(LOG)).map_err(|e| format!("記録を読めない: {e}"))?;
         // 書いている途中で落ちると、最後の行だけが途中（文字の途中も）で切れる。その行は捨てる
         let end = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
@@ -96,7 +92,7 @@ impl Brain {
         if end != bytes.len() {
             write(&dir.join(LOG), whole.as_bytes())?;
         }
-        Ok(Brain { dir: dir.to_path_buf(), owner: owner.into(), graph: Graph::replay(&log, start_age), start_age, log })
+        Ok(Brain { dir: dir.to_path_buf(), owner: owner.into(), graph: Graph::replay(&log), log })
     }
 
     pub fn graph(&self) -> &Graph {
@@ -128,7 +124,7 @@ impl Brain {
             return Err(io(e));
         }
         self.log.extend(added);
-        self.graph = Graph::replay(&self.log, self.start_age);
+        self.graph = Graph::replay(&self.log);
         Ok(())
     }
 
@@ -276,7 +272,7 @@ impl Brain {
             text.push('\n');
         }
         write(&self.dir.join(LOG), text.as_bytes())?;
-        self.graph = Graph::replay(&log, self.start_age);
+        self.graph = Graph::replay(&log);
         self.log = log;
         Ok(())
     }
