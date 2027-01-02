@@ -519,6 +519,10 @@ fn start_worker(app: &AppHandle, runtime: &Runtime, engine: Engine) -> std::io::
                     tell_voicing(&app);
                     continue;
                 }
+                if let Some(answer) = value.as_ref().and_then(|v| v.get("nodded")?.as_str()) {
+                    crate::hear::nod_answered(answer);
+                    continue;
+                }
                 if let Some(report) = value.as_ref().and_then(cloud_report) {
                     cloud_failed(&app, report);
                     continue;

@@ -1,5 +1,6 @@
 // 設定の「デバッグ」の「改善の切り替え」：改善を 1 つずつオン・オフする（improvements.ts）。
 
+import { invoke } from "@tauri-apps/api/core";
 import { IMPROVEMENT_AREAS, IMPROVEMENTS, improved, type Improvement, setImprovements, watchImprovements } from "./improvements";
 
 export function setupImprovementsView(status: HTMLElement) {
@@ -51,6 +52,15 @@ export function setupImprovementsView(status: HTMLElement) {
   document.querySelector("#improvements-none")!.addEventListener("click", () => {
     setImprovements([]);
     status.textContent = "改善を全部オフにしました（いままでどおり）";
+  });
+  const nods = document.querySelector<HTMLElement>("#nod-counts")!;
+  document.querySelector("#nod-counts-show")!.addEventListener("click", async () => {
+    const counts = await invoke<[string, number][]>("hear_nods").catch(() => null);
+    if (!counts) {
+      nods.textContent = "回数を読めませんでした。";
+      return;
+    }
+    nods.textContent = counts.length ? counts.map(([what, times]) => `${what} ${times} 回`).join("、") : "起動してから、相づちを打つところはまだありません。";
   });
   watchImprovements(() => {
     for (const [item, input] of switches) input.checked = improved(item.id);

@@ -1060,17 +1060,60 @@ fn nodded_just_now() -> bool {
 /// 頼まれた相づちが鳴らなかった。待ち受けが `nod::Breaths` に伝える
 static NOD_MISSED: AtomicBool = AtomicBool::new(false);
 
+/// 声のワーカーの知らせ：頼んだ相づちを鳴らすほうへ渡したか、なぜ渡さなかったか
+pub fn nod_answered(answer: &str) {
+    nod::count(match answer {
+        "sent" => "声を出す側へ渡した",
+        "no_clip" => "打たない：「うん」の声をまだ作っていない",
+        "cloud" => "打たない：ElevenLabs の声で話している",
+        _ => "打たない：ほかの声を鳴らしている・作っている",
+    });
+    // 打ち直すのは「多くする」のときだけ。オフのときの間は変えない
+    if answer != "sent" && crate::improvements::on(crate::improvements::NOD_MORE) {
+        NOD_MISSED.store(true, Ordering::SeqCst);
+    }
+}
+
+/// 起動してからの、相づちの回数と打たなかった理由（設定の「デバッグ」で見る）
+#[tauri::command]
+pub fn hear_nods() -> Vec<(&'static str, u32)> {
+    nod::tally()
+}
+
+/// 相づちの切り替えがどれかオンか
+fn nods_on() -> bool {
+    [crate::improvements::VOICE_NOD, crate::improvements::MAAI_NOD, crate::improvements::NOD_MORE].into_iter().any(crate::improvements::on)
+}
+
 /// 話している途中の息つぎで、短い声の相づちを打つ（決定 087）。文字にするのを待たずに決める
 fn nod_aloud(app: &AppHandle, spoken: f32, audio: engine::Audio, clip: Option<who::Clip>) {
     let quiet = || !crate::chat::is_answering() && !crate::voice::speaking();
-    let on = crate::improvements::on(crate::improvements::VOICE_NOD) || crate::improvements::on(crate::improvements::MAAI_NOD);
-    let missed = || NOD_MISSED.store(true, Ordering::SeqCst);
-    if !on || !ALWAYS.load(Ordering::SeqCst) || !quiet() {
-        return missed();
+    let missed = |why: &'static str| {
+        nod::count(why);
+        NOD_MISSED.store(true, Ordering::SeqCst);
+    };
+    if !nods_on() {
+        return NOD_MISSED.store(true, Ordering::SeqCst);
+    }
+    nod::count("打つところを決めた");
+    if !ALWAYS.load(Ordering::SeqCst) || !quiet() {
+        return missed("打たない：ネムが返事をしている・待ち受けが止まった");
+    }
+    if !crate::voice::enabled(app) {
+        // 数えるだけ。打つ間はこれまでどおり
+        nod::count("打たない：声を出す設定がオフ");
+        return;
     }
     let known = *FOR_NEMU.lock().unwrap_or_else(|e| e.into_inner());
-    if !gate::may_nod(&gate::Around { crowd: crowded(), ..around_since(spoken) }, known) {
-        return missed();
+    let around = gate::Around { crowd: crowded(), ..around_since(spoken) };
+    if !gate::may_nod(&around, known) {
+        return missed(if around.call {
+            "打たない：通話中"
+        } else if around.crowd {
+            "打たない：まわりに人がいるらしい"
+        } else {
+            "打たない：ネムへの話しかけとまだ分からない（ネムが話し終えた直後ではない）"
+        });
     }
     let (app, at) = (app.clone(), std::time::Instant::now());
     std::thread::spawn(move || {
@@ -1078,8 +1121,14 @@ fn nod_aloud(app: &AppHandle, spoken: f32, audio: engine::Audio, clip: Option<wh
         let score = clip.as_ref().and_then(|clip| who::score_while(&app, &clip.voice, || at.elapsed() < NOD_WITHIN));
         let voice = whose(score, clip.as_ref(), &audio);
         let left = NOD_WITHIN.saturating_sub(at.elapsed());
-        if voice != gate::Voice::Mine || left.is_zero() || !TALKING.load(Ordering::SeqCst) || !quiet() {
-            return missed();
+        if voice != gate::Voice::Mine {
+            return missed("打たない：登録した声と分からない（確認の時間切れを含む）");
+        }
+        if left.is_zero() {
+            return missed("打たない：本人と分かったが間に合わない");
+        }
+        if !TALKING.load(Ordering::SeqCst) || !quiet() {
+            return missed("打たない：話が終わった・ネムが返事を始めた");
         }
         *NODDED.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
         crate::voice::send(&app, crate::voice::VoiceRequest::Nod { within: left.as_secs_f32() });
@@ -1893,6 +1942,8 @@ mod engine {
         let mut ears = super::Ears::default();
         let mut over = Over::default();
         let mut breaths = super::nod::Breaths::default();
+        // PC の音が読めず打てなかったと数えた話の、話しはじめ
+        let mut unheard_talk = None;
         // MaAI の予測（設定の「デバッグ」でオンのときだけ）。始められなければ、オンにし直すまで試さない
         let mut maai: Option<super::maai::Maai> = None;
         let mut maai_tried = false;
@@ -2076,6 +2127,11 @@ mod engine {
             // PC の音を読めないと、相づちが使う人の声に混ざるので、打たない
             let aloud = read_at.is_some() && mic.speakers.steady.load(Ordering::SeqCst) && !own && !unsure;
             let began = (aloud && talk.talking() && !talk.quiet()).then(|| talk.began());
+            if super::nods_on() && !aloud && talk.talking() && !talk.quiet() && now - talk.began() >= 2 * VAD_RATE as usize && unheard_talk != Some(talk.began()) {
+                unheard_talk = Some(talk.began());
+                super::nod::count("打てなかった話：PC の音が読めない・ネムの声が鳴っている");
+            }
+            breaths.more = crate::improvements::on(crate::improvements::NOD_MORE);
             if super::NOD_MISSED.swap(false, Ordering::SeqCst) {
                 breaths.missed();
             }
