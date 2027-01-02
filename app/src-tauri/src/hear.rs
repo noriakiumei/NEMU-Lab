@@ -960,12 +960,13 @@ static NOD_MISSED: AtomicBool = AtomicBool::new(false);
 /// 声のワーカーの知らせ：頼んだ相づちを鳴らすほうへ渡したか、なぜ渡さなかったか
 pub fn nod_answered(answer: &str) {
     nod::count(match answer {
-        "sent" => "鳴らした",
+        "sent" => "声を出す側へ渡した",
         "no_clip" => "打たない：「うん」の声をまだ作っていない",
         "cloud" => "打たない：ElevenLabs の声で話している",
         _ => "打たない：ほかの声を鳴らしている・作っている",
     });
-    if answer != "sent" {
+    // 打ち直すのは「多くする」のときだけ。オフのときの間は変えない
+    if answer != "sent" && crate::improvements::on(crate::improvements::NOD_MORE) {
         NOD_MISSED.store(true, Ordering::SeqCst);
     }
 }
@@ -976,6 +977,11 @@ pub fn hear_nods() -> Vec<(&'static str, u32)> {
     nod::tally()
 }
 
+/// 相づちの切り替えがどれかオンか
+fn nods_on() -> bool {
+    [crate::improvements::VOICE_NOD, crate::improvements::MAAI_NOD, crate::improvements::NOD_MORE].into_iter().any(crate::improvements::on)
+}
+
 /// 話している途中の息つぎで、短い声の相づちを打つ（決定 087）。文字にするのを待たずに決める
 fn nod_aloud(app: &AppHandle, spoken: f32, audio: engine::Audio, clip: Option<who::Clip>) {
     let quiet = || !crate::chat::is_answering() && !crate::voice::speaking();
@@ -983,12 +989,17 @@ fn nod_aloud(app: &AppHandle, spoken: f32, audio: engine::Audio, clip: Option<wh
         nod::count(why);
         NOD_MISSED.store(true, Ordering::SeqCst);
     };
-    if ![crate::improvements::VOICE_NOD, crate::improvements::MAAI_NOD, crate::improvements::NOD_MORE].into_iter().any(crate::improvements::on) {
+    if !nods_on() {
         return NOD_MISSED.store(true, Ordering::SeqCst);
     }
     nod::count("打つところを決めた");
     if !ALWAYS.load(Ordering::SeqCst) || !quiet() {
         return missed("打たない：ネムが返事をしている・待ち受けが止まった");
+    }
+    if !crate::voice::enabled(app) {
+        // 数えるだけ。打つ間はこれまでどおり
+        nod::count("打たない：声を出す設定がオフ");
+        return;
     }
     let known = *FOR_NEMU.lock().unwrap_or_else(|e| e.into_inner());
     if !gate::may_nod(&gate::Around { crowd: crowded(), ..around_since(spoken) }, known) {
@@ -1001,10 +1012,10 @@ fn nod_aloud(app: &AppHandle, spoken: f32, audio: engine::Audio, clip: Option<wh
         let voice = whose(score, clip.as_ref(), &audio);
         let left = NOD_WITHIN.saturating_sub(at.elapsed());
         if voice != gate::Voice::Mine {
-            return missed("打たない：登録した声と分からない");
+            return missed("打たない：登録した声と分からない（確認の時間切れを含む）");
         }
         if left.is_zero() {
-            return missed("打たない：声の確認が間に合わない");
+            return missed("打たない：本人と分かったが間に合わない");
         }
         if !TALKING.load(Ordering::SeqCst) || !quiet() {
             return missed("打たない：話が終わった・ネムが返事を始めた");
@@ -2005,7 +2016,7 @@ mod engine {
             // PC の音を読めないと、相づちが使う人の声に混ざるので、打たない
             let aloud = read_at.is_some() && mic.speakers.steady.load(Ordering::SeqCst) && !own && !unsure;
             let began = (aloud && talk.talking() && !talk.quiet()).then(|| talk.began());
-            if !aloud && talk.talking() && !talk.quiet() && now - talk.began() >= 2 * VAD_RATE as usize && unheard_talk != Some(talk.began()) {
+            if super::nods_on() && !aloud && talk.talking() && !talk.quiet() && now - talk.began() >= 2 * VAD_RATE as usize && unheard_talk != Some(talk.began()) {
                 unheard_talk = Some(talk.began());
                 super::nod::count("打てなかった話：PC の音が読めない・ネムの声が鳴っている");
             }

@@ -55,7 +55,11 @@ export function setupImprovementsView(status: HTMLElement) {
   });
   const nods = document.querySelector<HTMLElement>("#nod-counts")!;
   document.querySelector("#nod-counts-show")!.addEventListener("click", async () => {
-    const counts = await invoke<[string, number][]>("hear_nods");
+    const counts = await invoke<[string, number][]>("hear_nods").catch(() => null);
+    if (!counts) {
+      nods.textContent = "回数を読めませんでした。";
+      return;
+    }
     nods.textContent = counts.length ? counts.map(([what, times]) => `${what} ${times} 回`).join("、") : "起動してから、相づちを打つところはまだありません。";
   });
   watchImprovements(() => {
