@@ -35,6 +35,7 @@ pub use words::{asks_to_keep, open_keys, secret};
 /// 記憶の使い方の指示に足す文（`memory::instructions`）
 pub const GUIDE: &str = "
 - ときどき「（いまの会話）」で始まる知らせが届く。チャットの外で話したこともふくめた、会話のいまの状態で、NEMU. のアプリが作っている。読み上げない。
+- 使う人の仕事・開発・予定の話は、「箱庭」と言われない限り現実のこと。箱庭の出来事とすり替えない。
 - 直前に自分が言ったことや、もう答えてもらったことを、知らないように聞き直さない。同じことを言い方だけ変えて聞かない。答えが返ってこなければ、待つ。
 - 相手が悔しそう・つらそうなときは、まず受け止める。結果や順位を問いつめない。励ます・話を聞く・黙ってそばにいるなど、どうするかは自分の性格で選ぶ。
 - 相手の気持ちや、言われていないこと（順位・受賞・結果など）は推測。決めつけて話さないし、記憶に事実として書かない。自分が言ったことを、使う人が言ったこととして書かない。
@@ -50,6 +51,11 @@ const FACTS: usize = 12;
 const REFUSALS: usize = 16;
 const GONE: usize = 12;
 const TRACES: usize = 60;
+/// 外してほしい条件を覚えておく数と長さ（時間）
+const CONDITIONS: usize = 5;
+const CONDITION_KEEP: i64 = 12;
+/// 頭脳に伝える、終わった話の数
+const CLOSED: usize = 4;
 /// 覚えておく長さ（時間）：発言・質問や事実・話したくない話題
 const LINES_KEEP: i64 = 24;
 const STATE_KEEP: i64 = 7 * 24;
@@ -205,6 +211,13 @@ struct Refused {
     secret: bool,
 }
 
+/// 使う人が、提案から外してほしいと言ったこと（「駅前以外で」「そこはもう行った」）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Condition {
+    text: String,
+    at: NaiveDateTime,
+}
+
 /// 消した・直した記憶。これをもとにした候補は言わない
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Gone {
@@ -237,6 +250,8 @@ pub struct Talk {
     questions: Vec<Question>,
     pub facts: Vec<Fact>,
     refusals: Vec<Refused>,
+    #[serde(default)]
+    conditions: Vec<Condition>,
     pub gone: VecDeque<Gone>,
     /// 使う人の気持ちの推測・確からしさ・そう思ったとき
     mood: Option<(Feeling, f64, NaiveDateTime)>,
@@ -317,6 +332,7 @@ impl Talk {
         let answering = self.lines.back().is_some_and(|l| !l.user && recent(l.at));
         self.push(Line { user: true, who: None, text: if secret { String::new() } else { clip(text, LINE_CHARS) }, at: now, source: Source::Chat, secret, opens: !back && words::secret(text) && words::open_keys(text).is_empty() });
         self.feel(text, now);
+        self.limit(text, secret, now);
         let said = words::keys(text);
 
         match words::refusal(text) {
@@ -340,6 +356,25 @@ impl Talk {
         }
         self.learn(text, &about, secret, now);
         self.answer(text, &about, answering, secret, now);
+    }
+
+    /// 外してほしい条件を覚える。「条件はなしで」「条件は忘れて」なら、全部やめる
+    fn limit(&mut self, text: &str, secret: bool, now: NaiveDateTime) {
+        // 「忘れて」は、何を指すか分からなくても、条件を全部やめる（忘れたはずのことを添え続けない）
+        if words::lifts_conditions(text) {
+            self.conditions.clear();
+            return;
+        }
+        // 内緒の話は、文を残さない
+        if secret {
+            return;
+        }
+        for said in words::conditions(text) {
+            let said = clip(said, LINE_CHARS);
+            self.conditions.retain(|c| c.text != said);
+            self.conditions.push(Condition { text: said, at: now });
+        }
+        trim(&mut self.conditions, CONDITIONS);
     }
 
     /// 使う人のことば `text` は、内緒の話か。内緒の話のあとに、話題を替えずに続けたことばもふくむ
@@ -382,6 +417,7 @@ impl Talk {
         for refused in self.refusals.iter_mut().filter(|r| r.at >= since) {
             refused.secret = true;
         }
+        self.conditions.retain(|c| c.at < since);
     }
 
     fn feel(&mut self, text: &str, now: NaiveDateTime) {
@@ -595,6 +631,7 @@ impl Talk {
         self.facts.retain(|f| !hit(&f.text, &f.keys));
         self.questions.retain(|q| !hit(&q.ask.text, &q.ask.keys));
         self.topics.retain(|t| !hit("", &t.keys));
+        self.conditions.retain(|c| !hit(&c.text, &words::keys(&c.text)));
     }
 
     /// 長期記憶の行を直した。直す前にしかないことばをもとにした候補は言わない
@@ -622,6 +659,7 @@ impl Talk {
         self.questions.retain(|q| young(q.at, STATE_KEEP));
         self.facts.retain(|f| young(f.told, STATE_KEEP));
         self.gone.retain(|g| young(g.at, LINES_KEEP));
+        self.conditions.retain(|c| young(c.at, CONDITION_KEEP));
         self.refusals.retain(|r| young(r.at, REFUSAL_KEEP) && r.until.is_none_or(|u| now < u));
     }
 
@@ -653,6 +691,44 @@ impl Talk {
                 Answered::Open | Answered::Refused => continue,
             };
             out.push(format!("- あなたが聞いたこと：「{}」（{state}）", q.ask.text));
+        }
+        out
+    }
+
+    /// 頭脳に渡す、話の状態：外してほしい条件・もう終わった話・箱庭の話か現実か。
+    /// 新しい会話のはじめ（`fresh`）は、終わった話が `recent` に入るので、重ねない
+    fn state(&self, fresh: bool, now: NaiveDateTime) -> Vec<String> {
+        let mut out = Vec::new();
+        let conditions: Vec<String> = self.conditions.iter().filter(|c| now - c.at < Duration::hours(CONDITION_KEEP)).map(|c| format!("「{}」", c.text)).collect();
+        if !conditions.is_empty() {
+            out.push(format!("- 使う人が外してほしいと言った条件（同じ頼みが続くあいだは守り、外したものをまた出さない）：{}", conditions.join("／")));
+        }
+        let last = self.lines.iter().rev().find(|l| l.user && !l.secret);
+        // いま言われたばかりのことは、終わった話にしない
+        let before = |at: NaiveDateTime| now - at < Duration::hours(LINES_KEEP) && last.is_none_or(|l| at < l.at);
+        if !fresh {
+            let results: Vec<String> = self.facts.iter().filter(|f| !f.void && !f.secret && f.certain && before(f.told)).map(|f| format!("「{}」", f.text)).collect();
+            if !results.is_empty() {
+                out.push(format!("- もう聞いた結果（また聞かない）：{}", results[results.len().saturating_sub(CLOSED)..].join("／")));
+            }
+            let answered: Vec<String> = self
+                .questions
+                .iter()
+                .filter(|q| q.times > 0 && !q.secret && !q.ask.text.is_empty() && q.state == Answered::Yes && !q.over(now) && before(q.at))
+                .map(|q| format!("「{}」", q.ask.text))
+                .collect();
+            if !answered.is_empty() {
+                out.push(format!("- もう答えてもらった質問（聞き直さない）：{}", answered[answered.len().saturating_sub(CLOSED)..].join("／")));
+            }
+        }
+        // 箱庭か現実かは、いちばん新しい発言が、いまの話のときだけ
+        let current = self.lines.iter().rev().find(|l| l.user).filter(|l| !l.secret && now - l.at < Duration::minutes(CURRENT));
+        if let Some(line) = current {
+            if words::in_garden(&line.text) {
+                out.push("- いまの話は、箱庭の中のこと".to_string());
+            } else if ["開発", "仕事", "作業", "制作"].iter().any(|w| line.text.contains(w)) {
+                out.push("- いま使う人が言った開発や仕事は、現実のこと。あなたの箱庭の出来事とは別".to_string());
+            }
         }
         out
     }
@@ -1024,6 +1100,9 @@ pub fn for_chat(owner: Owner, room: Room, conversation: u64, fresh: bool, toast:
             talk.to_mut().heard(text, toast.map(|(keys, _)| keys).unwrap_or_default(), now);
         }
         let mut lines = talk.care(now);
+        if crate::confirm::talk_state() {
+            lines.extend(talk.state(fresh, now));
+        }
         if fresh {
             // いま話しかけられたことばは、頼みの文にある
             let asked = usize::from(talk.lines.back().is_some_and(|l| l.user));

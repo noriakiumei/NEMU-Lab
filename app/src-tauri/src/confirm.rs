@@ -63,6 +63,7 @@ static FULL_ACCESS: AtomicBool = AtomicBool::new(true);
 static BACKGROUND: AtomicBool = AtomicBool::new(true);
 /// 声の会話には、速い頭脳で答える（決定 094）
 static QUICK_VOICE: AtomicBool = AtomicBool::new(true);
+static TALK_STATE: AtomicBool = AtomicBool::new(true);
 /// 触らせないアプリ（実行ファイルの名前。#187）
 static BLOCKED_APPS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// 触らせないアプリを書いたファイルがあるのに、読めなかった（使う人が書き直すまで）
@@ -81,6 +82,9 @@ pub struct AiSettings {
     /// 声の会話には、速い頭脳で答える（決定 094）。はじめはオン
     #[serde(default = "on")]
     quick_voice: bool,
+    /// 話の状態（終わった話・外してほしい条件・箱庭か現実か）を頭脳に添える。はじめはオン
+    #[serde(default = "on")]
+    talk_state: bool,
     /// AI に読ませない・操作させないアプリ（chrome.exe のような実行ファイルの名前。#187）
     #[serde(default)]
     blocked_apps: Vec<String>,
@@ -88,7 +92,7 @@ pub struct AiSettings {
 
 impl Default for AiSettings {
     fn default() -> Self {
-        Self { full_access: true, background: true, quick_voice: true, blocked_apps: Vec::new() }
+        Self { full_access: true, background: true, quick_voice: true, talk_state: true, blocked_apps: Vec::new() }
     }
 }
 
@@ -182,6 +186,7 @@ fn load(app: &AppHandle) {
         FULL_ACCESS.store(settings.full_access, Ordering::Relaxed);
         BACKGROUND.store(settings.background, Ordering::Relaxed);
         QUICK_VOICE.store(settings.quick_voice, Ordering::Relaxed);
+        TALK_STATE.store(settings.talk_state, Ordering::Relaxed);
         if let Ok(mut blocked) = BLOCKED_APPS.lock() {
             *blocked = settings.blocked_apps;
         }
@@ -192,6 +197,11 @@ fn load(app: &AppHandle) {
 pub fn quick_voice(app: &AppHandle) -> bool {
     load(app);
     QUICK_VOICE.load(Ordering::Relaxed)
+}
+
+/// 話の状態を頭脳に添えるか。返事の前（頭脳を起動するとき）に設定を読んでいる
+pub fn talk_state() -> bool {
+    TALK_STATE.load(Ordering::Relaxed)
 }
 
 /// 裏操作モードか（設定のオンオフ。NEMU. が見えないときも裏で操作するのは `ai/`）
@@ -248,6 +258,7 @@ fn current() -> AiSettings {
         full_access: FULL_ACCESS.load(Ordering::Relaxed),
         background: BACKGROUND.load(Ordering::Relaxed),
         quick_voice: QUICK_VOICE.load(Ordering::Relaxed),
+        talk_state: TALK_STATE.load(Ordering::Relaxed),
         blocked_apps: BLOCKED_APPS.lock().map(|b| b.clone()).unwrap_or_default(),
     }
 }
@@ -305,6 +316,14 @@ pub fn set_quick_voice(app: AppHandle, on: bool) -> Result<(), String> {
     save(&app)
 }
 
+/// 話の状態を頭脳に添えるかのオンオフ
+#[tauri::command]
+pub fn set_talk_state(app: AppHandle, on: bool) -> Result<(), String> {
+    load(&app);
+    TALK_STATE.store(on, Ordering::Relaxed);
+    save(&app)
+}
+
 /// 裏操作モードのオンオフ
 #[tauri::command]
 pub fn set_background(app: AppHandle, on: bool) -> Result<(), String> {
@@ -327,6 +346,12 @@ pub fn set_blocked_apps(app: AppHandle, apps: Vec<String>) -> Result<(), String>
 mod tests {
     use super::{ai_confirm, ai_confirm_status, looks_irreversible, looks_read_only, parse, PENDING};
     use std::sync::mpsc::channel;
+
+    #[test]
+    fn an_old_settings_file_tells_the_talk_state() {
+        let (settings, unread) = super::parse(Some(Ok(br#"{"quickVoice":false}"#.to_vec())));
+        assert!(settings.talk_state && !settings.quick_voice && !unread);
+    }
 
     #[test]
     fn a_settings_file_that_cannot_be_read_is_not_taken_as_empty() {
