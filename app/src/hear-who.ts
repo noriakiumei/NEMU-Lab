@@ -11,7 +11,7 @@ type Spread = [number, number, number];
 type Group = { labels: WhoLabel[]; part: WhoPart; count: number; voice: Spread | null; reacted: number; right: number; missed: number; wrong: number; slips: number; letters: number };
 type Why = "off" | "called" | "going-on" | "asking" | "other-voice" | "unsure-voice" | "not-for-nemu" | "no-words" | "crowd";
 /** 答えるかを決める境（hear/gate.rs の Limits） */
-export type WhoLimits = { voice_on: boolean; words_on: boolean; voice: number; words: number; keep_words: boolean; keep_dropped: boolean; feel_on: boolean; send_voice: boolean };
+export type WhoLimits = { voice_on: boolean; words_on: boolean; voice: number; words: number; keep_words: boolean; keep_dropped: boolean; feel_on: boolean; send_voice: boolean; fill_on: boolean };
 type Check = "right" | "missed" | "wrong";
 /** 声の調子の印 */
 export type WhoMood = "usual" | "lively" | "tired" | "irritated" | "laugh-only" | "laugh-talk" | "singing" | "laughing";
@@ -26,10 +26,10 @@ type KindModel = { ready: boolean; size: number; fetching: boolean; error: strin
 type Tone = (number | null)[];
 type Heard = { tone: Tone; apart: Tone };
 type MoodGroup = { moods: WhoMood[]; count: number; counts: number[]; tone: (Spread | null)[]; apart: (Spread | null)[] };
-type Row = { at: string; part: WhoPart; label: WhoLabel; also?: WhoLabel[]; said?: string; meant?: string; check: Check | null; slips: [number, number] | null; voice: number | null; seconds: number; pc: boolean; reading: boolean; did: Did; why?: Why; points?: number; call: boolean; mood?: WhoMood; mood_also?: WhoMood[]; heard: Heard | null; kinds?: { talk: number; laugh: number; song: number }; kind: WhoKind | null; felt?: WhoFeel };
+type Row = { at: string; part: WhoPart; label: WhoLabel; also?: WhoLabel[]; said?: string; again?: string; differs: boolean | null; meant?: string; check: Check | null; slips: [number, number] | null; voice: number | null; seconds: number; pc: boolean; reading: boolean; did: Did; why?: Why; points?: number; call: boolean; mood?: WhoMood; mood_also?: WhoMood[]; heard: Heard | null; kinds?: { talk: number; laugh: number; song: number }; kind: WhoKind | null; felt?: WhoFeel };
 export type WhoState = {
   ready: boolean; size: number; got: number; phase: "idle" | "fetching" | "recording" | "making"; seconds: number | null;
-  registered: string | null; error: string | null; limits: WhoLimits; send_refused: boolean; call: boolean; label: WhoLabel; label_left: number | null; total: number; kept: boolean; words_kept: boolean; groups: Group[]; usual: Tone; moods: MoodGroup[]; lacking: number; kind_groups: KindGroup[]; kind_model: KindModel; recent: Row[]; ms: number | null;
+  registered: string | null; error: string | null; limits: WhoLimits; send_refused: boolean; call: boolean; label: WhoLabel; label_left: number | null; total: number; kept: boolean; words_kept: boolean; groups: Group[]; againsts: Againsts; usual: Tone; moods: MoodGroup[]; lacking: number; kind_groups: KindGroup[]; kind_model: KindModel; recent: Row[]; ms: number | null;
 };
 
 const LABEL_IDS = ["none", "me", "aside", "friend", "game", "phone", "tv", "other"] as const;
@@ -206,6 +206,17 @@ export function slipNote(row: Pick<Row, "slips">): string {
   return slips ? `${letters} 字のうち ${slips} 字違う（${share(slips, letters)}）` : "聞き取りは合っています";
 }
 
+/** 2 回の文字起こしが食い違った記録・同じだった記録の [数, 聞き違いのあった数] */
+type Againsts = [[number, number], [number, number]];
+
+/** もう 1 回の文字起こしの食い違いが、聞き違いの目印になりそうか。正しい文を入れた記録がなければ空 */
+export function againstNote(againsts: Againsts): string {
+  const [differing, same] = againsts;
+  if (!differing[0] && !same[0]) return "";
+  const of = ([count, wrong]: [number, number]) => (count ? `${count} 件のうち聞き違い ${wrong} 件（${share(wrong, count)}）` : "0 件");
+  return `もう 1 回の聞き取りと食い違った記録：${of(differing)}。同じだった記録：${of(same)}。`;
+}
+
 /** 印のボタンを押したあとの印。混ざっているときだけ、2 つ以上選べる。押してある印をもう一度押すと、外れる */
 export function pressed<T>(labels: T[], label: T, mixed: boolean): T[] {
   if (labels.includes(label)) return labels.filter((one) => one !== label);
@@ -275,6 +286,7 @@ function recordItem(first: Row, send: (row: Row, change: Change) => Promise<stri
   const slips = make("span", "row-note");
   const words = make("div", "who-meant");
   words.append(meant, same, slips);
+  const again = make("p", "row-note");
   const keep = () => {
     if (meant.value.trim() !== (row.meant ?? "")) save(row, { meant: meant.value.trim() });
   };
@@ -291,11 +303,13 @@ function recordItem(first: Row, send: (row: Row, change: Change) => Promise<stri
   const tone = make("p", "row-note");
   const kind = make("p", "row-note");
   const mine = make("p", "row-note");
-  item.append(said, head, marks, moods, mine, words, numbers, kind, tone);
+  item.append(said, again, head, marks, moods, mine, words, numbers, kind, tone);
   const update = (next: Row) => {
     row = next;
     said.textContent = row.said ? `「${row.said}」` : row.said === "" ? "ことばを聞き取れなかった" : "セリフの記録なし";
     said.classList.toggle("is-empty", !row.said);
+    again.hidden = !row.differs;
+    again.textContent = row.differs ? `少し遅くすると：「${row.again}」` : "";
     did.textContent = `${when}　${didText(row)}`;
     check.hidden = !row.check;
     check.textContent = row.check ? CHECKS[row.check] : "";
@@ -360,6 +374,7 @@ export async function setupHearWho() {
   const wordsOn = find<HTMLInputElement>("-words-on");
   const keepWords = find<HTMLInputElement>("-keep-words");
   const keepDropped = find<HTMLInputElement>("-keep-dropped");
+  const fillOn = find<HTMLInputElement>("-fill-on");
   const feelOn = find<HTMLInputElement>("-feel-on");
   const sendVoice = find<HTMLInputElement>("-send-voice");
   const sendRefused = find("-send-refused");
@@ -427,6 +442,7 @@ export async function setupHearWho() {
     keepWords.checked = state.limits.keep_words;
     keepDropped.checked = state.limits.keep_dropped;
     feelOn.checked = state.limits.feel_on;
+    fillOn.checked = state.limits.fill_on;
     sendVoice.checked = state.limits.send_voice;
     sendRefused.hidden = !state.send_refused;
     // 動かしている途中のつまみを、戻さない
@@ -442,6 +458,7 @@ export async function setupHearWho() {
     if (!held()) {
       fill(find<HTMLTableElement>("-groups"), groupRows(state.groups));
       find("-checks").textContent = checkNote(state.groups);
+      find("-againsts").textContent = againstNote(state.againsts);
       fill(find<HTMLTableElement>("-moods"), moodRows(state.moods));
       find("-moods").hidden = state.moods.length === 0;
       fill(find<HTMLTableElement>("-agree"), kindRows(state.kind_groups));
@@ -493,8 +510,8 @@ export async function setupHearWho() {
     void look();
   });
   label.addEventListener("change", () => void ask("hear_who_label", { label: label.value }));
-  const setLimits = () => void ask("hear_who_limits", { limits: { voice_on: voiceOn.checked, words_on: wordsOn.checked, voice: Number(voice.value), words: Number(words.value), keep_words: keepWords.checked, keep_dropped: keepDropped.checked, feel_on: feelOn.checked, send_voice: sendVoice.checked } });
-  for (const input of [voiceOn, wordsOn, keepWords, keepDropped, feelOn, sendVoice, voice, words]) input.addEventListener("change", setLimits);
+  const setLimits = () => void ask("hear_who_limits", { limits: { voice_on: voiceOn.checked, words_on: wordsOn.checked, voice: Number(voice.value), words: Number(words.value), keep_words: keepWords.checked, keep_dropped: keepDropped.checked, feel_on: feelOn.checked, send_voice: sendVoice.checked, fill_on: fillOn.checked } });
+  for (const input of [voiceOn, wordsOn, keepWords, keepDropped, fillOn, feelOn, sendVoice, voice, words]) input.addEventListener("change", setLimits);
   for (const input of [voice, words]) input.addEventListener("input", showLimits);
   find("-reset").addEventListener("click", () => {
     voice.value = "0.36";

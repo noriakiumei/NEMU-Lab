@@ -378,6 +378,9 @@ struct Row {
     /// 聞き取ったセリフ。ことばがなければ空。残さない設定のとき・文字にできなかったとき・前の版の記録は None
     #[serde(default, skip_serializing_if = "Option::is_none")]
     said: Option<String>,
+    /// 少し遅くした音を、もう 1 回文字にしたもの。`said` との食い違いが聞き違いの目印になるかを調べる（頭脳には渡さない）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    again: Option<String>,
     /// 使う人が入れた、正しい文
     #[serde(default, skip_serializing_if = "Option::is_none")]
     meant: Option<String>,
@@ -473,6 +476,23 @@ impl Row {
         let without = slips(spoken_letters)?;
         Some(slips(letters).filter(|with| with.0 < without.0).unwrap_or(without))
     }
+
+    /// 2 回の文字起こしが食い違ったか。句読点などの違いは数えない
+    fn differs(&self) -> Option<bool> {
+        Some(spoken_letters(self.said.as_deref()?) != spoken_letters(self.again.as_deref()?))
+    }
+}
+
+/// 食い違いが聞き違いの目印になるかを見る：正しい文のある記録を、2 回の文字起こしが食い違ったもの・同じだったものに分けた、
+/// それぞれの [数, 誤りのあった数]
+fn againsts(rows: &[Row]) -> [[usize; 2]; 2] {
+    let mut sum = [[0; 2]; 2];
+    for (differs, (slips, _)) in rows.iter().filter_map(|row| row.differs().zip(row.slips())) {
+        let side = &mut sum[usize::from(!differs)];
+        side[0] += 1;
+        side[1] += usize::from(slips > 0);
+    }
+    sum
 }
 
 /// 大きさ（dB）・高さ（Hz）・抑揚（半音）・速さ（1 秒の字数）
@@ -707,6 +727,8 @@ struct Job {
     /// 表情と話し方に使った調子
     felt: Option<Feel>,
     erased: u64,
+    /// もう 1 回文字にする音（1 秒の数と）。しないときは None
+    sound: Option<(Vec<f32>, u32)>,
 }
 
 /// 声の調子を測る。ふだんの値も、返事を待たせないように、文字にするのと並べてここで出す
@@ -824,14 +846,19 @@ pub fn note_felt(app: &AppHandle, clip: Option<Clip>, part: Part, did: Did, scor
 }
 
 /// 返事が決まってから書く記録。時刻・通話・印は、聞いたときのもの。`true` なら返事をした、`false` なら流したのと同じ扱い（決定 100）
-pub fn held(app: &AppHandle, clip: Option<Clip>, score: Option<Score>, judged: Option<Judgement>, said: String, felt: Option<Feel>) -> impl FnOnce(bool) + Send + 'static {
-    let held = clip.filter(|_| watching()).map(|clip| job(app, clip, Part::Talk, Did::Sent, score, judged, Some(&said), felt));
+/// `sound` は、`said` を文字にした声（1 秒の数と）。もう 1 回文字にして比べる
+pub fn held(app: &AppHandle, clip: Option<Clip>, score: Option<Score>, judged: Option<Judgement>, said: String, felt: Option<Feel>, sound: (&[f32], u32)) -> impl FnOnce(bool) + Send + 'static {
+    let mut held = clip.filter(|_| watching()).map(|clip| job(app, clip, Part::Talk, Did::Sent, score, judged, Some(&said), felt));
+    if let Some(held) = held.as_mut().filter(|held| held.said.is_some() && short_enough(sound.0.len(), sound.1)) {
+        held.sound = Some((sound.0.to_vec(), sound.1));
+    }
     move |addressed| {
         let Some(mut held) = held else { return };
         if !addressed {
             held.did = Did::Ignored;
             held.said = kept_words(Some(&said), &limits(), Did::Ignored);
             held.felt = None;
+            held.sound = None;
         }
         send(held);
     }
@@ -839,7 +866,14 @@ pub fn held(app: &AppHandle, clip: Option<Clip>, score: Option<Score>, judged: O
 
 #[allow(clippy::too_many_arguments)]
 fn job(app: &AppHandle, clip: Clip, part: Part, did: Did, score: Option<Score>, judged: Option<Judgement>, said: Option<&str>, felt: Option<Feel>) -> Job {
-    Job { app: app.clone(), clip, score, judged, call: call::on(), part, did, label: labeled(*lock(&LABEL), Instant::now()).0, at: now(), said: kept_words(said, &limits(), did), laughs: said.is_some_and(kind::laughs), felt, erased: ERASED.load(Ordering::SeqCst) }
+    Job { app: app.clone(), clip, score, judged, call: call::on(), part, did, label: labeled(*lock(&LABEL), Instant::now()).0, at: now(), said: kept_words(said, &limits(), did), laughs: said.is_some_and(kind::laughs), felt, erased: ERASED.load(Ordering::SeqCst), sound: None }
+}
+
+/// もう 1 回文字にするのは、この長さ（秒）までの声だけ
+const AGAIN_UP_TO: usize = 10;
+
+fn short_enough(samples: usize, rate: u32) -> bool {
+    samples > 0 && samples <= rate as usize * AGAIN_UP_TO
 }
 
 fn send(job: Job) {
@@ -884,6 +918,8 @@ fn record(job: Job) -> Result<(), String> {
     if let Some(kinds) = kinds.as_mut() {
         kinds.words = job.laughs;
     }
+    // この記録のスレッドで行うので、返事は待たせない。次の声を聞いている途中なら、その文字起こしとぶつかるので、やめる
+    let again = job.sound.as_ref().filter(|_| !super::talking()).and_then(|(samples, rate)| super::engine::again(&job.app, samples, *rate));
     // 重い計算のあとに見る（そのあいだに登録を消されたら、書かない）
     let Some(profile) = lock(&PROFILE).clone() else { return Ok(()) };
     let turn = lock(&LOG);
@@ -912,6 +948,7 @@ fn record(job: Job) -> Result<(), String> {
         felt: job.felt,
         call: job.call,
         said: job.said.filter(|_| ERASED.load(Ordering::SeqCst) == job.erased),
+        again: again.filter(|_| ERASED.load(Ordering::SeqCst) == job.erased),
         meant: None,
     };
     append(&log_file(&dir), &row).map_err(|e| e.to_string())?;
@@ -1108,6 +1145,8 @@ struct Shown {
     row: Row,
     check: Option<Check>,
     slips: Option<(usize, usize)>,
+    /// もう 1 回の文字起こしと食い違ったか
+    differs: Option<bool>,
     /// 声の調子と、ふだんとの差。本人の声と分からなければ None
     heard: Option<Heard>,
     /// 話・笑い・歌の、どれとみたか
@@ -1183,6 +1222,8 @@ pub struct State {
     /// 前の登録のものも合わせて、消せる記録があるか
     kept: bool,
     groups: Vec<Group>,
+    /// 2 回の文字起こしが食い違った記録・同じだった記録の [数, 聞き違いのあった数]（`againsts`）
+    againsts: [[usize; 2]; 2],
     /// ふだんの声の調子と、調子の印ごとのまとめと、ふだんの値を出すのに足りない記録の数
     usual: Tone,
     moods: Vec<MoodGroup>,
@@ -1214,7 +1255,7 @@ pub fn hear_who(app: AppHandle, limit: usize) -> Option<State> {
     let dir = cfg!(windows).then(|| folder(&app).ok()).flatten()?;
     let registered = lock(&PROFILE).as_ref().map(|profile| profile.at.clone());
     let rows = rows(&dir);
-    let words_kept = rows.iter().any(|row| row.said.is_some() || row.meant.is_some());
+    let words_kept = rows.iter().any(|row| row.said.is_some() || row.again.is_some() || row.meant.is_some());
     let rows = current(rows, registered.as_deref());
     let length = |path: &Path| std::fs::metadata(path).map_or(0, |file| file.len());
     let model = dir.join(MODEL);
@@ -1225,7 +1266,8 @@ pub fn hear_who(app: AppHandle, limit: usize) -> Option<State> {
     // `RUN` は待ち受けの耳も見るので、取る前に計算しておく
     let usual = usual(&rows, mine);
     let (moods, lacking) = (moods(&rows, &usual, mine), ENOUGH_ROWS.saturating_sub(rows.iter().filter(|row| everyday(row, mine)).count()));
-    let recent = rows.iter().rev().take(limit).map(|row| Shown { check: row.check(), slips: row.slips(), heard: heard(row, &usual, mine), kind: row.kind(), row: row.clone() }).collect();
+    let recent = rows.iter().rev().take(limit).map(|row| Shown { check: row.check(), slips: row.slips(), differs: row.differs(), heard: heard(row, &usual, mine), kind: row.kind(), row: row.clone() }).collect();
+    let againsts = againsts(&rows);
     let kind_groups = kind_groups(&rows, mine);
     let kind_model = kind::state(&dir);
     let run = lock(&RUN);
@@ -1244,6 +1286,7 @@ pub fn hear_who(app: AppHandle, limit: usize) -> Option<State> {
         label_left: left.map(|left| left.as_secs()),
         kept: length(&log_file(&dir)) > 0,
         groups: groups(&rows),
+        againsts,
         usual,
         moods,
         lacking,
@@ -1404,7 +1447,7 @@ pub fn hear_who_clear(app: AppHandle, words_only: bool) -> Result<(), String> {
 /// セリフと正しい文だけを消す。`LOG` を取ってから呼ぶ
 fn erase_words(dir: &Path) -> std::io::Result<()> {
     // 途中で切れて読めない行にも、セリフがあるかもしれないので、残さない
-    rewrite(dir, false, |row| (row.said, row.meant) = (None, None))
+    rewrite(dir, false, |row| (row.said, row.again, row.meant) = (None, None, None))
 }
 
 /// これからの記録に付ける印を選ぶ。`LABELED` たったら、印なしに戻る
@@ -1472,7 +1515,7 @@ mod tests {
     }
 
     fn row(label: Label, part: Part, voice: Option<f32>) -> Row {
-        Row { at: "2026-12-27T18:00:00+09:00".into(), registered: "a".into(), part, label, also: Vec::new(), voice, mic: None, seconds: 2.0, pc: false, reading: false, did: Did::Sent, ms: 60, why: None, points: None, loud: None, pace: None, pitch: None, swing: None, kinds: None, mood: None, mood_also: Vec::new(), felt: None, call: false, said: None, meant: None }
+        Row { at: "2026-12-27T18:00:00+09:00".into(), registered: "a".into(), part, label, also: Vec::new(), voice, mic: None, seconds: 2.0, pc: false, reading: false, did: Did::Sent, ms: 60, why: None, points: None, loud: None, pace: None, pitch: None, swing: None, kinds: None, mood: None, mood_also: Vec::new(), felt: None, call: false, said: None, again: None, meant: None }
     }
 
     /// 本人の声の記録
@@ -1838,6 +1881,15 @@ mod tests {
         assert_eq!(slips(Some("ネム"), None), None);
         assert_eq!(slips(Some("ネム"), Some("？")), None);
         assert_eq!((distance(&[], &['a']), distance(&['a'], &[])), (1, 1));
+    }
+
+    #[test]
+    fn a_second_transcription_is_compared_and_counted() {
+        let of = |said: &str, again: &str, meant: &str| Row { said: Some(said.into()), again: Some(again.into()), meant: Some(meant.into()), ..row(Label::Me, Part::Talk, None) };
+        assert_eq!(of("ネム、今何時？", "ネム 今何時", "ネム今何時").differs(), Some(false), "句読点の違いは、食い違いにしない");
+        let rows = [of("三時に行く", "四時に行く", "四時に行く"), of("眠い", "眠い", "眠い"), of("雨だ", "雨だ", "飴だ"), row(Label::Me, Part::Talk, None)];
+        assert_eq!(againsts(&rows), [[1, 1], [2, 1]]);
+        assert!(short_enough(160_000, 16_000) && !short_enough(160_001, 16_000) && !short_enough(0, 16_000));
     }
 
     #[test]
