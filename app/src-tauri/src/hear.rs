@@ -1444,7 +1444,7 @@ fn transcribed(app: &AppHandle, audio: &engine::Audio) -> Option<String> {
 }
 
 /// 文字にしたことばを、チャットに送る。`record` は、返事が決まったら呼ぶ記録
-fn heard_text(app: &AppHandle, text: String, key: bool, said: pace::Said, record: Option<crate::chat::Record>) {
+fn heard_text(app: &AppHandle, text: String, key: bool, mut said: pace::Said, record: Option<crate::chat::Record>) {
     show_state(app, AgentState::Idle, None);
     show_words(app, text.trim());
     if text.trim().is_empty() {
@@ -1459,14 +1459,27 @@ fn heard_text(app: &AppHandle, text: String, key: bool, said: pace::Said, record
     if !key && !crate::see::eyes::refuses(&text) {
         let mut later = LATER.lock().unwrap_or_else(|e| e.into_inner());
         if !later.is_empty() || crate::chat::is_answering() || crate::voice::speaking() {
+            said.waited = Some(pace::why(crate::chat::is_answering()));
+            let adds = adds_words(&text);
             later.push((text, said, record));
             if later.len() == 1 {
+                let app = app.clone();
                 std::thread::spawn(move || send_later(app));
+            }
+            drop(later);
+            // 声が鳴る前の言い足しなら、前の返事はやめて、合わせて答え直す（決定 112）
+            if adds {
+                crate::chat::take_back(&app);
             }
             return;
         }
     }
     send_text(app, text, said, key, record.into_iter().collect());
+}
+
+/// 相づち・あいさつ・ひとことでなく、言い足しといえることばか
+fn adds_words(text: &str) -> bool {
+    local::form(text).is_none() && text.trim().chars().count() > entry::SHORT_WORDS
 }
 
 /// 返事を考えている・返事の声を作っているあいだに、待ち受けで聞いたことば。返事が終わったら、まとめて送る
@@ -1486,8 +1499,10 @@ fn send_later(app: AppHandle) {
         said.push(at);
         records.extend(record);
     }
-    // 時間は、最後のことばから数える
+    // 時間は、最後のことばから数える。待った理由は、最初のことばのもの
+    let (waited, queued) = (said.first().and_then(|said| said.waited), texts.len() as u32);
     let Some(mut last) = said.pop() else { return };
+    (last.waited, last.queued) = (waited, queued);
     // 笑い・歌と分かったのは最後のことばだけなので、まとめたことばには添えない
     last.told = last.told.filter(|_| said.is_empty());
     send_text(app, texts.concat(), last, false, records);
