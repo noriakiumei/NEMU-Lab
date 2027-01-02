@@ -193,23 +193,29 @@ impl Brain {
         check_mark(&self.dir, &self.owner)?;
         let Ok(fix) = serde_json::from_str::<Fix>(answer.trim()) else { return Ok(Night::Rejected) };
         let Some(Memory::Case(case)) = self.graph.get(&fix.case) else { return Ok(Night::Rejected) };
-        let mut usable = false;
+        // 直した根拠になるのは直せる根拠だけ。ほかは足すだけにする（次の晩に、関係があるとみなさないように）
+        let (mut usable, mut others) = (Vec::new(), Vec::new());
         for id in &fix.evidence {
             let Some(Memory::Event(e)) = self.graph.get(id).filter(|m| m.day() <= today) else { return Ok(Night::Rejected) };
             let told = match e.content {
                 Some(content) => content == Content::News,
                 None => e.source == Source::Seen,
             };
-            usable |= told && self.graph.related(id, &fix.case, today);
+            if told && self.graph.related(id, &fix.case, today) { usable.push(id.clone()) } else { others.push(id.clone()) }
         }
         if fix.evidence.is_empty() || !case.case.options.contains(&fix.chosen) || fix.reason.is_empty() || fix.when.is_empty() {
             return Ok(Night::Rejected);
         }
-        if !usable {
+        if usable.is_empty() {
             self.append(vec![Op::Evidence { day: today, case: fix.case, evidence: fix.evidence }])?;
             return Ok(Night::EvidenceOnly);
         }
-        self.append(vec![Op::Fix { day: today, fix }])?;
+        let mut ops = Vec::new();
+        if !others.is_empty() {
+            ops.push(Op::Evidence { day: today, case: fix.case.clone(), evidence: others });
+        }
+        ops.push(Op::Fix { day: today, fix: Fix { evidence: usable, ..fix } });
+        self.append(ops)?;
         Ok(Night::Fixed)
     }
 

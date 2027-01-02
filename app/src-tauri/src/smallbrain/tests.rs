@@ -199,3 +199,25 @@ fn the_night_changes_a_case_only_on_related_news() {
         }
     }
 }
+
+#[test]
+fn only_usable_grounds_count_the_next_night_too() {
+    let temp = Temp::default();
+    let mut brain = Brain::create(&temp.0, "a", "試し").unwrap();
+    let event = |id: &str, thing: &str, source| Op::Event(Event { id: id.into(), day: 1, text: "試し".into(), source, tags: cue(thing), ..Event::default() });
+    let case = Case { id: "h1".into(), day: 1, options: ["する".into(), "しない".into()], chosen: "する".into(), sources: vec!["src".into()], tags: cue("かさ"), ..Case::default() };
+    brain.remember(vec![
+        // もとの出来事は、点を共有していなくても関係がある
+        event("src", "本", Source::Seen),
+        event("other", "紙", Source::Seen),
+        event("heard", "かさ", Source::Heard),
+        Op::Case(case),
+    ]).unwrap();
+    let mut answer = |evidence: &[&str]| brain.night_answer(2, &serde_json::json!({"判例": "h1", "根拠": evidence, "次に選ぶほう": "しない", "理由": "x", "当てはまるとき": "y"}).to_string()).unwrap();
+    // 関係のない見た出来事は、2 回目でも直せない。印のない聞いた話も直せない
+    assert_eq!(answer(&["other"]), Night::EvidenceOnly);
+    assert_eq!(answer(&["other"]), Night::EvidenceOnly);
+    assert_eq!(answer(&["heard"]), Night::EvidenceOnly);
+    assert_eq!(answer(&["src", "other"]), Night::Fixed);
+    assert_eq!(answer(&["other"]), Night::EvidenceOnly);
+}
