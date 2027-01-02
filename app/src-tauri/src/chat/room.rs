@@ -183,6 +183,8 @@ fn is_emoji(s: &str) -> bool {
 /// 返事の途中の文字のうち、画面に出してよいところ（頭のリアクションは除く）。
 /// リアクションになるかもしれない頭や、PASS になるかもしれないあいだ（`hold`）は None
 pub fn visible_partial(partial: &str, hold: bool) -> Option<&str> {
+    // 最後の推測の行は、画面にも声にも出さない
+    let partial = crate::talk::guess::strip(partial, true).0;
     let t = partial.trim_start();
     let rest = match split_reaction(t) {
         (Some(_), rest) => rest,
