@@ -43,12 +43,30 @@ pub struct Said {
     pub told: Option<Feel>,
     /// ふだんと違う声の、違うところ（試し。渡すかは「見せるもの」で決める）
     pub ways: Option<Ways4>,
+    /// 前の返事を待ってから送るとき、聞いた時点で何をしていたか
+    pub waited: Option<Why>,
+    /// そのとき、まとめて送ったことばの数
+    pub queued: u32,
+}
+
+/// ことばを取っておいた理由：聞いた時点で、前の返事が何をしていたか
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Why {
+    /// 考えていた（まだ文字が出ていない）
+    Think,
+    /// 声を作っていた（まだ鳴っていない）
+    Voice,
+    /// 読み上げていた
+    Read,
+    /// 返事の途中で、道具を使っていた
+    Tool,
 }
 
 impl Said {
     /// いま、ことばが決まった
     pub fn now(ended: Option<Instant>, closed: Instant) -> Self {
-        Self { ended, closed, texted: Instant::now(), stt: lock(&NOW).ahead.stt, feel: None, told: None, ways: None }
+        Self { ended, closed, texted: Instant::now(), stt: lock(&NOW).ahead.stt, feel: None, told: None, ways: None, waited: None, queued: 0 }
     }
 
     pub fn feeling(self, feel: Option<Feel>, told: Option<Feel>) -> Self {
@@ -133,6 +151,14 @@ struct Turn {
     sounded: Option<Instant>,
     making: Option<f32>,
     end: Option<End>,
+    /// この返事の途中で、道具を使った
+    tooled: bool,
+    /// 言い足されて、やめた
+    taken_back: bool,
+    /// 直前の返事をやめて、合わせて答え直している
+    again: bool,
+    /// 待たせた返事の字数
+    behind: Option<usize>,
     heard: String,
     reply: String,
     /// 始めたときの `FORGOTTEN` と `CLEARED`
@@ -142,9 +168,13 @@ struct Turn {
 struct Now {
     ahead: Ahead,
     turn: Option<Turn>,
+    /// いちばん新しく終わった、声の返事の字数
+    letters: usize,
+    /// 次の 1 往復は、やめた返事の答え直し
+    again: bool,
 }
 
-static NOW: Mutex<Now> = Mutex::new(Now { ahead: Ahead { stt: None, asked: None, came: None, drops: 0, dropped: None, cold: false }, turn: None });
+static NOW: Mutex<Now> = Mutex::new(Now { ahead: Ahead { stt: None, asked: None, came: None, drops: 0, dropped: None, cold: false }, turn: None, letters: 0, again: false });
 
 /// 残す 1 往復（秒）。会話の中身は入れない
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -176,6 +206,16 @@ struct Row {
     with: String,
     /// 聞いたことばと返事の字数
     letters: [usize; 2],
+    /// 前の返事を待ったときの、理由・待たせた返事の字数・まとめて送ったことばの数
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    why: Option<Why>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    behind: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    queued: Option<u32>,
+    /// 声が鳴る前に言い足されて、この返事をやめた
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    taken_back: bool,
     end: End,
     /// 会話と食い違った返事の印
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -211,6 +251,10 @@ impl Turn {
             sounded: None,
             making: None,
             end: None,
+            tooled: false,
+            taken_back: false,
+            again: false,
+            behind: None,
             heard: heard.into(),
             reply: String::new(),
             born: [FORGOTTEN.load(Ordering::SeqCst), CLEARED.load(Ordering::SeqCst)],
@@ -235,6 +279,10 @@ impl Turn {
             guess: self.guess,
             with: self.with.clone(),
             letters: [self.heard.chars().count(), self.reply.chars().count()],
+            why: self.said.waited,
+            behind: self.behind,
+            queued: self.said.waited.map(|_| self.said.queued),
+            taken_back: self.taken_back,
             end: self.end.unwrap_or(End::Failed),
             off: None,
         }
@@ -252,6 +300,36 @@ impl Now {
         if self.open().is_none_or(|turn| turn.asked.is_some()) {
             self.ahead = Ahead::default();
         }
+    }
+
+    /// 声で話しかけられた返事を始める。前の 1 往復を返す
+    fn send(&mut self, said: Said, heard: &str, now: Instant) -> Option<Turn> {
+        let mut turn = Turn::new(said, heard, now);
+        turn.again = std::mem::take(&mut self.again);
+        turn.behind = said.waited.map(|_| self.letters);
+        self.turn.replace(turn)
+    }
+
+    /// いま、前の返事は何をしているか。`answering` は、頭脳が考えているか
+    fn why(&self, answering: bool) -> Why {
+        match &self.turn {
+            Some(turn) if turn.end.is_none() && turn.tooled => Why::Tool,
+            Some(turn) if turn.end.is_none() && turn.first.is_none() => Why::Think,
+            Some(turn) if turn.sounded.is_none() && (turn.end.is_none() || !answering) => Why::Voice,
+            _ if answering && self.turn.as_ref().is_none_or(|turn| turn.end.is_some()) => Why::Think,
+            _ => Why::Read,
+        }
+    }
+
+    /// 考えている返事を、言い足しのためにやめてよければ、印を付けて true。
+    /// 声がまだ鳴っていない声の返事だけ。道具を使ったあとと、答え直しの途中は、やめない
+    fn take_back(&mut self) -> bool {
+        let Some(turn) = self.open().filter(|turn| turn.asked.is_some() && turn.sounded.is_none() && !turn.tooled && !turn.again && !turn.taken_back) else {
+            return false;
+        };
+        turn.taken_back = true;
+        self.again = true;
+        true
     }
 
     fn asking(&mut self, used: bool, with: String, now: Instant) {
@@ -319,12 +397,32 @@ pub fn started() {
 
 /// 声で聞いたことばを、チャットに送った
 pub fn sent(app: &AppHandle, said: Said, heard: &str) {
-    let last = lock(&NOW).turn.replace(Turn::new(said, heard, Instant::now()));
+    let last = lock(&NOW).send(said, heard, Instant::now());
     // 前の返事は、声が鳴らないまま次の話になった
     if let Some(last) = last.filter(|last| last.end.is_some()) {
         let app = app.clone();
         std::thread::spawn(move || keep(&app, last));
     }
+}
+
+/// 返事の途中で、道具を使った
+pub fn tool() {
+    if let Some(turn) = lock(&NOW).open() {
+        turn.tooled = true;
+    }
+}
+
+pub fn why(answering: bool) -> Why {
+    lock(&NOW).why(answering)
+}
+
+pub fn take_back() -> bool {
+    lock(&NOW).take_back()
+}
+
+/// いまの返事は、言い足されてやめた
+pub fn taken_back() -> bool {
+    lock(&NOW).open().is_some_and(|turn| turn.taken_back)
 }
 
 /// 頭脳に渡す。`used` は、先に考え始めた返事の続きを使うか
@@ -367,7 +465,9 @@ pub fn done(app: &AppHandle, end: End, reply: &str, aloud: bool) {
         let Some(turn) = now.open() else { return };
         turn.end = Some(end);
         turn.reply = reply.into();
-        turn.at.clone()
+        let at = turn.at.clone();
+        now.letters = reply.chars().count();
+        at
     };
     let app = app.clone();
     std::thread::spawn(move || {
@@ -608,8 +708,8 @@ mod tests {
 
     /// 話し終えて 1.2 秒で決まり、0.1 秒で文字になって、すぐ送った
     fn now(start: Instant, ahead: Ahead) -> Now {
-        let said = Said { ended: Some(start), closed: at(start, 1200), texted: at(start, 1300), stt: Some(0.4), feel: None, told: None, ways: None };
-        Now { ahead, turn: Some(Turn::new(said, "おはよう", at(start, 1300))) }
+        let said = Said { ended: Some(start), closed: at(start, 1200), texted: at(start, 1300), stt: Some(0.4), feel: None, told: None, ways: None, waited: None, queued: 0 };
+        Now { ahead, turn: Some(Turn::new(said, "おはよう", at(start, 1300))), letters: 0, again: false }
     }
 
     fn finish(mut now: Now, start: Instant) -> Row {
@@ -682,8 +782,57 @@ mod tests {
         assert_eq!((row.think, row.voice, row.total()), (None, None, None));
     }
 
+    #[test]
+    fn why_a_word_waits_follows_the_reply() {
+        let start = Instant::now();
+        let mut now = now(start, Ahead::default());
+        assert_eq!(now.why(true), Why::Think);
+        now.asking(false, String::new(), start);
+        now.letter(start);
+        assert_eq!(now.why(true), Why::Voice);
+        now.turn.as_mut().unwrap().speech = Some(1);
+        now.sounded(1, 0.1, start);
+        assert_eq!(now.why(true), Why::Read);
+        now.turn.as_mut().unwrap().tooled = true;
+        assert_eq!(now.why(true), Why::Tool);
+        now.turn.as_mut().unwrap().end = Some(End::Said);
+        assert_eq!(now.why(false), Why::Read);
+        // 打ったことばに答えている
+        assert_eq!(now.why(true), Why::Think);
+        now.turn.as_mut().unwrap().sounded = None;
+        assert_eq!(now.why(false), Why::Voice);
+    }
+
+    #[test]
+    fn a_reply_is_taken_back_only_before_it_sounds_and_only_once() {
+        let start = Instant::now();
+        let asked = || {
+            let mut now = now(start, Ahead::default());
+            now.asking(false, String::new(), start);
+            now
+        };
+        assert!(!now(start, Ahead::default()).take_back(), "頭脳に渡す前");
+        let mut tooled = asked();
+        tooled.turn.as_mut().unwrap().tooled = true;
+        assert!(!tooled.take_back());
+        let mut sounded = asked();
+        sounded.turn.as_mut().unwrap().speech = Some(1);
+        sounded.sounded(1, 0.1, start);
+        assert!(!sounded.take_back());
+        let mut now = asked();
+        assert!(now.take_back() && !now.take_back());
+        assert!(now.turn.as_ref().unwrap().row().taken_back);
+        now.letters = 12;
+        let said = Said { waited: Some(Why::Think), queued: 2, ..now.turn.as_ref().unwrap().said };
+        now.send(said, "あと", start);
+        now.asking(false, String::new(), start);
+        assert!(!now.take_back(), "答え直しは、もうやめない");
+        let row = now.turn.as_ref().unwrap().row();
+        assert_eq!((row.why, row.behind, row.queued, row.taken_back), (Some(Why::Think), Some(12), Some(2), false));
+    }
+
     fn row(total: f32) -> Row {
-        Row { at: total.to_string(), wait: Some(1.0), text: 0.0, held: 0.0, think: Some(total - 1.5), voice: Some(0.5), stt: None, brain: None, making: None, early: Early::None, drops: 1, cold: false, guess: None, with: String::new(), letters: [1, 2], end: End::Said, off: None }
+        Row { at: total.to_string(), wait: Some(1.0), text: 0.0, held: 0.0, think: Some(total - 1.5), voice: Some(0.5), stt: None, brain: None, making: None, early: Early::None, drops: 1, cold: false, guess: None, with: String::new(), letters: [1, 2], why: None, behind: None, queued: None, taken_back: false, end: End::Said, off: None }
     }
 
     #[test]

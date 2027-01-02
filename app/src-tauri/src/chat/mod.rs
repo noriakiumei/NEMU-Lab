@@ -783,7 +783,7 @@ async fn send(
         // 返事をしないと決まったことばは、覚えない（PASS。止めた・失敗したときは、話しかけられたとみる）
         let passed = result.as_ref().is_ok_and(|lines| lines.is_empty()) && !STOP.load(Ordering::SeqCst);
         if let Some(lines) = result.as_ref().ok().filter(|_| !(heard.defer && passed && waiting_line()) && room != Room::Group && mind.told_apart() && heard.sound.is_none()) {
-            let reply = lines.last().map(|(_, reply)| outline(&reply.text)).unwrap_or_default();
+            let reply = lines.last().filter(|_| !pace::taken_back()).map(|(_, reply)| outline(&reply.text)).unwrap_or_default();
             tell_other(first, mind.apart(), &quick::exchange_note(mind.apart(), &heard.spoken, &reply));
         }
         // 予測は、その次の 1 回だけのもの。次の反応を予測して、出だしの声を先に作る（決定 103）
@@ -1197,7 +1197,7 @@ fn answer(
         if let Ok(mut inbox) = INBOX.lock() {
             inbox.partial.clear();
             // 何も言わないうちに止めたときは、記録に残さない
-            if !(reply.stopped && reply.text.is_empty()) {
+            if !(reply.stopped && (reply.text.is_empty() || pace::taken_back())) {
                 let parts = if reply.stopped { vec![reply.text.as_str()] } else { room::split_burst(&reply.text) };
                 let (first, rest) = parts.split_first().map_or(("", &[][..]), |(f, r)| (*f, r));
                 let answer = Answer::new(room, owner, first.to_string(), reply.stopped, false);
@@ -1310,6 +1310,23 @@ fn choose_option(labels: &[&str], ok: bool) -> Option<String> {
     let fallback = if ok { labels.first() } else { labels.last() };
     labels.iter().find(|l| starts(l)).or(fallback).map(|l| l.to_string())
 }
+
+/// 声が鳴る前に言い足された：考えている返事をやめる（決定 112）。やめてよいかは `pace::take_back` が決める。
+/// 読み上げをオフにしているときは、返事の文が画面に出ていくので、やめない
+pub fn take_back(app: &AppHandle) {
+    if !is_answering() || !voice::enabled(app) || !KEEPS_WORDS.load(Ordering::SeqCst) || !pace::take_back() {
+        return;
+    }
+    STOP.store(true, Ordering::SeqCst);
+    uncuttable();
+    voice::send(app, VoiceRequest::ChatStop);
+    note(memory::active(), TAKEN_BACK);
+}
+
+/// 返事をしている頭脳が、止めても聞いたことばを覚えている（Antigravity は、止めると CLI ごと終わることがある）
+static KEEPS_WORDS: AtomicBool = AtomicBool::new(false);
+
+const TAKEN_BACK: &str = "（NEMU. のアプリから：使う人が言い足したので、直前の返事は声にする前にやめた。使う人には届いていない。直前のことばと次のことばを合わせて、PASS にせず答える）\n\n";
 
 /// チャットの返事か、ルーティンのひとことを考えているあいだ true
 pub fn is_busy() -> bool {
@@ -2087,6 +2104,7 @@ fn speak(app: &AppHandle, slot: &mut Option<Agent>, room: Room, prompt: &str, sa
     let agent = slot.as_mut().ok_or("依頼元の会話が終了した")?;
     let origin = Origin { conversation: agent.conversation, room, asked };
     let (brain, setup) = agent.chosen();
+    KEEPS_WORDS.store(brain != Brain::Antigravity, Ordering::SeqCst);
     memory::set_chat(app, brain, setup.clone(), origin, request);
     // 頼みを登録したので、引き継いだ返事に、何かを変える道具を使わせる
     if agent.asked {
@@ -2164,6 +2182,8 @@ fn speak(app: &AppHandle, slot: &mut Option<Agent>, room: Room, prompt: &str, sa
     }
     match &result {
         // 使う人とのやりとりは、会話が終わったときに日記に残す（ルーティンや日記の頼み・PASS・リアクションだけの返事は残さない）
+        // 言い足されてやめた返事は、言ったことにしない。聞いたことばだけ残す
+        Ok(r) if r.stopped && pace::taken_back() => agent.transcript.add(room, asked, said, ""),
         Ok(r) if !differs && !QUIET.load(Ordering::SeqCst) && !room::is_pass(&r.text) && !r.text.trim().is_empty() => agent.transcript.add(room, asked, said, &outline(&r.text)),
         Ok(_) => {}
         // 失敗したら、次は起動し直す（止まったまま固まっているかもしれないので）
