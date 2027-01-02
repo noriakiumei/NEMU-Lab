@@ -123,13 +123,16 @@ pub fn advance(brain: &mut Brain, s: &Stories, from: u32, to: u32) -> Result<(),
             brain.remember(today)?;
         }
         // 夜のふり返り。AI は呼ばず、決まった答えを入れる
+        // 「評判だけ」は作り話の答えにないので、頭脳の代わりにここで足す（h2 はほめられただけ、h3 は起きたこと）
         let night = match day {
-            11 => Some(&s.night.keeps),
-            16 => Some(&s.night.fixes),
+            11 => Some((&s.night.keeps, true)),
+            16 => Some((&s.night.fixes, false)),
             _ => None,
         };
-        if let Some(night) = night {
-            brain.night_answer(day, &night.answer.to_string())?;
+        if let Some((night, praise_only)) = night {
+            let mut answer = night.answer.clone();
+            answer["評判だけ"] = praise_only.into();
+            brain.night_answer(day, &answer.to_string())?;
         }
     }
     brain.write_graph(to)

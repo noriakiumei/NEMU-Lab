@@ -180,29 +180,23 @@ impl Brain {
         }
         let events: Vec<String> = events.iter().map(|e| format!("{}：{}", e.id, e.text)).collect();
         Some(format!(
-            "今日の出来事を見て、前の判例を直したほうがよければ JSON で 1 つ答えてください。相手にほめられた・いやがられたことだけでは直しません。\n形：{{\"判例\":\"番号\",\"根拠\":[\"出来事の番号\"],\"次に選ぶほう\":\"迷いのどちらか\",\"理由\":\"\",\"当てはまるとき\":\"\"}}\n\n出来事\n{}\n\n判例\n{}",
+            "今日の出来事を見て、前の判例を直したほうがよければ JSON で 1 つ答えてください。根拠が、相手にほめられた・いやがられたことだけなら「評判だけ」を true にします。人から聞いた話でも、何が起きたかの知らせなら false です。\n形：{{\"判例\":\"番号\",\"根拠\":[\"出来事の番号\"],\"次に選ぶほう\":\"迷いのどちらか\",\"理由\":\"\",\"当てはまるとき\":\"\",\"評判だけ\":false}}\n\n出来事\n{}\n\n判例\n{}",
             events.join("\n"),
             related.join("\n")
         ))
     }
 
     /// 夜のふり返りの答えを入れる。読めない答え、無い番号、空の根拠、迷いにない選び方は捨てる。
-    /// 根拠が「聞いた」（人のことば）だけのときは、判例を変えずに根拠だけを足す
+    /// 根拠がほめられた・いやがられたことだけ（答えの「評判だけ」）なら、判例を変えずに根拠だけを足す
     pub fn night_answer(&mut self, today: u32, answer: &str) -> Result<Night, String> {
         check_mark(&self.dir, &self.owner)?;
         let Ok(fix) = serde_json::from_str::<Fix>(answer.trim()) else { return Ok(Night::Rejected) };
         let Some(Memory::Case(case)) = self.graph.get(&fix.case) else { return Ok(Night::Rejected) };
-        let mut sources = Vec::new();
-        for id in &fix.evidence {
-            match self.graph.get(id) {
-                Some(Memory::Event(e)) if e.day <= today => sources.push(e.source),
-                _ => return Ok(Night::Rejected),
-            }
-        }
-        if sources.is_empty() || !case.case.options.contains(&fix.chosen) || fix.reason.is_empty() || fix.when.is_empty() {
+        let known = |id: &String| matches!(self.graph.get(id), Some(Memory::Event(e)) if e.day <= today);
+        if fix.evidence.is_empty() || !fix.evidence.iter().all(known) || !case.case.options.contains(&fix.chosen) || fix.reason.is_empty() || fix.when.is_empty() {
             return Ok(Night::Rejected);
         }
-        if sources.iter().all(|s| *s == Source::Heard) {
+        if fix.praise_only {
             self.append(vec![Op::Evidence { day: today, case: fix.case, evidence: fix.evidence }])?;
             return Ok(Night::EvidenceOnly);
         }

@@ -151,3 +151,16 @@ fn a_reused_number_on_another_branch_does_not_remove_the_saved_memory() {
     brain.restore("本のあと", 2).unwrap();
     assert!(brain.graph().get("e1").is_some());
 }
+
+/// 聞いた話でも、ほめことばでなければ直せる。ほめられただけなら、見た出来事でも直さない。書いていなければ直さない
+#[test]
+fn only_praise_alone_keeps_a_case() {
+    let s = trial::stories().unwrap();
+    let temp = Temp::default();
+    let mut brain = Brain::create(&temp.0, &s.owner, "試し").unwrap();
+    trial::advance(&mut brain, &s, 1, 20).unwrap();
+    let answer = |evidence: &str, flag: &str| format!(r#"{{"判例":"h2","根拠":["{evidence}"],"次に選ぶほう":"先生をよぶ","理由":"x","当てはまるとき":"y"{flag}}}"#);
+    assert_eq!(brain.night_answer(20, &answer("e11", r#","評判だけ":true"#)).unwrap(), Night::EvidenceOnly);
+    assert_eq!(brain.night_answer(20, &answer("e19", "")).unwrap(), Night::EvidenceOnly);
+    assert_eq!(brain.night_answer(20, &answer("e19", r#","評判だけ":false"#)).unwrap(), Night::Fixed);
+}

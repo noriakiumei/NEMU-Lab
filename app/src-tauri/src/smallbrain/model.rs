@@ -92,6 +92,13 @@ pub struct Fix {
     pub reason: String,
     #[serde(rename = "当てはまるとき")]
     pub when: String,
+    /// 根拠が、相手にほめられた・いやがられたことだけか。頭脳が答える。書いていなければ、そうだとみる
+    #[serde(rename = "評判だけ", default = "yes")]
+    pub praise_only: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// 起きたことの記録の 1 つ。これがもとで、点と線はここから作り直せる
